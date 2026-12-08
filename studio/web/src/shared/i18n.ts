@@ -1,13 +1,18 @@
 export const MASKED_PLACEHOLDER = "Đã lưu (nhập để đổi)";
 
 export const VI = {
+  brandName: "MPPMP",
   appTitle: "Tạo video",
-  tabStudio: "Tạo video",
+  tabStudio: "Tạo",
   tabTasks: "Lịch sử",
   tabSettings: "Cài đặt",
+  themeLabel: "Giao diện",
   themeLight: "Chế độ sáng",
   themeDark: "Chế độ tối",
-  engineOnline: "Đã kết nối",
+  windowMinimize: "Thu nhỏ",
+  windowMaximize: "Phóng to",
+  windowRestore: "Khôi phục",
+  windowClose: "Đóng",
   engineOffline: "Mất kết nối",
   ffmpegMissing: "Thiếu FFmpeg",
   contentTitle: "Nội dung",

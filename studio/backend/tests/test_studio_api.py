@@ -14,6 +14,7 @@ from app.services import state as sm
 from app.utils import utils
 from studio.backend.log_buffer import GLOBAL_LOG_KEY, log_buffer
 from studio.backend.routers.catalogs import clear_catalog_cache
+from studio.backend.routers.tasks_ext import clear_voice_preview_cache
 from studio.backend.server import create_studio_app
 
 SESSION_TOKEN = "studio-test-secret-token-123"
@@ -49,6 +50,7 @@ def studio_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     saved_cfg = copy.deepcopy(config._cfg)
 
     clear_catalog_cache()
+    clear_voice_preview_cache()
     log_buffer.clear()
     app = create_studio_app(session_token=SESSION_TOKEN)
 
@@ -63,6 +65,7 @@ def studio_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         config._cfg.clear()
         config._cfg.update(saved_cfg)
         clear_catalog_cache()
+        clear_voice_preview_cache()
         log_buffer.clear()
 
 
@@ -263,3 +266,45 @@ def test_incremental_log_cursor_and_voice_lock_conflict(studio_client):
         assert busy_res.json()["code"] == "RUNTIME_CONFIG_BUSY"
     finally:
         config._config_save_lock.release()
+
+
+def test_edge_voice_preview_retries_and_caches(
+    studio_client, monkeypatch: pytest.MonkeyPatch
+):
+    import edge_tts
+
+    client, _ = studio_client
+    headers = {"x-studio-token": SESSION_TOKEN}
+    attempts: list[str] = []
+
+    class FakeCommunicate:
+        def __init__(self, text, voice, **kwargs):
+            self.boundary = kwargs.get("boundary", "")
+            attempts.append(self.boundary)
+
+        async def stream(self):
+            if len(attempts) == 1:
+                raise edge_tts.exceptions.NoAudioReceived("simulated transient 1006")
+            yield {"type": "audio", "data": b"ID3-mock-mp3"}
+
+    monkeypatch.setattr(edge_tts, "Communicate", FakeCommunicate)
+    monkeypatch.setattr(
+        "studio.backend.routers.tasks_ext._EDGE_PREVIEW_ATTEMPTS",
+        (("SentenceBoundary", 0.0), ("WordBoundary", 0.0)),
+    )
+
+    payload = {
+        "voice_name": "vi-VN-HoaiMyNeural-Female",
+        "voice_rate": 1.0,
+        "text": "Thử nghiệm giọng Edge TTS",
+    }
+    first = client.post("/api/studio/voices/preview", headers=headers, json=payload)
+    assert first.status_code == 200
+    assert first.headers.get("content-type", "").startswith("audio/mpeg")
+    assert first.content == b"ID3-mock-mp3"
+    assert attempts == ["SentenceBoundary", "WordBoundary"]
+
+    second = client.post("/api/studio/voices/preview", headers=headers, json=payload)
+    assert second.status_code == 200
+    assert second.content == b"ID3-mock-mp3"
+    assert len(attempts) == 2

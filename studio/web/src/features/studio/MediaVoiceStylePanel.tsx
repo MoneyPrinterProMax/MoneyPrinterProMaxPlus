@@ -107,6 +107,10 @@ export function MediaVoiceStylePanel({
 
   async function handleVoicePreview() {
     if (!params.voice_name.trim()) return;
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+    }
     setPreviewBusy(true);
     try {
       const nextUrl = await fetchVoicePreviewBlobUrl({
@@ -115,9 +119,15 @@ export function MediaVoiceStylePanel({
       });
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       setPreviewUrl(nextUrl);
-      setTimeout(() => {
-        audioRef.current?.play().catch(() => {});
-      }, 20);
+      if (audio) {
+        audio.src = nextUrl;
+        audio.load();
+        try {
+          await audio.play();
+        } catch {
+          toast.info("Âm thanh mẫu đã sẵn sàng, nhấn nút phát để nghe");
+        }
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể nghe thử giọng đọc");
     } finally {
@@ -151,11 +161,14 @@ export function MediaVoiceStylePanel({
           </AppButton>
         </div>
 
-        {previewUrl && (
-          <audio ref={audioRef} controls src={previewUrl} className="h-9 w-full">
-            <track kind="captions" />
-          </audio>
-        )}
+        <audio
+          ref={audioRef}
+          controls
+          src={previewUrl ?? undefined}
+          className={previewUrl ? "h-9 w-full" : "hidden"}
+        >
+          <track kind="captions" />
+        </audio>
 
         <div className="flex flex-col gap-2">
           <div className="flex items-end gap-2">

@@ -14,7 +14,7 @@ const IMG_SIZE: Record<"sm" | "md" | "lg", string> = {
 
 export function AppLogo({
   src = "/logo.png",
-  appName = "MoneyPrinterProMaxPlus",
+  appName = "MPPMP",
   showText = true,
   size = "md",
   onClick,

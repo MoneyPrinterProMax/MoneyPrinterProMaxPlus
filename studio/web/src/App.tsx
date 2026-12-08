@@ -54,15 +54,18 @@ export function App() {
     <StudioShell
       activeTab={activeTab}
       onTabChange={setActiveTab}
-      theme={theme}
-      onThemeChange={setTheme}
       bootstrap={bootstrapQuery.data}
       backendError={bootstrapQuery.isError}
     >
       {activeTab === "studio" && <StudioPage catalogs={catalogsQuery.data} />}
       {activeTab === "tasks" && <TasksPage onCreateNew={() => setActiveTab("studio")} />}
       {activeTab === "settings" && (
-        <SettingsPage catalogs={catalogsQuery.data} onSettingsChanged={handleSettingsChanged} />
+        <SettingsPage
+          catalogs={catalogsQuery.data}
+          theme={theme}
+          onThemeChange={setTheme}
+          onSettingsChanged={handleSettingsChanged}
+        />
       )}
       <Toaster />
     </StudioShell>

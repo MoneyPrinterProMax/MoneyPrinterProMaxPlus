@@ -429,6 +429,7 @@ export async function fetchVoicePreviewBlobUrl(payload: {
   if (!response.ok) {
     throw await parseError(response);
   }
-  const blob = await response.blob();
-  return URL.createObjectURL(blob);
+  const contentType = response.headers.get("content-type") || "audio/mpeg";
+  const buffer = await response.arrayBuffer();
+  return URL.createObjectURL(new Blob([buffer], { type: contentType }));
 }

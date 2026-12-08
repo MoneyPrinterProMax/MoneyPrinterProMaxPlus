@@ -74,10 +74,10 @@ rounded:
   pill: 9999px
 ---
 
-# Quiet Graphite Studio Design Spec (MoneyPrinterProMaxPlus)
+# Quiet Graphite Studio Design Spec (MPPMP)
 
 - **Language:** Strictly 100% Vietnamese (`studio/web/src/shared/i18n.ts`), keeping headings <= 6 words and control labels <= 4 words.
-- **Default Theme:** `dark` (`#0e1013` canvas, `#13161b` sidebar, `#171a20` cards, `#101318` preview stage), toggleable live to Light (`#f6f7f9` / `#ffffff`) with zero FOUC via `studio/web/index.html`.
+- **Default Theme:** `dark` (`#0e1013` canvas, `#13161b` topbar/chrome, `#171a20` cards, `#101318` preview stage), toggleable live to Light (`#f6f7f9` / `#ffffff`) inside `Cài đặt` with zero FOUC via `studio/web/index.html`.
 - **Single Primary Accent:** Cobalt blue (`#2563eb` fill with `#ffffff` text) reserved for primary submission CTAs and active progress; tinted `--accent-soft` + `--accent-fg` for active navigation items and subtle tags.
-- **Shell & Layout:** Slim left sidebar (`236px` at `md+`, mobile topbar + bottom nav below `md`) + centered `max-w-[1160px]` main workspace. Studio renders a 2-column layout (`1fr` script + quick audio/media controls with collapsed `Tùy chỉnh nâng cao`, sticky `340px-360px` preview + export column on the right).
+- **Shell & Layout:** Unified `44px` custom topbar (`[Logo] MPPMP | Tạo  Lịch sử  Cài đặt`) with frameless Tauri drag region + Windows Minimize/Maximize/Close caption buttons on desktop (no left sidebar, no bottom mobile nav, no green connected dot - error pills shown only on disconnect or missing FFmpeg) + centered `max-w-[1160px]` main workspace. Studio renders a 2-column layout (`1fr` script + quick audio/media controls with collapsed `Tùy chỉnh nâng cao`, sticky `340px-360px` preview + export column on the right).
 - **Single Elevation Rule:** Cards use crisp `1px solid var(--border)` without shadows; only floating popovers, toasts, and `<dialog>` overlays use offset blur shadows.

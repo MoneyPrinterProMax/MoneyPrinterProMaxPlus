@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import anyio
+import edge_tts
 from fastapi import APIRouter, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
@@ -34,17 +38,33 @@ _ACTIVE_CODEX_FLOWS: dict[str, dict[str, Any]] = {}
 _ACTIVE_CHATGPT_FLOWS: dict[str, dict[str, Any]] = {}
 
 
+# shortcut: single-process RAM preview cache (24 clips); clear on process restart
+_PREVIEW_AUDIO_CACHE: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()
+_PREVIEW_CACHE_MAX_ITEMS = 24
+_EDGE_PREVIEW_ATTEMPTS: tuple[tuple[str, float], ...] = (
+    ("SentenceBoundary", 0.0),
+    ("WordBoundary", 0.35),
+    ("SentenceBoundary", 0.7),
+    ("WordBoundary", 1.1),
+)
+
+
+def clear_voice_preview_cache() -> None:
+    """Clear the bounded in-memory Edge TTS voice preview cache."""
+    _PREVIEW_AUDIO_CACHE.clear()
+
+
 def _default_preview_text(voice_name: str) -> str:
     lowered = voice_name.lower()
     if lowered.startswith("vi-"):
-        return "Xin chào, đây là giọng đọc thử của MoneyPrinterProMaxPlus."
+        return "Xin chào, đây là giọng đọc thử tiếng Việt."
     if lowered.startswith("zh-"):
-        return "你好，这是 MoneyPrinterProMaxPlus 的语音试听示例。"
+        return "你好，这是语音试听示例。"
     if lowered.startswith("ja-"):
-        return "こんにちは、MoneyPrinterProMaxPlus の音声プレビューです。"
+        return "こんにちは、音声プレビューのサンプルです。"
     if lowered.startswith("ko-"):
-        return "안녕하세요, MoneyPrinterProMaxPlus 음성 미리듣기입니다."
-    return "Hello, this is a voice preview from MoneyPrinterProMaxPlus."
+        return "안녕하세요, 음성 미리듣기 샘플입니다."
+    return "Hello, this is a sample voice preview."
 
 
 def _unlink_silent(file_path: str) -> None:
@@ -110,18 +130,80 @@ def get_task_live(task_id: str, after: int = Query(default=0, ge=0)) -> dict[str
     }
 
 
-@router.post("/voices/preview")
-def preview_voice(body: VoicePreviewRequest) -> FileResponse:
-    """Synthesize a short sample clip for the selected TTS voice."""
-    voice_name = body.voice_name.strip()
-    if not voice_name or voice_service.is_no_voice(voice_name):
-        raise StudioHttpError(
-            status_code=400,
-            message="Vui lòng chọn giọng đọc hợp lệ",
-            code="INVALID_VOICE",
+def _read_proxy_setting() -> tuple[bool, str | None]:
+    with config.try_runtime_config_lock() as acquired:
+        if not acquired:
+            return False, None
+        proxy_cfg = config.snapshot_config_with_pending(config.proxy)
+        proxy_url = (
+            str(proxy_cfg.get("https") or proxy_cfg.get("http") or "").strip() or None
         )
+        return True, proxy_url
 
-    text = body.text.strip() or _default_preview_text(voice_name)
+
+async def _synthesize_edge_preview_bytes(
+    text: str, voice_name: str, voice_rate: float, proxy_url: str | None = None
+) -> bytes:
+    raw_voice = voice_service.parse_voice_name(voice_name)
+    rate_str = voice_service.convert_rate_to_percent(voice_rate)
+    cache_key = (raw_voice, rate_str, text)
+    cached = _PREVIEW_AUDIO_CACHE.get(cache_key)
+    if cached is not None:
+        _PREVIEW_AUDIO_CACHE.move_to_end(cache_key)
+        return cached
+
+    target_voice = raw_voice
+    script_regex = getattr(voice_service, "_EDGE_SCRIPT_SUBTAG_VOICE", None)
+    if script_regex is not None:
+        matched = script_regex.match(raw_voice)
+        if matched:
+            locale, short_name = matched.groups()
+            target_voice = (
+                f"Microsoft Server Speech Text to Speech Voice ({locale}, {short_name})"
+            )
+
+    last_error: Exception | None = None
+    for boundary, delay in _EDGE_PREVIEW_ATTEMPTS:
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+        async def _collect_stream(active_boundary: str) -> bytes:
+            audio_buf = bytearray()
+            communicate = edge_tts.Communicate(
+                text,
+                target_voice,
+                rate=rate_str,
+                boundary=active_boundary,  # type: ignore[arg-type]
+                proxy=proxy_url,
+            )
+            async for chunk in communicate.stream():
+                if chunk.get("type") == "audio":
+                    audio_buf.extend(chunk["data"])
+            return bytes(audio_buf)
+
+        try:
+            audio_bytes = await asyncio.wait_for(
+                _collect_stream(boundary), timeout=12.0
+            )
+            if audio_bytes:
+                _PREVIEW_AUDIO_CACHE[cache_key] = audio_bytes
+                while len(_PREVIEW_AUDIO_CACHE) > _PREVIEW_CACHE_MAX_ITEMS:
+                    _PREVIEW_AUDIO_CACHE.popitem(last=False)
+                return audio_bytes
+            last_error = RuntimeError("Empty audio stream")
+        except Exception as exc:
+            last_error = exc
+
+    raise StudioHttpError(
+        status_code=502,
+        message=f"Không thể kết nối dịch vụ Edge TTS ({last_error}). Vui lòng thử lại sau vài giây.",
+        code="VOICE_PREVIEW_FAILED",
+    )
+
+
+def _synthesize_sync_preview_file(
+    text: str, voice_name: str, voice_rate: float
+) -> str:
     with config.try_runtime_config_lock() as acquired:
         if not acquired:
             raise StudioHttpError(
@@ -135,7 +217,7 @@ def preview_voice(body: VoicePreviewRequest) -> FileResponse:
             sub_maker = voice_service.tts(
                 text=text,
                 voice_name=voice_name,
-                voice_rate=body.voice_rate,
+                voice_rate=voice_rate,
                 voice_file=tmp_path,
                 voice_volume=1.0,
             )
@@ -158,7 +240,47 @@ def preview_voice(body: VoicePreviewRequest) -> FileResponse:
             message="Nhà cung cấp TTS không trả về âm thanh mẫu",
             code="VOICE_PREVIEW_EMPTY",
         )
+    return tmp_path
 
+
+@router.post("/voices/preview")
+async def preview_voice(body: VoicePreviewRequest) -> Response:
+    """Synthesize a short sample clip for the selected TTS voice."""
+    voice_name = body.voice_name.strip()
+    if not voice_name or voice_service.is_no_voice(voice_name):
+        raise StudioHttpError(
+            status_code=400,
+            message="Vui lòng chọn giọng đọc hợp lệ",
+            code="INVALID_VOICE",
+        )
+
+    text = body.text.strip() or _default_preview_text(voice_name)
+    if voice_service.is_azure_v1_voice(voice_name):
+        acquired, proxy_url = _read_proxy_setting()
+        if not acquired:
+            raise StudioHttpError(
+                status_code=409,
+                message="Đang có tác vụ video giữ khóa cấu hình, vui lòng thử lại sau",
+                code="RUNTIME_CONFIG_BUSY",
+            )
+        audio_bytes = await _synthesize_edge_preview_bytes(
+            text=text,
+            voice_name=voice_name,
+            voice_rate=body.voice_rate,
+            proxy_url=proxy_url,
+        )
+        return Response(
+            content=audio_bytes,
+            media_type="audio/mpeg",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    tmp_path = await anyio.to_thread.run_sync(
+        _synthesize_sync_preview_file,
+        text,
+        voice_name,
+        body.voice_rate,
+    )
     suffix = Path(tmp_path).suffix.lower()
     media_type = _SUPPORTED_AUDIO_MIME.get(suffix, "audio/mpeg")
     return FileResponse(

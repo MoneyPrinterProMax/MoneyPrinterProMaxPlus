@@ -41,7 +41,7 @@ export function StudioPage({ catalogs }: StudioPageProps) {
           />
         </div>
 
-        <div className="lg:sticky lg:top-6">
+        <div className="lg:sticky lg:top-16">
           <RenderMonitorPanel
             params={params}
             activeTaskId={activeTaskId}

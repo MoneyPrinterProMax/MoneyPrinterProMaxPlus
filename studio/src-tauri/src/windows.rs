@@ -97,7 +97,7 @@ pub fn confirm_exit(window: &tauri::Window) -> bool {
     let Ok(owner) = window.hwnd() else {
         return false;
     };
-    let title: Vec<u16> = "MoneyPrinterProMaxPlus\0".encode_utf16().collect();
+    let title: Vec<u16> = "MPPMP\0".encode_utf16().collect();
     let message: Vec<u16> = "Đóng ứng dụng? Mọi tác vụ đang chạy sẽ dừng.\0"
         .encode_utf16()
         .collect();
@@ -172,7 +172,7 @@ pub fn pick_directory(current: &str) -> Option<String> {
         [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
         $dialog = New-Object Windows.Forms.FolderBrowserDialog
         try {
-            $dialog.Description = 'MoneyPrinterProMaxPlus Storage'
+            $dialog.Description = 'MPPMP Storage'
             if ($env:MPPM_FOLDER_START) { $dialog.SelectedPath = $env:MPPM_FOLDER_START }
             if ($dialog.ShowDialog() -eq 'OK') { [Console]::WriteLine($dialog.SelectedPath) }
         } finally { $dialog.Dispose() }
