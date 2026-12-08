@@ -176,6 +176,7 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Mcp-Session-Id"],
         allow_private_network="*" not in allowed_origins,
     )
     application.mount(

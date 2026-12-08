@@ -1,9 +1,11 @@
-import { Bot, Check, Copy, Terminal } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Bot, Check, Copy, RefreshCw, Terminal } from "lucide-react";
 import { useState } from "react";
+import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
 import { AppTabs } from "../../components/ui/AppTabs";
-import type { BootstrapInfo } from "../../shared/api";
+import { type BootstrapInfo, fetchMcpStatus, type McpSessionRecord } from "../../shared/api";
 import { VI } from "../../shared/i18n";
 import { type BackendInfo, DEFAULT_LOCAL_BACKEND_URL } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
@@ -22,6 +24,26 @@ interface McpAgentCardProps {
   backendInfo?: BackendInfo;
 }
 
+function formatRelativeAge(epochSeconds: number): string {
+  const diff = Math.max(0, Math.round(Date.now() / 1000 - epochSeconds));
+  if (diff < 10) return "vừa xong";
+  if (diff < 60) return `${diff} giây trước`;
+  const mins = Math.floor(diff / 60);
+  if (mins < 60) return `${mins} phút trước`;
+  const hours = Math.floor(mins / 60);
+  return `${hours} giờ trước`;
+}
+
+function sessionStateMeta(state: McpSessionRecord["state"]) {
+  if (state === "connected") {
+    return { variant: "success" as const, label: VI.mcpStateConnected };
+  }
+  if (state === "idle") {
+    return { variant: "neutral" as const, label: VI.mcpStateIdle };
+  }
+  return { variant: "outline" as const, label: VI.mcpStateDisconnected };
+}
+
 export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
   const [viewMode, setViewMode] = useState<McpViewMode>("prompt");
   const [client, setClient] = useState<McpClientId>("antigravity");
@@ -38,6 +60,19 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
   const stdioScriptPath =
     !isRemote && rawRoot ? `${rawRoot}/studio/mcp/server.py` : "studio/mcp/server.py";
   const stdioCommand = `python "${stdioScriptPath}"`;
+
+  const statusQuery = useQuery({
+    queryKey: ["studio-mcp-status", httpOrigin],
+    queryFn: fetchMcpStatus,
+    refetchInterval: 5_000,
+    retry: 1,
+  });
+
+  const status = statusQuery.data;
+  const connectedCount = status?.connected_count ?? 0;
+  const httpTools = status?.http_tools_count ?? 10;
+  const stdioTools = status?.stdio_tools_count ?? 12;
+  const sessions = status?.sessions ?? [];
 
   const setupOpts = {
     httpOrigin,
@@ -80,6 +115,80 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
       }
     >
       <div className="flex flex-col gap-3.5">
+        <div className="flex flex-col gap-2.5 rounded-[8px] border border-border bg-muted/40 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {statusQuery.isLoading ? (
+                <AppBadge size="sm" variant="neutral" label="Đang kiểm tra" />
+              ) : status?.server_ready ? (
+                <AppBadge size="sm" variant="success" label={VI.mcpServerReady} />
+              ) : (
+                <AppBadge size="sm" variant="danger" label={VI.mcpServerOffline} />
+              )}
+              <AppBadge
+                size="sm"
+                variant={connectedCount > 0 ? "success" : "neutral"}
+                label={`${connectedCount} Agent đang kết nối`}
+              />
+              <AppBadge
+                size="sm"
+                variant="outline"
+                label={`${httpTools} HTTP · ${stdioTools} stdio`}
+              />
+            </div>
+            <AppButton
+              size="sm"
+              variant="ghost"
+              iconLeft={
+                <RefreshCw
+                  className={statusQuery.isFetching ? "size-3.5 animate-spin" : "size-3.5"}
+                />
+              }
+              onClick={() => void statusQuery.refetch()}
+            >
+              {VI.refreshBtn}
+            </AppButton>
+          </div>
+
+          {sessions.length === 0 ? (
+            <p className="m-0 text-xs text-muted-foreground">
+              Chưa có Agent nào mở phiên kết nối từ lúc bật backend
+            </p>
+          ) : (
+            <div className="flex flex-col divide-y divide-border rounded-[6px] border border-border bg-card">
+              {sessions.map((session) => {
+                const stateMeta = sessionStateMeta(session.state);
+                return (
+                  <div
+                    key={session.session_id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-semibold text-foreground">
+                        {session.client_name}
+                        {session.client_version ? ` v${session.client_version}` : ""}
+                      </span>
+                      <AppBadge
+                        size="sm"
+                        variant="outline"
+                        label={session.transport === "stdio" ? "stdio" : "HTTP"}
+                      />
+                      <AppBadge size="sm" variant={stateMeta.variant} label={stateMeta.label} />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                      <code className="font-mono text-[11px] text-foreground">
+                        {session.last_activity}
+                      </code>
+                      <span>{`${session.call_count} lệnh`}</span>
+                      <span>{formatRelativeAge(session.last_seen_at)}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted px-3 py-2 text-xs">
             <div className="flex min-w-0 items-center gap-2">

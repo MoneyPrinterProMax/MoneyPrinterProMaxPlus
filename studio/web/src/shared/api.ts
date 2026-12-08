@@ -604,6 +604,33 @@ export const disconnectFacebookSocial = () =>
     method: "POST",
   });
 
+export interface McpSessionRecord {
+  session_id: string;
+  client_name: string;
+  client_version: string;
+  transport: "http" | "stdio";
+  protocol_version: string;
+  state: "connected" | "idle" | "disconnected";
+  last_activity: string;
+  call_count: number;
+  connected_at: number;
+  last_seen_at: number;
+}
+
+export interface McpStatusResponse {
+  server_ready: boolean;
+  protocol_version: string;
+  http_tools_count: number;
+  stdio_tools_count: number;
+  connected_count: number;
+  active_count: number;
+  total_calls: number;
+  last_activity_at: number | null;
+  sessions: McpSessionRecord[];
+}
+
+export const fetchMcpStatus = () => apiRequest<McpStatusResponse>("/api/studio/mcp/status");
+
 export const publishTaskVideo = (taskId: string, payload: PublishTaskPayload) =>
   apiRequest<{
     task_id: string;

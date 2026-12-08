@@ -1,4 +1,4 @@
-"""Streamable HTTP /mcp endpoint forwarding in-process to FastAPI Studio/v1 routes."""
+"""Streamable HTTP /mcp endpoint, session heartbeats, and live MCP status route."""
 
 from __future__ import annotations
 
@@ -8,9 +8,22 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
 
-from studio.mcp.protocol import McpProtocolServer
-from studio.mcp.tools import McpToolError
+from studio.mcp import DEFAULT_PROTOCOL_VERSION
+from studio.mcp.protocol import McpProtocolServer, inspect_jsonrpc_activity
+from studio.mcp.session_registry import generate_mcp_session_id, mcp_session_registry
+from studio.mcp.tools import McpToolError, get_tool_definitions
+
+
+class McpHeartbeatRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=128)
+    event: str = Field(default="heartbeat", max_length=32)
+    transport: str = Field(default="stdio", max_length=16)
+    client_name: str = Field(default="", max_length=64)
+    client_version: str = Field(default="", max_length=32)
+    protocol_version: str = Field(default="", max_length=32)
+    activity: str = Field(default="", max_length=96)
 
 
 def _extract_error_detail(response: httpx.Response) -> str:
@@ -80,7 +93,7 @@ class AsgiRequester:
 
 
 def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
-    """Build router serving stateless Streamable HTTP MCP on /mcp and /api/studio/mcp."""
+    """Build router serving Streamable HTTP MCP and live session telemetry."""
     router = APIRouter(tags=["MCP"])
     normalized_origins = {o.rstrip("/") for o in allowed_origins if o}
     allow_any_origin = "*" in normalized_origins
@@ -129,6 +142,33 @@ def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
                 headers={"Cache-Control": "no-store"},
             )
 
+        info = inspect_jsonrpc_activity(payload)
+        incoming_sid = request.headers.get("mcp-session-id", "").strip()
+        response_headers = {"Cache-Control": "no-store"}
+        if info["has_initialize"]:
+            sid = incoming_sid or generate_mcp_session_id("http")
+            mcp_session_registry.register_or_touch(
+                session_id=sid,
+                transport="http",
+                client_name=info["client_name"] or "mcp-http-client",
+                client_version=info["client_version"],
+                protocol_version=info["protocol_version"],
+                activity=info["activity"] or "initialize",
+                call_delta=info["tool_call_count"],
+            )
+            response_headers["Mcp-Session-Id"] = sid
+        else:
+            sid = incoming_sid or "http-stateless"
+            mcp_session_registry.register_or_touch(
+                session_id=sid,
+                transport="http",
+                client_name="" if incoming_sid else "mcp-http-client",
+                activity=info["activity"],
+                call_delta=info["tool_call_count"],
+            )
+            if incoming_sid:
+                response_headers["Mcp-Session-Id"] = incoming_sid
+
         public_base_url = str(request.base_url).rstrip("/")
         server = McpProtocolServer(
             AsgiRequester(request),
@@ -137,8 +177,8 @@ def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
         )
         result = await server.handle_payload(payload)
         if result is None:
-            return Response(status_code=202, headers={"Cache-Control": "no-store"})
-        return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
+            return Response(status_code=202, headers=response_headers)
+        return JSONResponse(content=result, headers=response_headers)
 
     async def _handle_get(request: Request) -> Response:
         origin_err = _check_origin(request)
@@ -153,11 +193,46 @@ def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
         origin_err = _check_origin(request)
         if origin_err is not None:
             return origin_err
+        incoming_sid = request.headers.get("mcp-session-id", "").strip()
+        if incoming_sid:
+            mcp_session_registry.disconnect(incoming_sid)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     for route_path in ("/mcp", "/api/studio/mcp"):
         router.add_api_route(route_path, _handle_post, methods=["POST"])
         router.add_api_route(route_path, _handle_get, methods=["GET"])
         router.add_api_route(route_path, _handle_delete, methods=["DELETE"])
+
+    @router.post("/api/studio/mcp/sessions/heartbeat")
+    def report_mcp_heartbeat(body: McpHeartbeatRequest) -> dict[str, bool]:
+        if body.event == "disconnect":
+            mcp_session_registry.disconnect(body.session_id)
+            return {"ok": True}
+        mcp_session_registry.register_or_touch(
+            session_id=body.session_id,
+            transport="stdio" if body.transport != "http" else "http",
+            client_name=body.client_name,
+            client_version=body.client_version,
+            protocol_version=body.protocol_version,
+            activity=body.activity,
+            call_delta=1 if body.event == "tool_call" else 0,
+        )
+        return {"ok": True}
+
+    @router.get("/api/studio/mcp/status")
+    async def get_mcp_status(request: Request) -> dict[str, Any]:
+        ping_res = await McpProtocolServer(
+            AsgiRequester(request),
+            public_base_url=str(request.base_url).rstrip("/"),
+            include_local_file_tools=False,
+        ).handle_payload({"jsonrpc": "2.0", "id": 0, "method": "ping"})
+        server_ready = isinstance(ping_res, dict) and ping_res.get("result") == {}
+        return {
+            "server_ready": server_ready,
+            "protocol_version": DEFAULT_PROTOCOL_VERSION,
+            "http_tools_count": len(get_tool_definitions(include_local_file_tools=False)),
+            "stdio_tools_count": len(get_tool_definitions(include_local_file_tools=True)),
+            **mcp_session_registry.snapshot(),
+        }
 
     return router

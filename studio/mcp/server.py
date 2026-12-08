@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -22,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from studio.mcp.protocol import McpProtocolServer  # noqa: E402
+from studio.mcp.protocol import McpProtocolServer, inspect_jsonrpc_activity  # noqa: E402
 from studio.mcp.tools import McpToolError  # noqa: E402
 
 _HTTP_TIMEOUT_SECONDS = 120.0
@@ -313,7 +314,89 @@ class StdlibHttpRequester:
         return await asyncio.to_thread(self._download_sync, path, destination)
 
 
-async def run_stdio_loop(server: McpProtocolServer) -> None:
+class StdioSessionReporter:
+    """Report stdio initialize/tool/disconnect signals to backend without waking it up."""
+
+    def __init__(self, base_url: str, token: str = "") -> None:
+        self._url = f"{base_url.rstrip('/')}/api/studio/mcp/sessions/heartbeat"
+        self._token = token.strip()
+        self._session_id = f"stdio-{uuid.uuid4().hex[:18]}"
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._initialized = False
+        self._heartbeat_started = False
+        self._client_name = "mcp-stdio-client"
+        self._client_version = ""
+        self._protocol_version = ""
+
+    def _send_sync(self, event: str, activity: str = "", timeout: float = 0.8) -> None:
+        with self._lock:
+            payload = {
+                "session_id": self._session_id,
+                "event": event,
+                "transport": "stdio",
+                "client_name": self._client_name,
+                "client_version": self._client_version,
+                "protocol_version": self._protocol_version,
+                "activity": activity,
+            }
+        headers = {"Content-Type": "application/json"}
+        if self._token:
+            headers["x-studio-token"] = self._token
+            headers["Authorization"] = f"Bearer {self._token}"
+        req = urllib.request.Request(
+            self._url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout):
+                pass
+        except Exception:
+            pass
+
+    def _spawn_send(self, event: str, activity: str = "") -> None:
+        threading.Thread(
+            target=self._send_sync,
+            args=(event, activity),
+            daemon=True,
+        ).start()
+
+    def _heartbeat_loop(self) -> None:
+        while not self._stop.wait(25.0):
+            self._send_sync("heartbeat")
+
+    def on_payload(self, payload: Any) -> None:
+        info = inspect_jsonrpc_activity(payload)
+        if info["has_initialize"]:
+            with self._lock:
+                self._initialized = True
+                if info["client_name"]:
+                    self._client_name = info["client_name"]
+                if info["client_version"]:
+                    self._client_version = info["client_version"]
+                if info["protocol_version"]:
+                    self._protocol_version = info["protocol_version"]
+                should_start_loop = not self._heartbeat_started
+                self._heartbeat_started = True
+            self._spawn_send("connect", info["activity"] or "initialize")
+            if should_start_loop:
+                threading.Thread(target=self._heartbeat_loop, daemon=True).start()
+        elif info["tool_call_count"] > 0:
+            self._spawn_send("tool_call", info["activity"])
+
+    def close(self) -> None:
+        self._stop.set()
+        with self._lock:
+            initialized = self._initialized
+        if initialized:
+            self._send_sync("disconnect", timeout=0.4)
+
+
+async def run_stdio_loop(
+    server: McpProtocolServer, reporter: StdioSessionReporter | None = None
+) -> None:
     """Read newline-delimited JSON-RPC messages from stdin and write replies to stdout."""
     while True:
         line = await asyncio.to_thread(sys.stdin.readline)
@@ -334,6 +417,9 @@ async def run_stdio_loop(server: McpProtocolServer) -> None:
             sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()
             continue
+
+        if reporter is not None:
+            reporter.on_payload(payload)
 
         response = await server.handle_payload(payload)
         if response is not None:
@@ -373,12 +459,16 @@ def main(argv: list[str] | None = None) -> None:
         sys.stdout.reconfigure(encoding="utf-8")
 
     requester = StdlibHttpRequester(args.url, token=args.token, auto_start=auto_start)
+    reporter = StdioSessionReporter(args.url, token=args.token)
     mcp_server = McpProtocolServer(
         requester,
         public_base_url=args.url,
         include_local_file_tools=True,
     )
-    asyncio.run(run_stdio_loop(mcp_server))
+    try:
+        asyncio.run(run_stdio_loop(mcp_server, reporter=reporter))
+    finally:
+        reporter.close()
 
 
 if __name__ == "__main__":

@@ -43,6 +43,54 @@ def _tool_text_response(payload: Any, *, is_error: bool) -> dict[str, Any]:
     }
 
 
+def _negotiate_protocol_version(raw_version: Any) -> str:
+    requested = str(raw_version or "").strip()
+    return requested if requested in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
+
+
+def inspect_jsonrpc_activity(payload: Any) -> dict[str, Any]:
+    """Extract client identity and tool-call metadata from a JSON-RPC request/batch."""
+    items = (
+        [payload]
+        if isinstance(payload, dict)
+        else ([item for item in payload if isinstance(item, dict)] if isinstance(payload, list) else [])
+    )
+    has_initialize = False
+    client_name = ""
+    client_version = ""
+    protocol_version = ""
+    tool_call_count = 0
+    activity = ""
+
+    for msg in items:
+        method = str(msg.get("method") or "").strip()
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        if method == "initialize":
+            has_initialize = True
+            protocol_version = _negotiate_protocol_version(params.get("protocolVersion"))
+            client_info = params.get("clientInfo")
+            if isinstance(client_info, dict):
+                client_name = str(client_info.get("name") or "").strip()[:64]
+                client_version = str(client_info.get("version") or "").strip()[:32]
+            if not activity:
+                activity = "initialize"
+        elif method == "tools/call":
+            tool_call_count += 1
+            tool_name = str(params.get("name") or "").strip()[:64]
+            activity = tool_name or "tools/call"
+        elif method and method != "notifications/initialized":
+            activity = method[:64]
+
+    return {
+        "has_initialize": has_initialize,
+        "client_name": client_name,
+        "client_version": client_version,
+        "protocol_version": protocol_version,
+        "tool_call_count": tool_call_count,
+        "activity": activity,
+    }
+
+
 class McpProtocolServer:
     """Stateless JSON-RPC 2.0 MCP message handler shared by HTTP /mcp and stdio."""
 
@@ -100,12 +148,7 @@ class McpProtocolServer:
         if method == "initialize":
             if not isinstance(params, dict):
                 return _jsonrpc_error(req_id, -32602, "initialize params must be an object")
-            requested = str(params.get("protocolVersion") or "").strip()
-            negotiated = (
-                requested
-                if requested in SUPPORTED_PROTOCOL_VERSIONS
-                else DEFAULT_PROTOCOL_VERSION
-            )
+            negotiated = _negotiate_protocol_version(params.get("protocolVersion"))
             return _jsonrpc_result(
                 req_id,
                 {

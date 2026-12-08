@@ -18,6 +18,7 @@ from studio.backend.log_buffer import log_buffer
 from studio.backend.routers.catalogs import clear_catalog_cache
 from studio.backend.routers.tasks_ext import clear_voice_preview_cache
 from studio.backend.server import create_studio_app
+from studio.mcp.session_registry import McpSessionRegistry, mcp_session_registry
 from studio.mcp.tools import McpToolError, call_tool
 
 SESSION_TOKEN = "mcp-test-secret-token-789"
@@ -56,6 +57,7 @@ def mcp_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     clear_catalog_cache()
     clear_voice_preview_cache()
     log_buffer.clear()
+    mcp_session_registry.clear()
     app = create_studio_app(session_token=SESSION_TOKEN)
 
     try:
@@ -71,6 +73,7 @@ def mcp_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         clear_catalog_cache()
         clear_voice_preview_cache()
         log_buffer.clear()
+        mcp_session_registry.clear()
 
 
 def _rpc(method: str, params: dict[str, Any] | None = None, req_id: int | None = 1) -> dict[str, Any]:
@@ -345,3 +348,106 @@ def test_stdio_mcp_subprocess_and_local_file_tools(tmp_path: Path):
             )
 
     asyncio.run(_run_local_checks())
+
+
+def test_mcp_session_status_and_heartbeats(mcp_client: TestClient):
+    # Initial status check self-pings without creating a fake session.
+    initial = mcp_client.get("/api/studio/mcp/status", headers=_auth_headers())
+    assert initial.status_code == 200
+    init_data = initial.json()
+    assert init_data["server_ready"] is True
+    assert init_data["connected_count"] == 0
+    assert init_data["sessions"] == []
+
+    # HTTP initialize issues Mcp-Session-Id and tracks subsequent calls until DELETE /mcp.
+    init_res = mcp_client.post(
+        "/mcp",
+        headers=_auth_headers(),
+        json=_rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "clientInfo": {"name": "antigravity", "version": "2.0"},
+            },
+            req_id=10,
+        ),
+    )
+    assert init_res.status_code == 200
+    session_id = init_res.headers.get("mcp-session-id")
+    assert session_id and session_id.startswith("http-")
+
+    call_res = mcp_client.post(
+        "/mcp",
+        headers=_auth_headers({"Mcp-Session-Id": session_id}),
+        json=_rpc("tools/call", {"name": "studio_get_status", "arguments": {}}, req_id=11),
+    )
+    assert call_res.status_code == 200
+
+    active_status = mcp_client.get("/api/studio/mcp/status", headers=_auth_headers()).json()
+    assert active_status["connected_count"] == 1
+    http_session = active_status["sessions"][0]
+    assert http_session["session_id"] == session_id
+    assert http_session["client_name"] == "antigravity"
+    assert http_session["client_version"] == "2.0"
+    assert http_session["transport"] == "http"
+    assert http_session["state"] == "connected"
+    assert http_session["last_activity"] == "studio_get_status"
+    assert http_session["call_count"] == 1
+
+    del_res = mcp_client.delete(
+        "/mcp", headers=_auth_headers({"Mcp-Session-Id": session_id})
+    )
+    assert del_res.status_code == 204
+    after_del = mcp_client.get("/api/studio/mcp/status", headers=_auth_headers()).json()
+    assert after_del["connected_count"] == 0
+    assert after_del["sessions"][0]["state"] == "disconnected"
+
+    # Stdio heartbeat lifecycle via /api/studio/mcp/sessions/heartbeat.
+    hb_connect = mcp_client.post(
+        "/api/studio/mcp/sessions/heartbeat",
+        headers=_auth_headers(),
+        json={
+            "session_id": "stdio-demo-1",
+            "event": "connect",
+            "transport": "stdio",
+            "client_name": "claude-ai",
+            "client_version": "1.2.0",
+            "protocol_version": "2025-03-26",
+            "activity": "initialize",
+        },
+    )
+    assert hb_connect.status_code == 200
+    hb_call = mcp_client.post(
+        "/api/studio/mcp/sessions/heartbeat",
+        headers=_auth_headers(),
+        json={
+            "session_id": "stdio-demo-1",
+            "event": "tool_call",
+            "transport": "stdio",
+            "activity": "studio_create_video",
+        },
+    )
+    assert hb_call.status_code == 200
+    mid = mcp_client.get("/api/studio/mcp/status", headers=_auth_headers()).json()
+    assert mid["connected_count"] == 1
+    stdio_row = next(s for s in mid["sessions"] if s["session_id"] == "stdio-demo-1")
+    assert stdio_row["state"] == "connected"
+    assert stdio_row["call_count"] == 1
+    assert stdio_row["last_activity"] == "studio_create_video"
+
+    hb_disc = mcp_client.post(
+        "/api/studio/mcp/sessions/heartbeat",
+        headers=_auth_headers(),
+        json={"session_id": "stdio-demo-1", "event": "disconnect", "transport": "stdio"},
+    )
+    assert hb_disc.status_code == 200
+    ended = mcp_client.get("/api/studio/mcp/status", headers=_auth_headers()).json()
+    assert ended["connected_count"] == 0
+
+    # Unit-test 65s TTL expiration for crashed stdio sessions.
+    reg = McpSessionRegistry()
+    reg.register_or_touch(session_id="stdio-ttl", transport="stdio", client_name="codex", now=100.0)
+    assert reg.snapshot(now=160.0)["connected_count"] == 1
+    expired = reg.snapshot(now=166.0)
+    assert expired["connected_count"] == 0
+    assert expired["sessions"][0]["state"] == "disconnected"
