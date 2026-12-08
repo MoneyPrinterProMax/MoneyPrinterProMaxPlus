@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { FolderOpen, Mic, Play } from "lucide-react";
+import { ChevronDown, Film, FolderOpen, Mic, Play } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -10,14 +10,14 @@ import {
   submitVideoTask,
   type TaskVideoPayload,
 } from "../../shared/api";
-import { type Locale, MESSAGES } from "../../shared/i18n";
+import { VI } from "../../shared/i18n";
 import { getBackendInfo, openPathInExplorer, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 
 interface RenderMonitorPanelProps {
-  locale: Locale;
   params: TaskVideoPayload;
   activeTaskId: string | null;
+  onChange: (patch: Partial<TaskVideoPayload>) => void;
   onTaskSubmitted: (taskId: string) => void;
 }
 
@@ -27,16 +27,21 @@ interface LogLine {
   text: string;
 }
 
+const ASPECT_OPTIONS: Array<{ value: TaskVideoPayload["video_aspect"]; label: string }> = [
+  { value: "9:16", label: "9:16 Dọc" },
+  { value: "16:9", label: "16:9 Ngang" },
+  { value: "1:1", label: "1:1 Vuông" },
+];
+
 export function RenderMonitorPanel({
-  locale,
   params,
   activeTaskId,
+  onChange,
   onTaskSubmitted,
 }: RenderMonitorPanelProps) {
-  const t = MESSAGES[locale];
   const [submitting, setSubmitting] = useState(false);
   const [logs, setLogs] = useState<LogLine[]>([]);
-  const [logsOpen, setLogsOpen] = useState(true);
+  const [logsOpen, setLogsOpen] = useState(false);
   const [videoSrc, setVideoSrc] = useState("");
   const cursorRef = useRef({ taskId: "_global", seq: 0 });
 
@@ -78,25 +83,34 @@ export function RenderMonitorPanel({
   const task = liveQuery.data?.task;
   const progress = Math.max(0, Math.min(100, task?.progress ?? 0));
   const activity = liveQuery.data?.generation_activity;
-  const aspectBoxClass =
+
+  const frameBoxClass =
     params.video_aspect === "16:9"
-      ? "aspect-video w-full"
+      ? "w-full aspect-video"
       : params.video_aspect === "1:1"
-        ? "aspect-square h-56 w-auto max-w-full"
-        : "aspect-[9/16] h-64 w-auto max-w-full";
+        ? "w-[216px] max-w-full aspect-square"
+        : "w-[135px] max-w-full aspect-[9/16]";
+
+  const subtitleAlignClass =
+    params.subtitle_position === "top"
+      ? "items-start pt-3"
+      : params.subtitle_position === "center"
+        ? "items-center"
+        : "items-end pb-3";
 
   async function handleSubmitVideo() {
     if (!params.video_subject.trim() && !params.video_script.trim()) {
-      toast.error(locale === "vi" ? "Nhập chủ đề hoặc kịch bản" : "Enter topic or script");
+      toast.error("Vui lòng nhập chủ đề hoặc kịch bản");
       return;
     }
     setSubmitting(true);
     try {
       const res = await submitVideoTask(params);
       onTaskSubmitted(res.task_id);
-      toast.success(locale === "vi" ? "Đã đưa tác vụ vào hàng đợi" : "Video task queued");
+      setLogsOpen(true);
+      toast.success("Đã đưa tác vụ vào hàng đợi");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Submit failed");
+      toast.error(err instanceof Error ? err.message : "Không thể tạo tác vụ");
     } finally {
       setSubmitting(false);
     }
@@ -104,7 +118,7 @@ export function RenderMonitorPanel({
 
   async function handleSubmitAudio() {
     if (!params.video_script.trim()) {
-      toast.error(locale === "vi" ? "Cần nhập kịch bản lời đọc" : "Script cannot be empty");
+      toast.error("Vui lòng nhập kịch bản lời đọc");
       return;
     }
     setSubmitting(true);
@@ -121,9 +135,10 @@ export function RenderMonitorPanel({
         video_source: params.video_source,
       });
       onTaskSubmitted(res.task_id);
-      toast.success(locale === "vi" ? "Đã tạo tác vụ âm thanh" : "Audio task queued");
+      setLogsOpen(true);
+      toast.success("Đã tạo tác vụ âm thanh");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Submit failed");
+      toast.error(err instanceof Error ? err.message : "Không thể tạo tác vụ");
     } finally {
       setSubmitting(false);
     }
@@ -131,18 +146,77 @@ export function RenderMonitorPanel({
 
   const stateBadge =
     task?.state === 1 ? (
-      <AppBadge variant="success" label="DONE" />
+      <AppBadge variant="success" label={VI.statusDone} />
     ) : task?.state === -1 ? (
-      <AppBadge variant="danger" label="FAILED" />
+      <AppBadge variant="danger" label={VI.statusFailed} />
     ) : task ? (
-      <AppBadge variant="warning" label="PROCESSING" />
+      <AppBadge variant="warning" label={VI.statusProcessing} />
     ) : (
-      <AppBadge variant="neutral" label="IDLE" />
+      <AppBadge variant="neutral" label={VI.statusIdle} />
     );
 
   return (
-    <AppCard title={`3. ${t.colRenderTitle}`}>
-      <div className="flex flex-col gap-3">
+    <AppCard title={VI.previewTitle}>
+      <div className="flex flex-col gap-4">
+        <fieldset
+          aria-label="Tỉ lệ khung hình"
+          className="m-0 grid grid-cols-3 gap-1 rounded-[8px] border border-border bg-muted p-1"
+        >
+          {ASPECT_OPTIONS.map((opt) => {
+            const active = params.video_aspect === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onChange({ video_aspect: opt.value })}
+                className={[
+                  "ui-transition h-8 rounded-[6px] text-xs tabular-nums",
+                  active
+                    ? "border border-border bg-card font-semibold text-foreground"
+                    : "border border-transparent font-medium text-muted-foreground hover:text-foreground",
+                ].join(" ")}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </fieldset>
+
+        <div className="flex min-h-[264px] items-center justify-center rounded-[10px] border border-border bg-stage p-4">
+          {videoSrc ? (
+            <video
+              controls
+              src={videoSrc}
+              className={`${frameBoxClass} rounded-[8px] border border-border-strong bg-black object-cover`}
+            >
+              <track kind="captions" />
+            </video>
+          ) : (
+            <div
+              className={`${frameBoxClass} relative flex flex-col items-center justify-center rounded-[8px] border border-border-strong bg-[#14171f] p-2.5 text-center`}
+            >
+              <Film className="size-5 text-[#9ca3af]" />
+              <span className="mt-1.5 text-xs text-[#9ca3af]">{VI.emptyPreview}</span>
+              {params.subtitle_enabled && (
+                <div
+                  className={`pointer-events-none absolute inset-0 flex justify-center px-2 ${subtitleAlignClass}`}
+                >
+                  <span
+                    className="truncate text-[11px] font-semibold"
+                    style={{
+                      color: params.text_fore_color,
+                      textShadow: `0 1px 4px ${params.stroke_color}`,
+                    }}
+                  >
+                    {VI.subtitleSample}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         <div className="flex flex-col gap-2">
           <AppButton
             variant="primary"
@@ -152,7 +226,7 @@ export function RenderMonitorPanel({
             loading={submitting}
             onClick={handleSubmitVideo}
           >
-            {t.createVideoBtn}
+            {VI.createVideoBtn}
           </AppButton>
           <AppButton
             variant="secondary"
@@ -162,26 +236,26 @@ export function RenderMonitorPanel({
             disabled={submitting}
             onClick={handleSubmitAudio}
           >
-            {t.createAudioBtn}
+            {VI.createAudioBtn}
           </AppButton>
         </div>
 
-        <div className="rounded-[3px] border border-border bg-muted p-2.5 flex flex-col gap-2">
+        <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-muted p-3">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-bold text-foreground">{t.statusLabel}</span>
+            <span className="font-medium text-foreground">{VI.statusLabel}</span>
             <div className="flex items-center gap-2">
               {stateBadge}
-              <span className="tabular-nums font-extrabold text-foreground">{progress}%</span>
+              <span className="tabular-nums font-semibold text-foreground">{progress}%</span>
             </div>
           </div>
-          <div className="h-2.5 w-full overflow-hidden rounded-[2px] border border-border-strong bg-background">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
             <div
-              className="h-full bg-sign-yellow transition-all duration-200"
+              className="ui-transition h-full rounded-full bg-primary"
               style={{ width: `${progress}%` }}
             />
           </div>
           {activity?.phase && (
-            <p className="m-0 tabular-nums text-[11px] text-muted-foreground">
+            <p className="m-0 tabular-nums text-xs text-muted-foreground">
               {activity.provider ? `${activity.provider} · ` : ""}
               {activity.phase}
               {activity.total_bytes
@@ -190,44 +264,11 @@ export function RenderMonitorPanel({
             </p>
           )}
           {task?.error && (
-            <p role="alert" className="m-0 text-xs font-semibold text-destructive">
+            <p role="alert" className="m-0 text-xs font-medium text-destructive">
               {task.failed_stage ? `[${task.failed_stage}] ` : ""}
               {task.error}
             </p>
           )}
-        </div>
-
-        <div className="flex flex-col items-center gap-2">
-          {videoSrc ? (
-            <video
-              controls
-              src={videoSrc}
-              className={`${aspectBoxClass} rounded-[3px] border border-border-strong bg-sign-ink`}
-            >
-              <track kind="captions" />
-            </video>
-          ) : (
-            <div
-              className={`${aspectBoxClass} flex flex-col items-center justify-center rounded-[3px] border-[1.5px] border-dashed border-border-strong bg-subband-bg p-3 text-center`}
-            >
-              <span className="text-[11px] font-bold uppercase text-subband-muted">
-                {params.video_aspect}
-              </span>
-              <span className="mt-1 text-xs text-subband-fg">{t.emptyPreview}</span>
-              {params.subtitle_enabled && (
-                <span
-                  className="mt-4 rounded-[2px] px-2 py-0.5 text-xs font-bold"
-                  style={{
-                    color: params.text_fore_color,
-                    textShadow: `0 0 4px ${params.stroke_color}`,
-                  }}
-                >
-                  MoneyPrinterProMaxPlus
-                </span>
-              )}
-            </div>
-          )}
-
           {liveQuery.data?.task_dir && (
             <AppButton
               variant="outline"
@@ -236,31 +277,33 @@ export function RenderMonitorPanel({
               iconLeft={<FolderOpen className="size-3.5" />}
               onClick={() => {
                 void openPathInExplorer(liveQuery.data?.task_dir ?? "").catch((err) => {
-                  toast.error(err instanceof Error ? err.message : "Open failed");
+                  toast.error(err instanceof Error ? err.message : "Không thể mở thư mục");
                 });
               }}
             >
-              {t.openFolderBtn}
+              {VI.openFolderBtn}
             </AppButton>
           )}
         </div>
 
-        <div className="border-t border-border pt-2">
+        <div className="border-t border-border pt-3">
           <button
             type="button"
             aria-expanded={logsOpen}
             onClick={() => setLogsOpen((prev) => !prev)}
-            className="flex w-full items-center justify-between text-left text-xs font-bold text-foreground hover:text-sign-yellow"
+            className="flex w-full items-center justify-between text-left text-[13px] font-medium text-foreground hover:text-accent-fg"
           >
-            <span>
-              {t.liveLogsTitle} ({logs.length})
+            <span className="tabular-nums">
+              {VI.liveLogsTitle} ({logs.length})
             </span>
-            <span>{logsOpen ? "-" : "+"}</span>
+            <ChevronDown
+              className={`size-4 text-muted-foreground transition-transform ${logsOpen ? "rotate-180" : ""}`}
+            />
           </button>
           {logsOpen && (
-            <div className="mt-2 h-44 overflow-y-auto rounded-[3px] border border-border-strong bg-subband-bg p-2 font-mono text-[11px] leading-relaxed text-subband-fg tabular-nums">
+            <div className="mt-2.5 h-44 overflow-y-auto rounded-[8px] border border-border bg-stage p-2.5 font-mono text-[11px] leading-relaxed text-muted-foreground tabular-nums">
               {logs.length === 0 ? (
-                <span className="text-subband-muted">-</span>
+                <span>Chưa có nhật ký</span>
               ) : (
                 logs.map((line) => (
                   <div key={line.seq} className="whitespace-pre-wrap break-all">

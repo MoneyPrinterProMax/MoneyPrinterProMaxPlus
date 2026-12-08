@@ -19,19 +19,19 @@ interface AppBadgeProps {
 }
 
 const VARIANT_CLASSES: Record<AppBadgeVariant, string> = {
-  default: "bg-accent text-accent-foreground border border-sign-ink/30",
-  soft: "bg-secondary text-secondary-foreground border border-border",
+  default: "bg-accent-soft text-accent-fg",
+  soft: "bg-secondary text-muted-foreground",
   outline: "bg-transparent text-foreground border border-border-strong",
-  success: "bg-success text-success-foreground border border-transparent",
-  warning: "bg-warning text-warning-foreground border border-sign-ink/30",
-  danger: "bg-destructive text-destructive-foreground border border-transparent",
-  neutral: "bg-muted text-muted-foreground border border-border",
+  success: "bg-success-soft text-success-fg",
+  warning: "bg-warning-soft text-warning-fg",
+  danger: "bg-destructive-soft text-destructive-fg",
+  neutral: "bg-secondary text-muted-foreground",
 };
 
 const SIZE_CLASSES: Record<"sm" | "md" | "lg", string> = {
-  sm: "px-1.5 py-0.5 text-[10px]",
-  md: "px-1.5 py-0.5 text-[11px]",
-  lg: "px-2 py-1 text-xs",
+  sm: "px-2 py-0.5 text-[11px]",
+  md: "px-2.5 py-1 text-xs",
+  lg: "px-3 py-1 text-xs",
 };
 
 export function AppBadge({
@@ -45,7 +45,7 @@ export function AppBadge({
   return (
     <span
       className={[
-        "tabular-nums inline-flex items-center gap-1 rounded-[2px] font-bold uppercase leading-tight whitespace-nowrap",
+        "tabular-nums inline-flex items-center gap-1 rounded-full font-medium leading-none whitespace-nowrap",
         VARIANT_CLASSES[variant],
         SIZE_CLASSES[size],
         className,

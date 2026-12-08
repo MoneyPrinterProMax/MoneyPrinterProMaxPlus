@@ -1,86 +1,83 @@
 ---
-name: MoneyPrinterProMaxPlus Broadcast Signage
-description: Dark-first broadcast NLE console built on Pegacorn Schiphol Signage tokens (#f2c200 + #111315)
+name: MoneyPrinterProMaxPlus Quiet Graphite Studio
+description: Dark-first modern Vietnamese video studio built on quiet graphite surfaces and crisp cobalt blue actions
 colors:
   light:
-    sign-yellow: "#f2c200"
-    sign-ink: "#111315"
-    subband-bg: "#111315"
-    subband-fg: "#f4f4f2"
-    subband-muted: "#b8bcc2"
-    subband-divider: "#2b3036"
-    background: "#eaeae6"
-    foreground: "#111315"
+    background: "#f6f7f9"
+    foreground: "#101828"
+    sidebar: "#ffffff"
     card: "#ffffff"
-    card-foreground: "#111315"
+    card-foreground: "#101828"
     popover: "#ffffff"
-    popover-foreground: "#111315"
-    primary: "#111315"
+    popover-foreground: "#101828"
+    stage: "#eef0f4"
+    input-bg: "#ffffff"
+    input: "#d0d5dd"
+    input-hover: "#98a2b3"
+    primary: "#2563eb"
+    primary-hover: "#1d4ed8"
     primary-foreground: "#ffffff"
-    secondary: "#e2e2dc"
-    secondary-foreground: "#111315"
-    muted: "#efefeb"
-    muted-foreground: "#454a52"
-    accent: "#f2c200"
-    accent-foreground: "#111315"
-    destructive: "#c92525"
-    destructive-foreground: "#ffffff"
-    success: "#186a3b"
-    success-foreground: "#ffffff"
-    warning: "#f2c200"
-    warning-foreground: "#111315"
-    border: "#c5c6bf"
-    border-strong: "#111315"
-    input: "#8f928b"
-    ring: "#111315"
-  dark:
-    sign-yellow: "#f2c200"
-    sign-ink: "#111315"
-    subband-bg: "#0b0d0f"
-    subband-fg: "#f3f4f6"
-    subband-muted: "#9ca3af"
-    subband-divider: "#262b33"
-    background: "#121417"
-    foreground: "#f3f4f6"
-    card: "#1a1d22"
-    card-foreground: "#f3f4f6"
-    popover: "#1e2228"
-    popover-foreground: "#f3f4f6"
-    primary: "#f2c200"
-    primary-foreground: "#111315"
-    secondary: "#262b33"
-    secondary-foreground: "#f3f4f6"
-    muted: "#22262d"
-    muted-foreground: "#a3aab5"
-    accent: "#f2c200"
-    accent-foreground: "#111315"
+    accent-soft: "#eff6ff"
+    accent-fg: "#1d4ed8"
+    secondary: "#eef0f4"
+    secondary-hover: "#e4e7ec"
+    secondary-foreground: "#1d2939"
+    muted: "#f2f4f7"
+    muted-foreground: "#475467"
+    border: "#e4e7ec"
+    border-strong: "#cbd5e1"
+    ring: "#2563eb"
+    success: "#16a34a"
+    warning: "#d97706"
     destructive: "#dc2626"
-    destructive-foreground: "#ffffff"
-    success: "#1e7e48"
-    success-foreground: "#ffffff"
-    warning: "#f2c200"
-    warning-foreground: "#111315"
-    border: "#2f353f"
-    border-strong: "#525b6a"
-    input: "#3e4654"
-    ring: "#f2c200"
+  dark:
+    background: "#0e1013"
+    foreground: "#f1f3f5"
+    sidebar: "#13161b"
+    card: "#171a20"
+    card-foreground: "#f1f3f5"
+    popover: "#1d2129"
+    popover-foreground: "#f1f3f5"
+    stage: "#101318"
+    input-bg: "#11141a"
+    input: "#2a303c"
+    input-hover: "#3b4454"
+    primary: "#2563eb"
+    primary-hover: "#3b82f6"
+    primary-foreground: "#ffffff"
+    accent-soft: rgba(59, 130, 246, 0.14)
+    accent-fg: "#93c5fd"
+    secondary: "#222630"
+    secondary-hover: "#2b313e"
+    secondary-foreground: "#e5e7eb"
+    muted: "#1b1f27"
+    muted-foreground: "#949ca8"
+    border: "#242933"
+    border-strong: "#353d4b"
+    ring: "#60a5fa"
+    success: "#22c55e"
+    warning: "#f59e0b"
+    destructive: "#dc2626"
 theme:
   default: dark
   storage: localStorage["mppm-theme"]
-  metaThemeColor: "#f2c200"
+  metaThemeColorDark: "#0e1013"
+  metaThemeColorLight: "#f6f7f9"
 typography:
   sans: "'Noto Sans Variable', 'Noto Sans', ui-sans-serif, system-ui, -apple-system, sans-serif"
   numeric: tabular-nums
 rounded:
-  badge: 2px
-  control: 3px
-  panel: 4px
+  control: 8px
+  popover: 10px
+  card: 12px
+  dialog: 14px
+  pill: 9999px
 ---
 
-# Broadcast Signage Design Spec (MoneyPrinterProMaxPlus)
+# Quiet Graphite Studio Design Spec (MoneyPrinterProMaxPlus)
 
-- **Default mode:** `dark` (`#121417` canvas, `#1a1d22` panels), switchable live to `light` (`#eaeae6` / `#ffffff`) via `<head>` inline script + `localStorage["mppm-theme"]` (zero FOUC).
-- **Signal Yellow Invariant:** Tier-1 topbar and `meta[name="theme-color"]` stay `#f2c200` with `#111315` ink and `3px solid #111315` bottom rule in both modes. Tier-2 telemetry subband uses `--subband-bg` + `--subband-fg` with `--sign-yellow` tabular metrics.
-- **Flat surface discipline:** No decorative `box-shadow` on cards/panels. Hierarchy comes from surface contrast and crisp `1.5px-2px` borders (`--border`, `--border-strong`).
-- **Typography & Copy:** `Noto Sans Variable` with Vietnamese support, mandatory `font-variant-numeric: tabular-nums` on durations, file sizes, ports, percentages, and counters. Headings `<= 6` words, labels `<= 4` words, no decorative quotes or filler prose.
-- **Motion:** `.signage-snap` (`140ms`) only on interactive state shifts, fully disabled under `prefers-reduced-motion: reduce`.
+- **Language:** Strictly 100% Vietnamese (`studio/web/src/shared/i18n.ts`), keeping headings <= 6 words and control labels <= 4 words.
+- **Default Theme:** `dark` (`#0e1013` canvas, `#13161b` sidebar, `#171a20` cards, `#101318` preview stage), toggleable live to Light (`#f6f7f9` / `#ffffff`) with zero FOUC via `studio/web/index.html`.
+- **Single Primary Accent:** Cobalt blue (`#2563eb` fill with `#ffffff` text) reserved for primary submission CTAs and active progress; tinted `--accent-soft` + `--accent-fg` for active navigation items and subtle tags.
+- **Shell & Layout:** Slim left sidebar (`236px` at `md+`, mobile topbar + bottom nav below `md`) + centered `max-w-[1160px]` main workspace. Studio renders a 2-column layout (`1fr` script + quick audio/media controls with collapsed `Tùy chỉnh nâng cao`, sticky `340px-360px` preview + export column on the right).
+- **Single Elevation Rule:** Cards use crisp `1px solid var(--border)` without shadows; only floating popovers, toasts, and `<dialog>` overlays use offset blur shadows.

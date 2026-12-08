@@ -1,4 +1,4 @@
-import { Volume2 } from "lucide-react";
+import { ChevronDown, SlidersHorizontal, Upload, Volume2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -11,30 +11,35 @@ import {
   fetchVoicePreviewBlobUrl,
   type TaskVideoPayload,
 } from "../../shared/api";
-import { type Locale, MESSAGES } from "../../shared/i18n";
+import { SOURCE_CATEGORY_VI, VI } from "../../shared/i18n";
 import { toast } from "../../shared/toastStore";
 import { AdvancedSchemaFields } from "./AdvancedSchemaFields";
 
 interface MediaVoiceStylePanelProps {
-  locale: Locale;
   catalogs?: CatalogsResponse;
   params: TaskVideoPayload;
   onChange: (patch: Partial<TaskVideoPayload>) => void;
   onOpenUpload: () => void;
 }
 
-const ASPECTS: Array<TaskVideoPayload["video_aspect"]> = ["9:16", "16:9", "1:1"];
+const LANGUAGE_OPTIONS = [
+  { label: "Tự động", value: "" },
+  { label: "Tiếng Việt", value: "vi" },
+  { label: "Tiếng Anh", value: "en" },
+  { label: "Tiếng Trung", value: "zh-CN" },
+  { label: "Tiếng Nhật", value: "ja" },
+  { label: "Tiếng Hàn", value: "ko" },
+];
 
 export function MediaVoiceStylePanel({
-  locale,
   catalogs,
   params,
   onChange,
   onOpenUpload,
 }: MediaVoiceStylePanelProps) {
-  const t = MESSAGES[locale];
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
@@ -70,7 +75,7 @@ export function MediaVoiceStylePanel({
     return (catalogs?.video_sources ?? []).map((src) => ({
       value: src.id,
       label: src.id,
-      description: src.category,
+      description: SOURCE_CATEGORY_VI[src.category] ?? src.category,
     }));
   }, [catalogs]);
 
@@ -91,14 +96,14 @@ export function MediaVoiceStylePanel({
 
   const bgmOptions = useMemo<DropdownOption<string>[]>(() => {
     const items: DropdownOption<string>[] = [
-      { value: "random", label: locale === "vi" ? "Ngẫu nhiên" : "Random" },
-      { value: "", label: locale === "vi" ? "Tắt nhạc nền" : "No BGM" },
+      { value: "random", label: "Ngẫu nhiên" },
+      { value: "", label: "Không dùng nhạc" },
     ];
     for (const bgm of catalogs?.bgm_files ?? []) {
       items.push({ value: bgm.file, label: bgm.name });
     }
     return items;
-  }, [catalogs, locale]);
+  }, [catalogs]);
 
   async function handleVoicePreview() {
     if (!params.voice_name.trim()) return;
@@ -114,297 +119,359 @@ export function MediaVoiceStylePanel({
         audioRef.current?.play().catch(() => {});
       }, 20);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Preview failed");
+      toast.error(err instanceof Error ? err.message : "Không thể nghe thử giọng đọc");
     } finally {
       setPreviewBusy(false);
     }
   }
 
   const paidConfirmField = selectedSource?.paid_confirm_field;
+  const localFileCount = params.video_materials?.length ?? 0;
 
   return (
-    <AppCard title={`2. ${t.colMediaTitle}`}>
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1">
-          <span className="text-xs font-bold text-foreground">{t.aspectLabel}</span>
-          <div className="grid grid-cols-3 gap-1.5">
-            {ASPECTS.map((aspect) => {
-              const active = params.video_aspect === aspect;
-              return (
-                <button
-                  key={aspect}
-                  type="button"
-                  onClick={() => onChange({ video_aspect: aspect })}
-                  className={[
-                    "signage-snap h-8 rounded-[3px] border-[1.5px] text-xs font-bold tabular-nums",
-                    active
-                      ? "border-sign-ink bg-sign-yellow text-sign-ink"
-                      : "border-border-strong bg-secondary text-secondary-foreground hover:bg-muted",
-                  ].join(" ")}
-                >
-                  {aspect}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
-          <AppDropdown
-            label={t.fitModeLabel}
-            searchable={false}
-            options={[
-              { label: "Cover", value: "cover" },
-              { label: "Contain", value: "contain" },
-            ]}
-            value={params.video_fit_mode}
-            onChange={(next) =>
-              onChange({ video_fit_mode: (next as "cover" | "contain") ?? "cover" })
-            }
-          />
-          <AppDropdown
-            label={t.motionLabel}
-            searchable={false}
-            options={[
-              { label: "Zoom", value: "zoom" },
-              { label: "Static", value: "static" },
-            ]}
-            value={params.image_motion}
-            onChange={(next) => onChange({ image_motion: (next as "zoom" | "static") ?? "zoom" })}
-          />
-        </div>
-
+    <AppCard title={VI.mediaTitle}>
+      <div className="flex flex-col gap-4">
         <div className="flex items-end gap-2">
           <div className="min-w-0 flex-1">
             <AppDropdown
-              label={t.sourceLabel}
-              options={sourceOptions}
-              value={params.video_source}
-              onChange={(next) => onChange({ video_source: next ?? "pexels" })}
+              label={VI.voiceLabel}
+              searchPlaceholder={VI.voiceSearchPlaceholder}
+              options={voiceOptions}
+              value={params.voice_name}
+              onChange={(next) => onChange({ voice_name: next ?? "" })}
             />
           </div>
-          <AppButton variant="outline" onClick={onOpenUpload}>
-            {t.uploadMaterialBtn}
+          <AppButton
+            variant="outline"
+            iconLeft={<Volume2 className="size-3.5" />}
+            loading={previewBusy}
+            onClick={handleVoicePreview}
+          >
+            {VI.previewVoiceBtn}
           </AppButton>
         </div>
 
-        {paidConfirmField && (
-          <AppToggle
-            checked={Boolean(params[paidConfirmField])}
-            onChange={(next) => onChange({ [paidConfirmField]: next })}
-            label={locale === "vi" ? "Xác nhận phí nguồn AI" : "Confirm paid source"}
-          />
+        {previewUrl && (
+          <audio ref={audioRef} controls src={previewUrl} className="h-9 w-full">
+            <track kind="captions" />
+          </audio>
         )}
 
-        <div className="grid grid-cols-2 gap-2">
-          <AppInput
-            type="number"
-            label={t.clipDurationLabel}
-            min={1}
-            max={15}
-            value={String(params.video_clip_duration)}
-            onChange={(next) => {
-              const num = Number.parseInt(next, 10);
-              onChange({
-                video_clip_duration: Number.isFinite(num) ? Math.min(15, Math.max(1, num)) : 5,
-              });
-            }}
-          />
-          <AppInput
-            type="number"
-            label={t.videoCountLabel}
-            min={1}
-            max={5}
-            value={String(params.video_count)}
-            onChange={(next) => {
-              const num = Number.parseInt(next, 10);
-              onChange({ video_count: Number.isFinite(num) ? Math.min(5, Math.max(1, num)) : 1 });
-            }}
-          />
-        </div>
-
-        <div className="border-t border-border pt-2.5 flex flex-col gap-2">
+        <div className="flex flex-col gap-2">
           <div className="flex items-end gap-2">
             <div className="min-w-0 flex-1">
               <AppDropdown
-                label={t.voiceLabel}
-                searchPlaceholder={t.voiceSearchPlaceholder}
-                options={voiceOptions}
-                value={params.voice_name}
-                onChange={(next) => onChange({ voice_name: next ?? "" })}
+                label={VI.sourceLabel}
+                options={sourceOptions}
+                value={params.video_source}
+                onChange={(next) => onChange({ video_source: next ?? "pexels" })}
               />
             </div>
             <AppButton
               variant="outline"
-              iconLeft={<Volume2 className="size-3.5" />}
-              loading={previewBusy}
-              onClick={handleVoicePreview}
+              iconLeft={<Upload className="size-3.5" />}
+              onClick={onOpenUpload}
             >
-              {t.previewVoiceBtn}
+              {VI.uploadMaterialBtn}
             </AppButton>
           </div>
-
-          {previewUrl && (
-            <audio ref={audioRef} controls src={previewUrl} className="h-8 w-full">
-              <track kind="captions" />
-            </audio>
+          {params.video_source === "local" && localFileCount > 0 && (
+            <div className="flex items-center gap-2">
+              <AppBadge size="sm" variant="default" label={`Đã chọn ${localFileCount} tệp`} />
+            </div>
           )}
-
-          <div className="grid grid-cols-2 gap-2">
-            <AppInput
-              type="number"
-              label={t.voiceRateLabel}
-              min={0.5}
-              max={2.0}
-              step={0.1}
-              disabled={!supportsRate}
-              value={String(params.voice_rate)}
-              onChange={(next) => {
-                const num = Number.parseFloat(next);
-                onChange({ voice_rate: Number.isFinite(num) ? num : 1.0 });
-              }}
+          {paidConfirmField && (
+            <AppToggle
+              checked={Boolean(params[paidConfirmField])}
+              onChange={(next) => onChange({ [paidConfirmField]: next })}
+              label={VI.paidConfirmLabel}
             />
-            <AppInput
-              type="number"
-              label={t.voiceVolumeLabel}
-              min={0}
-              max={5}
-              step={0.1}
-              value={String(params.voice_volume)}
-              onChange={(next) => {
-                const num = Number.parseFloat(next);
-                onChange({ voice_volume: Number.isFinite(num) ? num : 1.0 });
-              }}
-            />
-          </div>
-          {!supportsRate && (
-            <p className="m-0 text-[11px] text-muted-foreground">{t.voiceRateDisabled}</p>
           )}
+        </div>
 
-          <div className="grid grid-cols-[minmax(0,1fr)_96px] gap-2">
-            <AppDropdown
-              label={t.bgmLabel}
-              options={bgmOptions}
-              value={
-                params.bgm_type === "none"
-                  ? ""
-                  : params.bgm_type === "custom"
-                    ? params.bgm_file
-                    : params.bgm_type
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
+          <AppDropdown
+            label={VI.bgmLabel}
+            options={bgmOptions}
+            value={
+              params.bgm_type === "none"
+                ? ""
+                : params.bgm_type === "custom"
+                  ? params.bgm_file
+                  : params.bgm_type
+            }
+            onChange={(next) => {
+              if (!next) {
+                onChange({ bgm_type: "none", bgm_file: "" });
+              } else if (next === "random") {
+                onChange({ bgm_type: "random", bgm_file: "" });
+              } else {
+                onChange({ bgm_type: "custom", bgm_file: next });
               }
-              onChange={(next) => {
-                if (!next) {
-                  onChange({ bgm_type: "none", bgm_file: "" });
-                } else if (next === "random") {
-                  onChange({ bgm_type: "random", bgm_file: "" });
-                } else {
-                  onChange({ bgm_type: "custom", bgm_file: next });
-                }
-              }}
-            />
-            <AppInput
-              type="number"
-              label={t.bgmVolumeLabel}
-              min={0}
-              max={2}
-              step={0.05}
-              value={String(params.bgm_volume)}
-              onChange={(next) => {
-                const num = Number.parseFloat(next);
-                onChange({ bgm_volume: Number.isFinite(num) ? num : 0.2 });
-              }}
+            }}
+          />
+          <div className="flex h-9 items-center justify-between rounded-[8px] border border-input bg-input-bg px-3">
+            <span className="text-[13px] font-medium text-foreground">{VI.subtitleToggle}</span>
+            <AppToggle
+              aria-label={VI.subtitleToggle}
+              checked={params.subtitle_enabled}
+              onChange={(next) => onChange({ subtitle_enabled: next })}
             />
           </div>
         </div>
 
-        <div className="border-t border-border pt-2.5 flex flex-col gap-2">
-          <AppToggle
-            checked={params.subtitle_enabled}
-            onChange={(next) => onChange({ subtitle_enabled: next })}
-            label={t.subtitleToggle}
-          />
-          {params.subtitle_enabled && (
-            <>
-              <AppDropdown
-                label={t.fontLabel}
-                options={fontOptions}
-                value={params.font_name}
-                onChange={(next) => onChange({ font_name: next ?? "BeVietnamPro-Bold.ttf" })}
-              />
-              <div className="grid grid-cols-3 gap-2">
+        <div className="border-t border-border pt-3">
+          <button
+            type="button"
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between text-left text-[13px] font-medium text-foreground hover:text-accent-fg"
+          >
+            <span className="inline-flex items-center gap-2">
+              <SlidersHorizontal className="size-3.5 text-muted-foreground" />
+              <span>{VI.advancedToggle}</span>
+            </span>
+            <ChevronDown
+              className={`size-4 text-muted-foreground transition-transform ${advancedOpen ? "rotate-180" : ""}`}
+            />
+          </button>
+
+          {advancedOpen && (
+            <div className="mt-4 flex flex-col gap-4 border-t border-border pt-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <AppInput
                   type="number"
-                  label={t.fontSizeLabel}
-                  min={16}
-                  max={140}
-                  value={String(params.font_size)}
+                  label={VI.paragraphsLabel}
+                  min={1}
+                  max={10}
+                  value={String(params.paragraph_number)}
                   onChange={(next) => {
                     const num = Number.parseInt(next, 10);
-                    onChange({ font_size: Number.isFinite(num) ? num : 60 });
+                    onChange({
+                      paragraph_number: Number.isFinite(num) ? Math.min(10, Math.max(1, num)) : 1,
+                    });
+                  }}
+                />
+                <AppDropdown
+                  label={VI.languageLabel}
+                  searchable={false}
+                  options={LANGUAGE_OPTIONS}
+                  value={params.video_language}
+                  onChange={(next) => onChange({ video_language: next ?? "" })}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <AppDropdown
+                  label={VI.fitModeLabel}
+                  searchable={false}
+                  options={[
+                    { label: "Lấp đầy", value: "cover" },
+                    { label: "Vừa khung", value: "contain" },
+                  ]}
+                  value={params.video_fit_mode}
+                  onChange={(next) =>
+                    onChange({ video_fit_mode: (next as "cover" | "contain") ?? "cover" })
+                  }
+                />
+                <AppDropdown
+                  label={VI.motionLabel}
+                  searchable={false}
+                  options={[
+                    { label: "Phóng nhẹ", value: "zoom" },
+                    { label: "Tĩnh", value: "static" },
+                  ]}
+                  value={params.image_motion}
+                  onChange={(next) =>
+                    onChange({ image_motion: (next as "zoom" | "static") ?? "zoom" })
+                  }
+                />
+                <AppInput
+                  type="number"
+                  label={VI.clipDurationLabel}
+                  min={1}
+                  max={15}
+                  value={String(params.video_clip_duration)}
+                  onChange={(next) => {
+                    const num = Number.parseInt(next, 10);
+                    onChange({
+                      video_clip_duration: Number.isFinite(num)
+                        ? Math.min(15, Math.max(1, num))
+                        : 5,
+                    });
                   }}
                 />
                 <AppInput
-                  label={t.textColorLabel}
-                  value={params.text_fore_color}
-                  onChange={(next) => onChange({ text_fore_color: next })}
+                  type="number"
+                  label={VI.videoCountLabel}
+                  min={1}
+                  max={5}
+                  value={String(params.video_count)}
+                  onChange={(next) => {
+                    const num = Number.parseInt(next, 10);
+                    onChange({
+                      video_count: Number.isFinite(num) ? Math.min(5, Math.max(1, num)) : 1,
+                    });
+                  }}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <AppInput
+                  type="number"
+                  label={VI.voiceRateLabel}
+                  min={0.5}
+                  max={2.0}
+                  step={0.1}
+                  disabled={!supportsRate}
+                  value={String(params.voice_rate)}
+                  onChange={(next) => {
+                    const num = Number.parseFloat(next);
+                    onChange({ voice_rate: Number.isFinite(num) ? num : 1.0 });
+                  }}
                 />
                 <AppInput
-                  label={t.strokeColorLabel}
-                  value={params.stroke_color}
-                  onChange={(next) => onChange({ stroke_color: next })}
+                  type="number"
+                  label={VI.voiceVolumeLabel}
+                  min={0}
+                  max={5}
+                  step={0.1}
+                  value={String(params.voice_volume)}
+                  onChange={(next) => {
+                    const num = Number.parseFloat(next);
+                    onChange({ voice_volume: Number.isFinite(num) ? num : 1.0 });
+                  }}
+                />
+                <AppInput
+                  type="number"
+                  label={VI.bgmVolumeLabel}
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={String(params.bgm_volume)}
+                  onChange={(next) => {
+                    const num = Number.parseFloat(next);
+                    onChange({ bgm_volume: Number.isFinite(num) ? num : 0.2 });
+                  }}
                 />
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                <AppDropdown
-                  label={t.subtitlePosLabel}
-                  searchable={false}
-                  options={[
-                    { label: "Bottom", value: "bottom" },
-                    { label: "Center", value: "center" },
-                    { label: "Top", value: "top" },
-                    { label: "2/3 Bottom", value: "two_thirds_bottom" },
-                    { label: "Custom", value: "custom" },
-                  ]}
-                  value={params.subtitle_position}
-                  onChange={(next) => onChange({ subtitle_position: next ?? "bottom" })}
-                />
-                <AppDropdown
-                  label={t.subtitleModeLabel}
-                  searchable={false}
-                  options={[
-                    { label: "Sentence", value: "sentence" },
-                    { label: "Word", value: "word_by_word" },
-                  ]}
-                  value={params.subtitle_display_mode}
-                  onChange={(next) =>
-                    onChange({
-                      subtitle_display_mode: (next as "sentence" | "word_by_word") ?? "sentence",
-                    })
-                  }
-                />
-                <AppDropdown
-                  label={t.subtitleAnimLabel}
-                  searchable={false}
-                  options={[
-                    { label: "None", value: "none" },
-                    { label: "Pop", value: "pop_spring" },
-                  ]}
-                  value={params.subtitle_animation}
-                  onChange={(next) =>
-                    onChange({ subtitle_animation: (next as "none" | "pop_spring") ?? "none" })
-                  }
-                />
-              </div>
-            </>
+              {!supportsRate && (
+                <p className="m-0 text-xs text-muted-foreground">{VI.voiceRateDisabled}</p>
+              )}
+
+              {params.subtitle_enabled && (
+                <div className="flex flex-col gap-3 border-t border-border pt-3">
+                  <AppDropdown
+                    label={VI.fontLabel}
+                    options={fontOptions}
+                    value={params.font_name}
+                    onChange={(next) => onChange({ font_name: next ?? "BeVietnamPro-Bold.ttf" })}
+                  />
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <AppInput
+                      type="number"
+                      label={VI.fontSizeLabel}
+                      min={16}
+                      max={140}
+                      value={String(params.font_size)}
+                      onChange={(next) => {
+                        const num = Number.parseInt(next, 10);
+                        onChange({ font_size: Number.isFinite(num) ? num : 60 });
+                      }}
+                    />
+                    <AppInput
+                      label={VI.textColorLabel}
+                      value={params.text_fore_color}
+                      onChange={(next) => onChange({ text_fore_color: next })}
+                      iconRight={
+                        <input
+                          type="color"
+                          aria-label={VI.textColorLabel}
+                          value={
+                            /^#[0-9a-f]{6}$/i.test(params.text_fore_color)
+                              ? params.text_fore_color
+                              : "#ffffff"
+                          }
+                          onChange={(e) => onChange({ text_fore_color: e.target.value })}
+                          className="size-4 cursor-pointer rounded border-0 bg-transparent p-0"
+                        />
+                      }
+                    />
+                    <AppInput
+                      label={VI.strokeColorLabel}
+                      value={params.stroke_color}
+                      onChange={(next) => onChange({ stroke_color: next })}
+                      iconRight={
+                        <input
+                          type="color"
+                          aria-label={VI.strokeColorLabel}
+                          value={
+                            /^#[0-9a-f]{6}$/i.test(params.stroke_color)
+                              ? params.stroke_color
+                              : "#000000"
+                          }
+                          onChange={(e) => onChange({ stroke_color: e.target.value })}
+                          className="size-4 cursor-pointer rounded border-0 bg-transparent p-0"
+                        />
+                      }
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <AppDropdown
+                      label={VI.subtitlePosLabel}
+                      searchable={false}
+                      options={[
+                        { label: "Dưới", value: "bottom" },
+                        { label: "Giữa", value: "center" },
+                        { label: "Trên", value: "top" },
+                        { label: "2/3 dưới", value: "two_thirds_bottom" },
+                        { label: "Tùy chỉnh", value: "custom" },
+                      ]}
+                      value={params.subtitle_position}
+                      onChange={(next) => onChange({ subtitle_position: next ?? "bottom" })}
+                    />
+                    <AppDropdown
+                      label={VI.subtitleModeLabel}
+                      searchable={false}
+                      options={[
+                        { label: "Theo câu", value: "sentence" },
+                        { label: "Từng từ", value: "word_by_word" },
+                      ]}
+                      value={params.subtitle_display_mode}
+                      onChange={(next) =>
+                        onChange({
+                          subtitle_display_mode:
+                            (next as "sentence" | "word_by_word") ?? "sentence",
+                        })
+                      }
+                    />
+                    <AppDropdown
+                      label={VI.subtitleAnimLabel}
+                      searchable={false}
+                      options={[
+                        { label: "Không", value: "none" },
+                        { label: "Bật nảy", value: "pop_spring" },
+                      ]}
+                      value={params.subtitle_animation}
+                      onChange={(next) =>
+                        onChange({
+                          subtitle_animation: (next as "none" | "pop_spring") ?? "none",
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+
+              <AdvancedSchemaFields
+                title={VI.advancedUpstreamTitle}
+                schema={catalogs?.task_video_schema}
+                params={params}
+                onChange={onChange}
+              />
+            </div>
           )}
         </div>
-
-        <AdvancedSchemaFields
-          title={t.advancedUpstreamTitle}
-          schema={catalogs?.task_video_schema}
-          params={params}
-          onChange={onChange}
-        />
       </div>
     </AppCard>
   );

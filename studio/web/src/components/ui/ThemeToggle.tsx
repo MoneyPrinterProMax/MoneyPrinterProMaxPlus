@@ -3,30 +3,39 @@ import { Moon, Sun } from "lucide-react";
 interface ThemeToggleProps {
   mode: "dark" | "light";
   onModeChange: (nextMode: "dark" | "light") => void;
-  lightLabel: string;
-  darkLabel: string;
+  compact?: boolean;
+  fullWidth?: boolean;
   "aria-label"?: string;
 }
 
 export function ThemeToggle({
   mode,
   onModeChange,
-  lightLabel,
-  darkLabel,
+  compact = false,
+  fullWidth = false,
   "aria-label": ariaLabel,
 }: ThemeToggleProps) {
   const nextMode = mode === "dark" ? "light" : "dark";
-  const label = mode === "dark" ? lightLabel : darkLabel;
+  const label = mode === "dark" ? "Chế độ sáng" : "Chế độ tối";
 
   return (
     <button
       type="button"
       aria-label={ariaLabel ?? label}
+      title={label}
       onClick={() => onModeChange(nextMode)}
-      className="signage-snap inline-flex h-7 items-center gap-1 rounded-[3px] border-[1.5px] border-sign-ink bg-sign-yellow px-2 text-xs font-bold text-sign-ink hover:bg-sign-ink hover:text-sign-yellow"
+      className={[
+        "ui-transition inline-flex items-center rounded-[8px] border border-border bg-secondary/70 text-[13px] font-medium text-foreground hover:bg-secondary",
+        compact ? "size-8 justify-center p-0" : "h-9 gap-2 px-3",
+        fullWidth ? "w-full justify-start" : "",
+      ].join(" ")}
     >
-      {mode === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-      <span>{label}</span>
+      {mode === "dark" ? (
+        <Sun className="size-4 shrink-0 text-muted-foreground" />
+      ) : (
+        <Moon className="size-4 shrink-0 text-muted-foreground" />
+      )}
+      {!compact && <span className="truncate">{label}</span>}
     </button>
   );
 }

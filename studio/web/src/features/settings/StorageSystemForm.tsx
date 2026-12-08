@@ -6,19 +6,17 @@ import { AppDropdown } from "../../components/ui/AppDropdown";
 import { AppInput } from "../../components/ui/AppInput";
 import { AppToggle } from "../../components/ui/AppToggle";
 import { patchSettings, type SettingsResponse, saveStorageDirectory } from "../../shared/api";
-import { type Locale, MESSAGES } from "../../shared/i18n";
+import { MASKED_PLACEHOLDER, VI } from "../../shared/i18n";
 import { openPathInExplorer, pickStorageDirectory } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { buildDirtySectionPatch, MASK_SENTINEL } from "./utils/settingsMask";
 
 interface StorageSystemFormProps {
-  locale: Locale;
   settings?: SettingsResponse;
   onSaved: () => void;
 }
 
-export function StorageSystemForm({ locale, settings, onSaved }: StorageSystemFormProps) {
-  const t = MESSAGES[locale];
+export function StorageSystemForm({ settings, onSaved }: StorageSystemFormProps) {
   const [storagePath, setStoragePath] = useState("");
   const [whisper, setWhisper] = useState<Record<string, unknown>>({});
   const [proxy, setProxy] = useState<Record<string, unknown>>({});
@@ -47,13 +45,9 @@ export function StorageSystemForm({ locale, settings, onSaved }: StorageSystemFo
     try {
       await saveStorageDirectory(storagePath.trim());
       onSaved();
-      toast.success(
-        locale === "vi"
-          ? "Đã lưu thư mục mới (khởi động lại để áp dụng)"
-          : "Storage folder saved (restart required)",
-      );
+      toast.success("Đã lưu thư mục mới (khởi động lại để áp dụng)");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Invalid path");
+      toast.error(err instanceof Error ? err.message : "Đường dẫn không hợp lệ");
     } finally {
       setBusy(false);
     }
@@ -73,22 +67,22 @@ export function StorageSystemForm({ locale, settings, onSaved }: StorageSystemFo
     try {
       await patchSettings(payload);
       onSaved();
-      toast.success(locale === "vi" ? "Đã lưu cấu hình hệ thống" : "System settings saved");
+      toast.success("Đã lưu cấu hình hệ thống");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Save failed");
+      toast.error(err instanceof Error ? err.message : "Lưu cấu hình thất bại");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      <AppCard title={locale === "vi" ? "Thư mục lưu trữ Desktop" : "Desktop storage folder"}>
-        <div className="flex flex-col gap-2.5">
+    <div className="flex flex-col gap-4">
+      <AppCard title="Lưu trữ dữ liệu">
+        <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-end gap-2">
             <div className="min-w-[240px] flex-1">
               <AppInput
-                label="MPT_DESKTOP_STORAGE_DIR"
+                label="Thư mục lưu trữ"
                 placeholder="Documents/MoneyPrinterProMaxPlus/storage"
                 value={storagePath}
                 onChange={setStoragePath}
@@ -96,7 +90,7 @@ export function StorageSystemForm({ locale, settings, onSaved }: StorageSystemFo
             </div>
             {settings?.storage.can_pick_directory && (
               <AppButton variant="outline" onClick={handlePickFolder}>
-                {t.pickFolderBtn}
+                {VI.pickFolderBtn}
               </AppButton>
             )}
             <AppButton
@@ -108,27 +102,27 @@ export function StorageSystemForm({ locale, settings, onSaved }: StorageSystemFo
                   settings?.storage.active_directory ||
                   storagePath;
                 void openPathInExplorer(openTarget).catch((err) => {
-                  toast.error(err instanceof Error ? err.message : "Open failed");
+                  toast.error(err instanceof Error ? err.message : "Không thể mở thư mục");
                 });
               }}
             >
-              {t.openFolderBtn}
+              {VI.openFolderBtn}
             </AppButton>
             <AppButton variant="primary" loading={busy} onClick={handleSaveStorage}>
-              {t.saveSettingsBtn}
+              Lưu thư mục
             </AppButton>
           </div>
-          <p className="m-0 text-[11px] text-muted-foreground">
-            Config: {settings?.config_file ?? "config.toml"}
+          <p className="m-0 text-xs text-muted-foreground">
+            Tệp cấu hình: {settings?.config_file ?? "config.toml"}
           </p>
         </div>
       </AppCard>
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <AppCard title="Whisper & Diagnostics">
-          <div className="flex flex-col gap-2.5">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <AppCard title="Nhận dạng giọng nói (Whisper)">
+          <div className="flex flex-col gap-3">
             <AppDropdown
-              label="Whisper model"
+              label="Mô hình"
               searchable={false}
               options={["tiny", "base", "small", "medium", "large-v3"].map((m) => ({
                 label: m,
@@ -139,19 +133,19 @@ export function StorageSystemForm({ locale, settings, onSaved }: StorageSystemFo
                 setWhisper((prev) => ({ ...prev, model_size: next ?? "large-v3" }))
               }
             />
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-3">
               <AppDropdown
-                label="Device"
+                label="Thiết bị"
                 searchable={false}
                 options={[
                   { label: "CPU", value: "cpu" },
-                  { label: "CUDA", value: "cuda" },
+                  { label: "CUDA (GPU)", value: "cuda" },
                 ]}
                 value={String(whisper.device ?? "cpu")}
                 onChange={(next) => setWhisper((prev) => ({ ...prev, device: next ?? "cpu" }))}
               />
               <AppDropdown
-                label="Compute"
+                label="Độ chính xác"
                 searchable={false}
                 options={[
                   { label: "int8", value: "int8" },
@@ -165,7 +159,7 @@ export function StorageSystemForm({ locale, settings, onSaved }: StorageSystemFo
               />
             </div>
             <AppDropdown
-              label="Log level"
+              label="Mức ghi nhật ký"
               searchable={false}
               options={["DEBUG", "INFO", "WARNING", "ERROR"].map((lvl) => ({
                 label: lvl,
@@ -179,29 +173,33 @@ export function StorageSystemForm({ locale, settings, onSaved }: StorageSystemFo
             <AppToggle
               checked={Boolean(diagnostics.log_requests)}
               onChange={(next) => setDiagnostics((prev) => ({ ...prev, log_requests: next }))}
-              label="Trace API requests"
+              label="Ghi chi tiết yêu cầu API"
             />
           </div>
         </AppCard>
 
-        <AppCard title="Proxy">
-          <div className="flex flex-col gap-2.5">
+        <AppCard title="Máy chủ Proxy">
+          <div className="flex flex-col gap-3">
             <AppInput
               type="password"
-              revealToggleLabel={{ show: t.showSecret, hide: t.hideSecret }}
-              label="HTTP Proxy"
+              revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
+              label="Proxy HTTP"
               placeholder={
-                settings?.secrets.proxy?.http?.configured ? MASK_SENTINEL : "http://127.0.0.1:7890"
+                settings?.secrets.proxy?.http?.configured
+                  ? MASKED_PLACEHOLDER
+                  : "http://127.0.0.1:7890"
               }
               value={String(proxy.http ?? "") === MASK_SENTINEL ? "" : String(proxy.http ?? "")}
               onChange={(next) => setProxy((prev) => ({ ...prev, http: next }))}
             />
             <AppInput
               type="password"
-              revealToggleLabel={{ show: t.showSecret, hide: t.hideSecret }}
-              label="HTTPS Proxy"
+              revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
+              label="Proxy HTTPS"
               placeholder={
-                settings?.secrets.proxy?.https?.configured ? MASK_SENTINEL : "http://127.0.0.1:7890"
+                settings?.secrets.proxy?.https?.configured
+                  ? MASKED_PLACEHOLDER
+                  : "http://127.0.0.1:7890"
               }
               value={String(proxy.https ?? "") === MASK_SENTINEL ? "" : String(proxy.https ?? "")}
               onChange={(next) => setProxy((prev) => ({ ...prev, https: next }))}
@@ -217,7 +215,7 @@ export function StorageSystemForm({ locale, settings, onSaved }: StorageSystemFo
           loading={busy}
           onClick={handleSaveSystem}
         >
-          {t.saveSettingsBtn}
+          {VI.saveSettingsBtn}
         </AppButton>
       </div>
     </div>

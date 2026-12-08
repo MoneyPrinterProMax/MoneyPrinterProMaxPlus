@@ -14,7 +14,7 @@ interface AppDialogProps {
 }
 
 const WIDTH_CLASS: Record<"sm" | "md" | "lg", string> = {
-  sm: "w-[400px]",
+  sm: "w-[420px]",
   md: "w-[560px]",
   lg: "w-[760px]",
 };
@@ -61,30 +61,32 @@ export function AppDialog({
           onClose?.();
         }
       }}
-      className={`signage-dialog ${WIDTH_CLASS[size]}`}
+      className={`studio-dialog ${WIDTH_CLASS[size]}`}
     >
       <div className="flex flex-col">
-        <header className="flex items-center justify-between gap-3 border-b-2 border-sign-ink bg-sign-yellow px-3.5 py-2.5 text-sign-ink">
+        <header className="flex items-center justify-between gap-3 border-b border-border bg-card px-5 py-4 text-card-foreground">
           <div className="min-w-0">
-            <h2 id={titleId} className="m-0 truncate text-sm font-extrabold">
+            <h2 id={titleId} className="m-0 truncate text-[15px] font-semibold">
               {title}
             </h2>
-            {subtitle && <p className="m-0 truncate text-xs opacity-80">{subtitle}</p>}
+            {subtitle && (
+              <p className="m-0 mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>
+            )}
           </div>
           {showClose && onClose && (
             <button
               type="button"
               aria-label={closeLabel}
               onClick={onClose}
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-[3px] border border-sign-ink bg-sign-ink text-sign-yellow hover:opacity-90"
+              className="ui-transition inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
               <X className="size-4" />
             </button>
           )}
         </header>
-        <div className="max-h-[75vh] overflow-y-auto p-3.5">{children}</div>
+        <div className="max-h-[75vh] overflow-y-auto p-5">{children}</div>
         {footer && (
-          <footer className="flex items-center justify-end gap-2 border-t border-border bg-muted px-3.5 py-2.5">
+          <footer className="flex items-center justify-end gap-2 border-t border-border bg-muted px-5 py-3.5">
             {footer}
           </footer>
         )}

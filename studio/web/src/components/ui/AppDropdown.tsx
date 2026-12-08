@@ -41,9 +41,9 @@ export function AppDropdown<T extends string = string>({
   value,
   onChange,
   label,
-  placeholder = "Select...",
-  searchPlaceholder = "Search...",
-  emptyLabel = "No matches",
+  placeholder = "Chọn...",
+  searchPlaceholder = "Tìm kiếm...",
+  emptyLabel = "Không tìm thấy",
   error,
   size = "md",
   searchable = true,
@@ -127,19 +127,22 @@ export function AppDropdown<T extends string = string>({
     }
   }
 
-  const heightClass = size === "sm" ? "h-7" : size === "lg" ? "h-9" : "h-8";
+  const heightClass = size === "sm" ? "h-8" : size === "lg" ? "h-10" : "h-9";
 
   return (
     <div
       ref={containerRef}
-      className={`relative flex flex-col gap-1 min-w-0 ${fullWidth ? "w-full" : ""}`}
+      className={`relative flex flex-col gap-1.5 min-w-0 ${fullWidth ? "w-full" : ""}`}
     >
       {label && (
-        <label htmlFor={triggerId} className="text-xs font-bold leading-tight text-foreground">
+        <label
+          htmlFor={triggerId}
+          className="text-[13px] font-medium leading-tight text-foreground"
+        >
           {label}
         </label>
       )}
-      <div className="relative flex items-center gap-1">
+      <div className="relative flex items-center gap-1.5">
         <button
           id={triggerId}
           type="button"
@@ -151,7 +154,7 @@ export function AppDropdown<T extends string = string>({
           onClick={() => setOpen((prev) => !prev)}
           onKeyDown={handleKeyDown}
           className={[
-            "signage-snap flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[3px] border-[1.5px] bg-background px-2.5 text-left text-xs text-foreground",
+            "ui-transition flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[8px] border bg-input-bg px-3 text-left text-[13px] text-foreground hover:border-input-hover",
             heightClass,
             error ? "border-destructive" : open ? "border-ring" : "border-input",
             disabled ? "opacity-45 cursor-not-allowed" : "",
@@ -164,15 +167,15 @@ export function AppDropdown<T extends string = string>({
             </span>
           </span>
           <ChevronDown
-            className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
+            className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
           />
         </button>
         {clearable && selectedOption && !disabled && (
           <button
             type="button"
-            aria-label="Clear"
+            aria-label="Xóa lựa chọn"
             onClick={() => onChange(null)}
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-[3px] border-[1.5px] border-input bg-background text-muted-foreground hover:border-border-strong hover:text-foreground"
+            className="ui-transition inline-flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-input bg-input-bg text-muted-foreground hover:border-input-hover hover:text-foreground"
           >
             <X className="size-3.5" />
           </button>
@@ -180,11 +183,11 @@ export function AppDropdown<T extends string = string>({
 
         {open && (
           <div
-            className="absolute left-0 top-full z-40 mt-1 w-full min-w-[220px] rounded-[4px] border-[1.5px] border-border-strong bg-popover text-popover-foreground"
+            className="absolute left-0 top-full z-40 mt-1.5 w-full min-w-[220px] rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_32px_rgba(0,0,0,0.32)]"
             role="presentation"
           >
             {searchable && (
-              <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-1.5">
+              <div className="flex items-center gap-2 border-b border-border px-3 py-2">
                 <Search className="size-3.5 shrink-0 text-muted-foreground" />
                 <input
                   ref={searchRef}
@@ -196,7 +199,7 @@ export function AppDropdown<T extends string = string>({
                     setQuery(event.target.value);
                     setActiveIndex(0);
                   }}
-                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+                  className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
                 />
               </div>
             )}
@@ -222,23 +225,25 @@ export function AppDropdown<T extends string = string>({
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => selectOption(opt)}
                       className={[
-                        "flex w-full items-center justify-between gap-2 rounded-[2px] px-2 py-1.5 text-left text-xs",
-                        isActive ? "bg-accent text-accent-foreground" : "text-popover-foreground",
+                        "ui-transition flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-left text-[13px]",
+                        isActive ? "bg-secondary text-foreground" : "text-popover-foreground",
                         opt.disabled ? "opacity-45 cursor-not-allowed" : "",
                       ].join(" ")}
                     >
                       <span className="flex min-w-0 flex-col">
-                        <span className="flex items-center gap-1.5 truncate font-semibold">
+                        <span className="flex items-center gap-1.5 truncate font-medium">
                           {opt.iconLeft}
                           <span className="truncate">{opt.label}</span>
                         </span>
                         {opt.description && (
-                          <span className="truncate text-[11px] opacity-75">{opt.description}</span>
+                          <span className="truncate text-[11px] text-muted-foreground">
+                            {opt.description}
+                          </span>
                         )}
                       </span>
-                      <span className="flex shrink-0 items-center gap-1">
+                      <span className="flex shrink-0 items-center gap-1.5">
                         {opt.iconRight}
-                        {isSelected && <Check className="size-3.5" />}
+                        {isSelected && <Check className="size-3.5 text-accent-fg" />}
                       </span>
                     </button>
                   );
@@ -249,7 +254,7 @@ export function AppDropdown<T extends string = string>({
         )}
       </div>
       {error && (
-        <p role="alert" className="m-0 text-[11px] font-medium text-destructive">
+        <p role="alert" className="m-0 text-xs font-medium text-destructive">
           {error}
         </p>
       )}

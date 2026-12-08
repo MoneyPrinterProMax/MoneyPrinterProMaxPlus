@@ -20,14 +20,16 @@ export function AppLogo({
   onClick,
 }: AppLogoProps) {
   const inner = (
-    <span className="inline-flex items-center gap-2 select-none">
+    <span className="inline-flex min-w-0 items-center gap-2.5 select-none">
       <img
         src={src}
         alt={appName}
-        className={`${IMG_SIZE[size]} rounded-[3px] border border-sign-ink bg-sign-ink object-cover`}
+        className={`${IMG_SIZE[size]} shrink-0 rounded-[8px] border border-border object-cover`}
       />
       {showText && (
-        <span className="text-[15px] font-extrabold tracking-tight text-sign-ink">{appName}</span>
+        <span className="truncate text-[14px] font-semibold tracking-[-0.01em] text-foreground">
+          {appName}
+        </span>
       )}
     </span>
   );
@@ -38,7 +40,7 @@ export function AppLogo({
         type="button"
         onClick={onClick}
         aria-label={appName}
-        className="inline-flex items-center bg-transparent p-0 border-0"
+        className="inline-flex min-w-0 items-center border-0 bg-transparent p-0"
       >
         {inner}
       </button>

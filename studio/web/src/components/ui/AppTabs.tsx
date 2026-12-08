@@ -64,19 +64,19 @@ export function AppTabs<K extends string = string>({
     size === "sm"
       ? "h-7 px-2.5 text-xs"
       : size === "lg"
-        ? "h-9 px-3.5 text-[13px]"
-        : "h-8 px-3 text-xs";
+        ? "h-9 px-4 text-[13px]"
+        : "h-8 px-3 text-[13px]";
 
   return (
     <div
       role="tablist"
       aria-label={ariaLabel}
       className={[
-        "inline-flex items-center gap-1 overflow-x-auto",
+        "inline-flex items-center gap-1 overflow-x-auto overflow-y-hidden",
         variant === "segmented"
-          ? "rounded-[3px] border-[1.5px] border-border-strong bg-muted p-0.5"
+          ? "rounded-[8px] border border-border bg-muted p-1"
           : variant === "underline"
-            ? "border-b border-border"
+            ? "gap-5 border-b border-border"
             : "",
         fullWidth ? "w-full" : "",
       ].join(" ")}
@@ -86,11 +86,15 @@ export function AppTabs<K extends string = string>({
         const activeStyle =
           variant === "underline"
             ? selected
-              ? "border-b-2 border-sign-yellow text-foreground"
-              : "border-b-2 border-transparent text-muted-foreground hover:text-foreground"
-            : selected
-              ? "bg-sign-ink text-sign-yellow border border-sign-ink"
-              : "bg-transparent text-foreground/80 hover:bg-secondary border border-transparent";
+              ? "border-b-2 border-primary px-0.5 text-foreground font-semibold"
+              : "border-b-2 border-transparent px-0.5 text-muted-foreground hover:text-foreground font-medium"
+            : variant === "pill"
+              ? selected
+                ? "rounded-full bg-accent-soft text-accent-fg font-semibold"
+                : "rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground font-medium"
+              : selected
+                ? "rounded-[6px] border border-border bg-card text-foreground font-semibold"
+                : "rounded-[6px] border border-transparent text-muted-foreground hover:text-foreground font-medium";
         return (
           <button
             key={item.key}
@@ -99,13 +103,13 @@ export function AppTabs<K extends string = string>({
             }}
             type="button"
             role="tab"
-            disabled={item.disabled}
             aria-selected={selected}
             tabIndex={selected ? 0 : -1}
+            disabled={item.disabled}
             onClick={() => onChange(item.key)}
             onKeyDown={(event) => handleKeyDown(event, idx)}
             className={[
-              "signage-snap inline-flex shrink-0 items-center justify-center gap-1.5 rounded-[2px] font-bold whitespace-nowrap",
+              "ui-transition inline-flex items-center justify-center gap-1.5 whitespace-nowrap leading-none",
               sizeClass,
               activeStyle,
               fullWidth ? "flex-1" : "",

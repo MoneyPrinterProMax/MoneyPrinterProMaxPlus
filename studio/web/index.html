@@ -3,13 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f2c200" id="meta-theme-color" />
+    <meta name="theme-color" content="#0e1013" id="meta-theme-color" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <title>MoneyPrinterProMaxPlus</title>
     <script>
       try {
-        document.documentElement.dataset.theme =
-          localStorage.getItem("mppm-theme") === "light" ? "light" : "dark";
+        const theme = localStorage.getItem("mppm-theme") === "light" ? "light" : "dark";
+        document.documentElement.dataset.theme = theme;
+        const meta = document.getElementById("meta-theme-color");
+        if (meta) {
+          meta.setAttribute("content", theme === "light" ? "#f6f7f9" : "#0e1013");
+        }
       } catch {
         document.documentElement.dataset.theme = "dark";
       }

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Eye, RefreshCw, Trash2 } from "lucide-react";
+import { Eye, Film, RefreshCw, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -7,20 +7,19 @@ import { AppCard } from "../../components/ui/AppCard";
 import { AppDialog } from "../../components/ui/AppDialog";
 import { AppTabs } from "../../components/ui/AppTabs";
 import { deleteTask, fetchTasks, type TaskStatusRecord } from "../../shared/api";
-import { type Locale, MESSAGES } from "../../shared/i18n";
+import { CROSS_POST_STATE_VI, VI } from "../../shared/i18n";
 import { getBackendInfo, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { TaskDeleteDialog } from "./dialog/TaskDeleteDialog";
 import { getTaskStateBadge } from "./utils/taskStatus";
 
 interface TasksPageProps {
-  locale: Locale;
+  onCreateNew?: () => void;
 }
 
 type FilterKey = "all" | "processing" | "done" | "failed";
 
-export function TasksPage({ locale }: TasksPageProps) {
-  const t = MESSAGES[locale];
+export function TasksPage({ onCreateNew }: TasksPageProps) {
   const [filter, setFilter] = useState<FilterKey>("all");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -54,104 +53,113 @@ export function TasksPage({ locale }: TasksPageProps) {
     try {
       await deleteTask(taskId);
       await tasksQuery.refetch();
-      toast.success(locale === "vi" ? "Đã xóa tác vụ" : "Task deleted");
+      toast.success("Đã xóa tác vụ");
       setDeleteTarget(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Delete failed");
+      toast.error(err instanceof Error ? err.message : "Không thể xóa tác vụ");
     } finally {
       setDeleteBusy(false);
     }
   }
 
   return (
-    <>
-      <AppCard
-        title={t.tabTasks}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <AppTabs
-              size="sm"
-              value={filter}
-              onChange={setFilter}
-              items={[
-                {
-                  key: "all",
-                  label: locale === "vi" ? `Tất cả (${tasks.length})` : `All (${tasks.length})`,
-                },
-                { key: "processing", label: locale === "vi" ? "Đang chạy" : "Active" },
-                { key: "done", label: locale === "vi" ? "Hoàn tất" : "Done" },
-                { key: "failed", label: locale === "vi" ? "Lỗi" : "Failed" },
-              ]}
-            />
-            <AppButton
-              size="sm"
-              variant="outline"
-              iconLeft={<RefreshCw className="size-3.5" />}
-              loading={tasksQuery.isFetching}
-              onClick={() => tasksQuery.refetch()}
-            >
-              {t.refreshBtn}
-            </AppButton>
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="m-0 text-xl font-semibold tracking-[-0.02em] text-foreground">
+          {VI.tabTasks}
+        </h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <AppTabs
+            size="sm"
+            value={filter}
+            onChange={setFilter}
+            items={[
+              { key: "all", label: `Tất cả (${tasks.length})` },
+              { key: "processing", label: "Đang xử lý" },
+              { key: "done", label: "Hoàn tất" },
+              { key: "failed", label: "Thất bại" },
+            ]}
+          />
+          <AppButton
+            size="sm"
+            variant="outline"
+            iconLeft={<RefreshCw className="size-3.5" />}
+            loading={tasksQuery.isFetching}
+            onClick={() => tasksQuery.refetch()}
+          >
+            {VI.refreshBtn}
+          </AppButton>
+        </div>
+      </div>
+
+      <AppCard noPadding>
+        {filteredTasks.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
+            <div className="flex size-11 items-center justify-center rounded-full bg-secondary text-muted-foreground">
+              <Film className="size-5" />
+            </div>
+            <p className="m-0 text-sm font-medium text-foreground">{VI.noTasks}</p>
+            {filter === "all" && onCreateNew && (
+              <AppButton variant="primary" size="sm" onClick={onCreateNew}>
+                {VI.createFirstVideoBtn}
+              </AppButton>
+            )}
           </div>
-        }
-        noPadding
-      >
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-xs tabular-nums">
-            <thead>
-              <tr className="border-b-[1.5px] border-border-strong bg-muted text-left text-[11px] font-bold uppercase text-muted-foreground">
-                <th scope="col" className="px-3 py-2">
-                  Task ID
-                </th>
-                <th scope="col" className="px-3 py-2">
-                  {t.subjectLabel}
-                </th>
-                <th scope="col" className="px-3 py-2">
-                  {t.statusLabel}
-                </th>
-                <th scope="col" className="px-3 py-2">
-                  %
-                </th>
-                <th scope="col" className="px-3 py-2">
-                  Cross-post
-                </th>
-                <th scope="col" className="px-3 py-2 text-right">
-                  {locale === "vi" ? "Thao tác" : "Actions"}
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {filteredTasks.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-3 py-6 text-center text-muted-foreground">
-                    {t.noTasks}
-                  </td>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-[13px] tabular-nums">
+              <thead>
+                <tr className="border-b border-border bg-muted text-left text-xs font-medium text-muted-foreground">
+                  <th scope="col" className="px-4 py-3">
+                    Mã
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    {VI.subjectLabel}
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    {VI.statusLabel}
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    Tiến độ
+                  </th>
+                  <th scope="col" className="px-4 py-3">
+                    Đăng chéo
+                  </th>
+                  <th scope="col" className="px-4 py-3 text-right">
+                    Thao tác
+                  </th>
                 </tr>
-              ) : (
-                filteredTasks.map((task) => {
-                  const badge = getTaskStateBadge(task.state, locale);
+              </thead>
+              <tbody className="divide-y divide-border">
+                {filteredTasks.map((task) => {
+                  const badge = getTaskStateBadge(task.state);
                   const subject = String(task.params?.video_subject ?? "-");
                   const hasVideo = Boolean(task.videos?.[0] ?? task.combined_videos?.[0]);
                   const isBusy = task.state !== 1 && task.state !== -1;
+                  const crossPostLabel = task.cross_post_state
+                    ? (CROSS_POST_STATE_VI[task.cross_post_state] ?? task.cross_post_state)
+                    : null;
                   return (
-                    <tr key={task.task_id} className="hover:bg-muted/60">
-                      <td className="px-3 py-2 font-mono text-[11px]">
+                    <tr key={task.task_id} className="ui-transition hover:bg-muted/60">
+                      <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
                         {task.task_id.slice(0, 12)}
                       </td>
-                      <td className="max-w-xs truncate px-3 py-2 font-semibold">{subject}</td>
-                      <td className="px-3 py-2">
+                      <td className="max-w-xs truncate px-4 py-3 font-medium text-foreground">
+                        {subject}
+                      </td>
+                      <td className="px-4 py-3">
                         <AppBadge size="sm" variant={badge.variant} label={badge.label} />
                       </td>
-                      <td className="px-3 py-2 font-bold">{task.progress}%</td>
-                      <td className="px-3 py-2">
-                        {task.cross_post_state ? (
-                          <AppBadge size="sm" variant="outline" label={task.cross_post_state} />
+                      <td className="px-4 py-3 font-medium text-foreground">{task.progress}%</td>
+                      <td className="px-4 py-3">
+                        {crossPostLabel ? (
+                          <AppBadge size="sm" variant="outline" label={crossPostLabel} />
                         ) : (
-                          "-"
+                          <span className="text-muted-foreground">-</span>
                         )}
                       </td>
-                      <td className="px-3 py-2 text-right">
-                        <div className="inline-flex items-center gap-1">
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
                           {hasVideo && (
                             <AppButton
                               size="sm"
@@ -159,7 +167,7 @@ export function TasksPage({ locale }: TasksPageProps) {
                               iconLeft={<Eye className="size-3.5" />}
                               onClick={() => handleOpenPreview(task)}
                             >
-                              {locale === "vi" ? "Xem" : "Play"}
+                              Xem
                             </AppButton>
                           )}
                           <AppButton
@@ -167,24 +175,23 @@ export function TasksPage({ locale }: TasksPageProps) {
                             variant="danger"
                             disabled={isBusy}
                             iconLeft={<Trash2 className="size-3.5" />}
-                            aria-label={t.deleteBtn}
+                            aria-label={VI.deleteBtn}
                             onClick={() => setDeleteTarget(task.task_id)}
                           />
                         </div>
                       </td>
                     </tr>
                   );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </AppCard>
 
       <TaskDeleteDialog
         open={Boolean(deleteTarget)}
         taskId={deleteTarget}
-        locale={locale}
         busy={deleteBusy}
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
@@ -201,12 +208,12 @@ export function TasksPage({ locale }: TasksPageProps) {
             controls
             autoPlay
             src={previewTask.src}
-            className="max-h-[65vh] w-full rounded-[3px] bg-sign-ink"
+            className="max-h-[65vh] w-full rounded-[8px] bg-black"
           >
             <track kind="captions" />
           </video>
         )}
       </AppDialog>
-    </>
+    </div>
   );
 }

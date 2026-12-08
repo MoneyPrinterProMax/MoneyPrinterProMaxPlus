@@ -29,7 +29,7 @@ export function AppInput({
   error,
   required = false,
   disabled = false,
-  revealToggleLabel,
+  revealToggleLabel = { show: "Hiện", hide: "Ẩn" },
   iconLeft,
   iconRight,
   fullWidth = true,
@@ -51,20 +51,22 @@ export function AppInput({
 
   return (
     <div
-      className={fullWidth ? "flex w-full flex-col gap-1 min-w-0" : "flex flex-col gap-1 min-w-0"}
+      className={
+        fullWidth ? "flex w-full flex-col gap-1.5 min-w-0" : "flex flex-col gap-1.5 min-w-0"
+      }
     >
       {label && (
-        <label htmlFor={inputId} className="text-xs font-bold leading-tight text-foreground">
+        <label htmlFor={inputId} className="text-[13px] font-medium leading-tight text-foreground">
           {label}
           {required && <span className="ml-0.5 text-destructive">*</span>}
         </label>
       )}
       <div
         className={[
-          "flex h-8 items-center gap-1.5 rounded-[3px] px-2.5 text-xs",
+          "ui-transition flex h-9 items-center gap-2 rounded-[8px] px-3 text-[13px]",
           variant === "bare"
             ? "bg-transparent border-0 px-0"
-            : "border-[1.5px] border-input bg-background text-foreground focus-within:border-ring",
+            : "border border-input bg-input-bg text-foreground hover:border-input-hover focus-within:border-ring",
           error ? "border-destructive" : "",
           disabled ? "opacity-45" : "",
           className,
@@ -87,16 +89,16 @@ export function AppInput({
           aria-describedby={error ? errorId : undefined}
           onChange={(event) => onChange?.(event.target.value)}
           onKeyDown={onKeyDown}
-          className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none tabular-nums"
+          className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none tabular-nums"
         />
-        {isPassword && revealToggleLabel && (
+        {isPassword && (
           <button
             type="button"
             disabled={disabled}
             aria-pressed={revealed}
             aria-label={revealed ? revealToggleLabel.hide : revealToggleLabel.show}
             onClick={() => setRevealed((prev) => !prev)}
-            className="shrink-0 rounded-[2px] p-1 text-muted-foreground hover:text-foreground"
+            className="shrink-0 rounded-[6px] p-1 text-muted-foreground hover:text-foreground"
           >
             {revealed ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
           </button>
@@ -104,7 +106,7 @@ export function AppInput({
         {iconRight && <span className="shrink-0 text-muted-foreground">{iconRight}</span>}
       </div>
       {error && (
-        <p id={errorId} role="alert" className="m-0 text-[11px] font-medium text-destructive">
+        <p id={errorId} role="alert" className="m-0 text-xs font-medium text-destructive">
           {error}
         </p>
       )}

@@ -17,8 +17,8 @@ const TRACK_SIZE: Record<"sm" | "md" | "lg", string> = {
 
 const THUMB_SIZE: Record<"sm" | "md" | "lg", { off: string; on: string }> = {
   sm: { off: "size-2.5 translate-x-0.5", on: "size-2.5 translate-x-3.5" },
-  md: { off: "size-3.5 translate-x-0.5", on: "size-3.5 translate-x-4.5" },
-  lg: { off: "size-4 translate-x-0.5", on: "size-4 translate-x-5.5" },
+  md: { off: "size-3.5 translate-x-0.5", on: "size-3.5 translate-x-[18px]" },
+  lg: { off: "size-4 translate-x-0.5", on: "size-4 translate-x-6" },
 };
 
 export function AppToggle({
@@ -33,7 +33,7 @@ export function AppToggle({
   const thumb = THUMB_SIZE[size];
 
   return (
-    <div className="inline-flex items-center gap-2">
+    <div className="inline-flex items-center gap-2.5">
       <button
         id={id}
         type="button"
@@ -43,24 +43,24 @@ export function AppToggle({
         disabled={disabled}
         onClick={() => onChange?.(!checked)}
         className={[
-          "signage-snap relative inline-flex shrink-0 items-center rounded-[3px] border-[1.5px] border-border-strong",
+          "ui-transition relative inline-flex shrink-0 items-center rounded-full border border-transparent",
           TRACK_SIZE[size],
-          checked ? "bg-sign-yellow" : "bg-secondary",
+          checked ? "bg-primary" : "bg-switch-off",
           disabled ? "opacity-45 cursor-not-allowed" : "",
         ].join(" ")}
       >
         <span
           aria-hidden="true"
           className={[
-            "signage-snap inline-block rounded-[2px]",
-            checked ? `${thumb.on} bg-sign-ink` : `${thumb.off} bg-foreground`,
+            "ui-transition inline-block rounded-full bg-white",
+            checked ? thumb.on : thumb.off,
           ].join(" ")}
         />
       </button>
       {label && (
         <label
           htmlFor={id}
-          className="cursor-pointer select-none text-xs font-bold text-foreground"
+          className="cursor-pointer select-none text-[13px] font-medium text-foreground"
         >
           {label}
         </label>

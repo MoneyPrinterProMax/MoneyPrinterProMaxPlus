@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { CatalogsResponse, TaskVideoPayload } from "../../shared/api";
-import type { Locale } from "../../shared/i18n";
+import { VI } from "../../shared/i18n";
 import { MaterialUploadDialog } from "./dialog/MaterialUploadDialog";
 import { MediaVoiceStylePanel } from "./MediaVoiceStylePanel";
 import { RenderMonitorPanel } from "./RenderMonitorPanel";
@@ -8,11 +8,10 @@ import { ScriptComposerPanel } from "./ScriptComposerPanel";
 import { loadDraftParams, saveDraftParams } from "./utils/videoParamsDraft";
 
 interface StudioPageProps {
-  locale: Locale;
   catalogs?: CatalogsResponse;
 }
 
-export function StudioPage({ locale, catalogs }: StudioPageProps) {
+export function StudioPage({ catalogs }: StudioPageProps) {
   const [params, setParams] = useState<TaskVideoPayload>(() => loadDraftParams());
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -27,20 +26,26 @@ export function StudioPage({ locale, catalogs }: StudioPageProps) {
 
   return (
     <>
-      <div className="grid grid-cols-1 items-start gap-2.5 lg:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,1fr)]">
-        <ScriptComposerPanel locale={locale} params={params} onChange={updateParams} />
-        <MediaVoiceStylePanel
-          locale={locale}
-          catalogs={catalogs}
-          params={params}
-          onChange={updateParams}
-          onOpenUpload={() => setUploadOpen(true)}
-        />
-        <div className="lg:col-span-2 xl:col-span-1">
+      <h1 className="m-0 mb-5 text-xl font-semibold tracking-[-0.02em] text-foreground">
+        {VI.appTitle}
+      </h1>
+
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="flex min-w-0 flex-col gap-5">
+          <ScriptComposerPanel params={params} onChange={updateParams} />
+          <MediaVoiceStylePanel
+            catalogs={catalogs}
+            params={params}
+            onChange={updateParams}
+            onOpenUpload={() => setUploadOpen(true)}
+          />
+        </div>
+
+        <div className="lg:sticky lg:top-6">
           <RenderMonitorPanel
-            locale={locale}
             params={params}
             activeTaskId={activeTaskId}
+            onChange={updateParams}
             onTaskSubmitted={setActiveTaskId}
           />
         </div>
@@ -48,7 +53,6 @@ export function StudioPage({ locale, catalogs }: StudioPageProps) {
 
       <MaterialUploadDialog
         open={uploadOpen}
-        locale={locale}
         onClose={() => setUploadOpen(false)}
         onUploaded={(kind, file) => {
           if (kind === "material") {

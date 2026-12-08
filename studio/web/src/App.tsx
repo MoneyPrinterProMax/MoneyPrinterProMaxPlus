@@ -6,7 +6,6 @@ import { SettingsPage } from "./features/settings/SettingsPage";
 import { StudioPage } from "./features/studio/StudioPage";
 import { TasksPage } from "./features/tasks/TasksPage";
 import { fetchBootstrap, fetchCatalogs } from "./shared/api";
-import { type Locale, persistLocale, readInitialLocale } from "./shared/i18n";
 
 function readInitialTheme(): "dark" | "light" {
   try {
@@ -19,11 +18,14 @@ function readInitialTheme(): "dark" | "light" {
 export function App() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<StudioTab>("studio");
-  const [locale, setLocale] = useState<Locale>(() => readInitialLocale());
   const [theme, setTheme] = useState<"dark" | "light">(() => readInitialTheme());
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    const meta = document.getElementById("meta-theme-color");
+    if (meta) {
+      meta.setAttribute("content", theme === "light" ? "#f6f7f9" : "#0e1013");
+    }
     try {
       localStorage.setItem("mppm-theme", theme);
     } catch {
@@ -43,11 +45,6 @@ export function App() {
     staleTime: 60_000,
   });
 
-  function handleLocaleChange(next: Locale) {
-    setLocale(next);
-    persistLocale(next);
-  }
-
   function handleSettingsChanged() {
     void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
     void queryClient.invalidateQueries({ queryKey: ["studio-catalogs"] });
@@ -57,21 +54,15 @@ export function App() {
     <StudioShell
       activeTab={activeTab}
       onTabChange={setActiveTab}
-      locale={locale}
-      onLocaleChange={handleLocaleChange}
       theme={theme}
       onThemeChange={setTheme}
       bootstrap={bootstrapQuery.data}
       backendError={bootstrapQuery.isError}
     >
-      {activeTab === "studio" && <StudioPage locale={locale} catalogs={catalogsQuery.data} />}
-      {activeTab === "tasks" && <TasksPage locale={locale} />}
+      {activeTab === "studio" && <StudioPage catalogs={catalogsQuery.data} />}
+      {activeTab === "tasks" && <TasksPage onCreateNew={() => setActiveTab("studio")} />}
       {activeTab === "settings" && (
-        <SettingsPage
-          locale={locale}
-          catalogs={catalogsQuery.data}
-          onSettingsChanged={handleSettingsChanged}
-        />
+        <SettingsPage catalogs={catalogsQuery.data} onSettingsChanged={handleSettingsChanged} />
       )}
       <Toaster />
     </StudioShell>

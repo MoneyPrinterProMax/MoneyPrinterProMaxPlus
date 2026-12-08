@@ -1,15 +1,12 @@
 import type { AppBadgeVariant } from "../../../components/ui/AppBadge";
-import type { Locale } from "../../../shared/i18n";
+import { VI } from "../../../shared/i18n";
 
-export function getTaskStateBadge(
-  state: number,
-  locale: Locale,
-): { variant: AppBadgeVariant; label: string } {
+export function getTaskStateBadge(state: number): { variant: AppBadgeVariant; label: string } {
   if (state === 1) {
-    return { variant: "success", label: locale === "vi" ? "Hoàn tất" : "Complete" };
+    return { variant: "success", label: VI.statusDone };
   }
   if (state === -1) {
-    return { variant: "danger", label: locale === "vi" ? "Lỗi" : "Failed" };
+    return { variant: "danger", label: VI.statusFailed };
   }
-  return { variant: "warning", label: locale === "vi" ? "Đang xử lý" : "Processing" };
+  return { variant: "warning", label: VI.statusProcessing };
 }

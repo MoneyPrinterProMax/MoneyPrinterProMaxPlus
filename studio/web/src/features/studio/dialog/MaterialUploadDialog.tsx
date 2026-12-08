@@ -10,22 +10,16 @@ import {
   uploadBgmFile,
   uploadMaterialFile,
 } from "../../../shared/api";
-import type { Locale } from "../../../shared/i18n";
+import { VI } from "../../../shared/i18n";
 import { toast } from "../../../shared/toastStore";
 
 interface MaterialUploadDialogProps {
   open: boolean;
-  locale: Locale;
   onClose: () => void;
   onUploaded: (kind: "material" | "bgm", file: string) => void;
 }
 
-export function MaterialUploadDialog({
-  open,
-  locale,
-  onClose,
-  onUploaded,
-}: MaterialUploadDialogProps) {
+export function MaterialUploadDialog({ open, onClose, onUploaded }: MaterialUploadDialogProps) {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<"material" | "bgm">("material");
   const [busy, setBusy] = useState(false);
@@ -51,9 +45,9 @@ export function MaterialUploadDialog({
         const refreshed = await fetchCatalogs(true);
         queryClient.setQueryData(["studio-catalogs"], refreshed);
       }
-      toast.success(locale === "vi" ? "Đã tải lên tệp thành công" : "Upload complete");
+      toast.success("Đã tải lên tệp thành công");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Upload failed");
+      toast.error(err instanceof Error ? err.message : "Tải lên thất bại");
     } finally {
       setBusy(false);
       event.target.value = "";
@@ -64,34 +58,26 @@ export function MaterialUploadDialog({
     <AppDialog
       open={open}
       onClose={onClose}
-      title={locale === "vi" ? "Tải lên tư liệu cục bộ" : "Upload local media"}
+      title="Tải lên tư liệu"
       footer={
         <AppButton variant="secondary" onClick={onClose}>
-          {locale === "vi" ? "Đóng" : "Close"}
+          {VI.closeLabel}
         </AppButton>
       }
     >
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-4">
         <AppTabs
           value={tab}
           onChange={setTab}
           items={[
-            { key: "material", label: locale === "vi" ? "Video / Ảnh" : "Video / Image" },
-            { key: "bgm", label: locale === "vi" ? "Nhạc nền" : "Background music" },
+            { key: "material", label: "Video hoặc Ảnh" },
+            { key: "bgm", label: "Nhạc nền" },
           ]}
         />
 
-        <label className="flex cursor-pointer items-center justify-center gap-2 rounded-[3px] border-2 border-dashed border-border-strong bg-muted p-4 text-xs font-bold hover:border-sign-yellow">
-          <Upload className="size-4" />
-          <span>
-            {busy
-              ? locale === "vi"
-                ? "Đang tải lên..."
-                : "Uploading..."
-              : locale === "vi"
-                ? "Chọn tệp từ máy"
-                : "Choose file"}
-          </span>
+        <label className="ui-transition flex cursor-pointer flex-col items-center justify-center gap-2 rounded-[10px] border border-dashed border-border-strong bg-muted p-6 text-[13px] font-medium text-foreground hover:border-primary hover:bg-secondary">
+          <Upload className="size-5 text-muted-foreground" />
+          <span>{busy ? "Đang tải lên..." : "Chọn tệp từ máy"}</span>
           <input
             type="file"
             disabled={busy}
@@ -106,19 +92,17 @@ export function MaterialUploadDialog({
         </label>
 
         {tab === "material" && (
-          <div className="max-h-48 overflow-y-auto rounded-[3px] border border-border">
+          <div className="max-h-48 overflow-y-auto rounded-[8px] border border-border">
             {(materialsQuery.data?.files ?? []).length === 0 ? (
-              <p className="m-0 p-2.5 text-xs text-muted-foreground">
-                {locale === "vi" ? "Chưa có tư liệu cục bộ" : "No local materials yet"}
-              </p>
+              <p className="m-0 p-3 text-xs text-muted-foreground">Chưa có tư liệu nào</p>
             ) : (
               <ul className="m-0 list-none divide-y divide-border p-0 text-xs">
                 {(materialsQuery.data?.files ?? []).map((item) => (
                   <li
                     key={item.file}
-                    className="flex items-center justify-between px-2.5 py-1.5 tabular-nums"
+                    className="flex items-center justify-between px-3 py-2 tabular-nums"
                   >
-                    <span className="truncate font-medium">{item.name}</span>
+                    <span className="truncate font-medium text-foreground">{item.name}</span>
                     <span className="shrink-0 text-muted-foreground">
                       {(item.size / (1024 * 1024)).toFixed(2)} MB
                     </span>

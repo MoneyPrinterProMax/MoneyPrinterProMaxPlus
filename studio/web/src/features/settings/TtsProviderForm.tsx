@@ -5,12 +5,11 @@ import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
 import { AppInput } from "../../components/ui/AppInput";
 import { patchSettings, type SettingsResponse } from "../../shared/api";
-import { type Locale, MESSAGES } from "../../shared/i18n";
+import { MASKED_PLACEHOLDER, VI } from "../../shared/i18n";
 import { toast } from "../../shared/toastStore";
 import { buildDirtySectionPatch, MASK_SENTINEL } from "./utils/settingsMask";
 
 interface TtsProviderFormProps {
-  locale: Locale;
   settings?: SettingsResponse;
   onSaved: () => void;
 }
@@ -21,6 +20,23 @@ const MATERIAL_KEY_FIELDS = [
   "coverr_api_keys",
   "wavespeed_api_keys",
 ] as const;
+
+const MATERIAL_LABELS_VI: Record<(typeof MATERIAL_KEY_FIELDS)[number], string> = {
+  pexels_api_keys: "Khóa Pexels",
+  pixabay_api_keys: "Khóa Pixabay",
+  coverr_api_keys: "Khóa Coverr",
+  wavespeed_api_keys: "Khóa WaveSpeed",
+};
+
+const FIELD_LABELS_VI: Record<string, string> = {
+  api_key: "Khóa API",
+  speech_key: "Khóa Speech",
+  speech_region: "Khu vực (Region)",
+  base_url: "Đường dẫn API",
+  model_id: "Mô hình",
+  model: "Mô hình",
+  voice_id: "Mã giọng đọc",
+};
 
 const TTS_SECTIONS = [
   { section: "azure", label: "Azure Speech", keys: ["speech_key", "speech_region"] },
@@ -37,8 +53,7 @@ const TTS_SECTIONS = [
   { section: "voxcpm", label: "VoxCPM", keys: ["base_url", "api_key", "model_id", "voice_id"] },
 ] as const;
 
-export function TtsProviderForm({ locale, settings, onSaved }: TtsProviderFormProps) {
-  const t = MESSAGES[locale];
+export function TtsProviderForm({ settings, onSaved }: TtsProviderFormProps) {
   const [sectionsDraft, setSectionsDraft] = useState<Record<string, Record<string, unknown>>>({});
   const [busy, setBusy] = useState(false);
 
@@ -82,18 +97,18 @@ export function TtsProviderForm({ locale, settings, onSaved }: TtsProviderFormPr
     try {
       await patchSettings(payload);
       onSaved();
-      toast.success(locale === "vi" ? "Đã lưu khóa TTS và nguồn video" : "Saved TTS & media keys");
+      toast.success("Đã lưu khóa giọng đọc và nguồn tư liệu");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Save failed");
+      toast.error(err instanceof Error ? err.message : "Lưu cấu hình thất bại");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      <AppCard title={locale === "vi" ? "Khóa nguồn tư liệu" : "Stock & AI video keys"}>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+    <div className="flex flex-col gap-4">
+      <AppCard title="Khóa nguồn tư liệu">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {MATERIAL_KEY_FIELDS.map((key) => {
             const meta = settings?.secrets.app?.[key];
             const raw = sectionsDraft.app?.[key];
@@ -105,15 +120,19 @@ export function TtsProviderForm({ locale, settings, onSaved }: TtsProviderFormPr
                 ? ""
                 : String(raw ?? "");
             return (
-              <div key={key} className="flex flex-col gap-1">
+              <div key={key} className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold">{key}</span>
+                  <span className="text-[13px] font-medium text-foreground">
+                    {MATERIAL_LABELS_VI[key]}
+                  </span>
                   {meta?.configured && <AppBadge size="sm" variant="success" label={meta.masked} />}
                 </div>
                 <AppInput
                   type="password"
-                  revealToggleLabel={{ show: t.showSecret, hide: t.hideSecret }}
-                  placeholder={meta?.configured ? MASK_SENTINEL : "key1, key2"}
+                  revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
+                  placeholder={
+                    meta?.configured ? MASKED_PLACEHOLDER : "Nhập khóa, cách nhau dấu phẩy"
+                  }
                   value={displayVal}
                   onChange={(next) => updateField("app", key, next)}
                 />
@@ -123,16 +142,16 @@ export function TtsProviderForm({ locale, settings, onSaved }: TtsProviderFormPr
         </div>
       </AppCard>
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {TTS_SECTIONS.map((group) => (
           <AppCard key={group.section} title={group.label}>
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-3">
               {group.keys.map((key) => {
                 const secretMeta = settings?.secrets[group.section]?.[key];
                 const isSecret = Boolean(secretMeta);
                 const rawVal = String(sectionsDraft[group.section]?.[key] ?? "");
                 return (
-                  <div key={key} className="flex flex-col gap-1">
+                  <div key={key} className="flex flex-col gap-1.5">
                     {isSecret && secretMeta?.configured && (
                       <div className="flex justify-end">
                         <AppBadge size="sm" variant="success" label={secretMeta.masked} />
@@ -141,10 +160,10 @@ export function TtsProviderForm({ locale, settings, onSaved }: TtsProviderFormPr
                     <AppInput
                       type={isSecret ? "password" : "text"}
                       revealToggleLabel={
-                        isSecret ? { show: t.showSecret, hide: t.hideSecret } : undefined
+                        isSecret ? { show: VI.showSecret, hide: VI.hideSecret } : undefined
                       }
-                      label={key}
-                      placeholder={isSecret && secretMeta?.configured ? MASK_SENTINEL : ""}
+                      label={FIELD_LABELS_VI[key] ?? key}
+                      placeholder={isSecret && secretMeta?.configured ? MASKED_PLACEHOLDER : ""}
                       value={rawVal === MASK_SENTINEL ? "" : rawVal}
                       onChange={(next) => updateField(group.section, key, next)}
                     />
@@ -163,7 +182,7 @@ export function TtsProviderForm({ locale, settings, onSaved }: TtsProviderFormPr
           loading={busy}
           onClick={handleSave}
         >
-          {t.saveSettingsBtn}
+          {VI.saveSettingsBtn}
         </AppButton>
       </div>
     </div>

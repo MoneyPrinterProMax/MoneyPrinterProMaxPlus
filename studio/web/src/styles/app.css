@@ -2,109 +2,123 @@
 
 :root {
   color-scheme: light;
-  --sign-yellow: #f2c200;
-  --sign-ink: #111315;
-  --subband-bg: #111315;
-  --subband-fg: #f4f4f2;
-  --subband-muted: #b8bcc2;
-  --subband-divider: #2b3036;
-  --background: #eaeae6;
-  --foreground: #111315;
+  --background: #f6f7f9;
+  --foreground: #101828;
+  --sidebar: #ffffff;
   --card: #ffffff;
-  --card-foreground: #111315;
+  --card-foreground: #101828;
   --popover: #ffffff;
-  --popover-foreground: #111315;
-  --primary: #111315;
+  --popover-foreground: #101828;
+  --stage: #eef0f4;
+  --input-bg: #ffffff;
+  --input: #d0d5dd;
+  --input-hover: #98a2b3;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
   --primary-foreground: #ffffff;
-  --secondary: #e2e2dc;
-  --secondary-foreground: #111315;
-  --muted: #efefeb;
-  --muted-foreground: #454a52;
-  --accent: #f2c200;
-  --accent-foreground: #111315;
-  --destructive: #c92525;
+  --accent-soft: #eff6ff;
+  --accent-fg: #1d4ed8;
+  --secondary: #eef0f4;
+  --secondary-hover: #e4e7ec;
+  --secondary-foreground: #1d2939;
+  --muted: #f2f4f7;
+  --muted-foreground: #475467;
+  --border: #e4e7ec;
+  --border-strong: #cbd5e1;
+  --ring: #2563eb;
+  --switch-off: #cbd5e1;
+  --success: #16a34a;
+  --success-soft: #dcfce7;
+  --success-fg: #15803d;
+  --warning: #d97706;
+  --warning-soft: #fef3c7;
+  --warning-fg: #b45309;
+  --destructive: #dc2626;
+  --destructive-hover: #b91c1c;
   --destructive-foreground: #ffffff;
-  --success: #186a3b;
-  --success-foreground: #ffffff;
-  --warning: #f2c200;
-  --warning-foreground: #111315;
-  --info: #111315;
-  --info-foreground: #f2c200;
-  --border: #c5c6bf;
-  --border-strong: #111315;
-  --input: #8f928b;
-  --ring: #111315;
+  --destructive-soft: #fee2e2;
+  --destructive-fg: #b91c1c;
   --font-sans:
     "Noto Sans Variable", "Noto Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --subband-bg: #0b0d0f;
-  --subband-fg: #f3f4f6;
-  --subband-muted: #9ca3af;
-  --subband-divider: #262b33;
-  --background: #121417;
-  --foreground: #f3f4f6;
-  --card: #1a1d22;
-  --card-foreground: #f3f4f6;
-  --popover: #1e2228;
-  --popover-foreground: #f3f4f6;
-  --primary: #f2c200;
-  --primary-foreground: #111315;
-  --secondary: #262b33;
-  --secondary-foreground: #f3f4f6;
-  --muted: #22262d;
-  --muted-foreground: #a3aab5;
-  --accent: #f2c200;
-  --accent-foreground: #111315;
+  --background: #0e1013;
+  --foreground: #f1f3f5;
+  --sidebar: #13161b;
+  --card: #171a20;
+  --card-foreground: #f1f3f5;
+  --popover: #1d2129;
+  --popover-foreground: #f1f3f5;
+  --stage: #101318;
+  --input-bg: #11141a;
+  --input: #2a303c;
+  --input-hover: #3b4454;
+  --primary: #2563eb;
+  --primary-hover: #3b82f6;
+  --primary-foreground: #ffffff;
+  --accent-soft: rgba(59, 130, 246, 0.14);
+  --accent-fg: #93c5fd;
+  --secondary: #222630;
+  --secondary-hover: #2b313e;
+  --secondary-foreground: #e5e7eb;
+  --muted: #1b1f27;
+  --muted-foreground: #949ca8;
+  --border: #242933;
+  --border-strong: #353d4b;
+  --ring: #60a5fa;
+  --switch-off: #353d4b;
+  --success: #22c55e;
+  --success-soft: rgba(34, 197, 94, 0.14);
+  --success-fg: #86efac;
+  --warning: #f59e0b;
+  --warning-soft: rgba(245, 158, 11, 0.14);
+  --warning-fg: #fcd34d;
   --destructive: #dc2626;
+  --destructive-hover: #ef4444;
   --destructive-foreground: #ffffff;
-  --success: #1e7e48;
-  --success-foreground: #ffffff;
-  --warning: #f2c200;
-  --warning-foreground: #111315;
-  --info: #262b33;
-  --info-foreground: #f2c200;
-  --border: #2f353f;
-  --border-strong: #525b6a;
-  --input: #3e4654;
-  --ring: #f2c200;
+  --destructive-soft: rgba(239, 68, 68, 0.14);
+  --destructive-fg: #fca5a5;
 }
 
 @theme inline {
-  --color-sign-yellow: var(--sign-yellow);
-  --color-sign-ink: var(--sign-ink);
-  --color-subband-bg: var(--subband-bg);
-  --color-subband-fg: var(--subband-fg);
-  --color-subband-muted: var(--subband-muted);
-  --color-subband-divider: var(--subband-divider);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-sidebar: var(--sidebar);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
+  --color-stage: var(--stage);
+  --color-input-bg: var(--input-bg);
+  --color-input: var(--input);
+  --color-input-hover: var(--input-hover);
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-fg: var(--accent-fg);
   --color-secondary: var(--secondary);
+  --color-secondary-hover: var(--secondary-hover);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
-  --color-success: var(--success);
-  --color-success-foreground: var(--success-foreground);
-  --color-warning: var(--warning);
-  --color-warning-foreground: var(--warning-foreground);
-  --color-info: var(--info);
-  --color-info-foreground: var(--info-foreground);
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
-  --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-switch-off: var(--switch-off);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-success-fg: var(--success-fg);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-warning-fg: var(--warning-fg);
+  --color-destructive: var(--destructive);
+  --color-destructive-hover: var(--destructive-hover);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-destructive-fg: var(--destructive-fg);
   --font-sans: var(--font-sans);
 }
 
@@ -125,20 +139,19 @@ body {
   min-height: 100dvh;
   background: var(--background);
   color: var(--foreground);
-  font: 14px / 1.4 var(--font-sans);
+  font: 14px / 1.5 var(--font-sans);
   caret-color: var(--ring);
   -webkit-font-smoothing: antialiased;
 }
 
 ::selection {
-  background: #f2c200;
-  color: #111315;
+  background: var(--primary);
+  color: #ffffff;
 }
 
 :focus-visible {
-  outline: 2px solid #f2c200;
-  outline-offset: 1px;
-  box-shadow: 0 0 0 1px #111315;
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 *::-webkit-scrollbar {
@@ -147,12 +160,12 @@ body {
 }
 
 *::-webkit-scrollbar-track {
-  background: var(--muted);
+  background: transparent;
 }
 
 *::-webkit-scrollbar-thumb {
   background: var(--border-strong);
-  border-radius: 0;
+  border-radius: 9999px;
 }
 
 button:not(:disabled) {
@@ -163,40 +176,33 @@ button:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 
-.signage-snap {
+.ui-transition {
   transition:
-    background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    color 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.signage-hatch {
-  background-image: repeating-linear-gradient(
-    -45deg,
-    transparent,
-    transparent 5px,
-    color-mix(in oklab, var(--foreground) 6%, transparent) 5px,
-    color-mix(in oklab, var(--foreground) 6%, transparent) 10px
-  );
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .signage-snap {
+  .ui-transition {
     transition: none;
   }
 }
 
-dialog.signage-dialog {
+dialog.studio-dialog {
   padding: 0;
   margin: auto;
-  border: 2px solid var(--border-strong);
-  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
   background: var(--card);
   color: var(--card-foreground);
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.4);
   max-width: calc(100vw - 24px);
 }
 
-dialog.signage-dialog::backdrop {
-  background: rgba(17, 19, 21, 0.72);
+dialog.studio-dialog::backdrop {
+  background: rgba(9, 11, 15, 0.65);
+  backdrop-filter: blur(2px);
 }

@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react";
 import { useMemo, useState } from "react";
 import { AppDropdown } from "../../components/ui/AppDropdown";
 import { AppInput } from "../../components/ui/AppInput";
@@ -55,20 +56,22 @@ export function AdvancedSchemaFields({
   if (extraEntries.length === 0) return null;
 
   return (
-    <div className="border-t border-border pt-2">
+    <div className="border-t border-border pt-3">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        className="flex w-full items-center justify-between text-left text-xs font-bold text-foreground hover:text-sign-yellow"
+        className="flex w-full items-center justify-between text-left text-[13px] font-medium text-foreground hover:text-accent-fg"
       >
-        <span>
+        <span className="tabular-nums">
           {title} ({extraEntries.length})
         </span>
-        <span>{open ? "-" : "+"}</span>
+        <ChevronDown
+          className={`size-4 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
+        />
       </button>
       {open && (
-        <div className="mt-2.5 flex flex-col gap-2.5">
+        <div className="mt-3 flex flex-col gap-3">
           {extraEntries.map(([key, prop]) => {
             const label = prop.title || key;
             const enumVals = resolveEnumValues(prop, schema?.$defs);
