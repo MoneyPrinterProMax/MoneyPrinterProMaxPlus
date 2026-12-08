@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter
@@ -263,10 +264,43 @@ def update_storage_directory(body: StorageDirectoryRequest) -> dict[str, Any]:
     }
 
 
+class OpenStorageDirectoryRequest(BaseModel):
+    path: str = Field(default="", max_length=1024)
+
+
 @router.post("/settings/storage/open")
-def open_storage_directory() -> dict[str, bool]:
-    """Open the active desktop storage root in the OS file manager."""
-    target = desktop_storage.configured_directory() or paths.storage_root()
+def open_storage_directory(
+    body: OpenStorageDirectoryRequest | None = None,
+) -> dict[str, bool]:
+    """Open the active desktop storage root or a validated subpath inside it."""
+    allowed_roots = [paths.storage_root().resolve()]
+    configured = desktop_storage.configured_directory()
+    if configured:
+        allowed_roots.append(configured.resolve())
+
+    raw_path = (body.path if body else "").strip()
+    if raw_path:
+        try:
+            candidate = Path(raw_path).resolve()
+        except OSError as exc:
+            raise StudioHttpError(
+                status_code=400,
+                message=f"Invalid directory path: {exc}",
+                code="INVALID_STORAGE_PATH",
+            ) from exc
+        if not any(
+            candidate == root or candidate.is_relative_to(root)
+            for root in allowed_roots
+        ):
+            raise StudioHttpError(
+                status_code=403,
+                message="Requested path is outside active storage directories",
+                code="FORBIDDEN_STORAGE_PATH",
+            )
+        target = candidate
+    else:
+        target = configured or paths.storage_root()
+
     target.mkdir(parents=True, exist_ok=True)
     desktop_storage.open_directory(target)
     return {"opened": True}

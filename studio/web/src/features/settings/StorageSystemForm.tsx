@@ -102,7 +102,15 @@ export function StorageSystemForm({ locale, settings, onSaved }: StorageSystemFo
             <AppButton
               variant="secondary"
               iconLeft={<FolderOpen className="size-3.5" />}
-              onClick={() => openPathInExplorer(storagePath)}
+              onClick={() => {
+                const openTarget =
+                  settings?.storage.configured_directory ||
+                  settings?.storage.active_directory ||
+                  storagePath;
+                void openPathInExplorer(openTarget).catch((err) => {
+                  toast.error(err instanceof Error ? err.message : "Open failed");
+                });
+              }}
             >
               {t.openFolderBtn}
             </AppButton>

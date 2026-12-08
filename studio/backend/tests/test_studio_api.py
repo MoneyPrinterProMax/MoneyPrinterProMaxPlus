@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app.config import config
 from app.models.llm_provider import LLM_PROVIDER_REGISTRY
 from app.services import state as sm
+from app.utils import utils
 from studio.backend.log_buffer import GLOBAL_LOG_KEY, log_buffer
 from studio.backend.routers.catalogs import clear_catalog_cache
 from studio.backend.server import create_studio_app
@@ -23,6 +24,7 @@ def studio_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     tmp_config = tmp_path / "config.toml"
     tmp_config.write_text("", encoding="utf-8")
 
+    monkeypatch.setenv("MPT_HOME", str(tmp_path))
     monkeypatch.setattr(config, "root_dir", str(tmp_path))
     monkeypatch.setattr(config, "config_file", str(tmp_config))
 
@@ -201,7 +203,17 @@ def test_incremental_log_cursor_and_voice_lock_conflict(studio_client):
     headers = {"x-studio-token": SESSION_TOKEN}
 
     task_id = "test-task-live-1234"
-    sm.state.update_task(task_id, state=4, progress=35, videos=[], combined_videos=[])
+    sample_dir = Path(utils.task_dir(task_id))
+    sample_dir.mkdir(parents=True, exist_ok=True)
+    sample_video = sample_dir / "final-1.mp4"
+    sample_video.write_bytes(b"ftypmp42")
+    sm.state.update_task(
+        task_id,
+        state=4,
+        progress=35,
+        videos=[str(sample_video)],
+        combined_videos=[],
+    )
     try:
         seq1 = log_buffer.append(task_id, "INFO", "step 1 done")
         seq2 = log_buffer.append(task_id, "INFO", "step 2 done")
@@ -212,6 +224,7 @@ def test_incremental_log_cursor_and_voice_lock_conflict(studio_client):
         body1 = res1.json()
         assert body1["next_seq"] == seq2
         assert len(body1["lines"]) == 2
+        assert body1["video_urls"] == [f"/tasks/{task_id}/final-1.mp4"]
 
         # Polling with latest watermark returns empty slice immediately.
         res2 = client.get(
@@ -225,7 +238,17 @@ def test_incremental_log_cursor_and_voice_lock_conflict(studio_client):
         )
         assert global_res.status_code == 200
     finally:
+        sample_video.unlink(missing_ok=True)
         sm.state.delete_task(task_id)
+
+    # Opening a path outside active storage roots must return 403.
+    forbidden = client.post(
+        "/api/studio/settings/storage/open",
+        headers=headers,
+        json={"path": str(Path(config.root_dir).parent)},
+    )
+    assert forbidden.status_code == 403
+    assert forbidden.json()["code"] == "FORBIDDEN_STORAGE_PATH"
 
     # Voice preview fails fast with 409 RUNTIME_CONFIG_BUSY when runtime_config_lock is held.
     acquired = config._config_save_lock.acquire(blocking=False)

@@ -1,10 +1,15 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Upload } from "lucide-react";
 import { useState } from "react";
 import { AppButton } from "../../../components/ui/AppButton";
 import { AppDialog } from "../../../components/ui/AppDialog";
 import { AppTabs } from "../../../components/ui/AppTabs";
-import { fetchLocalMaterials, uploadBgmFile, uploadMaterialFile } from "../../../shared/api";
+import {
+  fetchCatalogs,
+  fetchLocalMaterials,
+  uploadBgmFile,
+  uploadMaterialFile,
+} from "../../../shared/api";
 import type { Locale } from "../../../shared/i18n";
 import { toast } from "../../../shared/toastStore";
 
@@ -21,6 +26,7 @@ export function MaterialUploadDialog({
   onClose,
   onUploaded,
 }: MaterialUploadDialogProps) {
+  const queryClient = useQueryClient();
   const [tab, setTab] = useState<"material" | "bgm">("material");
   const [busy, setBusy] = useState(false);
 
@@ -42,6 +48,8 @@ export function MaterialUploadDialog({
       } else {
         const res = await uploadBgmFile(file);
         onUploaded("bgm", res.file);
+        const refreshed = await fetchCatalogs(true);
+        queryClient.setQueryData(["studio-catalogs"], refreshed);
       }
       toast.success(locale === "vi" ? "Đã tải lên tệp thành công" : "Upload complete");
     } catch (err) {

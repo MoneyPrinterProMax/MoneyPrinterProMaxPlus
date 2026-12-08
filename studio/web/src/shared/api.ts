@@ -205,6 +205,7 @@ export interface TaskLiveResponse {
   generation_activity?: TaskStatusRecord["generation_activity"];
   task_dir: string;
   local_files: string[];
+  video_urls?: string[];
   next_seq: number;
   lines: Array<{ seq: number; level: string; text: string }>;
 }

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { FolderOpen, Mic, Play } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
@@ -35,23 +35,25 @@ export function RenderMonitorPanel({
 }: RenderMonitorPanelProps) {
   const t = MESSAGES[locale];
   const [submitting, setSubmitting] = useState(false);
-  const [logCursor, setLogCursor] = useState(0);
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [logsOpen, setLogsOpen] = useState(true);
   const [videoSrc, setVideoSrc] = useState("");
+  const cursorRef = useRef({ taskId: "_global", seq: 0 });
 
   const pollId = activeTaskId ?? "_global";
 
   useEffect(() => {
-    if (!pollId) return;
-    setLogCursor(0);
+    cursorRef.current = { taskId: pollId, seq: 0 };
     setLogs([]);
     setVideoSrc("");
   }, [pollId]);
 
   const liveQuery = useQuery({
     queryKey: ["task-live", pollId],
-    queryFn: () => fetchTaskLive(pollId, logCursor),
+    queryFn: () => {
+      const after = cursorRef.current.taskId === pollId ? cursorRef.current.seq : 0;
+      return fetchTaskLive(pollId, after);
+    },
     refetchInterval: (query) => {
       const state = query.state.data?.task?.state;
       return activeTaskId && (state === undefined || state === 4) ? 1000 : 4000;
@@ -60,18 +62,18 @@ export function RenderMonitorPanel({
 
   useEffect(() => {
     const data = liveQuery.data;
-    if (!data) return;
+    if (!data || data.task_id !== pollId) return;
     if (data.lines.length > 0) {
       setLogs((prev) => [...prev.slice(-300), ...data.lines]);
-      setLogCursor(data.next_seq);
+      cursorRef.current = { taskId: pollId, seq: data.next_seq };
     }
-    const candidate = data.local_files[0] ?? data.task?.videos?.[0];
+    const candidate = data.video_urls?.[0] ?? data.local_files[0] ?? data.task?.videos?.[0];
     if (candidate) {
       void getBackendInfo().then((info) => {
         setVideoSrc(resolveMediaSrc(candidate, info));
       });
     }
-  }, [liveQuery.data]);
+  }, [liveQuery.data, pollId]);
 
   const task = liveQuery.data?.task;
   const progress = Math.max(0, Math.min(100, task?.progress ?? 0));
@@ -232,7 +234,11 @@ export function RenderMonitorPanel({
               size="sm"
               fullWidth
               iconLeft={<FolderOpen className="size-3.5" />}
-              onClick={() => openPathInExplorer(liveQuery.data?.task_dir ?? "")}
+              onClick={() => {
+                void openPathInExplorer(liveQuery.data?.task_dir ?? "").catch((err) => {
+                  toast.error(err instanceof Error ? err.message : "Open failed");
+                });
+              }}
             >
               {t.openFolderBtn}
             </AppButton>

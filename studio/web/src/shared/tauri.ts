@@ -58,8 +58,14 @@ export async function openPathInExplorer(targetPath: string): Promise<void> {
   }
   const backend = await getBackendInfo();
   const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
-  await fetch(`${base}/api/studio/settings/storage/open`, {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (backend.token) headers["x-studio-token"] = backend.token;
+  const response = await fetch(`${base}/api/studio/settings/storage/open`, {
     method: "POST",
-    headers: backend.token ? { "x-studio-token": backend.token } : undefined,
+    headers,
+    body: JSON.stringify({ path: targetPath }),
   });
+  if (!response.ok) {
+    throw new Error(`Cannot open path (HTTP ${response.status})`);
+  }
 }

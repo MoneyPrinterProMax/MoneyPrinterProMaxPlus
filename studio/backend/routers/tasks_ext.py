@@ -6,6 +6,7 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse
@@ -74,6 +75,7 @@ def get_task_live(task_id: str, after: int = Query(default=0, ge=0)) -> dict[str
 
     task_dir = ""
     local_files: list[str] = []
+    video_urls: list[str] = []
     if task is not None:
         base_dir = Path(utils.task_dir()).resolve()
         candidate = (base_dir / task_id).resolve()
@@ -81,8 +83,20 @@ def get_task_live(task_id: str, after: int = Query(default=0, ge=0)) -> dict[str
             task_dir = str(candidate)
         for key in ("videos", "combined_videos"):
             for item in task.get(key) or []:
-                if isinstance(item, str) and os.path.isfile(item):
+                if not isinstance(item, str):
+                    continue
+                if item.startswith(("http://", "https://", "/tasks/")):
+                    video_urls.append(item)
+                    continue
+                try:
+                    resolved = Path(item).resolve()
+                except OSError:
+                    continue
+                if resolved.is_file():
                     local_files.append(item)
+                    if resolved.is_relative_to(base_dir):
+                        rel = resolved.relative_to(base_dir).as_posix()
+                        video_urls.append(f"/tasks/{quote(rel, safe='/')}")
 
     return {
         "task_id": task_id,
@@ -90,6 +104,7 @@ def get_task_live(task_id: str, after: int = Query(default=0, ge=0)) -> dict[str
         "generation_activity": (task or {}).get("generation_activity"),
         "task_dir": task_dir,
         "local_files": local_files,
+        "video_urls": video_urls,
         "next_seq": next_seq,
         "lines": lines,
     }
