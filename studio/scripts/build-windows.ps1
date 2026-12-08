@@ -28,7 +28,7 @@ function Copy-Tree {
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $BuildDir = Join-Path $RepoRoot "storage\studio-desktop\windows-x64"
 if (-not $OutputRoot) {
-    $OutputRoot = Join-Path $BuildDir "dist"
+    $OutputRoot = Join-Path $RepoRoot "build-output"
 }
 $OutputRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputRoot)
 $Media = (Resolve-Path -LiteralPath $MediaToolsDirectory).Path

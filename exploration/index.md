@@ -18,3 +18,8 @@
 ## 5. Gitignore & Dynamic Upstream UI Adoption
 - **Decision:** Root `.gitignore` globally ignores `test_*.py` except `!test/services/test_*.py`. `studio/.gitignore` re-includes `!backend/tests/test_*.py` locally without touching root `.gitignore`.
 - **Decision:** `/api/studio/catalogs` dynamically reads `LLM_PROVIDER_REGISTRY`, `app.services.voice` catalogs, `resource/fonts/`, `resource/songs/`, and `TaskVideoRequest.model_json_schema()`. `AdvancedSchemaFields.tsx` diffs incoming schema properties against known controls so newly merged upstream `VideoParams` fields appear in the UI automatically.
+
+## 6. Build Output Directory & PMS Mapping
+- **Decision:** Configure `studio/src-tauri/.cargo/config.toml` with `target-dir = "../../build-output"` (resolving to `build-output/` at repo root) and set default `$OutputRoot` in `studio/scripts/build-windows.ps1` to `build-output/`. Ignore generated artifacts via `build-output/.gitignore` instead of editing upstream root `.gitignore`.
+- **Why:** Tauri NSIS installer (`build-output/release/bundle/nsis/`) and Windows portable packages (`build-output/`) land in one predictable repo-root folder using relative paths that remain portable across machines while preserving `0` diff against `upstream/main`.
+- **PMS Binding:** Tracked under Pegacorn PMS project `MoneyPrinterProPlusMax` (`code: MPPP01`, `id: cmxedgpz30068rx01fuxelfhz`), attached to shared `common.*`, `webapp.*`, and `agent.coding-rules` knowledge items with `project.overview` and `project.design` synced to PMS docs.

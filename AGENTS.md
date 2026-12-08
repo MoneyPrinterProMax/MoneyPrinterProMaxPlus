@@ -2,6 +2,11 @@
 
 Desktop + Web studio (Tauri v2 + React 19 + FastAPI sidecar) wrapping `harry0703/MoneyPrinterTurbo`.
 
+## Pegacorn PMS
+
+- Project: `MoneyPrinterProPlusMax` (`code: MPPP01`, `id: cmxedgpz30068rx01fuxelfhz`)
+- Repository: `MoneyPrinterProMax/MoneyPrinterProMaxPlus` (link manually in PMS UI if `repos` is unset)
+
 ## Hard Invariants
 
 - **Zero-Touch Upstream:** NEVER edit `app/`, `webui/`, `desktop/`, `resource/`, `docs/`, `scripts/`, `test/`, `main.py`, `cli.py`, `pyproject.toml`, `uv.lock`, or root `.gitignore`. Check with:
@@ -19,7 +24,8 @@ Desktop + Web studio (Tauri v2 + React 19 + FastAPI sidecar) wrapping `harry0703
 - Dev (Web + Sidecar): `.\studio\scripts\dev.ps1`
 - Dev (Tauri Desktop): `.\studio\scripts\dev.ps1 -Desktop`
 - Sync Upstream: `.\studio\scripts\sync-upstream.ps1`
-- Build Windows Portable: `.\studio\scripts\build-windows.ps1`
+- Build Tauri Installer (NSIS): `pnpm --dir studio/web exec tauri build --config ../src-tauri/tauri.conf.json` (outputs to `build-output/release/bundle/nsis/` via `studio/src-tauri/.cargo/config.toml`)
+- Build Windows Portable: `.\studio\scripts\build-windows.ps1 -MediaToolsDirectory <ffmpeg-bin-dir>` (defaults to `build-output/`; override with `-OutputRoot`)
 - Backend Checks: `uv run --python 3.12 ruff check studio/backend` and `uv run --python 3.12 pytest studio/backend/tests/test_studio_api.py test/services/test_packaging.py`
 - Frontend Checks: `pnpm --dir studio/web format:check && pnpm --dir studio/web typecheck && pnpm --dir studio/web test --run && pnpm --dir studio/web build`
 - Tauri Check: `cargo check --manifest-path studio/src-tauri/Cargo.toml`
@@ -32,3 +38,4 @@ Desktop + Web studio (Tauri v2 + React 19 + FastAPI sidecar) wrapping `harry0703
 - `studio/src-tauri/`: Tauri v2 desktop host
 - `studio/branding/`: Brand SVG/PNG master & icon generator
 - `studio/scripts/`: Dev, build, OpenAPI codegen, and upstream sync scripts
+- `build-output/`: Tauri installer (`release/bundle/nsis/`) and Windows portable outputs (gitignored via `build-output/.gitignore`)
