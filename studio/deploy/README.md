@@ -48,8 +48,10 @@ Runbook cho máy chủ **Windows 11 (`i5-12400F + AMD RX 6600`)** kết nối n�
 
 ## 4. Chạy Backend & Publish nội bộ qua Tailnet
 
-1. Chạy backend single-worker (giữ nguyên `--workers 1` vì `log_buffer` và `OAuth flow` lưu trong RAM):
+1. Nhấp đúp `start-backend.bat` ở thư mục gốc repo (tự đọc `studio\.env` và chạy chế độ Remote nếu có `STUDIO_REMOTE_MODE=1`, giữ `--workers 1` vì `log_buffer` và `OAuth flow` lưu trong RAM) hoặc chạy bằng PowerShell:
    ```powershell
+   .\start-backend.bat
+   # Hoặc gọi trực tiếp:
    .\studio\scripts\run-backend.ps1
    ```
 2. Expose HTTPS nội bộ bằng **Tailscale Serve** (tự cấp cert TLS `https://<host>.<tailnet>.ts.net`, chỉ mở trong Tailnet - tuyệt đối **không** dùng `tailscale funnel`):

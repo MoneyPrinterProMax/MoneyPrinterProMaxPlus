@@ -25,6 +25,7 @@ Desktop + Web studio (Tauri v2 thin-client + React 19 + standalone FastAPI backe
 
 - Dev (Web + Standalone Backend): `.\studio\scripts\dev.ps1`
 - Dev (Tauri Thin-Client + Standalone Backend): `.\studio\scripts\dev.ps1 -Desktop`
+- 1-Click Start Backend (Auto Local/Remote): `.\start-backend.bat`
 - Run Windows Backend (Local): `.\studio\scripts\run-backend.ps1 -Local -AllowUnauthenticated`
 - Run Windows Backend (Remote/Tailnet): `.\studio\scripts\run-backend.ps1`
 - Run Whisper Vulkan Server: `.\studio\scripts\run-whisper-vulkan.ps1 -ModelPath <ggml.bin>`
