@@ -16,6 +16,7 @@ interface AppButtonProps {
   href?: string;
   target?: string;
   rel?: string;
+  download?: string | boolean;
   type?: "button" | "submit" | "reset";
   title?: string;
   "aria-label"?: string;
@@ -52,6 +53,7 @@ export function AppButton({
   href,
   target,
   rel,
+  download,
   type = "button",
   title,
   "aria-label": ariaLabel,
@@ -79,6 +81,7 @@ export function AppButton({
         href={href}
         target={target}
         rel={rel ?? (target === "_blank" ? "noopener noreferrer" : undefined)}
+        download={download}
         aria-label={ariaLabel}
         title={title}
         className={classes}

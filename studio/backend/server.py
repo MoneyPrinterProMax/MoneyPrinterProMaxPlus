@@ -7,6 +7,7 @@ because app.config.config evaluates config.toml and IMAGEIO_FFMPEG_EXE on module
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
 import secrets
 import signal
@@ -34,6 +35,28 @@ _ALLOWED_ORIGINS = [
     "http://127.0.0.1:23261",
 ]
 _MEDIA_QUERY_AUTH_PREFIXES = ("/api/v1/stream/", "/api/v1/download/", "/tasks/")
+
+
+def _is_loopback_host(host: str) -> bool:
+    cleaned = host.strip().strip("[]").lower()
+    if cleaned == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def _build_allowed_origins() -> list[str]:
+    from app.asgi import parse_cors_allowed_origins
+
+    origins = list(_ALLOWED_ORIGINS)
+    for origin in parse_cors_allowed_origins(
+        os.environ.get("STUDIO_CORS_ORIGINS", "")
+    ):
+        if origin not in origins:
+            origins.append(origin)
+    return origins
 
 
 def _configure_runtime_env(*, desktop: bool, storage_default: str = "") -> None:
@@ -100,11 +123,14 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     """Build the FastAPI application before upstream Mount('/') shadows new routes."""
     from app.asgi import get_application
     from app.utils import utils
+    from studio.backend import hw_codec, whisper_http
     from studio.backend.errors import StudioHttpError, studio_exception_handler
     from studio.backend.log_buffer import log_buffer
     from studio.backend.routers import studio_router
 
     log_buffer.install()
+    hw_codec.install()
+    whisper_http.install()
 
     application = get_application()
     application.title = "MoneyPrinterProMaxPlus Sidecar"
@@ -116,13 +142,15 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
         if session_token is not None
         else os.environ.get("STUDIO_SESSION_TOKEN", "")
     )
+    allowed_origins = _build_allowed_origins()
     application.add_middleware(StudioAuthMiddleware, session_token=token)
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=_ALLOWED_ORIGINS,
+        allow_origins=allowed_origins,
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        allow_private_network="*" not in allowed_origins,
     )
     application.mount(
         "/tasks",
@@ -157,8 +185,25 @@ def main(argv: list[str] | None = None) -> None:
         "--port", type=int, default=int(os.environ.get("STUDIO_PORT", "23262"))
     )
     parser.add_argument("--desktop", action="store_true")
+    parser.add_argument("--remote", action="store_true")
+    parser.add_argument("--allow-unauthenticated", action="store_true")
     parser.add_argument("--ready-file", type=Path, default=None)
     args = parser.parse_args(argv)
+
+    if args.remote:
+        os.environ["STUDIO_REMOTE_MODE"] = "1"
+
+    if (
+        args.ready_file is None
+        and not _is_loopback_host(args.host)
+        and not os.environ.get("STUDIO_SESSION_TOKEN", "").strip()
+        and not args.allow_unauthenticated
+    ):
+        sys.stderr.write(
+            "Refusing to bind non-loopback host without STUDIO_SESSION_TOKEN. "
+            "Set STUDIO_SESSION_TOKEN or pass --allow-unauthenticated.\n"
+        )
+        raise SystemExit(2)
 
     _configure_runtime_env(
         desktop=args.desktop,
@@ -189,6 +234,8 @@ def main(argv: list[str] | None = None) -> None:
         host=args.host,
         port=args.port,
         log_level="warning",
+        proxy_headers=True,
+        forwarded_allow_ips="127.0.0.1",
     )
 
 

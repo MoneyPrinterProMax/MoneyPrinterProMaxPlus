@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import os
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +115,10 @@ def _sanitize_section(
     return clean, secrets_meta
 
 
+def _is_remote_mode() -> bool:
+    return os.environ.get("STUDIO_REMOTE_MODE") == "1"
+
+
 def _read_all_settings() -> dict[str, Any]:
     sections_out: dict[str, dict[str, Any]] = {}
     secrets_out: dict[str, dict[str, Any]] = {}
@@ -132,7 +137,9 @@ def _read_all_settings() -> dict[str, Any]:
         "storage": {
             "active_directory": str(paths.storage_root()),
             "configured_directory": str(configured_dir) if configured_dir else "",
-            "can_pick_directory": desktop_storage.can_pick_directory(),
+            "can_pick_directory": (
+                desktop_storage.can_pick_directory() and not _is_remote_mode()
+            ),
         },
         "config_file": config.config_file,
     }
@@ -250,6 +257,12 @@ def patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
 @router.post("/settings/storage")
 def update_storage_directory(body: StorageDirectoryRequest) -> dict[str, Any]:
     """Validate and persist desktop storage location."""
+    if _is_remote_mode():
+        raise StudioHttpError(
+            status_code=400,
+            message="Ở chế độ máy chủ từ xa, hãy cấu hình thư mục lưu trữ qua biến môi trường MPT_HOME",
+            code="REMOTE_STORAGE_READONLY",
+        )
     try:
         saved = desktop_storage.save_directory(body.path)
     except (OSError, ValueError) as exc:
@@ -273,6 +286,12 @@ def open_storage_directory(
     body: OpenStorageDirectoryRequest | None = None,
 ) -> dict[str, bool]:
     """Open the active desktop storage root or a validated subpath inside it."""
+    if _is_remote_mode():
+        raise StudioHttpError(
+            status_code=403,
+            message="Không hỗ trợ mở thư mục trên máy chủ từ xa",
+            code="REMOTE_UNSUPPORTED",
+        )
     allowed_roots = [paths.storage_root().resolve()]
     configured = desktop_storage.configured_directory()
     if configured:

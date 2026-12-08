@@ -1,0 +1,44 @@
+# Reference config.toml tuning for Windows 11 + Intel i5-12400F + AMD RX 6600 (8 GB VRAM).
+# Copy needed settings into $MPT_HOME/config.toml (never commit secrets or real tokens).
+
+log_level = "INFO"
+listen_host = "127.0.0.1"
+listen_port = 8080
+
+[diagnostics]
+log_requests = false
+
+[app]
+# Leave api_key empty when Studio backend enforces STUDIO_SESSION_TOKEN in RAM.
+api_key = ""
+
+# Leave endpoint empty so task media paths return relative /tasks/... URIs over Tailnet.
+endpoint = ""
+
+# AMD RX 6600 hardware H.264 encoder (requires studio/backend/hw_codec.py shim).
+# Automatically falls back to libx264 if driver/encoder fails.
+video_codec = "h264_amf"
+
+# Balanced defaults for 6C/12T CPU + RX 6600 VCN 3.0.
+max_concurrent_tasks = 2
+max_queued_tasks = 100
+video_clip_concurrency = 1
+
+# Use "edge" when generating TTS with Edge/Azure voices (0% GPU/CPU subtitle overhead).
+# Switch to "whisper" (with STUDIO_WHISPER_URL pointing to whisper-server.exe Vulkan)
+# for custom voiceovers or external audio files.
+subtitle_provider = "edge"
+
+# Local-only Valkey/Redis persistence. Always bind 127.0.0.1 and set a strong password.
+enable_redis = true
+redis_host = "127.0.0.1"
+redis_port = 6379
+redis_db = 0
+redis_password = ""
+
+[whisper]
+# Fallback CPU model if STUDIO_WHISPER_URL is unset or unreachable.
+# faster-whisper (CTranslate2) supports cpu/cuda only (not AMD).
+model_size = "medium"
+device = "cpu"
+compute_type = "int8"

@@ -3,6 +3,9 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
+const proxyTarget = (process.env.STUDIO_API_PROXY_TARGET ?? "").trim() || "http://127.0.0.1:23262";
+const proxyChangeOrigin = !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(proxyTarget);
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -16,16 +19,16 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:23262",
-        changeOrigin: false,
+        target: proxyTarget,
+        changeOrigin: proxyChangeOrigin,
       },
       "/tasks": {
-        target: "http://127.0.0.1:23262",
-        changeOrigin: false,
+        target: proxyTarget,
+        changeOrigin: proxyChangeOrigin,
       },
       "/ping": {
-        target: "http://127.0.0.1:23262",
-        changeOrigin: false,
+        target: proxyTarget,
+        changeOrigin: proxyChangeOrigin,
       },
     },
   },

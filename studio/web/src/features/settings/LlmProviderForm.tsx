@@ -23,10 +23,16 @@ import { buildDirtySectionPatch, MASK_SENTINEL } from "./utils/settingsMask";
 interface LlmProviderFormProps {
   providers: LlmProviderSpec[];
   settings?: SettingsResponse;
+  chatGptOAuthSupported?: boolean;
   onSaved: () => void;
 }
 
-export function LlmProviderForm({ providers, settings, onSaved }: LlmProviderFormProps) {
+export function LlmProviderForm({
+  providers,
+  settings,
+  chatGptOAuthSupported = true,
+  onSaved,
+}: LlmProviderFormProps) {
   const appSection = settings?.sections.app ?? {};
   const appSecrets = settings?.secrets.app ?? {};
 
@@ -64,6 +70,7 @@ export function LlmProviderForm({ providers, settings, onSaved }: LlmProviderFor
 
   const isOAuthProvider =
     selectedId === "openai_chatgpt" || selectedId === "openai_codex" || selectedId === "kimi_code";
+  const oauthBlockedRemote = selectedId === "openai_chatgpt" && !chatGptOAuthSupported;
 
   const oauthAuthorized =
     selectedId === "openai_chatgpt"
@@ -269,7 +276,12 @@ export function LlmProviderForm({ providers, settings, onSaved }: LlmProviderFor
               />
             </div>
             <div className="flex flex-wrap gap-2">
-              <AppButton size="sm" variant="outline" onClick={() => handleOAuthStart(selectedId)}>
+              <AppButton
+                size="sm"
+                variant="outline"
+                disabled={oauthBlockedRemote}
+                onClick={() => handleOAuthStart(selectedId)}
+              >
                 Đăng nhập OAuth
               </AppButton>
               {oauthFlow?.provider === selectedId && (
@@ -296,6 +308,11 @@ export function LlmProviderForm({ providers, settings, onSaved }: LlmProviderFor
                 </AppButton>
               )}
             </div>
+            {oauthBlockedRemote && (
+              <p className="m-0 text-xs text-muted-foreground">
+                Cần đăng nhập trực tiếp trên máy chủ; hãy dùng Codex hoặc Kimi Code.
+              </p>
+            )}
             {oauthFlow?.provider === selectedId && oauthFlow.code && (
               <p className="m-0 font-mono text-xs font-semibold text-accent-fg">
                 Mã xác nhận: {oauthFlow.code}

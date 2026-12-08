@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Copy, Minus, Square, X } from "lucide-react";
+import { Copy, Minus, Server, Square, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import type { BootstrapInfo } from "../../shared/api";
 import { VI } from "../../shared/i18n";
@@ -13,6 +13,8 @@ interface StudioShellProps {
   onTabChange: (tab: StudioTab) => void;
   bootstrap?: BootstrapInfo;
   backendError?: boolean;
+  isRemote?: boolean;
+  onOpenConnection?: () => void;
   children: ReactNode;
 }
 
@@ -21,6 +23,8 @@ export function StudioShell({
   onTabChange,
   bootstrap,
   backendError = false,
+  isRemote = false,
+  onOpenConnection,
   children,
 }: StudioShellProps) {
   const isDesktop = isTauriRuntime();
@@ -110,21 +114,42 @@ export function StudioShell({
         <div data-tauri-drag-region className="h-full min-w-2 flex-1" />
 
         <div className="flex h-full shrink-0 items-center">
-          {(backendError || (bootstrap && !bootstrap.ffmpeg_ready)) && (
+          {(backendError || isRemote || (bootstrap && !bootstrap.ffmpeg_ready)) && (
             <div className="flex items-center gap-2 px-3">
               {bootstrap && !bootstrap.ffmpeg_ready && (
                 <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-medium text-warning-fg">
                   {VI.ffmpegMissing}
                 </span>
               )}
-              {backendError && (
-                <span
-                  role="status"
-                  className="rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-medium text-destructive-fg"
+              {isRemote && onOpenConnection && !backendError && (
+                <button
+                  type="button"
+                  onClick={onOpenConnection}
+                  className="ui-transition inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
                 >
-                  {VI.engineOffline}
-                </span>
+                  <Server className="size-3" />
+                  <span>{VI.remoteServerBtn}</span>
+                </button>
               )}
+              {backendError &&
+                (onOpenConnection ? (
+                  <span role="status" className="inline-flex">
+                    <button
+                      type="button"
+                      onClick={onOpenConnection}
+                      className="ui-transition rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-medium text-destructive-fg hover:opacity-90"
+                    >
+                      {VI.engineOffline}
+                    </button>
+                  </span>
+                ) : (
+                  <span
+                    role="status"
+                    className="rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-medium text-destructive-fg"
+                  >
+                    {VI.engineOffline}
+                  </span>
+                ))}
             </div>
           )}
 

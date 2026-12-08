@@ -1,0 +1,18 @@
+services:
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: mppm-valkey
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --save
+      - "300"
+      - "1"
+      - --requirepass
+      - ${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}
+    volumes:
+      - ${VALKEY_DATA_DIR:-./redis-data}:/data

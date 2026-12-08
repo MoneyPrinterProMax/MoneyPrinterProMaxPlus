@@ -1,22 +1,30 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, Film, FolderOpen, Mic, Play } from "lucide-react";
+import { ChevronDown, Download, Film, FolderOpen, Mic, Play } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
 import {
+  type BootstrapInfo,
   fetchTaskLive,
   submitAudioTask,
   submitVideoTask,
   type TaskVideoPayload,
 } from "../../shared/api";
 import { VI } from "../../shared/i18n";
-import { getBackendInfo, openPathInExplorer, resolveMediaSrc } from "../../shared/tauri";
+import {
+  getBackendInfo,
+  openPathInExplorer,
+  resolveDownloadUrl,
+  resolveMediaSrc,
+} from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 
 interface RenderMonitorPanelProps {
   params: TaskVideoPayload;
   activeTaskId: string | null;
+  bootstrap?: BootstrapInfo;
+  isRemote?: boolean;
   onChange: (patch: Partial<TaskVideoPayload>) => void;
   onTaskSubmitted: (taskId: string) => void;
 }
@@ -36,6 +44,8 @@ const ASPECT_OPTIONS: Array<{ value: TaskVideoPayload["video_aspect"]; label: st
 export function RenderMonitorPanel({
   params,
   activeTaskId,
+  bootstrap,
+  isRemote = false,
   onChange,
   onTaskSubmitted,
 }: RenderMonitorPanelProps) {
@@ -43,6 +53,7 @@ export function RenderMonitorPanel({
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
   const [videoSrc, setVideoSrc] = useState("");
+  const [downloadUrl, setDownloadUrl] = useState("");
   const cursorRef = useRef({ taskId: "_global", seq: 0 });
 
   const pollId = activeTaskId ?? "_global";
@@ -51,6 +62,7 @@ export function RenderMonitorPanel({
     cursorRef.current = { taskId: pollId, seq: 0 };
     setLogs([]);
     setVideoSrc("");
+    setDownloadUrl("");
   }, [pollId]);
 
   const liveQuery = useQuery({
@@ -76,6 +88,7 @@ export function RenderMonitorPanel({
     if (candidate) {
       void getBackendInfo().then((info) => {
         setVideoSrc(resolveMediaSrc(candidate, info));
+        setDownloadUrl(resolveDownloadUrl(candidate, info));
       });
     }
   }, [liveQuery.data, pollId]);
@@ -269,21 +282,35 @@ export function RenderMonitorPanel({
               {task.error}
             </p>
           )}
-          {liveQuery.data?.task_dir && (
+          {downloadUrl && (
             <AppButton
               variant="outline"
               size="sm"
               fullWidth
-              iconLeft={<FolderOpen className="size-3.5" />}
-              onClick={() => {
-                void openPathInExplorer(liveQuery.data?.task_dir ?? "").catch((err) => {
-                  toast.error(err instanceof Error ? err.message : "Không thể mở thư mục");
-                });
-              }}
+              iconLeft={<Download className="size-3.5" />}
+              href={downloadUrl}
+              download
             >
-              {VI.openFolderBtn}
+              {VI.downloadVideoBtn}
             </AppButton>
           )}
+          {liveQuery.data?.task_dir &&
+            !isRemote &&
+            bootstrap?.capabilities?.can_open_folder !== false && (
+              <AppButton
+                variant="outline"
+                size="sm"
+                fullWidth
+                iconLeft={<FolderOpen className="size-3.5" />}
+                onClick={() => {
+                  void openPathInExplorer(liveQuery.data?.task_dir ?? "").catch((err) => {
+                    toast.error(err instanceof Error ? err.message : "Không thể mở thư mục");
+                  });
+                }}
+              >
+                {VI.openFolderBtn}
+              </AppButton>
+            )}
         </div>
 
         <div className="border-t border-border pt-3">

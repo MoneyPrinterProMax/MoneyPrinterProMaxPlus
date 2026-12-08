@@ -2,24 +2,33 @@ import { useQuery } from "@tanstack/react-query";
 import { Moon, Sun } from "lucide-react";
 import { useState } from "react";
 import { AppTabs } from "../../components/ui/AppTabs";
-import { type CatalogsResponse, fetchSettings } from "../../shared/api";
+import { type BootstrapInfo, type CatalogsResponse, fetchSettings } from "../../shared/api";
 import { VI } from "../../shared/i18n";
+import type { BackendInfo } from "../../shared/tauri";
 import { LlmProviderForm } from "./LlmProviderForm";
 import { StorageSystemForm } from "./StorageSystemForm";
 import { TtsProviderForm } from "./TtsProviderForm";
 
 interface SettingsPageProps {
   catalogs?: CatalogsResponse;
+  bootstrap?: BootstrapInfo;
+  backendInfo?: BackendInfo;
   theme: "dark" | "light";
   onThemeChange: (next: "dark" | "light") => void;
   onSettingsChanged: () => void;
+  onOpenConnection?: () => void;
+  onDisconnectRemote?: () => void;
 }
 
 export function SettingsPage({
   catalogs,
+  bootstrap,
+  backendInfo,
   theme,
   onThemeChange,
   onSettingsChanged,
+  onOpenConnection,
+  onDisconnectRemote,
 }: SettingsPageProps) {
   const [section, setSection] = useState<"llm" | "tts" | "system">("llm");
 
@@ -90,12 +99,20 @@ export function SettingsPage({
         <LlmProviderForm
           providers={catalogs?.llm_providers ?? []}
           settings={settingsQuery.data}
+          chatGptOAuthSupported={bootstrap?.capabilities?.chatgpt_oauth_supported ?? true}
           onSaved={handleSaved}
         />
       )}
       {section === "tts" && <TtsProviderForm settings={settingsQuery.data} onSaved={handleSaved} />}
       {section === "system" && (
-        <StorageSystemForm settings={settingsQuery.data} onSaved={handleSaved} />
+        <StorageSystemForm
+          settings={settingsQuery.data}
+          bootstrap={bootstrap}
+          backendInfo={backendInfo}
+          onOpenConnection={onOpenConnection}
+          onDisconnectRemote={onDisconnectRemote}
+          onSaved={handleSaved}
+        />
       )}
     </div>
   );

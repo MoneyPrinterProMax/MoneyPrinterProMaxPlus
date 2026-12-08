@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { CatalogsResponse, TaskVideoPayload } from "../../shared/api";
+import type { BootstrapInfo, CatalogsResponse, TaskVideoPayload } from "../../shared/api";
 import { VI } from "../../shared/i18n";
 import { MaterialUploadDialog } from "./dialog/MaterialUploadDialog";
 import { MediaVoiceStylePanel } from "./MediaVoiceStylePanel";
@@ -9,9 +9,11 @@ import { loadDraftParams, saveDraftParams } from "./utils/videoParamsDraft";
 
 interface StudioPageProps {
   catalogs?: CatalogsResponse;
+  bootstrap?: BootstrapInfo;
+  isRemote?: boolean;
 }
 
-export function StudioPage({ catalogs }: StudioPageProps) {
+export function StudioPage({ catalogs, bootstrap, isRemote = false }: StudioPageProps) {
   const [params, setParams] = useState<TaskVideoPayload>(() => loadDraftParams());
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -45,6 +47,8 @@ export function StudioPage({ catalogs }: StudioPageProps) {
           <RenderMonitorPanel
             params={params}
             activeTaskId={activeTaskId}
+            bootstrap={bootstrap}
+            isRemote={isRemote}
             onChange={updateParams}
             onTaskSubmitted={setActiveTaskId}
           />

@@ -1,11 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { BackendConnectDialog } from "./components/layout/BackendConnectDialog";
 import { StudioShell, type StudioTab } from "./components/layout/StudioShell";
 import { Toaster } from "./components/ui/Toaster";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import { StudioPage } from "./features/studio/StudioPage";
 import { TasksPage } from "./features/tasks/TasksPage";
-import { fetchBootstrap, fetchCatalogs } from "./shared/api";
+import { ApiError, fetchBootstrap, fetchCatalogs } from "./shared/api";
+import { type BackendInfo, clearRemoteBackend, getBackendInfo } from "./shared/tauri";
 
 function readInitialTheme(): "dark" | "light" {
   try {
@@ -19,6 +21,10 @@ export function App() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<StudioTab>("studio");
   const [theme, setTheme] = useState<"dark" | "light">(() => readInitialTheme());
+  const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
+  const [connectionRevision, setConnectionRevision] = useState(0);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const promptedRevisionRef = useRef(-1);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -33,21 +39,79 @@ export function App() {
     }
   }, [theme]);
 
+  useEffect(() => {
+    let active = true;
+    void getBackendInfo().then((info) => {
+      if (!active) return;
+      setBackendInfo(info);
+      if (info.isRemote && !info.baseUrl) {
+        setConnectOpen(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const isRemote = backendInfo?.isRemote ?? false;
+  const canQueryBackend = Boolean(backendInfo && (!backendInfo.isRemote || backendInfo.baseUrl));
+
   const bootstrapQuery = useQuery({
-    queryKey: ["studio-bootstrap"],
+    queryKey: ["studio-bootstrap", connectionRevision],
     queryFn: fetchBootstrap,
+    enabled: canQueryBackend,
     refetchInterval: 10_000,
+    retry: (failureCount, err) => {
+      if (err instanceof ApiError && (err.status === 401 || err.code === "BACKEND_UNCONFIGURED")) {
+        return false;
+      }
+      return failureCount < 1;
+    },
   });
 
   const catalogsQuery = useQuery({
-    queryKey: ["studio-catalogs"],
+    queryKey: ["studio-catalogs", connectionRevision],
     queryFn: () => fetchCatalogs(false),
+    enabled: canQueryBackend,
     staleTime: 60_000,
   });
+
+  useEffect(() => {
+    const err = bootstrapQuery.error;
+    if (!err) return;
+    if (
+      err instanceof ApiError &&
+      (err.status === 401 || err.code === "BACKEND_UNCONFIGURED") &&
+      promptedRevisionRef.current !== connectionRevision
+    ) {
+      promptedRevisionRef.current = connectionRevision;
+      setConnectOpen(true);
+    }
+  }, [bootstrapQuery.error, connectionRevision]);
 
   function handleSettingsChanged() {
     void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
     void queryClient.invalidateQueries({ queryKey: ["studio-catalogs"] });
+  }
+
+  function handleBackendConnected() {
+    promptedRevisionRef.current = -1;
+    setConnectionRevision((prev) => prev + 1);
+    void getBackendInfo().then((info) => {
+      setBackendInfo(info);
+      void queryClient.invalidateQueries();
+    });
+  }
+
+  function handleDisconnectRemote() {
+    clearRemoteBackend();
+    promptedRevisionRef.current = -1;
+    setConnectionRevision((prev) => prev + 1);
+    queryClient.removeQueries();
+    void getBackendInfo().then((info) => {
+      setBackendInfo(info);
+      setConnectOpen(true);
+    });
   }
 
   return (
@@ -55,18 +119,42 @@ export function App() {
       activeTab={activeTab}
       onTabChange={setActiveTab}
       bootstrap={bootstrapQuery.data}
-      backendError={bootstrapQuery.isError}
+      backendError={Boolean(
+        (backendInfo?.isRemote && !backendInfo.baseUrl) || bootstrapQuery.isError,
+      )}
+      isRemote={isRemote}
+      onOpenConnection={() => setConnectOpen(true)}
     >
-      {activeTab === "studio" && <StudioPage catalogs={catalogsQuery.data} />}
-      {activeTab === "tasks" && <TasksPage onCreateNew={() => setActiveTab("studio")} />}
+      {activeTab === "studio" && (
+        <StudioPage
+          key={connectionRevision}
+          catalogs={catalogsQuery.data}
+          bootstrap={bootstrapQuery.data}
+          isRemote={isRemote}
+        />
+      )}
+      {activeTab === "tasks" && (
+        <TasksPage key={connectionRevision} onCreateNew={() => setActiveTab("studio")} />
+      )}
       {activeTab === "settings" && (
         <SettingsPage
           catalogs={catalogsQuery.data}
+          bootstrap={bootstrapQuery.data}
+          backendInfo={backendInfo ?? undefined}
           theme={theme}
           onThemeChange={setTheme}
           onSettingsChanged={handleSettingsChanged}
+          onOpenConnection={() => setConnectOpen(true)}
+          onDisconnectRemote={handleDisconnectRemote}
         />
       )}
+      <BackendConnectDialog
+        open={connectOpen}
+        initialUrl={backendInfo?.baseUrl ?? ""}
+        initialToken={backendInfo?.token ?? ""}
+        onClose={() => setConnectOpen(false)}
+        onConnected={handleBackendConnected}
+      />
       <Toaster />
     </StudioShell>
   );

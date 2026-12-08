@@ -1,4 +1,4 @@
-import { getBackendInfo } from "./tauri";
+import { getBackendInfo, normalizeBackendUrl } from "./tauri";
 
 export class ApiError extends Error {
   status: number;
@@ -19,6 +19,7 @@ export interface BootstrapInfo {
   storage_root: string;
   configured_storage_dir: string;
   desktop_mode: boolean;
+  remote_mode?: boolean;
   ffmpeg_ready: boolean;
   ffmpeg_path: string;
   redis_enabled: boolean;
@@ -26,6 +27,26 @@ export interface BootstrapInfo {
   total_task_count: number;
   active_llm_provider: string;
   active_voice_name: string;
+  video_codec_configured?: string;
+  video_codec_effective?: string;
+  video_codec_fallback?: boolean;
+  whisper?: {
+    backend: string;
+    endpoint: string;
+    fallback_cpu: boolean;
+  };
+  last_backup?: {
+    last_run_utc: string;
+    ok: boolean;
+    mode: string;
+    dry_run: boolean;
+    error: string;
+  } | null;
+  capabilities?: {
+    can_open_folder: boolean;
+    can_edit_storage: boolean;
+    chatgpt_oauth_supported: boolean;
+  };
 }
 
 export interface LlmProviderField {
@@ -248,6 +269,9 @@ async function parseError(response: Response): Promise<ApiError> {
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const backend = await getBackendInfo();
+  if (backend.isRemote && !backend.baseUrl) {
+    throw new ApiError(0, "Chưa cấu hình máy chủ backend", "BACKEND_UNCONFIGURED");
+  }
   const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
   const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
   const response = await fetch(`${base}${path}`, {
@@ -259,6 +283,24 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     throw await parseError(response);
   }
   return (await response.json()) as T;
+}
+
+export async function probeBackendConnection(
+  baseUrl: string,
+  token: string,
+): Promise<BootstrapInfo> {
+  const normalized = normalizeBackendUrl(baseUrl);
+  if (!normalized) {
+    throw new ApiError(0, "Vui lòng nhập địa chỉ máy chủ", "BACKEND_UNCONFIGURED");
+  }
+  const response = await fetch(`${normalized}/api/studio/bootstrap`, {
+    cache: "no-store",
+    headers: buildHeaders(token.trim(), false),
+  });
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+  return (await response.json()) as BootstrapInfo;
 }
 
 export async function apiV1Data<T>(path: string, init: RequestInit = {}): Promise<T> {

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { Eye, Film, RefreshCw, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Download, Eye, Film, RefreshCw, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
@@ -8,7 +8,12 @@ import { AppDialog } from "../../components/ui/AppDialog";
 import { AppTabs } from "../../components/ui/AppTabs";
 import { deleteTask, fetchTasks, type TaskStatusRecord } from "../../shared/api";
 import { CROSS_POST_STATE_VI, VI } from "../../shared/i18n";
-import { getBackendInfo, resolveMediaSrc } from "../../shared/tauri";
+import {
+  type BackendInfo,
+  getBackendInfo,
+  resolveDownloadUrl,
+  resolveMediaSrc,
+} from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { TaskDeleteDialog } from "./dialog/TaskDeleteDialog";
 import { getTaskStateBadge } from "./utils/taskStatus";
@@ -23,9 +28,22 @@ export function TasksPage({ onCreateNew }: TasksPageProps) {
   const [filter, setFilter] = useState<FilterKey>("all");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [previewTask, setPreviewTask] = useState<{ task: TaskStatusRecord; src: string } | null>(
-    null,
-  );
+  const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
+  const [previewTask, setPreviewTask] = useState<{
+    task: TaskStatusRecord;
+    src: string;
+    downloadUrl: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void getBackendInfo().then((info) => {
+      if (active) setBackendInfo(info);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const tasksQuery = useQuery({
     queryKey: ["tasks-list"],
@@ -45,7 +63,12 @@ export function TasksPage({ onCreateNew }: TasksPageProps) {
     const raw = task.videos?.[0] ?? task.combined_videos?.[0];
     if (!raw) return;
     const info = await getBackendInfo();
-    setPreviewTask({ task, src: resolveMediaSrc(raw, info) });
+    setBackendInfo(info);
+    setPreviewTask({
+      task,
+      src: resolveMediaSrc(raw, info),
+      downloadUrl: resolveDownloadUrl(raw, info),
+    });
   }
 
   async function handleConfirmDelete(taskId: string) {
@@ -134,7 +157,10 @@ export function TasksPage({ onCreateNew }: TasksPageProps) {
                 {filteredTasks.map((task) => {
                   const badge = getTaskStateBadge(task.state);
                   const subject = String(task.params?.video_subject ?? "-");
-                  const hasVideo = Boolean(task.videos?.[0] ?? task.combined_videos?.[0]);
+                  const rawVideo = task.videos?.[0] ?? task.combined_videos?.[0];
+                  const hasVideo = Boolean(rawVideo);
+                  const downloadHref =
+                    rawVideo && backendInfo ? resolveDownloadUrl(rawVideo, backendInfo) : "";
                   const isBusy = task.state !== 1 && task.state !== -1;
                   const crossPostLabel = task.cross_post_state
                     ? (CROSS_POST_STATE_VI[task.cross_post_state] ?? task.cross_post_state)
@@ -170,6 +196,16 @@ export function TasksPage({ onCreateNew }: TasksPageProps) {
                               Xem
                             </AppButton>
                           )}
+                          {downloadHref && (
+                            <AppButton
+                              size="sm"
+                              variant="outline"
+                              href={downloadHref}
+                              download
+                              aria-label={VI.downloadVideoBtn}
+                              iconLeft={<Download className="size-3.5" />}
+                            />
+                          )}
                           <AppButton
                             size="sm"
                             variant="danger"
@@ -202,6 +238,24 @@ export function TasksPage({ onCreateNew }: TasksPageProps) {
         onClose={() => setPreviewTask(null)}
         size="md"
         title={String(previewTask?.task.params?.video_subject || previewTask?.task.task_id || "")}
+        footer={
+          <>
+            {previewTask?.downloadUrl && (
+              <AppButton
+                size="sm"
+                variant="primary"
+                href={previewTask.downloadUrl}
+                download
+                iconLeft={<Download className="size-3.5" />}
+              >
+                {VI.downloadVideoBtn}
+              </AppButton>
+            )}
+            <AppButton size="sm" variant="secondary" onClick={() => setPreviewTask(null)}>
+              {VI.closeLabel}
+            </AppButton>
+          </>
+        }
       >
         {previewTask && (
           <video

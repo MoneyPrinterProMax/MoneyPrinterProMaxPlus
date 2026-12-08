@@ -6,7 +6,10 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -32,10 +35,30 @@ struct Backend {
 struct BackendConnection {
     base_url: String,
     token: String,
+    mode: String,
 }
 
 type BackendState = Arc<Mutex<Option<Backend>>>;
 type SharedConnection = Arc<Mutex<Option<BackendConnection>>>;
+
+#[cfg_attr(debug_assertions, allow(unused_variables))]
+fn is_thin_client_mode(resources: &Path) -> bool {
+    if matches!(
+        std::env::var("STUDIO_THIN_CLIENT").as_deref(),
+        Ok("1" | "true" | "TRUE")
+    ) {
+        return true;
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        return match resolve_python_and_script(resources) {
+            Ok((interpreter, _, _)) => !interpreter.is_file(),
+            Err(_) => true,
+        };
+    }
+    #[cfg(debug_assertions)]
+    false
+}
 
 fn generate_session_token() -> String {
     let mut bytes = [0u8; 32];
@@ -240,8 +263,11 @@ fn open_path_in_explorer(path: String) -> Result<(), String> {
 fn main() {
     let backend: BackendState = Arc::default();
     let connection: SharedConnection = Arc::default();
+    let remote_mode = Arc::new(AtomicBool::new(false));
     let backend_for_setup = backend.clone();
     let connection_for_setup = connection.clone();
+    let remote_mode_for_setup = remote_mode.clone();
+    let remote_mode_for_window = remote_mode.clone();
 
     let app = tauri::Builder::default()
         .manage(connection)
@@ -272,14 +298,28 @@ fn main() {
                 let trimmed = external_url.trim().to_string();
                 if !trimmed.is_empty() {
                     let token = std::env::var("STUDIO_SESSION_TOKEN").unwrap_or_default();
+                    remote_mode_for_setup.store(true, Ordering::Relaxed);
                     if let Ok(mut guard) = connection_for_setup.lock() {
                         *guard = Some(BackendConnection {
                             base_url: trimmed,
                             token,
+                            mode: "remote".to_string(),
                         });
                     }
                     return Ok(());
                 }
+            }
+
+            if is_thin_client_mode(&resources) {
+                remote_mode_for_setup.store(true, Ordering::Relaxed);
+                if let Ok(mut guard) = connection_for_setup.lock() {
+                    *guard = Some(BackendConnection {
+                        base_url: String::new(),
+                        token: String::new(),
+                        mode: "remote".to_string(),
+                    });
+                }
+                return Ok(());
             }
 
             let backend_ref = backend_for_setup.clone();
@@ -298,6 +338,7 @@ fn main() {
                                     *guard = Some(BackendConnection {
                                         base_url: format!("http://127.0.0.1:{port}"),
                                         token: session_token,
+                                        mode: "local".to_string(),
                                     });
                                 }
                             }
@@ -318,7 +359,7 @@ fn main() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             if window.label() != "main" {
                 return;
             }
@@ -330,7 +371,9 @@ fn main() {
                 }
                 #[cfg(windows)]
                 WindowEvent::CloseRequested { api, .. } => {
-                    if !windows::confirm_exit(window) {
+                    if !remote_mode_for_window.load(Ordering::Relaxed)
+                        && !windows::confirm_exit(window)
+                    {
                         api.prevent_close();
                     }
                 }
