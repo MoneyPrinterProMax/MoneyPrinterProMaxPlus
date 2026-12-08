@@ -1,0 +1,433 @@
+import { getBackendInfo } from "./tauri";
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface BootstrapInfo {
+  app_name: string;
+  upstream_version: string;
+  runtime_root: string;
+  storage_root: string;
+  configured_storage_dir: string;
+  desktop_mode: boolean;
+  ffmpeg_ready: boolean;
+  ffmpeg_path: string;
+  redis_enabled: boolean;
+  active_task_count: number;
+  total_task_count: number;
+  active_llm_provider: string;
+  active_voice_name: string;
+}
+
+export interface LlmProviderField {
+  config_suffix: string;
+  label_key: string;
+  required: boolean;
+  secret: boolean;
+  default_value: string;
+}
+
+export interface LlmProviderEndpoint {
+  endpoint_id: string;
+  default_label: string;
+  base_url: string;
+  api_key_url: string;
+  model_docs_url: string;
+}
+
+export interface LlmProviderSpec {
+  provider_id: string;
+  default_label: string;
+  adapter: string;
+  api_key_url: string;
+  default_model: string;
+  default_base_url: string;
+  model_docs_url: string;
+  requires_api_key: boolean;
+  requires_model_name: boolean;
+  requires_base_url: boolean;
+  show_api_key: boolean;
+  show_base_url: boolean;
+  extra_fields: LlmProviderField[];
+  endpoints: LlmProviderEndpoint[];
+  default_endpoint_id: string;
+  international_endpoint_id: string;
+}
+
+export interface VoiceGroup {
+  provider: string;
+  label: string;
+  supports_rate: boolean;
+  voices: string[];
+}
+
+export interface FontCatalogItem {
+  value: string;
+  label: string;
+  vietnamese_ready: boolean;
+}
+
+export interface BgmCatalogItem {
+  name: string;
+  file: string;
+  size: number;
+}
+
+export interface VideoSourceCatalogItem {
+  id: string;
+  category: "stock_video" | "ai_video" | "ai_image" | "local";
+  paid_confirm_field?: string | null;
+}
+
+export interface JsonSchemaProperty {
+  type?: string;
+  title?: string;
+  description?: string;
+  default?: unknown;
+  enum?: unknown[];
+  minimum?: number;
+  maximum?: number;
+  anyOf?: Array<{ type?: string; enum?: unknown[]; $ref?: string }>;
+  $ref?: string;
+}
+
+export interface CatalogsResponse {
+  llm_providers: LlmProviderSpec[];
+  voice_groups: VoiceGroup[];
+  fonts: FontCatalogItem[];
+  bgm_files: BgmCatalogItem[];
+  video_sources: VideoSourceCatalogItem[];
+  task_video_schema: {
+    properties?: Record<string, JsonSchemaProperty>;
+    $defs?: Record<string, { enum?: unknown[]; type?: string }>;
+  };
+}
+
+export interface SecretMeta {
+  configured: boolean;
+  masked: string;
+  count: number;
+}
+
+export interface SettingsResponse {
+  sections: Record<string, Record<string, unknown>>;
+  secrets: Record<string, Record<string, SecretMeta>>;
+  storage: {
+    active_directory: string;
+    configured_directory: string;
+    can_pick_directory: boolean;
+  };
+  config_file: string;
+  saved_immediately?: boolean;
+}
+
+export interface TaskVideoPayload {
+  video_subject: string;
+  video_script: string;
+  video_terms?: string[] | string | null;
+  video_aspect: "9:16" | "16:9" | "1:1";
+  video_fit_mode: "cover" | "contain";
+  image_motion: "zoom" | "static";
+  video_concat_mode: "random" | "sequential";
+  video_transition_mode: string | null;
+  video_clip_duration: number;
+  video_clip_speed: number;
+  match_materials_to_script: boolean;
+  video_count: number;
+  video_source: string;
+  video_materials?: Array<{ provider: string; url: string; duration: number }> | null;
+  custom_audio_file?: string | null;
+  video_language: string;
+  voice_name: string;
+  voice_volume: number;
+  voice_rate: number;
+  bgm_type: string;
+  bgm_file: string;
+  bgm_volume: number;
+  video_music_prompt: string;
+  subtitle_enabled: boolean;
+  subtitle_position: string;
+  subtitle_display_mode: "sentence" | "word_by_word";
+  subtitle_animation: "none" | "pop_spring";
+  custom_position: number;
+  font_name: string;
+  text_fore_color: string;
+  text_background_color: boolean | string;
+  rounded_subtitle_background: boolean;
+  font_size: number;
+  stroke_color: string;
+  stroke_width: number;
+  n_threads: number;
+  paragraph_number: number;
+  video_script_prompt: string;
+  custom_system_prompt: string;
+  confirm_aigei_charge?: boolean;
+  confirm_modelflare_charge?: boolean;
+  [extra: string]: unknown;
+}
+
+export interface TaskStatusRecord {
+  task_id: string;
+  state: number;
+  progress: number;
+  videos?: string[];
+  combined_videos?: string[];
+  failed_stage?: string;
+  error?: string;
+  cross_post_state?: "pending" | "processing" | "complete" | "failed";
+  cross_post_results?: Array<Record<string, unknown>>;
+  cross_post_error?: string;
+  params?: Partial<TaskVideoPayload>;
+  generation_activity?: {
+    phase?: string;
+    provider?: string;
+    remote_id?: string;
+    remote_status?: string;
+    downloaded_bytes?: number;
+    total_bytes?: number;
+    updated_at?: number;
+  };
+  [extra: string]: unknown;
+}
+
+export interface TaskLiveResponse {
+  task_id: string;
+  task: TaskStatusRecord | null;
+  generation_activity?: TaskStatusRecord["generation_activity"];
+  task_dir: string;
+  local_files: string[];
+  next_seq: number;
+  lines: Array<{ seq: number; level: string; text: string }>;
+}
+
+export interface OAuthStatusResponse {
+  openai_chatgpt: { authorized: boolean; connected?: boolean; email?: string; error?: string };
+  openai_codex: { authorized: boolean };
+  kimi_code: { authorized: boolean; region?: string };
+}
+
+function buildHeaders(token: string, hasJsonBody: boolean, extra?: HeadersInit): Headers {
+  const headers = new Headers(extra);
+  if (token) headers.set("x-studio-token", token);
+  if (hasJsonBody && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  return headers;
+}
+
+async function parseError(response: Response): Promise<ApiError> {
+  const rawText = await response.text();
+  try {
+    const parsed = JSON.parse(rawText) as {
+      code?: unknown;
+      message?: unknown;
+      detail?: unknown;
+    };
+    const msg =
+      typeof parsed.message === "string" && parsed.message
+        ? parsed.message
+        : typeof parsed.detail === "string" && parsed.detail
+          ? parsed.detail
+          : `HTTP ${response.status}`;
+    const code = typeof parsed.code === "string" ? parsed.code : undefined;
+    return new ApiError(response.status, msg, code);
+  } catch {
+    return new ApiError(response.status, rawText || `HTTP ${response.status}`);
+  }
+}
+
+export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const backend = await getBackendInfo();
+  const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
+  const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+  const response = await fetch(`${base}${path}`, {
+    ...init,
+    cache: init.cache ?? "no-store",
+    headers: buildHeaders(backend.token, Boolean(init.body) && !isFormData, init.headers),
+  });
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+  return (await response.json()) as T;
+}
+
+export async function apiV1Data<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const envelope = await apiRequest<{ status: number; message?: string; data: T }>(path, init);
+  return envelope.data;
+}
+
+export const fetchBootstrap = () => apiRequest<BootstrapInfo>("/api/studio/bootstrap");
+
+export const fetchCatalogs = (refresh = false) =>
+  apiRequest<CatalogsResponse>(`/api/studio/catalogs${refresh ? "?refresh=true" : ""}`);
+
+export const fetchSettings = () => apiRequest<SettingsResponse>("/api/studio/settings");
+
+export const patchSettings = (sections: Record<string, Record<string, unknown>>) =>
+  apiRequest<SettingsResponse>("/api/studio/settings", {
+    method: "PATCH",
+    body: JSON.stringify({ sections }),
+  });
+
+export const saveStorageDirectory = (path: string) =>
+  apiRequest<{ path: string; restart_required: boolean }>("/api/studio/settings/storage", {
+    method: "POST",
+    body: JSON.stringify({ path }),
+  });
+
+export const testLlmConnection = () =>
+  apiRequest<{ ok: boolean; provider: string; model: string; latency_ms: number; message: string }>(
+    "/api/studio/settings/test-llm",
+    { method: "POST" },
+  );
+
+export const fetchOAuthStatus = () => apiRequest<OAuthStatusResponse>("/api/studio/oauth/status");
+
+export const startOAuthFlow = (provider: string, region = "global") =>
+  apiRequest<{
+    provider: string;
+    mode: "browser" | "device_code";
+    flow_id: string;
+    authorize_url?: string;
+    user_code?: string;
+    verification_uri?: string;
+  }>(`/api/studio/oauth/${encodeURIComponent(provider)}/start`, {
+    method: "POST",
+    body: JSON.stringify({ region }),
+  });
+
+export const pollOAuthFlow = (provider: string, flowId: string, region = "global") =>
+  apiRequest<{ authorized: boolean; pending?: boolean }>(
+    `/api/studio/oauth/${encodeURIComponent(provider)}/poll`,
+    {
+      method: "POST",
+      body: JSON.stringify({ flow_id: flowId, region }),
+    },
+  );
+
+export const disconnectOAuth = (provider: string) =>
+  apiRequest<{ disconnected: boolean }>(
+    `/api/studio/oauth/${encodeURIComponent(provider)}/disconnect`,
+    { method: "POST" },
+  );
+
+export const generateVideoScript = (payload: {
+  video_subject: string;
+  video_language: string;
+  paragraph_number: number;
+  video_script_prompt: string;
+  custom_system_prompt: string;
+}) =>
+  apiV1Data<{ video_script: string }>("/api/v1/scripts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const generateVideoTerms = (payload: {
+  video_subject: string;
+  video_script: string;
+  amount: number;
+  match_materials_to_script: boolean;
+}) =>
+  apiV1Data<{ video_terms: string[] }>("/api/v1/terms", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const generateSocialMetadata = (payload: {
+  video_subject: string;
+  video_script: string;
+  language: string;
+  platform: string;
+}) =>
+  apiV1Data<{ title: string; caption: string; hashtags: string[] }>("/api/v1/social-metadata", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const submitVideoTask = (payload: TaskVideoPayload) =>
+  apiV1Data<{ task_id: string }>("/api/v1/videos", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const submitAudioTask = (payload: {
+  video_script: string;
+  video_language: string;
+  voice_name: string;
+  voice_volume: number;
+  voice_rate: number;
+  bgm_type: string;
+  bgm_file: string;
+  bgm_volume: number;
+  video_source: string;
+}) =>
+  apiV1Data<{ task_id: string }>("/api/v1/audio", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const fetchTasks = (page = 1, pageSize = 50) =>
+  apiV1Data<{ tasks: TaskStatusRecord[]; total: number; page: number; page_size: number }>(
+    `/api/v1/tasks?page=${page}&page_size=${pageSize}`,
+  );
+
+export const fetchTaskLive = (taskId: string, after = 0) =>
+  apiRequest<TaskLiveResponse>(
+    `/api/studio/tasks/${encodeURIComponent(taskId)}/live?after=${after}`,
+  );
+
+export const deleteTask = (taskId: string) =>
+  apiV1Data<null>(`/api/v1/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+
+export const fetchLocalMaterials = () =>
+  apiV1Data<{ files: Array<{ name: string; size: number; file: string }> }>(
+    "/api/v1/video_materials",
+  );
+
+export const uploadMaterialFile = (file: File) => {
+  const form = new FormData();
+  form.append("file", file);
+  return apiV1Data<{ file: string }>("/api/v1/video_materials", {
+    method: "POST",
+    body: form,
+  });
+};
+
+export const uploadBgmFile = (file: File) => {
+  const form = new FormData();
+  form.append("file", file);
+  return apiV1Data<{ file: string }>("/api/v1/musics", {
+    method: "POST",
+    body: form,
+  });
+};
+
+export async function fetchVoicePreviewBlobUrl(payload: {
+  voice_name: string;
+  voice_rate: number;
+  text?: string;
+}): Promise<string> {
+  const backend = await getBackendInfo();
+  const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
+  const response = await fetch(`${base}/api/studio/voices/preview`, {
+    method: "POST",
+    cache: "no-store",
+    headers: buildHeaders(backend.token, true),
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+  const blob = await response.blob();
+  return URL.createObjectURL(blob);
+}

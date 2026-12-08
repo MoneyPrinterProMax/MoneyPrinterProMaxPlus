@@ -1,0 +1,293 @@
+"""Configuration management routes with secret masking and non-blocking saves."""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+from fastapi import APIRouter
+from pydantic import BaseModel, Field
+
+from app import desktop_storage, paths
+from app.config import config
+from app.models.llm_provider import get_llm_provider, normalize_provider_override
+from app.services import llm as llm_service
+from app.utils import logging_utils
+from studio.backend.errors import StudioHttpError
+from studio.backend.routers.catalogs import clear_catalog_cache
+
+router = APIRouter()
+
+MASK_SENTINEL = "__MASKED__"
+
+_NON_SECRET_KEY_EXCEPTIONS = frozenset(
+    {
+        "api_key_url",
+        "requires_api_key",
+        "show_api_key",
+        "upload_post_max_pending_tasks",
+        "upload_post_username",
+        "upload_post_enabled",
+        "upload_post_platforms",
+        "upload_post_auto_upload",
+        "upload_post_youtube_privacy_status",
+        "upload_post_youtube_made_for_kids",
+    }
+)
+_SECRET_KEY_PARTS = (
+    "api_key",
+    "api_keys",
+    "secret",
+    "token",
+    "password",
+    "speech_key",
+    "cookie",
+)
+
+_EDITABLE_SECTIONS = {
+    "app": lambda: config.app,
+    "azure": lambda: config.azure,
+    "siliconflow": lambda: config.siliconflow,
+    "minimax_tts": lambda: config.minimax_tts,
+    "elevenlabs": lambda: config.elevenlabs,
+    "chatterbox": lambda: config.chatterbox,
+    "kokoro": lambda: config.kokoro,
+    "fish_audio": lambda: config.fish_audio,
+    "voxcpm": lambda: config.voxcpm,
+    "ui": lambda: config.ui,
+    "diagnostics": lambda: config.diagnostics,
+    "whisper": lambda: config._cfg.setdefault("whisper", config.whisper),
+    "proxy": lambda: config._cfg.setdefault("proxy", config.proxy),
+}
+
+
+def is_secret_key(section: str, key: str) -> bool:
+    """Return True if a config key holds credentials or proxy auth URLs."""
+    lowered = key.lower()
+    if lowered in _NON_SECRET_KEY_EXCEPTIONS:
+        return False
+    if section == "proxy" and lowered in {"http", "https"}:
+        return True
+    return any(part in lowered for part in _SECRET_KEY_PARTS)
+
+
+def _mask_secret_value(value: Any) -> dict[str, Any]:
+    if isinstance(value, list):
+        items = [str(v).strip() for v in value if str(v).strip()]
+        if not items:
+            return {"configured": False, "masked": "", "count": 0}
+        last = items[-1]
+        tail = last[-4:] if len(last) >= 4 else "*" * len(last)
+        return {
+            "configured": True,
+            "masked": f"...{tail} ({len(items)})" if len(items) > 1 else f"...{tail}",
+            "count": len(items),
+        }
+    text = str(value or "").strip()
+    if not text:
+        return {"configured": False, "masked": "", "count": 0}
+    tail = text[-4:] if len(text) >= 4 else "*" * len(text)
+    return {"configured": True, "masked": f"...{tail}", "count": 1}
+
+
+def _sanitize_section(
+    section_name: str, raw: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    clean: dict[str, Any] = {}
+    secrets_meta: dict[str, Any] = {}
+    for key, value in raw.items():
+        if is_secret_key(section_name, key):
+            meta = _mask_secret_value(value)
+            secrets_meta[key] = meta
+            clean[key] = (
+                [MASK_SENTINEL]
+                if isinstance(value, list) and meta["configured"]
+                else (
+                    MASK_SENTINEL
+                    if meta["configured"]
+                    else ([] if isinstance(value, list) else "")
+                )
+            )
+        else:
+            clean[key] = copy.deepcopy(value)
+    return clean, secrets_meta
+
+
+def _read_all_settings() -> dict[str, Any]:
+    sections_out: dict[str, dict[str, Any]] = {}
+    secrets_out: dict[str, dict[str, Any]] = {}
+    for name, getter in _EDITABLE_SECTIONS.items():
+        section_obj = getter()
+        snapshot = config.snapshot_config_with_pending(section_obj)
+        clean, meta = _sanitize_section(name, snapshot)
+        sections_out[name] = clean
+        if meta:
+            secrets_out[name] = meta
+
+    configured_dir = desktop_storage.configured_directory()
+    return {
+        "sections": sections_out,
+        "secrets": secrets_out,
+        "storage": {
+            "active_directory": str(paths.storage_root()),
+            "configured_directory": str(configured_dir) if configured_dir else "",
+            "can_pick_directory": desktop_storage.can_pick_directory(),
+        },
+        "config_file": config.config_file,
+    }
+
+
+class SettingsPatchRequest(BaseModel):
+    sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+class StorageDirectoryRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=1024)
+
+
+@router.get("/settings")
+def get_settings() -> dict[str, Any]:
+    """Return all config sections with credentials replaced by masked metadata."""
+    return _read_all_settings()
+
+
+def _normalize_app_field(key: str, value: Any, pending_app: dict[str, Any]) -> Any:
+    if key.endswith("_model_name") or key.endswith("_base_url"):
+        provider_id = key.removesuffix("_model_name").removesuffix("_base_url")
+        spec = get_llm_provider(provider_id)
+        if spec is not None and isinstance(value, str):
+            default_val = (
+                spec.default_model
+                if key.endswith("_model_name")
+                else spec.effective_default_base_url
+            )
+            return normalize_provider_override(value, default_val)
+    if key == "llm_provider" and isinstance(value, str):
+        return value.strip().lower()
+    return value
+
+
+@router.patch("/settings")
+def patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
+    """Apply partial configuration updates without blocking on active renders."""
+    unknown = [name for name in body.sections if name not in _EDITABLE_SECTIONS]
+    if unknown:
+        raise StudioHttpError(
+            status_code=400,
+            message=f"Unknown config section: {', '.join(unknown)}",
+            code="INVALID_CONFIG_SECTION",
+        )
+
+    saved_immediately = True
+    for section_name, changes in body.sections.items():
+        if not isinstance(changes, dict):
+            raise StudioHttpError(
+                status_code=400,
+                message=f"Section '{section_name}' must be an object",
+                code="INVALID_CONFIG_VALUE",
+            )
+        section_obj = _EDITABLE_SECTIONS[section_name]()
+        snapshot = config.snapshot_config_with_pending(section_obj)
+
+        if section_name == "diagnostics":
+            level = (
+                str(
+                    changes.get(
+                        "log_level", snapshot.get("log_level", config.log_level)
+                    )
+                )
+                .strip()
+                .upper()
+            )
+            log_requests = bool(
+                changes.get("log_requests", snapshot.get("log_requests", False))
+            )
+            try:
+                logging_utils.set_logging_options(level, log_requests)
+            except ValueError as exc:
+                raise StudioHttpError(
+                    status_code=400, message=str(exc), code="INVALID_LOG_OPTIONS"
+                ) from exc
+
+        to_update: dict[str, Any] = {}
+        to_delete: list[str] = []
+
+        for key, raw_value in changes.items():
+            if is_secret_key(section_name, key):
+                if raw_value == MASK_SENTINEL or raw_value == [MASK_SENTINEL]:
+                    continue
+                if isinstance(raw_value, list) and any(
+                    item == MASK_SENTINEL for item in raw_value
+                ):
+                    continue
+            if raw_value is None:
+                to_delete.append(key)
+                continue
+            value = (
+                _normalize_app_field(key, raw_value, snapshot)
+                if section_name == "app"
+                else raw_value
+            )
+            to_update[key] = value
+
+        for key in to_delete:
+            if not config.delete_config_nonblocking(section_obj, key):
+                saved_immediately = False
+        if to_update:
+            if not config.update_config_values_nonblocking(section_obj, to_update):
+                saved_immediately = False
+
+    if not config.try_save_config():
+        saved_immediately = False
+
+    clear_catalog_cache()
+    result = _read_all_settings()
+    result["saved_immediately"] = saved_immediately
+    return result
+
+
+@router.post("/settings/storage")
+def update_storage_directory(body: StorageDirectoryRequest) -> dict[str, Any]:
+    """Validate and persist desktop storage location."""
+    try:
+        saved = desktop_storage.save_directory(body.path)
+    except (OSError, ValueError) as exc:
+        raise StudioHttpError(
+            status_code=400,
+            message=f"Thư mục không hợp lệ hoặc không có quyền ghi: {exc}",
+            code="INVALID_STORAGE_PATH",
+        ) from exc
+    return {
+        "path": str(saved),
+        "restart_required": True,
+    }
+
+
+@router.post("/settings/storage/open")
+def open_storage_directory() -> dict[str, bool]:
+    """Open the active desktop storage root in the OS file manager."""
+    target = desktop_storage.configured_directory() or paths.storage_root()
+    target.mkdir(parents=True, exist_ok=True)
+    desktop_storage.open_directory(target)
+    return {"opened": True}
+
+
+@router.post("/settings/test-llm")
+def test_llm_connection() -> dict[str, Any]:
+    """Run a fast bounded connection probe against the configured LLM provider."""
+    app_snapshot = config.snapshot_config_with_pending(config.app)
+    provider_id = str(app_snapshot.get("llm_provider") or "moonshot").lower()
+    spec = get_llm_provider(provider_id)
+    model_name = (
+        spec.resolve_model_name(app_snapshot.get(spec.config_key("model_name")))
+        if spec is not None
+        else str(app_snapshot.get(f"{provider_id}_model_name") or "")
+    )
+    ok, error_message, elapsed = llm_service.test_connection()
+    return {
+        "ok": ok,
+        "provider": provider_id,
+        "model": model_name,
+        "latency_ms": round(elapsed * 1000),
+        "message": "OK" if ok else (error_message or "Connection failed"),
+    }

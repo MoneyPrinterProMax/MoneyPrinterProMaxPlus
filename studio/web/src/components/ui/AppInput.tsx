@@ -1,0 +1,113 @@
+import { Eye, EyeOff } from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
+
+interface AppInputProps {
+  variant?: "default" | "bare";
+  type?: "text" | "password" | "search" | "number" | "url";
+  label?: string;
+  error?: string;
+  required?: boolean;
+  disabled?: boolean;
+  revealToggleLabel?: { show: string; hide: string };
+  iconLeft?: ReactNode;
+  iconRight?: ReactNode;
+  fullWidth?: boolean;
+  value?: string;
+  placeholder?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  onChange?: (next: string) => void;
+  onKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => void;
+  className?: string;
+}
+
+export function AppInput({
+  variant = "default",
+  type = "text",
+  label,
+  error,
+  required = false,
+  disabled = false,
+  revealToggleLabel,
+  iconLeft,
+  iconRight,
+  fullWidth = true,
+  value = "",
+  placeholder,
+  min,
+  max,
+  step,
+  onChange,
+  onKeyDown,
+  className = "",
+}: AppInputProps) {
+  const inputId = useId();
+  const errorId = useId();
+  const [revealed, setRevealed] = useState(false);
+
+  const isPassword = type === "password";
+  const effectiveType = isPassword && revealed ? "text" : type;
+
+  return (
+    <div
+      className={fullWidth ? "flex w-full flex-col gap-1 min-w-0" : "flex flex-col gap-1 min-w-0"}
+    >
+      {label && (
+        <label htmlFor={inputId} className="text-xs font-bold leading-tight text-foreground">
+          {label}
+          {required && <span className="ml-0.5 text-destructive">*</span>}
+        </label>
+      )}
+      <div
+        className={[
+          "flex h-8 items-center gap-1.5 rounded-[3px] px-2.5 text-xs",
+          variant === "bare"
+            ? "bg-transparent border-0 px-0"
+            : "border-[1.5px] border-input bg-background text-foreground focus-within:border-ring",
+          error ? "border-destructive" : "",
+          disabled ? "opacity-45" : "",
+          className,
+        ]
+          .filter(Boolean)
+          .join(" ")}
+      >
+        {iconLeft && <span className="shrink-0 text-muted-foreground">{iconLeft}</span>}
+        <input
+          id={inputId}
+          type={effectiveType}
+          value={value}
+          disabled={disabled}
+          required={required}
+          placeholder={placeholder}
+          min={min}
+          max={max}
+          step={step}
+          aria-invalid={Boolean(error) || undefined}
+          aria-describedby={error ? errorId : undefined}
+          onChange={(event) => onChange?.(event.target.value)}
+          onKeyDown={onKeyDown}
+          className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none tabular-nums"
+        />
+        {isPassword && revealToggleLabel && (
+          <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={revealed}
+            aria-label={revealed ? revealToggleLabel.hide : revealToggleLabel.show}
+            onClick={() => setRevealed((prev) => !prev)}
+            className="shrink-0 rounded-[2px] p-1 text-muted-foreground hover:text-foreground"
+          >
+            {revealed ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+          </button>
+        )}
+        {iconRight && <span className="shrink-0 text-muted-foreground">{iconRight}</span>}
+      </div>
+      {error && (
+        <p id={errorId} role="alert" className="m-0 text-[11px] font-medium text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

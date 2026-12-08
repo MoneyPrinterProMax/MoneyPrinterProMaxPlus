@@ -1,0 +1,364 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, BufRead, BufReader, Write},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+#[cfg(windows)]
+mod windows;
+
+use serde::Serialize;
+use tauri::{Manager, RunEvent, State, WindowEvent};
+
+struct Backend {
+    process: Child,
+    session: tempfile::TempDir,
+    #[cfg(windows)]
+    _job: std::os::windows::io::OwnedHandle,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackendConnection {
+    base_url: String,
+    token: String,
+}
+
+type BackendState = Arc<Mutex<Option<Backend>>>;
+type SharedConnection = Arc<Mutex<Option<BackendConnection>>>;
+
+fn generate_session_token() -> String {
+    let mut bytes = [0u8; 32];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        return format!("mppm-{}", std::process::id());
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg_attr(debug_assertions, allow(unused_variables))]
+fn resolve_python_and_script(resources: &Path) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .ok_or_else(|| io::Error::other("Cannot resolve repo root from CARGO_MANIFEST_DIR"))?
+            .to_path_buf();
+        #[cfg(windows)]
+        let interpreter = repo_root.join(".venv").join("Scripts").join("python.exe");
+        #[cfg(unix)]
+        let interpreter = repo_root.join(".venv").join("bin").join("python");
+        let script = repo_root.join("studio").join("backend").join("server.py");
+        return Ok((interpreter, script, repo_root));
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        #[cfg(windows)]
+        let interpreter = resources.join("python").join("python.exe");
+        #[cfg(unix)]
+        let interpreter = resources.join("python").join("bin").join("python3.12");
+        let script = resources.join("studio").join("backend").join("server.py");
+        Ok((interpreter, script, resources.to_path_buf()))
+    }
+}
+
+impl Backend {
+    fn start(
+        resources: &Path,
+        data: &Path,
+        storage: &Path,
+        log_path: &Path,
+        token: &str,
+    ) -> io::Result<Self> {
+        fs::create_dir_all(data)?;
+        if let Some(parent) = log_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let session = tempfile::Builder::new().prefix("mppm-desktop-").tempdir()?;
+        let log = OpenOptions::new().create(true).append(true).open(log_path)?;
+        let (interpreter, script, workdir) = resolve_python_and_script(resources)?;
+
+        let mut command = Command::new(interpreter);
+        command
+            .args(["-I", "-B", "-u", "-X", "utf8"])
+            .arg(script)
+            .args(["--desktop", "--ready-file"])
+            .arg(session.path().join("port"))
+            .current_dir(workdir)
+            .env("MPT_HOME", data)
+            .env("MPT_DESKTOP_STORAGE_DEFAULT", storage)
+            .env("STUDIO_SESSION_TOKEN", token)
+            .stdout(log.try_clone()?)
+            .stderr(log);
+        #[cfg(unix)]
+        command.stdin(Stdio::piped()).process_group(0);
+        #[cfg(windows)]
+        windows::hide_console(command.stdin(Stdio::null()));
+
+        let process = command.spawn()?;
+        #[cfg(windows)]
+        let (process, _job) = windows::track_backend(process)?;
+        Ok(Self {
+            process,
+            session,
+            #[cfg(windows)]
+            _job,
+        })
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        self.process.stdin.take();
+        #[cfg(windows)]
+        let _ = fs::write(self.session.path().join("shutdown"), []);
+        for _ in 0..20 {
+            if matches!(self.process.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        #[cfg(unix)]
+        unsafe {
+            libc::killpg(self.process.id() as libc::pid_t, libc::SIGKILL)
+        };
+        #[cfg(windows)]
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+fn responds_to_ping(port: u16) -> bool {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let timeout = Duration::from_millis(200);
+    let result = (|| -> io::Result<bool> {
+        let mut stream = TcpStream::connect_timeout(&address, timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        write!(
+            stream,
+            "GET /ping HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        )?;
+        let mut status = String::new();
+        BufReader::new(stream).read_line(&mut status)?;
+        Ok(status.split_ascii_whitespace().nth(1) == Some("200"))
+    })();
+    result.unwrap_or(false)
+}
+
+fn wait_for_port(backend: &BackendState) -> io::Result<u16> {
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while Instant::now() < deadline {
+        let port = {
+            let mut state = backend.lock().map_err(|_| io::Error::other("lock poisoned"))?;
+            let Some(proc_handle) = state.as_mut() else {
+                return Err(io::Error::other("Backend stopped"));
+            };
+            if let Some(status) = proc_handle.process.try_wait()? {
+                return Err(io::Error::other(format!("Backend exited early ({status})")));
+            }
+            fs::read_to_string(proc_handle.session.path().join("port"))
+                .ok()
+                .and_then(|value| value.trim().parse::<u16>().ok())
+        };
+        if let Some(port) = port.filter(|p| responds_to_ping(*p)) {
+            return Ok(port);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(io::Error::new(io::ErrorKind::TimedOut, "Backend startup timed out"))
+}
+
+#[tauri::command]
+fn get_backend_info(connection: State<'_, SharedConnection>) -> Result<BackendConnection, String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(info) = connection.lock().map_err(|e| e.to_string())?.clone() {
+            return Ok(info);
+        }
+        if Instant::now() >= deadline {
+            return Err("Sidecar backend is not ready yet".to_string());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[tauri::command]
+fn pick_storage_directory(current: String) -> Option<String> {
+    #[cfg(windows)]
+    {
+        return windows::pick_directory(&current);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = current;
+        None
+    }
+}
+
+#[tauri::command]
+fn open_path_in_explorer(path: String) -> Result<(), String> {
+    let candidate = PathBuf::from(path.trim());
+    if !candidate.exists() {
+        return Err("Target path does not exist".to_string());
+    }
+    #[cfg(windows)]
+    {
+        windows::open_path(&candidate.to_string_lossy());
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/usr/bin/open")
+            .arg(&candidate)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&candidate)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+}
+
+fn main() {
+    let backend: BackendState = Arc::default();
+    let connection: SharedConnection = Arc::default();
+    let backend_for_setup = backend.clone();
+    let connection_for_setup = connection.clone();
+
+    let app = tauri::Builder::default()
+        .manage(connection)
+        .invoke_handler(tauri::generate_handler![
+            get_backend_info,
+            pick_storage_directory,
+            open_path_in_explorer
+        ])
+        .setup(move |app| {
+            let resources = app.path().resource_dir()?;
+            let log_path = app.path().app_log_dir()?.join("studio-backend.log");
+            let data = std::env::var_os("MPT_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or(app.path().app_data_dir()?);
+            let documents = app
+                .path()
+                .document_dir()
+                .or_else(|_| app.path().home_dir().map(|home| home.join("Documents")))?;
+            let storage = documents.join("MoneyPrinterProMaxPlus").join("storage");
+
+            if let Some(window) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                windows::install_dpi_icons(&window);
+            }
+
+            if let Ok(external_url) = std::env::var("STUDIO_EXTERNAL_BACKEND_URL") {
+                let trimmed = external_url.trim().to_string();
+                if !trimmed.is_empty() {
+                    let token = std::env::var("STUDIO_SESSION_TOKEN").unwrap_or_default();
+                    if let Ok(mut guard) = connection_for_setup.lock() {
+                        *guard = Some(BackendConnection {
+                            base_url: trimmed,
+                            token,
+                        });
+                    }
+                    return Ok(());
+                }
+            }
+
+            let backend_ref = backend_for_setup.clone();
+            let conn_ref = connection_for_setup.clone();
+            let session_token = generate_session_token();
+
+            thread::spawn(move || {
+                match Backend::start(&resources, &data, &storage, &log_path, &session_token) {
+                    Ok(proc_handle) => {
+                        if let Ok(mut guard) = backend_ref.lock() {
+                            *guard = Some(proc_handle);
+                        }
+                        match wait_for_port(&backend_ref) {
+                            Ok(port) => {
+                                if let Ok(mut guard) = conn_ref.lock() {
+                                    *guard = Some(BackendConnection {
+                                        base_url: format!("http://127.0.0.1:{port}"),
+                                        token: session_token,
+                                    });
+                                }
+                            }
+                            Err(_) => {
+                                if let Ok(mut guard) = backend_ref.lock() {
+                                    guard.take();
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        if let Ok(mut guard) = backend_ref.lock() {
+                            guard.take();
+                        }
+                    }
+                }
+            });
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                #[cfg(target_os = "macos")]
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                #[cfg(windows)]
+                WindowEvent::CloseRequested { api, .. } => {
+                    if !windows::confirm_exit(window) {
+                        api.prevent_close();
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                WindowEvent::Destroyed => window.app_handle().exit(0),
+                _ => {}
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("unable to build MoneyPrinterProMaxPlus desktop application");
+
+    app.run(move |app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => {
+            if let Some(window) = app_handle.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+        RunEvent::Exit => {
+            let _ = app_handle;
+            if let Ok(mut guard) = backend.lock() {
+                guard.take();
+            }
+        }
+        _ => {}
+    });
+}

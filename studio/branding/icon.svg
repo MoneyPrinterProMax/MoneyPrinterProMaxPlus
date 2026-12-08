@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4096 4096" width="1024" height="1024">
+  <!-- Full-bleed solid obsidian background -->
+  <rect x="0" y="0" width="4096" height="4096" fill="#111315" />
+  <!-- Subtle inner registration hairline -->
+  <rect x="360" y="360" width="3376" height="3376" rx="240" fill="none" stroke="#262B33" stroke-width="32" />
+  <!-- Stacked precision feed sheet (off-white accent) -->
+  <rect x="840" y="1080" width="1720" height="2280" rx="140" fill="#F3F4F6" />
+  <!-- Knock-out gap behind main vertical reel slab -->
+  <rect x="1016" y="796" width="1868" height="2428" rx="196" fill="#111315" />
+  <!-- Main 9:16 vertical studio reel slab (Signal Gold) -->
+  <rect x="1088" y="868" width="1724" height="2284" rx="148" fill="#F2C200" />
+  <!-- Left film sprocket / registration notches -->
+  <rect x="1208" y="1146" width="112" height="168" rx="28" fill="#111315" />
+  <rect x="1208" y="1666" width="112" height="168" rx="28" fill="#111315" />
+  <rect x="1208" y="2186" width="112" height="168" rx="28" fill="#111315" />
+  <rect x="1208" y="2706" width="112" height="168" rx="28" fill="#111315" />
+  <!-- Right film sprocket / registration notches (below + badge) -->
+  <rect x="2580" y="1666" width="112" height="168" rx="28" fill="#111315" />
+  <rect x="2580" y="2186" width="112" height="168" rx="28" fill="#111315" />
+  <rect x="2580" y="2706" width="112" height="168" rx="28" fill="#111315" />
+  <!-- Bold centered Play triangle cutout -->
+  <polygon points="1680,1580 1680,2440 2400,2010" fill="#111315" />
+  <!-- ProMaxPlus (+) corner badge knock-out halo -->
+  <rect x="2420" y="560" width="840" height="840" rx="168" fill="#111315" />
+  <!-- ProMaxPlus (+) corner badge -->
+  <rect x="2508" y="648" width="664" height="664" rx="118" fill="#111315" stroke="#F2C200" stroke-width="56" />
+  <!-- Plus cross in crisp off-white -->
+  <rect x="2772" y="796" width="136" height="368" rx="24" fill="#F3F4F6" />
+  <rect x="2656" y="912" width="368" height="136" rx="24" fill="#F3F4F6" />
+</svg>

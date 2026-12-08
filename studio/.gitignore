@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+web/node_modules/
+web/dist/
+web/openapi.tmp.json
+src-tauri/target/
+src-tauri/gen/
+branding/*.tmp*
+!backend/tests/test_*.py

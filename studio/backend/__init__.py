@@ -1,0 +1,1 @@
+"""MoneyPrinterProMaxPlus FastAPI sidecar package."""
