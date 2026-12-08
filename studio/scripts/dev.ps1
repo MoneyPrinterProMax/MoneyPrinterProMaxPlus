@@ -8,8 +8,17 @@ Set-Location $RepoRoot
 
 if ($Desktop) {
     Write-Host "Starting MoneyPrinterProMaxPlus Desktop (Tauri v2 + Vite + Sidecar)..."
-    pnpm --dir studio/web exec tauri dev --config ../src-tauri/tauri.conf.json
-    exit $LASTEXITCODE
+    $tauriCmd = Join-Path $RepoRoot "studio\web\node_modules\.bin\tauri.cmd"
+    if (-not (Test-Path -LiteralPath $tauriCmd -PathType Leaf)) {
+        throw "Missing Tauri CLI at $tauriCmd. Run 'pnpm --dir studio/web install' first."
+    }
+    Push-Location (Join-Path $RepoRoot "studio\src-tauri")
+    try {
+        & $tauriCmd dev
+        exit $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
 }
 
 Write-Host "Starting MoneyPrinterProMaxPlus Sidecar (127.0.0.1:23262) and Web UI (127.0.0.1:23261)..."
