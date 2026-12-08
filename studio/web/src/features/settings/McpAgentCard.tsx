@@ -1,0 +1,173 @@
+import { Bot, Check, Copy } from "lucide-react";
+import { useState } from "react";
+import { AppBadge } from "../../components/ui/AppBadge";
+import { AppButton } from "../../components/ui/AppButton";
+import { AppCard } from "../../components/ui/AppCard";
+import { AppTabs } from "../../components/ui/AppTabs";
+import type { BootstrapInfo } from "../../shared/api";
+import { VI } from "../../shared/i18n";
+import { type BackendInfo, DEFAULT_LOCAL_BACKEND_URL } from "../../shared/tauri";
+import { toast } from "../../shared/toastStore";
+
+type AgentTarget = "claude_code" | "antigravity" | "codex" | "claude_desktop";
+
+interface McpAgentCardProps {
+  bootstrap?: BootstrapInfo;
+  backendInfo?: BackendInfo;
+}
+
+function buildAgentConfig(
+  target: AgentTarget,
+  httpOrigin: string,
+  mcpHttpUrl: string,
+  stdioScriptPath: string,
+  needsToken: boolean,
+): string {
+  if (target === "claude_code") {
+    return needsToken
+      ? `claude mcp add --transport http moneyprinter ${mcpHttpUrl} --header "Authorization: Bearer <STUDIO_SESSION_TOKEN>"`
+      : `claude mcp add --transport http moneyprinter ${mcpHttpUrl}`;
+  }
+
+  if (target === "codex") {
+    const lines = ["[mcp_servers.moneyprinter]", `url = "${mcpHttpUrl}"`];
+    if (needsToken) {
+      lines.push('bearer_token_env_var = "STUDIO_SESSION_TOKEN"');
+    }
+    return lines.join("\n");
+  }
+
+  if (target === "claude_desktop") {
+    const env: Record<string, string> = { STUDIO_API_URL: httpOrigin };
+    if (needsToken) {
+      env.STUDIO_SESSION_TOKEN = "<STUDIO_SESSION_TOKEN>";
+    }
+    return JSON.stringify(
+      {
+        mcpServers: {
+          moneyprinter: {
+            command: "python",
+            args: [stdioScriptPath],
+            env,
+          },
+        },
+      },
+      null,
+      2,
+    );
+  }
+
+  const remoteEntry: Record<string, unknown> = {
+    serverUrl: mcpHttpUrl,
+  };
+  if (needsToken) {
+    remoteEntry.headers = {
+      Authorization: "Bearer <STUDIO_SESSION_TOKEN>",
+    };
+  }
+  return JSON.stringify(
+    {
+      mcpServers: {
+        moneyprinter: remoteEntry,
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
+  const [target, setTarget] = useState<AgentTarget>("claude_code");
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedConfig, setCopiedConfig] = useState(false);
+
+  const isRemote = backendInfo?.isRemote ?? bootstrap?.remote_mode ?? false;
+  const httpOrigin =
+    (backendInfo?.baseUrl ? backendInfo.baseUrl.replace(/\/+$/, "") : "") ||
+    DEFAULT_LOCAL_BACKEND_URL;
+  const mcpHttpUrl = `${httpOrigin}/mcp`;
+  const needsToken = Boolean(backendInfo?.token) || Boolean(isRemote);
+
+  const rawRoot = (bootstrap?.runtime_root || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const stdioScriptPath =
+    !isRemote && rawRoot ? `${rawRoot}/studio/mcp/server.py` : "studio/mcp/server.py";
+
+  const configText = buildAgentConfig(target, httpOrigin, mcpHttpUrl, stdioScriptPath, needsToken);
+
+  async function copyText(text: string, kind: "url" | "config") {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (kind === "url") {
+        setCopiedUrl(true);
+        setTimeout(() => setCopiedUrl(false), 1800);
+      } else {
+        setCopiedConfig(true);
+        setTimeout(() => setCopiedConfig(false), 1800);
+      }
+      toast.success(VI.mcpCopiedBtn);
+    } catch {
+      toast.error("Không thể sao chép vào khay nhớ");
+    }
+  }
+
+  return (
+    <AppCard
+      title={VI.mcpCardTitle}
+      actions={<AppBadge size="sm" variant="neutral" label="HTTP + stdio" />}
+    >
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted px-3 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2">
+            <Bot className="size-4 shrink-0 text-muted-foreground" />
+            <span className="shrink-0 font-medium text-muted-foreground">
+              {VI.mcpEndpointLabel}
+            </span>
+            <code className="truncate font-mono text-foreground">{mcpHttpUrl}</code>
+          </div>
+          <AppButton
+            size="sm"
+            variant="outline"
+            iconLeft={copiedUrl ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            onClick={() => void copyText(mcpHttpUrl, "url")}
+          >
+            {copiedUrl ? VI.mcpCopiedBtn : "Sao chép URL"}
+          </AppButton>
+        </div>
+
+        <AppTabs
+          size="sm"
+          variant="segmented"
+          value={target}
+          onChange={setTarget}
+          aria-label={VI.mcpCardTitle}
+          items={[
+            { key: "claude_code", label: "Claude Code" },
+            { key: "antigravity", label: "Antigravity / Cursor" },
+            { key: "codex", label: "Codex" },
+            { key: "claude_desktop", label: "Claude Desktop" },
+          ]}
+        />
+
+        <pre className="m-0 max-h-52 overflow-auto rounded-[8px] border border-border bg-muted p-3 font-mono text-xs leading-relaxed text-foreground">
+          {configText}
+        </pre>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">
+            {needsToken
+              ? "Thay <STUDIO_SESSION_TOKEN> bằng token phiên backend đang chạy"
+              : "Không cho phép Agent đọc API key hay cấu hình proxy"}
+          </span>
+          <AppButton
+            size="sm"
+            variant="secondary"
+            iconLeft={copiedConfig ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            onClick={() => void copyText(configText, "config")}
+          >
+            {copiedConfig ? VI.mcpCopiedBtn : VI.mcpCopyBtn}
+          </AppButton>
+        </div>
+      </div>
+    </AppCard>
+  );
+}

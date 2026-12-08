@@ -102,6 +102,20 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
 
         if self._expected:
             provided = request.headers.get("x-studio-token", "")
+            if not provided:
+                auth_values = (
+                    request.headers.getlist("authorization")
+                    if hasattr(request.headers, "getlist")
+                    else (
+                        [request.headers["authorization"]]
+                        if "authorization" in request.headers
+                        else []
+                    )
+                )
+                if len(auth_values) == 1:
+                    raw_auth = auth_values[0].strip()
+                    if len(raw_auth) >= 7 and raw_auth[:7].lower() == "bearer ":
+                        provided = raw_auth[7:].strip()
             if (
                 not provided
                 and request.method in {"GET", "HEAD"}
@@ -121,7 +135,9 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                 )
 
         response = await call_next(request)
-        if path.startswith("/api/studio/") and "cache-control" not in response.headers:
+        if (
+            path.startswith("/api/studio/") or path == "/mcp"
+        ) and "cache-control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -134,6 +150,7 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     from studio.backend.errors import StudioHttpError, studio_exception_handler
     from studio.backend.log_buffer import log_buffer
     from studio.backend.routers import studio_router
+    from studio.backend.routers.mcp import create_mcp_router
 
     log_buffer.install()
     hw_codec.install()
@@ -144,12 +161,14 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     application.add_exception_handler(StudioHttpError, studio_exception_handler)
     application.include_router(studio_router)
 
+    allowed_origins = _build_allowed_origins()
+    application.include_router(create_mcp_router(allowed_origins))
+
     token = (
         session_token
         if session_token is not None
         else os.environ.get("STUDIO_SESSION_TOKEN", "")
     )
-    allowed_origins = _build_allowed_origins()
     application.add_middleware(StudioAuthMiddleware, session_token=token)
     application.add_middleware(
         CORSMiddleware,

@@ -30,6 +30,10 @@ export default defineConfig({
         target: proxyTarget,
         changeOrigin: proxyChangeOrigin,
       },
+      "/mcp": {
+        target: proxyTarget,
+        changeOrigin: proxyChangeOrigin,
+      },
     },
   },
   build: {

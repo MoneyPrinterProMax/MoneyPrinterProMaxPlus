@@ -21,6 +21,7 @@ import {
   pickStorageDirectory,
 } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
+import { McpAgentCard } from "./McpAgentCard";
 import { buildDirtySectionPatch, MASK_SENTINEL } from "./utils/settingsMask";
 
 const VIDEO_CODEC_OPTIONS = [
@@ -227,6 +228,8 @@ export function StorageSystemForm({
           </div>
         </div>
       </AppCard>
+
+      <McpAgentCard bootstrap={bootstrap} backendInfo={backendInfo} />
 
       <AppCard title="Lưu trữ dữ liệu">
         <div className="flex flex-col gap-3">

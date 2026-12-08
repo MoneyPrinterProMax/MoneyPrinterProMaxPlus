@@ -17,8 +17,8 @@ Desktop + Web studio (Tauri v2 thin-client + React 19 + standalone FastAPI backe
 
 ## Port Registry (`2326x` per PMS `common.ports`)
 
-- `23261`: `studio/web` Vite dev server (proxies `/api`, `/tasks`, `/ping` to `23262`)
-- `23262`: `studio/backend` FastAPI server (local `127.0.0.1:23262`; Tailnet via `tailscale serve`)
+- `23261`: `studio/web` Vite dev server (proxies `/api`, `/tasks`, `/ping`, `/mcp` to `23262`)
+- `23262`: `studio/backend` FastAPI server + Streamable HTTP `/mcp` (local `127.0.0.1:23262`; Tailnet via `tailscale serve`)
 - `23263`: Optional `whisper-server.exe` (Vulkan) local HTTP endpoint (`127.0.0.1:23263`)
 
 ## Commands
@@ -29,18 +29,20 @@ Desktop + Web studio (Tauri v2 thin-client + React 19 + standalone FastAPI backe
 - Run Windows Backend (Local): `.\studio\scripts\run-backend.ps1 -Local -AllowUnauthenticated`
 - Run Windows Backend (Remote/Tailnet): `.\studio\scripts\run-backend.ps1`
 - Run Whisper Vulkan Server: `.\studio\scripts\run-whisper-vulkan.ps1 -ModelPath <ggml.bin>`
+- Run MCP Server (stdio): `uv run --python 3.12 python studio/mcp/server.py` (or `python studio/mcp/server.py`)
 - Backup State & Media to Cloudflare R2: `.\studio\scripts\backup-r2.ps1 -Bucket <name> [-DryRun]`
 - Sync Upstream: `.\studio\scripts\sync-upstream.ps1`
 - Build Tauri Thin-Client Installer (NSIS): `.\studio\scripts\build-windows.ps1 -Installer [-BackendOrigin <url>]`
 - Build Tauri Thin-Client Portable: `.\studio\scripts\build-windows.ps1 [-BackendOrigin <url>]`
-- Backend Checks: `uv run --python 3.12 ruff check studio/backend` and `uv run --python 3.12 pytest studio/backend/tests test/services/test_packaging.py`
+- Backend Checks: `uv run --python 3.12 ruff check studio/backend studio/mcp` and `uv run --python 3.12 pytest studio/backend/tests test/services/test_packaging.py`
 - Frontend Checks: `pnpm --dir studio/web format:check && pnpm --dir studio/web typecheck && pnpm --dir studio/web test --run && pnpm --dir studio/web build`
 - Tauri Check: `cargo check --manifest-path studio/src-tauri/Cargo.toml`
 
 ## Repository Map
 
 - `app/`, `webui/`, `desktop/`, `resource/`: untouched upstream core
-- `studio/backend/`: Standalone FastAPI server (`/api/studio/*` + `app.asgi.get_application()`)
+- `studio/backend/`: Standalone FastAPI server (`/api/studio/*`, `/mcp`, and `app.asgi.get_application()`)
+- `studio/mcp/`: Pure-stdlib MCP server core + `stdio` bridge for local AI agents
 - `studio/web/`: React 19 + Vite + Tailwind v4 UI
 - `studio/src-tauri/`: Tauri v2 thin-client desktop host
 - `studio/deploy/`: Windows 11 RX 6600 config, Valkey compose, and Tailnet/R2 runbook

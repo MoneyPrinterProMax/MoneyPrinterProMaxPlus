@@ -1,0 +1,347 @@
+"""Tests for Streamable HTTP /mcp and standalone pure-stdlib stdio MCP server."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import config
+from studio.backend.log_buffer import log_buffer
+from studio.backend.routers.catalogs import clear_catalog_cache
+from studio.backend.routers.tasks_ext import clear_voice_preview_cache
+from studio.backend.server import create_studio_app
+from studio.mcp.tools import McpToolError, call_tool
+
+SESSION_TOKEN = "mcp-test-secret-token-789"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture()
+def mcp_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    tmp_config = tmp_path / "config.toml"
+    tmp_config.write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("MPT_HOME", str(tmp_path))
+    monkeypatch.setattr(config, "root_dir", str(tmp_path))
+    monkeypatch.setattr(config, "config_file", str(tmp_config))
+
+    saved_sections = {
+        name: dict(getattr(config, name))
+        for name in (
+            "app",
+            "azure",
+            "siliconflow",
+            "minimax_tts",
+            "elevenlabs",
+            "chatterbox",
+            "kokoro",
+            "fish_audio",
+            "voxcpm",
+            "ui",
+            "diagnostics",
+            "whisper",
+            "proxy",
+        )
+    }
+    saved_cfg = copy.deepcopy(config._cfg)
+
+    clear_catalog_cache()
+    clear_voice_preview_cache()
+    log_buffer.clear()
+    app = create_studio_app(session_token=SESSION_TOKEN)
+
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        for name, data in saved_sections.items():
+            section = getattr(config, name)
+            section.clear()
+            section.update(data)
+        config._cfg.clear()
+        config._cfg.update(saved_cfg)
+        clear_catalog_cache()
+        clear_voice_preview_cache()
+        log_buffer.clear()
+
+
+def _rpc(method: str, params: dict[str, Any] | None = None, req_id: int | None = 1) -> dict[str, Any]:
+    body: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+    if req_id is not None:
+        body["id"] = req_id
+    if params is not None:
+        body["params"] = params
+    return body
+
+
+def _auth_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
+    headers = {"Authorization": f"Bearer {SESSION_TOKEN}"}
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+def test_http_mcp_lifecycle_auth_and_origin_guards(mcp_client: TestClient):
+    # Unauthenticated requests fail closed.
+    unauth = mcp_client.post("/mcp", json=_rpc("ping"))
+    assert unauth.status_code == 401
+
+    wrong_bearer = mcp_client.post(
+        "/mcp",
+        headers={"Authorization": "Bearer wrong-token"},
+        json=_rpc("ping"),
+    )
+    assert wrong_bearer.status_code == 401
+
+    # Duplicate Authorization headers must also be rejected.
+    dup_bearer = mcp_client.post(
+        "/mcp",
+        headers=[
+            ("authorization", f"Bearer {SESSION_TOKEN}"),
+            ("authorization", f"Bearer {SESSION_TOKEN}"),
+        ],
+        json=_rpc("ping"),
+    )
+    assert dup_bearer.status_code == 401
+
+    # Disallowed browser origins and non-JSON payloads are blocked.
+    evil_origin = mcp_client.post(
+        "/mcp",
+        headers=_auth_headers({"Origin": "https://evil.example"}),
+        json=_rpc("ping"),
+    )
+    assert evil_origin.status_code == 403
+    assert evil_origin.json()["code"] == "FORBIDDEN_ORIGIN"
+
+    wrong_ct = mcp_client.post(
+        "/mcp",
+        headers=_auth_headers({"Content-Type": "text/plain"}),
+        content='{"jsonrpc":"2.0","id":1,"method":"ping"}',
+    )
+    assert wrong_ct.status_code == 415
+
+    # Allowed origin + valid Bearer handshake succeeds across protocol revisions.
+    for proto_ver in ("2025-03-26", "2024-11-05"):
+        init_res = mcp_client.post(
+            "/mcp",
+            headers=_auth_headers({"Origin": "http://localhost:23261"}),
+            json=_rpc(
+                "initialize",
+                {"protocolVersion": proto_ver, "capabilities": {}, "clientInfo": {"name": "test"}},
+            ),
+        )
+        assert init_res.status_code == 200
+        assert init_res.headers.get("cache-control") == "no-store"
+        data = init_res.json()
+        assert data["result"]["protocolVersion"] == proto_ver
+        assert data["result"]["serverInfo"]["name"] == "moneyprinter-studio"
+
+    notif = mcp_client.post(
+        "/mcp",
+        headers=_auth_headers(),
+        json=_rpc("notifications/initialized", req_id=None),
+    )
+    assert notif.status_code == 202
+
+    ping = mcp_client.post("/mcp", headers=_auth_headers(), json=_rpc("ping"))
+    assert ping.status_code == 200
+    assert ping.json()["result"] == {}
+
+    get_res = mcp_client.get("/mcp", headers=_auth_headers())
+    assert get_res.status_code == 405
+    assert "POST" in get_res.headers.get("allow", "")
+
+    del_res = mcp_client.delete("/mcp", headers=_auth_headers())
+    assert del_res.status_code == 204
+
+
+def test_http_mcp_tools_list_and_calls(mcp_client: TestClient):
+    list_res = mcp_client.post("/mcp", headers=_auth_headers(), json=_rpc("tools/list"))
+    assert list_res.status_code == 200
+    tool_names = [t["name"] for t in list_res.json()["result"]["tools"]]
+    assert len(tool_names) == 10
+    assert "studio_get_status" in tool_names
+    assert "studio_create_video" in tool_names
+    assert "studio_publish_video" in tool_names
+    assert "studio_upload_local_file" not in tool_names
+    assert "studio_download_artifact" not in tool_names
+
+    status_res = mcp_client.post(
+        "/mcp",
+        headers=_auth_headers(),
+        json=_rpc("tools/call", {"name": "studio_get_status", "arguments": {}}, req_id=2),
+    )
+    assert status_res.status_code == 200
+    status_result = status_res.json()["result"]
+    assert status_result["isError"] is False
+    parsed_status = json.loads(status_result["content"][0]["text"])
+    assert parsed_status["app_name"] == "MoneyPrinterProMaxPlus"
+    assert "youtube" in parsed_status["social"]
+
+    voices_res = mcp_client.post(
+        "/mcp",
+        headers=_auth_headers(),
+        json=_rpc(
+            "tools/call",
+            {
+                "name": "studio_list_catalogs",
+                "arguments": {"kind": "voices", "language": "vi", "limit": 5},
+            },
+            req_id=3,
+        ),
+    )
+    assert voices_res.status_code == 200
+    voices_data = json.loads(voices_res.json()["result"]["content"][0]["text"])
+    assert len(voices_data["voices"]) <= 5
+
+    # Paid video sources must refuse unless confirm_paid_source=true.
+    paid_refusal = mcp_client.post(
+        "/mcp",
+        headers=_auth_headers(),
+        json=_rpc(
+            "tools/call",
+            {
+                "name": "studio_create_video",
+                "arguments": {
+                    "video_subject": "Test paid refusal",
+                    "video_source": "aigei",
+                    "confirm_paid_source": False,
+                },
+            },
+            req_id=4,
+        ),
+    )
+    assert paid_refusal.status_code == 200
+    assert paid_refusal.json()["result"]["isError"] is True
+    assert "confirm_paid_source=true" in paid_refusal.json()["result"]["content"][0]["text"]
+
+    # Missing task maps cleanly to MCP isError=True; unknown tool returns -32602.
+    missing_task = mcp_client.post(
+        "/mcp",
+        headers=_auth_headers(),
+        json=_rpc(
+            "tools/call",
+            {"name": "studio_get_task", "arguments": {"task_id": "nonexistent-id"}},
+            req_id=5,
+        ),
+    )
+    assert missing_task.status_code == 200
+    assert missing_task.json()["result"]["isError"] is True
+
+    unknown_tool = mcp_client.post(
+        "/mcp",
+        headers=_auth_headers(),
+        json=_rpc("tools/call", {"name": "studio_does_not_exist", "arguments": {}}, req_id=6),
+    )
+    assert unknown_tool.status_code == 200
+    assert unknown_tool.json()["error"]["code"] == -32602
+
+
+def test_stdio_mcp_subprocess_and_local_file_tools(tmp_path: Path):
+    stdin_payload = "\n".join(
+        [
+            json.dumps(_rpc("initialize", {"protocolVersion": "2025-03-26"}, req_id=1)),
+            json.dumps(_rpc("notifications/initialized", req_id=None)),
+            json.dumps(_rpc("tools/list", {}, req_id=2)),
+        ]
+    ) + "\n"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "studio" / "mcp" / "server.py"),
+            "--no-auto-start",
+            "--url",
+            "http://127.0.0.1:9",
+        ],
+        input=stdin_payload,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    assert len(lines) == 2
+    assert lines[0]["id"] == 1
+    assert lines[0]["result"]["serverInfo"]["name"] == "moneyprinter-studio"
+
+    stdio_tools = [t["name"] for t in lines[1]["result"]["tools"]]
+    assert len(stdio_tools) == 12
+    assert "studio_upload_local_file" in stdio_tools
+    assert "studio_download_artifact" in stdio_tools
+
+    # Unit-test local file upload & atomic download handlers.
+    class _FakeRequester:
+        def __init__(self) -> None:
+            self.uploaded: list[tuple[str, tuple[str, str, bytes, str] | None]] = []
+
+        async def request_json(
+            self,
+            method: str,
+            path: str,
+            *,
+            query: dict[str, Any] | None = None,
+            json_body: Any = None,
+            multipart_file: tuple[str, str, bytes, str] | None = None,
+        ) -> Any:
+            if path == "/api/v1/video_materials":
+                self.uploaded.append((path, multipart_file))
+                return {"status": 200, "data": {"file": "uuid-clip.mp4"}}
+            if path == "/api/studio/tasks/task-123/live":
+                return {
+                    "task_id": "task-123",
+                    "video_urls": ["/tasks/task-123/final-1.mp4"],
+                    "local_files": [],
+                }
+            raise AssertionError(f"Unexpected request: {method} {path}")
+
+        async def download_file(self, path: str, destination: Path) -> int:
+            assert path == "/api/v1/download/task-123/final-1.mp4"
+            payload = b"mp4-binary-payload"
+            destination.write_bytes(payload)
+            return len(payload)
+
+    sample_clip = tmp_path / "demo.mp4"
+    sample_clip.write_bytes(b"fake-video-bytes")
+    out_dir = tmp_path / "downloads"
+    fake = _FakeRequester()
+
+    async def _run_local_checks() -> None:
+        up = await call_tool(
+            "studio_upload_local_file",
+            {"file_path": str(sample_clip), "kind": "video_material"},
+            fake,
+            include_local_file_tools=True,
+        )
+        assert up["stored_file"] == "uuid-clip.mp4"
+        assert up["size_bytes"] == len(b"fake-video-bytes")
+        assert fake.uploaded[0][1][1] == "demo.mp4"
+
+        dl = await call_tool(
+            "studio_download_artifact",
+            {"task_id": "task-123", "output_dir": str(out_dir)},
+            fake,
+            include_local_file_tools=True,
+        )
+        saved = Path(dl["saved_path"])
+        assert saved.name == "final-1.mp4"
+        assert saved.read_bytes() == b"mp4-binary-payload"
+
+        with pytest.raises(McpToolError):
+            await call_tool(
+                "studio_download_artifact",
+                {"task_id": "task-123", "output_dir": str(out_dir), "filename": "../evil.mp4"},
+                fake,
+                include_local_file_tools=True,
+            )
+
+    asyncio.run(_run_local_checks())

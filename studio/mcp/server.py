@@ -1,0 +1,379 @@
+"""Standalone pure-stdlib stdio MCP bridge for MoneyPrinterProMaxPlus."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import ipaddress
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from studio.mcp.protocol import McpProtocolServer  # noqa: E402
+from studio.mcp.tools import McpToolError  # noqa: E402
+
+_HTTP_TIMEOUT_SECONDS = 120.0
+_AUTO_START_WAIT_SECONDS = 25.0
+
+
+def _load_dotenv_defaults(env_path: Path) -> None:
+    """Load simple KEY=VALUE lines from studio/.env without overriding process env."""
+    if not env_path.is_file():
+        return
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = val
+
+
+def _is_loopback_hostname(host: str) -> bool:
+    cleaned = host.strip().strip("[]").lower()
+    if cleaned == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def _ping_backend(base_url: str, timeout: float = 1.0) -> bool:
+    req = urllib.request.Request(f"{base_url.rstrip('/')}/ping", method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _resolve_uv_executable() -> str | None:
+    found = shutil.which("uv")
+    if found:
+        return found
+    home = Path.home()
+    candidates = [
+        home / ".local" / "bin" / ("uv.exe" if sys.platform == "win32" else "uv"),
+        home / ".cargo" / "bin" / ("uv.exe" if sys.platform == "win32" else "uv"),
+    ]
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app and sys.platform == "win32":
+        candidates.append(Path(local_app) / "Microsoft" / "WinGet" / "Links" / "uv.exe")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _ensure_local_backend_running(base_url: str) -> None:
+    """Start the local FastAPI backend in the background if configured on loopback."""
+    parsed = urllib.parse.urlparse(base_url)
+    host = parsed.hostname or ""
+    if not _is_loopback_hostname(host):
+        return
+    if _ping_backend(base_url, timeout=1.0):
+        return
+
+    backend_script = REPO_ROOT / "studio" / "backend" / "server.py"
+    if not backend_script.is_file():
+        return
+
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    uv_exe = _resolve_uv_executable()
+    if uv_exe:
+        cmd = [
+            uv_exe,
+            "run",
+            "--python",
+            "3.12",
+            "python",
+            str(backend_script),
+            "--host",
+            host,
+            "--port",
+            str(port),
+        ]
+    else:
+        cmd = [sys.executable, str(backend_script), "--host", host, "--port", str(port)]
+
+    child_env = os.environ.copy()
+    ffmpeg_candidates = []
+    if child_env.get("MPT_HOME"):
+        ffmpeg_candidates.append(
+            Path(child_env["MPT_HOME"])
+            / "studio-desktop"
+            / "cache"
+            / "ffmpeg-btbn-win64-gpl-shared"
+            / "bin"
+        )
+    ffmpeg_candidates.append(
+        REPO_ROOT / "storage" / "studio-desktop" / "cache" / "ffmpeg-btbn-win64-gpl-shared" / "bin"
+    )
+    ffmpeg_bin = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    for candidate_dir in ffmpeg_candidates:
+        exe_path = candidate_dir / ffmpeg_bin
+        if exe_path.is_file():
+            child_env["PATH"] = f"{candidate_dir}{os.pathsep}{child_env.get('PATH', '')}"
+            child_env.setdefault("IMAGEIO_FFMPEG_EXE", str(exe_path))
+            break
+
+    log_dir = REPO_ROOT / "storage" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = (log_dir / "mcp-backend.log").open("ab")
+
+    creationflags = 0
+    if sys.platform == "win32":
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        )
+
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(REPO_ROOT),
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            creationflags=creationflags,
+            start_new_session=(sys.platform != "win32"),
+        )
+    except OSError as exc:
+        print(f"[studio-mcp] failed to auto-start backend: {exc}", file=sys.stderr, flush=True)
+        return
+    finally:
+        log_file.close()
+
+    deadline = time.monotonic() + _AUTO_START_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if _ping_backend(base_url, timeout=0.8):
+            return
+        if proc.poll() is not None:
+            print(
+                f"[studio-mcp] auto-started backend exited early with code {proc.returncode}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return
+        time.sleep(0.4)
+
+
+def _extract_http_error(status: int, raw_body: bytes) -> str:
+    text = raw_body.decode("utf-8", errors="replace").strip()
+    if text:
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                msg = parsed.get("message") or parsed.get("detail") or parsed.get("error")
+                if msg:
+                    return f"HTTP {status}: {msg}"
+        except ValueError:
+            pass
+        return f"HTTP {status}: {text[:400]}"
+    return f"HTTP {status}"
+
+
+class StdlibHttpRequester:
+    """Stdlib urllib HTTP client implementing StudioRequester."""
+
+    def __init__(self, base_url: str, token: str = "") -> None:
+        self._base_url = base_url.rstrip("/")
+        self._token = token.strip()
+
+    def _auth_headers(self) -> dict[str, str]:
+        if not self._token:
+            return {}
+        return {
+            "x-studio-token": self._token,
+            "Authorization": f"Bearer {self._token}",
+        }
+
+    def _build_url(self, path: str, query: dict[str, Any] | None) -> str:
+        target = f"{self._base_url}{path}"
+        if query:
+            qs = urllib.parse.urlencode(
+                {k: v for k, v in query.items() if v is not None}, doseq=True
+            )
+            if qs:
+                target = f"{target}?{qs}"
+        return target
+
+    def _request_sync(
+        self,
+        method: str,
+        path: str,
+        query: dict[str, Any] | None,
+        json_body: Any,
+        multipart_file: tuple[str, str, bytes, str] | None,
+    ) -> Any:
+        url = self._build_url(path, query)
+        headers = self._auth_headers()
+        data: bytes | None = None
+
+        if multipart_file is not None:
+            field_name, filename, content_bytes, mime_type = multipart_file
+            safe_filename = filename.replace("\r", "").replace("\n", "").replace('"', "_")
+            boundary = f"----studio-mcp-{uuid.uuid4().hex}"
+            parts = [
+                (
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="{field_name}"; filename="{safe_filename}"\r\n'
+                    f"Content-Type: {mime_type}\r\n\r\n"
+                ).encode("utf-8"),
+                content_bytes,
+                f"\r\n--{boundary}--\r\n".encode("utf-8"),
+            ]
+            data = b"".join(parts)
+            headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+        elif json_body is not None:
+            data = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+
+        req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+        try:
+            with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_SECONDS) as resp:
+                raw = resp.read()
+                if not raw:
+                    return {}
+                return json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read()
+            raise McpToolError(_extract_http_error(exc.code, body)) from exc
+        except urllib.error.URLError as exc:
+            raise McpToolError(
+                f"Cannot reach Studio backend at {self._base_url}: {exc.reason}"
+            ) from exc
+
+    def _download_sync(self, path: str, destination: Path) -> int:
+        url = self._build_url(path, None)
+        req = urllib.request.Request(url, headers=self._auth_headers(), method="GET")
+        total = 0
+        try:
+            with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_SECONDS) as resp:
+                with destination.open("wb") as handle:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+                        total += len(chunk)
+            return total
+        except urllib.error.HTTPError as exc:
+            body = exc.read()
+            raise McpToolError(_extract_http_error(exc.code, body)) from exc
+        except urllib.error.URLError as exc:
+            raise McpToolError(
+                f"Cannot reach Studio backend at {self._base_url}: {exc.reason}"
+            ) from exc
+
+    async def request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        query: dict[str, Any] | None = None,
+        json_body: Any = None,
+        multipart_file: tuple[str, str, bytes, str] | None = None,
+    ) -> Any:
+        return await asyncio.to_thread(
+            self._request_sync, method, path, query, json_body, multipart_file
+        )
+
+    async def download_file(self, path: str, destination: Path) -> int:
+        return await asyncio.to_thread(self._download_sync, path, destination)
+
+
+async def run_stdio_loop(server: McpProtocolServer) -> None:
+    """Read newline-delimited JSON-RPC messages from stdin and write replies to stdout."""
+    while True:
+        line = await asyncio.to_thread(sys.stdin.readline)
+        if not line:
+            break
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        try:
+            payload = json.loads(stripped)
+        except ValueError as exc:
+            err_resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse error: {exc}"},
+            }
+            sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+            continue
+
+        response = await server.handle_payload(payload)
+        if response is not None:
+            sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+
+
+def main(argv: list[str] | None = None) -> None:
+    _load_dotenv_defaults(REPO_ROOT / "studio" / ".env")
+
+    default_host = os.environ.get("STUDIO_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    if default_host in {"0.0.0.0", "::", "[::]"}:
+        default_host = "127.0.0.1"
+    default_port = os.environ.get("STUDIO_PORT", "23262").strip() or "23262"
+    default_url = (
+        os.environ.get("STUDIO_API_URL", "").strip() or f"http://{default_host}:{default_port}"
+    )
+
+    parser = argparse.ArgumentParser(
+        description="MoneyPrinterProMaxPlus stdio MCP server"
+    )
+    parser.add_argument("--url", default=default_url)
+    parser.add_argument("--token", default=os.environ.get("STUDIO_SESSION_TOKEN", ""))
+    parser.add_argument("--no-auto-start", action="store_true")
+    args = parser.parse_args(argv)
+
+    env_auto_start = os.environ.get("STUDIO_AUTO_START", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+    }
+    auto_start = env_auto_start and not args.no_auto_start
+
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
+    if auto_start:
+        _ensure_local_backend_running(args.url)
+
+    requester = StdlibHttpRequester(args.url, token=args.token)
+    mcp_server = McpProtocolServer(
+        requester,
+        public_base_url=args.url,
+        include_local_file_tools=True,
+    )
+    asyncio.run(run_stdio_loop(mcp_server))
+
+
+if __name__ == "__main__":
+    main()
