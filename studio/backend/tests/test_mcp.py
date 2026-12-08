@@ -451,3 +451,73 @@ def test_mcp_session_status_and_heartbeats(mcp_client: TestClient):
     expired = reg.snapshot(now=166.0)
     assert expired["connected_count"] == 0
     assert expired["sessions"][0]["state"] == "disconnected"
+
+
+def test_create_video_forwards_concat_transition_and_image_motion():
+    class _CreateVideoFakeRequester:
+        def __init__(self) -> None:
+            self.posted_bodies: list[dict[str, Any]] = []
+
+        async def request_json(
+            self,
+            method: str,
+            path: str,
+            *,
+            query: dict[str, Any] | None = None,
+            json_body: Any = None,
+            multipart_file: tuple[str, str, bytes, str] | None = None,
+        ) -> Any:
+            if path == "/api/studio/bootstrap":
+                return {
+                    "defaults": {
+                        "video_source": "pexels",
+                        "video_language": "vi-VN",
+                        "bgm_type": "random",
+                        "bgm_volume": 0.2,
+                        "subtitle_enabled": True,
+                        "subtitle_position": "bottom",
+                        "subtitle_display_mode": "sentence",
+                        "subtitle_animation": "none",
+                    },
+                    "machine": {"recommended_n_threads": 2},
+                }
+            if path == "/api/v1/videos":
+                self.posted_bodies.append(dict(json_body))
+                return {"status": 200, "data": {"task_id": "t-seq-1"}}
+            raise AssertionError(f"Unexpected request: {method} {path}")
+
+        async def download_file(self, path: str, destination: Path) -> int:
+            raise AssertionError("Unexpected download")
+
+    fake = _CreateVideoFakeRequester()
+
+    async def _run() -> None:
+        await call_tool(
+            "studio_create_video",
+            {
+                "video_subject": "Timelapse dọn nhà",
+                "video_source": "local",
+                "local_files": ["clip1.mp4", "clip2.mp4"],
+                "video_transition_mode": "fadein",
+                "image_motion": "static",
+            },
+            fake,
+        )
+        await call_tool(
+            "studio_create_video",
+            {
+                "video_subject": "Single random clip",
+                "video_source": "local",
+                "local_files": ["clip1.mp4"],
+            },
+            fake,
+        )
+
+    asyncio.run(_run())
+    first, second = fake.posted_bodies
+    assert first["video_concat_mode"] == "sequential"
+    assert first["video_transition_mode"] == "FadeIn"
+    assert first["image_motion"] == "static"
+    assert second["video_concat_mode"] == "random"
+    assert second["video_transition_mode"] == "None"
+    assert second["image_motion"] == "zoom"

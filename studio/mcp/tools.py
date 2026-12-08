@@ -328,6 +328,21 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "items": {"type": "string"},
                     "description": "Uploaded filenames from studio_list_catalogs(kind='local_materials').",
                 },
+                "video_concat_mode": {
+                    "type": "string",
+                    "enum": ["random", "sequential"],
+                    "description": "Clip concatenation order. Defaults to sequential when 2+ local_files are passed, else random.",
+                },
+                "video_transition_mode": {
+                    "type": "string",
+                    "enum": ["None", "Shuffle", "FadeIn", "FadeOut", "SlideIn", "SlideOut", "ZoomIn", "ZoomOut"],
+                    "default": "None",
+                },
+                "image_motion": {
+                    "type": "string",
+                    "enum": ["static", "zoom"],
+                    "default": "zoom",
+                },
                 "video_clip_duration": {"type": "integer", "minimum": 1, "maximum": 15, "default": 5},
                 "video_count": {"type": "integer", "minimum": 1, "maximum": 5, "default": 1},
                 "paragraph_number": {"type": "integer", "minimum": 1, "maximum": 10, "default": 1},
@@ -939,6 +954,17 @@ async def _handle_create_video(
     else:
         endpoint = "/api/v1/videos"
         recommended_threads = machine.get("recommended_n_threads") or 2
+        concat_mode = str(args.get("video_concat_mode") or "").strip().lower()
+        if concat_mode not in {"random", "sequential"}:
+            concat_mode = "sequential" if len(local_files) >= 2 else "random"
+        raw_transition = str(args.get("video_transition_mode") or "None").strip().lower()
+        transition_map = {
+            m.lower(): m for m in ("None", "Shuffle", "FadeIn", "FadeOut", "SlideIn", "SlideOut", "ZoomIn", "ZoomOut")
+        }
+        transition_mode = transition_map.get(raw_transition, "None")
+        image_motion = str(args.get("image_motion") or "zoom").strip().lower()
+        if image_motion not in {"static", "zoom"}:
+            image_motion = "zoom"
         body = {
             "video_subject": subject,
             "video_script": script,
@@ -948,6 +974,9 @@ async def _handle_create_video(
             "video_clip_duration": _clamp_int(args.get("video_clip_duration"), 5, 1, 15),
             "video_count": _clamp_int(args.get("video_count"), 1, 1, 5),
             "paragraph_number": _clamp_int(args.get("paragraph_number"), 1, 1, 10),
+            "video_concat_mode": concat_mode,
+            "video_transition_mode": transition_mode,
+            "image_motion": image_motion,
             "voice_volume": _clamp_float(args.get("voice_volume"), 1.0, 0.0, 2.0),
             "voice_rate": _clamp_float(args.get("voice_rate"), 1.0, 0.5, 2.0),
             "bgm_type": bgm_type,
