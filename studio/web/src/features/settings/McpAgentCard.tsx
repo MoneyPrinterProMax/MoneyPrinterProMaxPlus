@@ -1,4 +1,4 @@
-import { Bot, Check, Copy } from "lucide-react";
+import { Bot, Check, Copy, Terminal } from "lucide-react";
 import { useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -78,8 +78,7 @@ function buildAgentConfig(
 
 export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
   const [target, setTarget] = useState<AgentTarget>("claude_code");
-  const [copiedUrl, setCopiedUrl] = useState(false);
-  const [copiedConfig, setCopiedConfig] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<"url" | "cmd" | "config" | null>(null);
 
   const isRemote = backendInfo?.isRemote ?? bootstrap?.remote_mode ?? false;
   const httpOrigin =
@@ -91,19 +90,15 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
   const rawRoot = (bootstrap?.runtime_root || "").replace(/\\/g, "/").replace(/\/+$/, "");
   const stdioScriptPath =
     !isRemote && rawRoot ? `${rawRoot}/studio/mcp/server.py` : "studio/mcp/server.py";
+  const stdioCommand = `python "${stdioScriptPath}"`;
 
   const configText = buildAgentConfig(target, httpOrigin, mcpHttpUrl, stdioScriptPath, needsToken);
 
-  async function copyText(text: string, kind: "url" | "config") {
+  async function copyText(text: string, key: "url" | "cmd" | "config") {
     try {
       await navigator.clipboard.writeText(text);
-      if (kind === "url") {
-        setCopiedUrl(true);
-        setTimeout(() => setCopiedUrl(false), 1800);
-      } else {
-        setCopiedConfig(true);
-        setTimeout(() => setCopiedConfig(false), 1800);
-      }
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
       toast.success(VI.mcpCopiedBtn);
     } catch {
       toast.error("Không thể sao chép vào khay nhớ");
@@ -113,7 +108,13 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
   return (
     <AppCard
       title={VI.mcpCardTitle}
-      actions={<AppBadge size="sm" variant="neutral" label="HTTP + stdio" />}
+      actions={
+        <div className="flex flex-wrap items-center gap-1.5">
+          <AppBadge size="sm" variant="neutral" label="10 công cụ HTTP" />
+          <AppBadge size="sm" variant="neutral" label="12 công cụ stdio" />
+          <AppBadge size="sm" variant="success" label="Khóa API key" />
+        </div>
+      }
     >
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted px-3 py-2 text-xs">
@@ -127,12 +128,34 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
           <AppButton
             size="sm"
             variant="outline"
-            iconLeft={copiedUrl ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            iconLeft={
+              copiedKey === "url" ? <Check className="size-3.5" /> : <Copy className="size-3.5" />
+            }
             onClick={() => void copyText(mcpHttpUrl, "url")}
           >
-            {copiedUrl ? VI.mcpCopiedBtn : "Sao chép URL"}
+            {copiedKey === "url" ? VI.mcpCopiedBtn : "Sao chép URL"}
           </AppButton>
         </div>
+
+        {!isRemote && rawRoot && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted px-3 py-2 text-xs">
+            <div className="flex min-w-0 items-center gap-2">
+              <Terminal className="size-4 shrink-0 text-muted-foreground" />
+              <span className="shrink-0 font-medium text-muted-foreground">{VI.mcpStdioLabel}</span>
+              <code className="truncate font-mono text-foreground">{stdioCommand}</code>
+            </div>
+            <AppButton
+              size="sm"
+              variant="outline"
+              iconLeft={
+                copiedKey === "cmd" ? <Check className="size-3.5" /> : <Copy className="size-3.5" />
+              }
+              onClick={() => void copyText(stdioCommand, "cmd")}
+            >
+              {copiedKey === "cmd" ? VI.mcpCopiedBtn : "Sao chép lệnh"}
+            </AppButton>
+          </div>
+        )}
 
         <AppTabs
           size="sm"
@@ -148,7 +171,7 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
           ]}
         />
 
-        <pre className="m-0 max-h-52 overflow-auto rounded-[8px] border border-border bg-muted p-3 font-mono text-xs leading-relaxed text-foreground">
+        <pre className="m-0 max-h-60 overflow-auto rounded-[8px] border border-border bg-muted p-3 font-mono text-xs leading-relaxed text-foreground">
           {configText}
         </pre>
 
@@ -161,10 +184,16 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
           <AppButton
             size="sm"
             variant="secondary"
-            iconLeft={copiedConfig ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            iconLeft={
+              copiedKey === "config" ? (
+                <Check className="size-3.5" />
+              ) : (
+                <Copy className="size-3.5" />
+              )
+            }
             onClick={() => void copyText(configText, "config")}
           >
-            {copiedConfig ? VI.mcpCopiedBtn : VI.mcpCopyBtn}
+            {copiedKey === "config" ? VI.mcpCopiedBtn : VI.mcpCopyBtn}
           </AppButton>
         </div>
       </div>

@@ -5,11 +5,12 @@ import { type BootstrapInfo, type CatalogsResponse, fetchSettings } from "../../
 import { VI } from "../../shared/i18n";
 import type { BackendInfo } from "../../shared/tauri";
 import { LlmProviderForm } from "./LlmProviderForm";
+import { McpAgentCard } from "./McpAgentCard";
 import { SocialAccountsForm } from "./SocialAccountsForm";
 import { StorageSystemForm } from "./StorageSystemForm";
 import { TtsProviderForm } from "./TtsProviderForm";
 
-export type SettingsSection = "llm" | "tts" | "social" | "system";
+export type SettingsSection = "llm" | "tts" | "social" | "mcp" | "system";
 
 interface SettingsPageProps {
   serverId?: string;
@@ -101,6 +102,7 @@ export function SettingsPage({
             { key: "llm", label: VI.llmTab },
             { key: "tts", label: VI.ttsTab },
             { key: "social", label: VI.socialTab },
+            { key: "mcp", label: VI.mcpTab },
             { key: "system", label: VI.systemTab },
           ]}
         />
@@ -116,6 +118,7 @@ export function SettingsPage({
       )}
       {section === "tts" && <TtsProviderForm settings={settingsQuery.data} onSaved={handleSaved} />}
       {section === "social" && <SocialAccountsForm serverId={serverId} backendInfo={backendInfo} />}
+      {section === "mcp" && <McpAgentCard bootstrap={bootstrap} backendInfo={backendInfo} />}
       {section === "system" && (
         <StorageSystemForm
           settings={settingsQuery.data}
