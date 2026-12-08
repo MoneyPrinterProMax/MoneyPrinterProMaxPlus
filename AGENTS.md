@@ -24,8 +24,8 @@ Desktop + Web studio (Tauri v2 + React 19 + FastAPI sidecar) wrapping `harry0703
 - Dev (Web + Sidecar): `.\studio\scripts\dev.ps1`
 - Dev (Tauri Desktop): `.\studio\scripts\dev.ps1 -Desktop`
 - Sync Upstream: `.\studio\scripts\sync-upstream.ps1`
-- Build Tauri Installer (NSIS): `.\studio\scripts\build-windows.ps1 -Installer` (bundles Python 3.12 + sidecar + FFmpeg + MSVC CRT into `build-output/release/bundle/nsis/`)
-- Build Windows Portable: `.\studio\scripts\build-windows.ps1` (auto-detects `ffmpeg`/`ffprobe` on `PATH` or pass `-MediaToolsDirectory`; defaults to `build-output/`)
+- Build Tauri Installer (NSIS): `.\studio\scripts\build-windows.ps1 -Installer` (auto-caches pinned BtbN Win64 GPL Shared FFmpeg or accepts `-MediaToolsDirectory`, dynamically prunes the unused Streamlit stack & headless stdlib extras from staged Python 3.12, and compresses NSIS with solid `lzma` into `build-output/release/bundle/nsis/`, `~249 MiB` setup / `~782 MB` installed)
+- Build Windows Portable: `.\studio\scripts\build-windows.ps1` (uses the same cached shared GPL FFmpeg + dynamic Python pruning pipeline or explicit `-MediaToolsDirectory`; defaults to `build-output/`)
 - Backend Checks: `uv run --python 3.12 ruff check studio/backend` and `uv run --python 3.12 pytest studio/backend/tests/test_studio_api.py test/services/test_packaging.py`
 - Frontend Checks: `pnpm --dir studio/web format:check && pnpm --dir studio/web typecheck && pnpm --dir studio/web test --run && pnpm --dir studio/web build`
 - Tauri Check: `cargo check --manifest-path studio/src-tauri/Cargo.toml`
