@@ -71,9 +71,11 @@ export function RenderMonitorPanel({
       const after = cursorRef.current.taskId === pollId ? cursorRef.current.seq : 0;
       return fetchTaskLive(pollId, after);
     },
+    enabled: Boolean(activeTaskId || logsOpen),
     refetchInterval: (query) => {
       const state = query.state.data?.task?.state;
-      return activeTaskId && (state === undefined || state === 4) ? 1000 : 4000;
+      if (activeTaskId && (state === undefined || state === 4)) return 1000;
+      return logsOpen ? 5000 : false;
     },
   });
 

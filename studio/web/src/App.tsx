@@ -7,7 +7,13 @@ import { SettingsPage } from "./features/settings/SettingsPage";
 import { StudioPage } from "./features/studio/StudioPage";
 import { TasksPage } from "./features/tasks/TasksPage";
 import { ApiError, fetchBootstrap, fetchCatalogs } from "./shared/api";
-import { type BackendInfo, clearRemoteBackend, getBackendInfo } from "./shared/tauri";
+import {
+  type BackendInfo,
+  clearRemoteBackend,
+  getBackendInfo,
+  isTauriRuntime,
+  resetBackendInfoCache,
+} from "./shared/tauri";
 
 function readInitialTheme(): "dark" | "light" {
   try {
@@ -53,14 +59,18 @@ export function App() {
     };
   }, []);
 
+  const isDesktop = isTauriRuntime();
   const isRemote = backendInfo?.isRemote ?? false;
-  const canQueryBackend = Boolean(backendInfo && (!backendInfo.isRemote || backendInfo.baseUrl));
+  const backendStarting = Boolean(isDesktop && !backendInfo);
+  const canQueryBackend = Boolean(
+    backendInfo && !backendInfo.startupError && (!backendInfo.isRemote || backendInfo.baseUrl),
+  );
 
   const bootstrapQuery = useQuery({
     queryKey: ["studio-bootstrap", connectionRevision],
     queryFn: fetchBootstrap,
     enabled: canQueryBackend,
-    refetchInterval: 10_000,
+    refetchInterval: (query) => ((query.state.data?.active_task_count ?? 0) > 0 ? 5_000 : 30_000),
     retry: (failureCount, err) => {
       if (err instanceof ApiError && (err.status === 401 || err.code === "BACKEND_UNCONFIGURED")) {
         return false;
@@ -68,6 +78,12 @@ export function App() {
       return failureCount < 1;
     },
   });
+
+  const hasBackendError = Boolean(
+    backendInfo?.startupError ||
+      (backendInfo?.isRemote && !backendInfo.baseUrl) ||
+      bootstrapQuery.isError,
+  );
 
   const catalogsQuery = useQuery({
     queryKey: ["studio-catalogs", connectionRevision],
@@ -114,16 +130,28 @@ export function App() {
     });
   }
 
+  function handleOpenConnection() {
+    if (isDesktop && !isRemote && backendInfo?.startupError) {
+      resetBackendInfoCache();
+      setBackendInfo(null);
+      void getBackendInfo().then((info) => {
+        setBackendInfo(info);
+        setConnectionRevision((prev) => prev + 1);
+      });
+      return;
+    }
+    setConnectOpen(true);
+  }
+
   return (
     <StudioShell
       activeTab={activeTab}
       onTabChange={setActiveTab}
       bootstrap={bootstrapQuery.data}
-      backendError={Boolean(
-        (backendInfo?.isRemote && !backendInfo.baseUrl) || bootstrapQuery.isError,
-      )}
+      backendStarting={backendStarting}
+      backendError={hasBackendError}
       isRemote={isRemote}
-      onOpenConnection={() => setConnectOpen(true)}
+      onOpenConnection={handleOpenConnection}
     >
       {activeTab === "studio" && (
         <StudioPage

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Query
 
@@ -36,7 +39,7 @@ _SOURCE_CATEGORIES = {
     "useapi_image": "ai_image",
 }
 
-_CATALOG_TTL_SECONDS = 60.0
+_CATALOG_TTL_SECONDS = 300.0
 _catalog_lock = threading.RLock()
 _catalog_cache: tuple[float, dict[str, Any]] | None = None
 
@@ -106,6 +109,49 @@ def _safe_voice_list(fn: Any, *args: Any, **kwargs: Any) -> list[str]:
         return []
 
 
+def _is_loopback_host(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _safe_kokoro_voices() -> list[str]:
+    default_voice = f"kokoro:{getattr(voice_service, 'KOKORO_DEFAULT_VOICE', 'af_heart')}"
+    kokoro_cfg = config.snapshot_config_with_pending(config.kokoro)
+    configured_voices = kokoro_cfg.get("voices")
+    has_configured = (
+        isinstance(configured_voices, str) and bool(configured_voices.strip())
+    ) or (
+        isinstance(configured_voices, list)
+        and any(str(item).strip() for item in configured_voices)
+    )
+    if has_configured:
+        return _safe_voice_list(voice_service.get_kokoro_voices, fallback=True)
+
+    base_url = str(kokoro_cfg.get("base_url") or "").strip()
+    if not base_url:
+        return [default_voice]
+
+    try:
+        parsed = urlsplit(base_url)
+        host = (parsed.hostname or "").strip().lower()
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    except ValueError:
+        return [default_voice]
+
+    if host and _is_loopback_host(host):
+        try:
+            with socket.create_connection((host, port), timeout=0.15):
+                pass
+        except OSError:
+            return [default_voice]
+
+    return _safe_voice_list(voice_service.get_kokoro_voices, fallback=True)
+
+
 def _serialize_voice_groups() -> list[dict[str, Any]]:
     elevenlabs_key = str(
         config.snapshot_config_with_pending(config.elevenlabs).get("api_key", "") or ""
@@ -161,7 +207,7 @@ def _serialize_voice_groups() -> list[dict[str, Any]]:
             "provider": "kokoro",
             "label": "Kokoro TTS",
             "supports_rate": True,
-            "voices": _safe_voice_list(voice_service.get_kokoro_voices, fallback=True),
+            "voices": _safe_kokoro_voices(),
         },
         {
             "provider": "fish_audio",

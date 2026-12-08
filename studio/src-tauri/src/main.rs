@@ -8,7 +8,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -38,8 +38,23 @@ struct BackendConnection {
     mode: String,
 }
 
+#[derive(Clone, Default)]
+enum BackendStatus {
+    #[default]
+    Starting,
+    Ready(BackendConnection),
+    Failed(String),
+}
+
 type BackendState = Arc<Mutex<Option<Backend>>>;
-type SharedConnection = Arc<Mutex<Option<BackendConnection>>>;
+type SharedConnection = Arc<(Mutex<BackendStatus>, Condvar)>;
+
+fn set_backend_status(shared: &SharedConnection, next: BackendStatus) {
+    if let Ok(mut guard) = shared.0.lock() {
+        *guard = next;
+        shared.1.notify_all();
+    }
+}
 
 #[cfg_attr(debug_assertions, allow(unused_variables))]
 fn is_thin_client_mode(resources: &Path) -> bool {
@@ -205,29 +220,60 @@ fn wait_for_port(backend: &BackendState) -> io::Result<u16> {
 }
 
 #[tauri::command]
-fn get_backend_info(connection: State<'_, SharedConnection>) -> Result<BackendConnection, String> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(info) = connection.lock().map_err(|e| e.to_string())?.clone() {
-            return Ok(info);
+async fn get_backend_info(
+    connection: State<'_, SharedConnection>,
+) -> Result<BackendConnection, String> {
+    let shared = connection.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut guard = shared.0.lock().map_err(|_| "lock poisoned".to_string())?;
+        loop {
+            match &*guard {
+                BackendStatus::Ready(info) => return Ok(info.clone()),
+                BackendStatus::Failed(msg) => return Err(msg.clone()),
+                BackendStatus::Starting => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err("Sidecar backend startup timed out".to_string());
+                    }
+                    let (next_guard, _) = shared
+                        .1
+                        .wait_timeout(guard, remaining)
+                        .map_err(|_| "lock poisoned".to_string())?;
+                    guard = next_guard;
+                }
+            }
         }
-        if Instant::now() >= deadline {
-            return Err("Sidecar backend is not ready yet".to_string());
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn pick_storage_directory(current: String) -> Option<String> {
+async fn pick_storage_directory(current: String) -> Option<String> {
     #[cfg(windows)]
     {
-        return windows::pick_directory(&current);
+        return tauri::async_runtime::spawn_blocking(move || windows::pick_directory(&current))
+            .await
+            .ok()
+            .flatten();
     }
     #[cfg(not(windows))]
     {
         let _ = current;
         None
+    }
+}
+
+#[tauri::command]
+fn start_window_drag(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return windows::start_drag(&window);
+    }
+    #[cfg(not(windows))]
+    {
+        window.start_dragging().map_err(|e| e.to_string())
     }
 }
 
@@ -274,7 +320,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_backend_info,
             pick_storage_directory,
-            open_path_in_explorer
+            open_path_in_explorer,
+            start_window_drag
         ])
         .setup(move |app| {
             let resources = app.path().resource_dir()?;
@@ -299,26 +346,28 @@ fn main() {
                 if !trimmed.is_empty() {
                     let token = std::env::var("STUDIO_SESSION_TOKEN").unwrap_or_default();
                     remote_mode_for_setup.store(true, Ordering::Relaxed);
-                    if let Ok(mut guard) = connection_for_setup.lock() {
-                        *guard = Some(BackendConnection {
+                    set_backend_status(
+                        &connection_for_setup,
+                        BackendStatus::Ready(BackendConnection {
                             base_url: trimmed,
                             token,
                             mode: "remote".to_string(),
-                        });
-                    }
+                        }),
+                    );
                     return Ok(());
                 }
             }
 
             if is_thin_client_mode(&resources) {
                 remote_mode_for_setup.store(true, Ordering::Relaxed);
-                if let Ok(mut guard) = connection_for_setup.lock() {
-                    *guard = Some(BackendConnection {
+                set_backend_status(
+                    &connection_for_setup,
+                    BackendStatus::Ready(BackendConnection {
                         base_url: String::new(),
                         token: String::new(),
                         mode: "remote".to_string(),
-                    });
-                }
+                    }),
+                );
                 return Ok(());
             }
 
@@ -334,25 +383,34 @@ fn main() {
                         }
                         match wait_for_port(&backend_ref) {
                             Ok(port) => {
-                                if let Ok(mut guard) = conn_ref.lock() {
-                                    *guard = Some(BackendConnection {
+                                set_backend_status(
+                                    &conn_ref,
+                                    BackendStatus::Ready(BackendConnection {
                                         base_url: format!("http://127.0.0.1:{port}"),
                                         token: session_token,
                                         mode: "local".to_string(),
-                                    });
-                                }
+                                    }),
+                                );
                             }
-                            Err(_) => {
+                            Err(err) => {
                                 if let Ok(mut guard) = backend_ref.lock() {
                                     guard.take();
                                 }
+                                set_backend_status(
+                                    &conn_ref,
+                                    BackendStatus::Failed(format!("Sidecar backend failed: {err}")),
+                                );
                             }
                         }
                     }
-                    Err(_) => {
+                    Err(err) => {
                         if let Ok(mut guard) = backend_ref.lock() {
                             guard.take();
                         }
+                        set_backend_status(
+                            &conn_ref,
+                            BackendStatus::Failed(format!("Sidecar backend failed: {err}")),
+                        );
                     }
                 }
             });

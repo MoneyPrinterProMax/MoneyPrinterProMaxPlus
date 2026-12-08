@@ -7,6 +7,7 @@ export interface BackendInfo {
   mode: "local" | "remote";
   isRemote: boolean;
   configuredByEnv?: boolean;
+  startupError?: string;
 }
 
 export interface StoredRemoteBackend {
@@ -159,12 +160,16 @@ export function getBackendInfo(): Promise<BackendInfo> {
             configuredByEnv: Boolean(envFallback),
           };
         })
-        .catch(() => ({
-          baseUrl: "",
-          token: "",
-          mode: "local" as const,
-          isRemote: false,
-        }));
+        .catch((err) => {
+          cachedBackendInfo = null;
+          return {
+            baseUrl: "",
+            token: "",
+            mode: "local" as const,
+            isRemote: false,
+            startupError: err instanceof Error ? err.message : String(err),
+          };
+        });
     } else {
       const stored = loadStoredRemoteBackend();
       const envUrl = resolveEnvBackendUrl();
@@ -247,6 +252,11 @@ export function resolveDownloadUrl(pathOrUrl: string, backend: BackendInfo): str
 
   const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
   return appendStudioToken(`${base}/api/v1/download/${rel}`, backend.token);
+}
+
+export async function startWindowDrag(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("start_window_drag");
 }
 
 export async function pickStorageDirectory(currentPath?: string): Promise<string | null> {

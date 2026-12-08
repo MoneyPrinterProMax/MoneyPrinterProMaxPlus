@@ -1,9 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Minus, Server, Square, X } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { BootstrapInfo } from "../../shared/api";
 import { VI } from "../../shared/i18n";
-import { isTauriRuntime } from "../../shared/tauri";
+import { isTauriRuntime, startWindowDrag } from "../../shared/tauri";
 import { AppLogo } from "../ui/AppLogo";
 
 export type StudioTab = "studio" | "tasks" | "settings";
@@ -12,6 +12,7 @@ interface StudioShellProps {
   activeTab: StudioTab;
   onTabChange: (tab: StudioTab) => void;
   bootstrap?: BootstrapInfo;
+  backendStarting?: boolean;
   backendError?: boolean;
   isRemote?: boolean;
   onOpenConnection?: () => void;
@@ -22,6 +23,7 @@ export function StudioShell({
   activeTab,
   onTabChange,
   bootstrap,
+  backendStarting = false,
   backendError = false,
   isRemote = false,
   onOpenConnection,
@@ -29,30 +31,32 @@ export function StudioShell({
 }: StudioShellProps) {
   const isDesktop = isTauriRuntime();
   const [isMaximized, setIsMaximized] = useState(false);
+  const headerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!isDesktop) return;
     let active = true;
+    let rafId = 0;
     let unlisten: (() => void) | undefined;
 
     try {
       const appWindow = getCurrentWindow();
-      void appWindow
-        .isMaximized()
-        .then((maximized) => {
-          if (active) setIsMaximized(maximized);
-        })
-        .catch(() => {});
+      const syncMaximized = () => {
+        if (rafId) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          void appWindow
+            .isMaximized()
+            .then((maximized) => {
+              if (active) setIsMaximized(maximized);
+            })
+            .catch(() => {});
+        });
+      };
 
+      syncMaximized();
       void appWindow
-        .onResized(async () => {
-          try {
-            const maximized = await appWindow.isMaximized();
-            if (active) setIsMaximized(maximized);
-          } catch {
-            // Ignore resize query errors.
-          }
-        })
+        .onResized(syncMaximized)
         .then((fn) => {
           if (active) {
             unlisten = fn;
@@ -67,7 +71,34 @@ export function StudioShell({
 
     return () => {
       active = false;
+      if (rafId) window.cancelAnimationFrame(rafId);
       unlisten?.();
+    };
+  }, [isDesktop]);
+
+  useEffect(() => {
+    const headerEl = headerRef.current;
+    if (!isDesktop || !headerEl) return;
+
+    const handleMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("button, a, input, select, textarea, [role='button'], [data-no-drag]")) {
+        return;
+      }
+      event.preventDefault();
+      if (event.detail === 2) {
+        void getCurrentWindow().toggleMaximize();
+        return;
+      }
+      if (event.detail === 1) {
+        void startWindowDrag().catch(() => {});
+      }
+    };
+
+    headerEl.addEventListener("mousedown", handleMouseDown);
+    return () => {
+      headerEl.removeEventListener("mousedown", handleMouseDown);
     };
   }, [isDesktop]);
 
@@ -78,8 +109,11 @@ export function StudioShell({
   ];
 
   return (
-    <div className="flex min-h-dvh flex-col bg-background text-foreground">
-      <header className="sticky top-0 z-40 flex h-11 shrink-0 items-center border-b border-border bg-sidebar select-none">
+    <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+      <header
+        ref={headerRef}
+        className="z-40 flex h-11 w-full shrink-0 items-center border-b border-border bg-sidebar select-none"
+      >
         <div className="flex min-w-0 items-center gap-1.5 pl-3 sm:gap-2 sm:pl-4">
           <AppLogo appName={VI.brandName} size="sm" onClick={() => onTabChange("studio")} />
           <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-border-strong" />
@@ -111,11 +145,22 @@ export function StudioShell({
           </nav>
         </div>
 
-        <div data-tauri-drag-region className="h-full min-w-2 flex-1" />
+        <div className="h-full min-w-2 flex-1" />
 
         <div className="flex h-full shrink-0 items-center">
-          {(backendError || isRemote || (bootstrap && !bootstrap.ffmpeg_ready)) && (
+          {(backendStarting ||
+            backendError ||
+            isRemote ||
+            (bootstrap && !bootstrap.ffmpeg_ready)) && (
             <div className="flex items-center gap-2 px-3">
+              {backendStarting && !backendError && (
+                <span
+                  role="status"
+                  className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                >
+                  {VI.engineStarting}
+                </span>
+              )}
               {bootstrap && !bootstrap.ffmpeg_ready && (
                 <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-medium text-warning-fg">
                   {VI.ffmpegMissing}
@@ -193,7 +238,7 @@ export function StudioShell({
         </div>
       </header>
 
-      <main className="min-w-0 flex-1 px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
+      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 [scrollbar-gutter:stable] sm:px-6 sm:py-6 lg:px-8">
         <div className="mx-auto w-full max-w-[1160px]">{children}</div>
       </main>
     </div>

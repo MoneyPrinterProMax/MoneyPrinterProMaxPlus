@@ -1,5 +1,8 @@
 import { Check, ChevronDown, Search, X } from "lucide-react";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { VI } from "../../shared/i18n";
+
+const PAGE_SIZE = 80;
 
 export interface DropdownOption<T = string> {
   label: string;
@@ -58,20 +61,31 @@ export function AppDropdown<T extends string = string>({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
 
   const selectedOption = useMemo(
     () => options.find((opt) => opt.value === value),
     [options, value],
   );
 
+  const indexedOptions = useMemo(
+    () =>
+      options.map((opt) => ({
+        opt,
+        hay: normalizeSearch(`${opt.label} ${opt.description ?? ""} ${opt.searchText ?? ""}`),
+      })),
+    [options],
+  );
+
   const filtered = useMemo(() => {
+    if (!open) return [];
     const q = normalizeSearch(query);
     if (!q) return options;
-    return options.filter((opt) => {
-      const hay = normalizeSearch(`${opt.label} ${opt.description ?? ""} ${opt.searchText ?? ""}`);
-      return hay.includes(q);
-    });
-  }, [options, query]);
+    return indexedOptions.filter((entry) => entry.hay.includes(q)).map((entry) => entry.opt);
+  }, [open, indexedOptions, options, query]);
+
+  const visibleOptions = useMemo(() => filtered.slice(0, visibleLimit), [filtered, visibleLimit]);
+  const hasMore = filtered.length > visibleLimit;
 
   useEffect(() => {
     if (!open) return;
@@ -93,6 +107,7 @@ export function AppDropdown<T extends string = string>({
     onChange(option.value, option);
     setOpen(false);
     setQuery("");
+    setVisibleLimit(PAGE_SIZE);
   }
 
   function handleKeyDown(event: React.KeyboardEvent) {
@@ -100,6 +115,7 @@ export function AppDropdown<T extends string = string>({
     if (!open) {
       if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
         event.preventDefault();
+        setVisibleLimit(PAGE_SIZE);
         setOpen(true);
       }
       return;
@@ -111,19 +127,21 @@ export function AppDropdown<T extends string = string>({
     }
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((prev) => (filtered.length > 0 ? (prev + 1) % filtered.length : 0));
+      setActiveIndex((prev) =>
+        visibleOptions.length > 0 ? (prev + 1) % visibleOptions.length : 0,
+      );
       return;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
       setActiveIndex((prev) =>
-        filtered.length > 0 ? (prev - 1 + filtered.length) % filtered.length : 0,
+        visibleOptions.length > 0 ? (prev - 1 + visibleOptions.length) % visibleOptions.length : 0,
       );
       return;
     }
-    if (event.key === "Enter" && filtered[activeIndex]) {
+    if (event.key === "Enter" && visibleOptions[activeIndex]) {
       event.preventDefault();
-      selectOption(filtered[activeIndex]);
+      selectOption(visibleOptions[activeIndex]);
     }
   }
 
@@ -151,7 +169,12 @@ export function AppDropdown<T extends string = string>({
           aria-expanded={open}
           aria-controls={listboxId}
           aria-haspopup="listbox"
-          onClick={() => setOpen((prev) => !prev)}
+          onClick={() => {
+            setOpen((prev) => {
+              if (!prev) setVisibleLimit(PAGE_SIZE);
+              return !prev;
+            });
+          }}
           onKeyDown={handleKeyDown}
           className={[
             "ui-transition flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[8px] border bg-input-bg px-3 text-left text-[13px] text-foreground hover:border-input-hover",
@@ -198,6 +221,7 @@ export function AppDropdown<T extends string = string>({
                   onChange={(event) => {
                     setQuery(event.target.value);
                     setActiveIndex(0);
+                    setVisibleLimit(PAGE_SIZE);
                   }}
                   className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
                 />
@@ -209,45 +233,57 @@ export function AppDropdown<T extends string = string>({
               onKeyDown={handleKeyDown}
               className="m-0 max-h-60 overflow-y-auto p-1"
             >
-              {filtered.length === 0 ? (
+              {visibleOptions.length === 0 ? (
                 <div className="px-2.5 py-2 text-xs text-muted-foreground">{emptyLabel}</div>
               ) : (
-                filtered.map((opt, idx) => {
-                  const isSelected = opt.value === value;
-                  const isActive = idx === activeIndex;
-                  return (
-                    <button
-                      key={String(opt.value)}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      disabled={opt.disabled}
-                      onMouseEnter={() => setActiveIndex(idx)}
-                      onClick={() => selectOption(opt)}
-                      className={[
-                        "ui-transition flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-left text-[13px]",
-                        isActive ? "bg-secondary text-foreground" : "text-popover-foreground",
-                        opt.disabled ? "opacity-45 cursor-not-allowed" : "",
-                      ].join(" ")}
-                    >
-                      <span className="flex min-w-0 flex-col">
-                        <span className="flex items-center gap-1.5 truncate font-medium">
-                          {opt.iconLeft}
-                          <span className="truncate">{opt.label}</span>
-                        </span>
-                        {opt.description && (
-                          <span className="truncate text-[11px] text-muted-foreground">
-                            {opt.description}
+                <>
+                  {visibleOptions.map((opt, idx) => {
+                    const isSelected = opt.value === value;
+                    const isActive = idx === activeIndex;
+                    return (
+                      <button
+                        key={String(opt.value)}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        disabled={opt.disabled}
+                        onClick={() => selectOption(opt)}
+                        className={[
+                          "ui-transition flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-left text-[13px]",
+                          isActive
+                            ? "bg-secondary text-foreground"
+                            : "text-popover-foreground hover:bg-secondary hover:text-foreground",
+                          opt.disabled ? "opacity-45 cursor-not-allowed" : "",
+                        ].join(" ")}
+                      >
+                        <span className="flex min-w-0 flex-col">
+                          <span className="flex items-center gap-1.5 truncate font-medium">
+                            {opt.iconLeft}
+                            <span className="truncate">{opt.label}</span>
                           </span>
-                        )}
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        {opt.iconRight}
-                        {isSelected && <Check className="size-3.5 text-accent-fg" />}
-                      </span>
+                          {opt.description && (
+                            <span className="truncate text-[11px] text-muted-foreground">
+                              {opt.description}
+                            </span>
+                          )}
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {opt.iconRight}
+                          {isSelected && <Check className="size-3.5 text-accent-fg" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {hasMore && (
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+                      className="ui-transition mt-1 flex w-full items-center justify-center rounded-[6px] border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    >
+                      {VI.loadMoreBtn} ({filtered.length - visibleLimit})
                     </button>
-                  );
-                })
+                  )}
+                </>
               )}
             </div>
           </div>

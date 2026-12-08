@@ -298,3 +298,52 @@ def test_remote_mode_cors_pna_and_capabilities(
         boot_corrupt = client.get("/api/studio/bootstrap", headers=headers)
         assert boot_corrupt.status_code == 200
         assert boot_corrupt.json()["last_backup"] is None
+
+
+def test_kokoro_unreachable_loopback_fast_fallback(
+    isolated_studio_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import socket
+    import time
+
+    from studio.backend.routers import catalogs
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        closed_port = sock.getsockname()[1]
+
+    called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        return ["kokoro:af_heart"]
+
+    monkeypatch.setattr(catalogs.voice_service, "get_kokoro_voices", fail_if_called)
+
+    orig_kokoro = dict(config.kokoro)
+    try:
+        config.kokoro.clear()
+        config.kokoro.update(
+            {
+                "base_url": f"http://127.0.0.1:{closed_port}/v1",
+                "voices": [],
+            }
+        )
+        clear_catalog_cache()
+        t0 = time.perf_counter()
+        kokoro_voices = catalogs._safe_kokoro_voices()
+        elapsed = time.perf_counter() - t0
+        payload = catalogs._build_catalogs()
+    finally:
+        config.kokoro.clear()
+        config.kokoro.update(orig_kokoro)
+        clear_catalog_cache()
+
+    assert called is False
+    assert elapsed < 0.45
+    assert kokoro_voices == ["kokoro:af_heart"]
+    kokoro_group = next(
+        group for group in payload["voice_groups"] if group["provider"] == "kokoro"
+    )
+    assert kokoro_group["voices"] == ["kokoro:af_heart"]

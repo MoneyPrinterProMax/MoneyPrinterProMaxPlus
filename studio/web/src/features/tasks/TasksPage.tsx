@@ -48,7 +48,10 @@ export function TasksPage({ onCreateNew }: TasksPageProps) {
   const tasksQuery = useQuery({
     queryKey: ["tasks-list"],
     queryFn: () => fetchTasks(1, 50),
-    refetchInterval: 4000,
+    refetchInterval: (query) => {
+      const list = query.state.data?.tasks ?? [];
+      return list.some((item) => item.state !== 1 && item.state !== -1) ? 4000 : false;
+    },
   });
 
   const tasks = tasksQuery.data?.tasks ?? [];

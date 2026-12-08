@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { BootstrapInfo, CatalogsResponse, TaskVideoPayload } from "../../shared/api";
 import { VI } from "../../shared/i18n";
 import { MaterialUploadDialog } from "./dialog/MaterialUploadDialog";
@@ -17,14 +17,38 @@ export function StudioPage({ catalogs, bootstrap, isRemote = false }: StudioPage
   const [params, setParams] = useState<TaskVideoPayload>(() => loadDraftParams());
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const latestParamsRef = useRef(params);
+  const dirtyRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
 
-  function updateParams(patch: Partial<TaskVideoPayload>) {
+  const updateParams = useCallback((patch: Partial<TaskVideoPayload>) => {
     setParams((prev) => {
       const next = { ...prev, ...patch };
-      saveDraftParams(next);
+      latestParamsRef.current = next;
+      dirtyRef.current = true;
       return next;
     });
-  }
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      saveDraftParams(latestParamsRef.current);
+      dirtyRef.current = false;
+    }, 300);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      if (dirtyRef.current) {
+        saveDraftParams(latestParamsRef.current);
+        dirtyRef.current = false;
+      }
+    };
+  }, []);
 
   return (
     <>
@@ -43,7 +67,7 @@ export function StudioPage({ catalogs, bootstrap, isRemote = false }: StudioPage
           />
         </div>
 
-        <div className="lg:sticky lg:top-16">
+        <div className="lg:sticky lg:top-0">
           <RenderMonitorPanel
             params={params}
             activeTaskId={activeTaskId}

@@ -11,7 +11,7 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, LPARAM, POINT, WPARAM},
     System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -24,11 +24,12 @@ use windows_sys::Win32::{
     UI::{
         Controls::LoadIconWithScaleDown,
         HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+        Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON},
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
-            DestroyIcon, MessageBoxW, SendMessageW, HICON, ICON_BIG, ICON_SMALL, IDOK,
-            MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL,
-            WM_SETICON,
+            DestroyIcon, GetCursorPos, MessageBoxW, PostMessageW, SendMessageW, HICON, HTCAPTION,
+            ICON_BIG, ICON_SMALL, IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, SM_CXSMICON,
+            SM_CYSMICON, SW_SHOWNORMAL, WM_NCLBUTTONDOWN, WM_SETICON,
         },
     },
 };
@@ -164,6 +165,25 @@ pub fn open_path(target: &str) {
             SW_SHOWNORMAL,
         )
     };
+}
+
+pub fn start_drag(window: &tauri::WebviewWindow) -> Result<(), String> {
+    let lbutton_down = (unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } as u16 & 0x8000) != 0;
+    if !lbutton_down {
+        return Ok(());
+    }
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as HWND;
+    let mut pt = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut pt) } == 0 {
+        return Err("GetCursorPos failed".to_string());
+    }
+    let lparam: LPARAM =
+        (((pt.y as i16 as u16 as usize) << 16) | (pt.x as i16 as u16 as usize)) as isize;
+    unsafe {
+        let _ = ReleaseCapture();
+        let _ = PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, lparam);
+    }
+    Ok(())
 }
 
 pub fn pick_directory(current: &str) -> Option<String> {
