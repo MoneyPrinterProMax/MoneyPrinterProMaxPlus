@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -197,9 +197,10 @@ def _extract_http_error(status: int, raw_body: bytes) -> str:
 class StdlibHttpRequester:
     """Stdlib urllib HTTP client implementing StudioRequester."""
 
-    def __init__(self, base_url: str, token: str = "") -> None:
+    def __init__(self, base_url: str, token: str = "", *, auto_start: bool = False) -> None:
         self._base_url = base_url.rstrip("/")
         self._token = token.strip()
+        self._auto_start = auto_start
 
     def _auth_headers(self) -> dict[str, str]:
         if not self._token:
@@ -218,6 +219,23 @@ class StdlibHttpRequester:
             if qs:
                 target = f"{target}?{qs}"
         return target
+
+    def _open_with_retry(self, build_req: Callable[[], urllib.request.Request]) -> Any:
+        for attempt in range(2):
+            req = build_req()
+            try:
+                return urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_SECONDS)
+            except urllib.error.HTTPError as exc:
+                body = exc.read()
+                raise McpToolError(_extract_http_error(exc.code, body)) from exc
+            except urllib.error.URLError as exc:
+                if attempt == 0 and self._auto_start:
+                    _ensure_local_backend_running(self._base_url)
+                    continue
+                raise McpToolError(
+                    f"Cannot reach Studio backend at {self._base_url}: {exc.reason}"
+                ) from exc
+        raise McpToolError(f"Cannot reach Studio backend at {self._base_url}")
 
     def _request_sync(
         self,
@@ -250,42 +268,33 @@ class StdlibHttpRequester:
             data = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
 
-        req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
-        try:
-            with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_SECONDS) as resp:
-                raw = resp.read()
-                if not raw:
-                    return {}
-                return json.loads(raw.decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            body = exc.read()
-            raise McpToolError(_extract_http_error(exc.code, body)) from exc
-        except urllib.error.URLError as exc:
-            raise McpToolError(
-                f"Cannot reach Studio backend at {self._base_url}: {exc.reason}"
-            ) from exc
+        def _make_req() -> urllib.request.Request:
+            return urllib.request.Request(
+                url, data=data, headers=dict(headers), method=method.upper()
+            )
+
+        with self._open_with_retry(_make_req) as resp:
+            raw = resp.read()
+            if not raw:
+                return {}
+            return json.loads(raw.decode("utf-8"))
 
     def _download_sync(self, path: str, destination: Path) -> int:
         url = self._build_url(path, None)
-        req = urllib.request.Request(url, headers=self._auth_headers(), method="GET")
         total = 0
-        try:
-            with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_SECONDS) as resp:
-                with destination.open("wb") as handle:
-                    while True:
-                        chunk = resp.read(65536)
-                        if not chunk:
-                            break
-                        handle.write(chunk)
-                        total += len(chunk)
-            return total
-        except urllib.error.HTTPError as exc:
-            body = exc.read()
-            raise McpToolError(_extract_http_error(exc.code, body)) from exc
-        except urllib.error.URLError as exc:
-            raise McpToolError(
-                f"Cannot reach Studio backend at {self._base_url}: {exc.reason}"
-            ) from exc
+
+        def _make_req() -> urllib.request.Request:
+            return urllib.request.Request(url, headers=self._auth_headers(), method="GET")
+
+        with self._open_with_retry(_make_req) as resp:
+            with destination.open("wb") as handle:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    total += len(chunk)
+        return total
 
     async def request_json(
         self,
@@ -363,10 +372,7 @@ def main(argv: list[str] | None = None) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
-    if auto_start:
-        _ensure_local_backend_running(args.url)
-
-    requester = StdlibHttpRequester(args.url, token=args.token)
+    requester = StdlibHttpRequester(args.url, token=args.token, auto_start=auto_start)
     mcp_server = McpProtocolServer(
         requester,
         public_base_url=args.url,
