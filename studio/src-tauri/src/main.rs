@@ -326,6 +326,12 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    let _instance_lock = match windows::acquire_single_instance() {
+        windows::InstanceLock::SecondaryFocused => return,
+        other => other,
+    };
+
     let backend: BackendState = Arc::default();
     let connection: SharedConnection = Arc::default();
     let remote_mode = Arc::new(AtomicBool::new(false));
@@ -461,7 +467,13 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("unable to build MoneyPrinterProMaxPlus desktop application");
+        .unwrap_or_else(|err| {
+            #[cfg(windows)]
+            windows::show_startup_error(&err.to_string());
+            #[cfg(not(windows))]
+            eprintln!("unable to build MoneyPrinterProMaxPlus desktop application: {err}");
+            std::process::exit(1);
+        });
 
     app.run(move |app_handle, event| match event {
         #[cfg(target_os = "macos")]

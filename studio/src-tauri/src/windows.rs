@@ -11,7 +11,7 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, POINT, WPARAM},
+    Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, POINT, WPARAM},
     System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -19,7 +19,7 @@ use windows_sys::Win32::{
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         LibraryLoader::GetModuleHandleW,
-        Threading::CREATE_NO_WINDOW,
+        Threading::{CreateMutexW, CREATE_NO_WINDOW},
     },
     UI::{
         Controls::LoadIconWithScaleDown,
@@ -27,12 +27,62 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON},
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
-            DestroyIcon, GetCursorPos, MessageBoxW, PostMessageW, SendMessageW, HICON, HTCAPTION,
-            ICON_BIG, ICON_SMALL, IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, SM_CXSMICON,
-            SM_CYSMICON, SW_SHOWNORMAL, WM_NCLBUTTONDOWN, WM_SETICON,
+            DestroyIcon, FindWindowW, GetCursorPos, IsIconic, MessageBoxW, PostMessageW,
+            SendMessageW, SetForegroundWindow, ShowWindow, HICON, HTCAPTION, ICON_BIG, ICON_SMALL,
+            IDOK, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL, SM_CXSMICON,
+            SM_CYSMICON, SW_RESTORE, SW_SHOWNORMAL, WM_NCLBUTTONDOWN, WM_SETICON,
         },
     },
 };
+
+pub enum InstanceLock {
+    Primary(#[allow(dead_code)] OwnedHandle),
+    SecondaryFocused,
+    Fallback,
+}
+
+pub fn acquire_single_instance() -> InstanceLock {
+    let mutex_name: Vec<u16> = "Local\\DevPegacornMoneyPrinterProMaxPlusSingleInstance\0"
+        .encode_utf16()
+        .collect();
+    let handle = unsafe { CreateMutexW(null(), 0, mutex_name.as_ptr()) };
+    if handle.is_null() {
+        return InstanceLock::Fallback;
+    }
+    let guard = unsafe { OwnedHandle::from_raw_handle(handle) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        drop(guard);
+        let title: Vec<u16> = "MPPMP\0".encode_utf16().collect();
+        let hwnd = unsafe { FindWindowW(null(), title.as_ptr()) };
+        if !hwnd.is_null() {
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+        }
+        return InstanceLock::SecondaryFocused;
+    }
+    InstanceLock::Primary(guard)
+}
+
+pub fn show_startup_error(detail: &str) {
+    let title: Vec<u16> = "MPPMP\0".encode_utf16().collect();
+    let message: Vec<u16> = format!("Không thể khởi chạy ứng dụng:\n{detail}")
+        .replace('\0', " ")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
 
 #[derive(Default)]
 struct WindowIcon(Cell<usize>);
