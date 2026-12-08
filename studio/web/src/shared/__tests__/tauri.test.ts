@@ -15,6 +15,7 @@ import {
   loadServerProfiles,
   loadStoredRemoteBackend,
   normalizeBackendUrl,
+  openExternalUrl,
   removeServerProfile,
   resetBackendInfoCache,
   resolveDownloadUrl,
@@ -204,5 +205,14 @@ describe("tauri server profiles, connection and media helpers", () => {
     expect(resolveDownloadUrl("https://evil.example.com/tasks/t1/final-1.mp4", remoteBackend)).toBe(
       "",
     );
+  });
+
+  it("opens only http/https URLs in the external browser", async () => {
+    setTauriFlag(true);
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    await openExternalUrl(" https://youtu.be/demo123 ");
+    expect(invoke).toHaveBeenCalledWith("open_external_url", { url: "https://youtu.be/demo123" });
+    await expect(openExternalUrl("file:///C:/secret.txt")).rejects.toThrow();
+    await expect(openExternalUrl("javascript:alert(1)")).rejects.toThrow();
   });
 });

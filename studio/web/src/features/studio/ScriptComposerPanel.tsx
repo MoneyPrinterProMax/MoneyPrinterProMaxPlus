@@ -217,6 +217,7 @@ export function ScriptComposerPanel({ params, onChange }: ScriptComposerPanelPro
                     options={[
                       { label: "TikTok", value: "tiktok" },
                       { label: "YouTube Shorts", value: "youtube_shorts" },
+                      { label: "Facebook Reels", value: "facebook_reels" },
                       { label: "Instagram Reels", value: "instagram_reels" },
                     ]}
                     value={socialPlatform}

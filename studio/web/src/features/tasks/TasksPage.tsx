@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Download, Eye, Film, RefreshCw, Trash2 } from "lucide-react";
+import { Download, ExternalLink, Eye, Film, RefreshCw, Share2, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -11,24 +11,32 @@ import { CROSS_POST_STATE_VI, VI } from "../../shared/i18n";
 import {
   type BackendInfo,
   getBackendInfo,
+  openExternalUrl,
   resolveDownloadUrl,
   resolveMediaSrc,
 } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
+import { PublishVideoDialog } from "./dialog/PublishVideoDialog";
 import { TaskDeleteDialog } from "./dialog/TaskDeleteDialog";
 import { getTaskStateBadge } from "./utils/taskStatus";
 
 interface TasksPageProps {
   serverId?: string;
   onCreateNew?: () => void;
+  onOpenSocialSettings?: () => void;
 }
 
 type FilterKey = "all" | "processing" | "done" | "failed";
 
-export function TasksPage({ serverId = "local", onCreateNew }: TasksPageProps) {
+export function TasksPage({
+  serverId = "local",
+  onCreateNew,
+  onOpenSocialSettings,
+}: TasksPageProps) {
   const [filter, setFilter] = useState<FilterKey>("all");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [publishTask, setPublishTask] = useState<TaskStatusRecord | null>(null);
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [previewTask, setPreviewTask] = useState<{
     task: TaskStatusRecord;
@@ -51,7 +59,14 @@ export function TasksPage({ serverId = "local", onCreateNew }: TasksPageProps) {
     queryFn: () => fetchTasks(1, 50),
     refetchInterval: (query) => {
       const list = query.state.data?.tasks ?? [];
-      return list.some((item) => item.state !== 1 && item.state !== -1) ? 4000 : false;
+      return list.some(
+        (item) =>
+          (item.state !== 1 && item.state !== -1) ||
+          item.cross_post_state === "pending" ||
+          item.cross_post_state === "processing",
+      )
+        ? 3_000
+        : false;
     },
   });
 
@@ -169,6 +184,9 @@ export function TasksPage({ serverId = "local", onCreateNew }: TasksPageProps) {
                   const crossPostLabel = task.cross_post_state
                     ? (CROSS_POST_STATE_VI[task.cross_post_state] ?? task.cross_post_state)
                     : null;
+                  const crossLinks = (task.cross_post_results ?? []).filter(
+                    (item) => item.success && Boolean(item.url),
+                  );
                   return (
                     <tr key={task.task_id} className="ui-transition hover:bg-muted/60">
                       <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
@@ -182,11 +200,34 @@ export function TasksPage({ serverId = "local", onCreateNew }: TasksPageProps) {
                       </td>
                       <td className="px-4 py-3 font-medium text-foreground">{task.progress}%</td>
                       <td className="px-4 py-3">
-                        {crossPostLabel ? (
-                          <AppBadge size="sm" variant="outline" label={crossPostLabel} />
-                        ) : (
-                          <span className="text-muted-foreground">-</span>
-                        )}
+                        <div className="inline-flex flex-wrap items-center gap-1.5">
+                          {crossPostLabel ? (
+                            <AppBadge
+                              size="sm"
+                              variant={
+                                task.cross_post_state === "complete"
+                                  ? "success"
+                                  : task.cross_post_state === "failed"
+                                    ? "danger"
+                                    : "outline"
+                              }
+                              label={crossPostLabel}
+                            />
+                          ) : (
+                            <span className="text-muted-foreground">-</span>
+                          )}
+                          {crossLinks.map((entry) => (
+                            <AppButton
+                              key={entry.platform}
+                              size="sm"
+                              variant="ghost"
+                              iconRight={<ExternalLink className="size-3" />}
+                              onClick={() => void openExternalUrl(entry.url ?? "")}
+                            >
+                              {entry.platform === "youtube" ? "YT" : "FB"}
+                            </AppButton>
+                          ))}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
@@ -198,6 +239,16 @@ export function TasksPage({ serverId = "local", onCreateNew }: TasksPageProps) {
                               onClick={() => handleOpenPreview(task)}
                             >
                               Xem
+                            </AppButton>
+                          )}
+                          {task.state === 1 && hasVideo && (
+                            <AppButton
+                              size="sm"
+                              variant="outline"
+                              iconLeft={<Share2 className="size-3.5" />}
+                              onClick={() => setPublishTask(task)}
+                            >
+                              {VI.publishShortBtn}
                             </AppButton>
                           )}
                           {downloadHref && (
@@ -235,6 +286,16 @@ export function TasksPage({ serverId = "local", onCreateNew }: TasksPageProps) {
         busy={deleteBusy}
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
+      />
+
+      <PublishVideoDialog
+        open={Boolean(publishTask)}
+        serverId={serverId}
+        taskId={publishTask?.task_id ?? null}
+        task={publishTask}
+        onClose={() => setPublishTask(null)}
+        onOpenSocialSettings={onOpenSocialSettings}
+        onPublished={() => void tasksQuery.refetch()}
       />
 
       <AppDialog

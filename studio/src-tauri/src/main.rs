@@ -294,6 +294,37 @@ fn open_path_in_explorer(path: String) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err("Only http:// or https:// URLs are allowed".to_string());
+    }
+    #[cfg(windows)]
+    {
+        windows::open_path(trimmed);
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/usr/bin/open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+}
+
 fn main() {
     let backend: BackendState = Arc::default();
     let connection: SharedConnection = Arc::default();
@@ -309,6 +340,7 @@ fn main() {
             get_backend_info,
             pick_storage_directory,
             open_path_in_explorer,
+            open_external_url,
             start_window_drag
         ])
         .setup(move |app| {

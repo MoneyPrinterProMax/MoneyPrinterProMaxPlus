@@ -90,7 +90,14 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
-        if request.method == "OPTIONS" or path == "/ping":
+        if (
+            request.method == "OPTIONS"
+            or path == "/ping"
+            or (
+                request.method == "GET"
+                and path == "/api/studio/social/youtube/oauth/callback"
+            )
+        ):
             return await call_next(request)
 
         if self._expected:

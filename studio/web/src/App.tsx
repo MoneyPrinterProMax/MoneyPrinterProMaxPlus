@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { BackendConnectDialog } from "./components/layout/BackendConnectDialog";
 import { StudioShell, type StudioTab } from "./components/layout/StudioShell";
 import { Toaster } from "./components/ui/Toaster";
-import { SettingsPage } from "./features/settings/SettingsPage";
+import { SettingsPage, type SettingsSection } from "./features/settings/SettingsPage";
 import { StudioPage } from "./features/studio/StudioPage";
 import { TasksPage } from "./features/tasks/TasksPage";
 import { ApiError, fetchBootstrap, fetchCatalogs } from "./shared/api";
@@ -27,6 +27,7 @@ function readInitialTheme(): "dark" | "light" {
 export function App() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<StudioTab>("studio");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("llm");
   const [theme, setTheme] = useState<"dark" | "light">(() => readInitialTheme());
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [connectionRevision, setConnectionRevision] = useState(0);
@@ -163,15 +164,29 @@ export function App() {
           catalogs={catalogsQuery.data}
           bootstrap={bootstrapQuery.data}
           isRemote={isRemote}
+          onOpenSocialSettings={() => {
+            setSettingsSection("social");
+            setActiveTab("settings");
+          }}
         />
       )}
       {activeTab === "tasks" && (
-        <TasksPage key={serverKey} serverId={serverId} onCreateNew={() => setActiveTab("studio")} />
+        <TasksPage
+          key={serverKey}
+          serverId={serverId}
+          onCreateNew={() => setActiveTab("studio")}
+          onOpenSocialSettings={() => {
+            setSettingsSection("social");
+            setActiveTab("settings");
+          }}
+        />
       )}
       {activeTab === "settings" && (
         <SettingsPage
           key={serverKey}
           serverId={serverId}
+          section={settingsSection}
+          onSectionChange={setSettingsSection}
           catalogs={catalogsQuery.data}
           bootstrap={bootstrapQuery.data}
           backendInfo={backendInfo ?? undefined}

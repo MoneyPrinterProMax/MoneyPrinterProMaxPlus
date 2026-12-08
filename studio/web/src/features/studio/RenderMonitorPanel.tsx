@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, Download, Film, FolderOpen, Mic, Play } from "lucide-react";
+import { ChevronDown, Download, Film, FolderOpen, Mic, Play, Share2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -20,14 +20,17 @@ import {
   resolveMediaSrc,
 } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
+import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
 
 interface RenderMonitorPanelProps {
+  serverId: string;
   params: TaskVideoPayload;
   activeTaskId: string | null;
   bootstrap?: BootstrapInfo;
   isRemote?: boolean;
   onChange: (patch: Partial<TaskVideoPayload>) => void;
   onTaskSubmitted: (taskId: string) => void;
+  onOpenSocialSettings?: () => void;
 }
 
 interface LogLine {
@@ -43,16 +46,19 @@ const ASPECT_OPTIONS: Array<{ value: TaskVideoPayload["video_aspect"]; label: st
 ];
 
 export function RenderMonitorPanel({
+  serverId,
   params,
   activeTaskId,
   bootstrap,
   isRemote = false,
   onChange,
   onTaskSubmitted,
+  onOpenSocialSettings,
 }: RenderMonitorPanelProps) {
   const [submitting, setSubmitting] = useState(false);
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
   const [videoSrc, setVideoSrc] = useState("");
   const [downloadUrl, setDownloadUrl] = useState("");
   const cursorRef = useRef({ taskId: "_global", seq: 0 });
@@ -297,6 +303,17 @@ export function RenderMonitorPanel({
               {VI.downloadVideoBtn}
             </AppButton>
           )}
+          {activeTaskId && task?.state === 1 && (
+            <AppButton
+              variant="primary"
+              size="sm"
+              fullWidth
+              iconLeft={<Share2 className="size-3.5" />}
+              onClick={() => setPublishOpen(true)}
+            >
+              {VI.publishVideoBtn}
+            </AppButton>
+          )}
           {liveQuery.data?.task_dir &&
             !isRemote &&
             (isTauriRuntime() || bootstrap?.capabilities?.can_open_folder !== false) && (
@@ -345,6 +362,15 @@ export function RenderMonitorPanel({
           )}
         </div>
       </div>
+      <PublishVideoDialog
+        open={publishOpen}
+        serverId={serverId}
+        taskId={activeTaskId}
+        task={task}
+        onClose={() => setPublishOpen(false)}
+        onOpenSocialSettings={onOpenSocialSettings}
+        onPublished={() => void liveQuery.refetch()}
+      />
     </AppCard>
   );
 }

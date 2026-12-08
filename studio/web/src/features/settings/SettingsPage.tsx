@@ -1,16 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { Moon, Sun } from "lucide-react";
-import { useState } from "react";
 import { AppTabs } from "../../components/ui/AppTabs";
 import { type BootstrapInfo, type CatalogsResponse, fetchSettings } from "../../shared/api";
 import { VI } from "../../shared/i18n";
 import type { BackendInfo } from "../../shared/tauri";
 import { LlmProviderForm } from "./LlmProviderForm";
+import { SocialAccountsForm } from "./SocialAccountsForm";
 import { StorageSystemForm } from "./StorageSystemForm";
 import { TtsProviderForm } from "./TtsProviderForm";
 
+export type SettingsSection = "llm" | "tts" | "social" | "system";
+
 interface SettingsPageProps {
   serverId?: string;
+  section?: SettingsSection;
+  onSectionChange?: (next: SettingsSection) => void;
   catalogs?: CatalogsResponse;
   bootstrap?: BootstrapInfo;
   backendInfo?: BackendInfo;
@@ -23,6 +27,8 @@ interface SettingsPageProps {
 
 export function SettingsPage({
   serverId = "local",
+  section = "llm",
+  onSectionChange,
   catalogs,
   bootstrap,
   backendInfo,
@@ -32,8 +38,6 @@ export function SettingsPage({
   onOpenConnection,
   onDisconnectRemote,
 }: SettingsPageProps) {
-  const [section, setSection] = useState<"llm" | "tts" | "system">("llm");
-
   const settingsQuery = useQuery({
     queryKey: ["studio-settings", serverId],
     queryFn: fetchSettings,
@@ -92,10 +96,11 @@ export function SettingsPage({
         <AppTabs
           variant="underline"
           value={section}
-          onChange={setSection}
+          onChange={(next) => onSectionChange?.(next)}
           items={[
             { key: "llm", label: VI.llmTab },
             { key: "tts", label: VI.ttsTab },
+            { key: "social", label: VI.socialTab },
             { key: "system", label: VI.systemTab },
           ]}
         />
@@ -110,6 +115,7 @@ export function SettingsPage({
         />
       )}
       {section === "tts" && <TtsProviderForm settings={settingsQuery.data} onSaved={handleSaved} />}
+      {section === "social" && <SocialAccountsForm serverId={serverId} backendInfo={backendInfo} />}
       {section === "system" && (
         <StorageSystemForm
           settings={settingsQuery.data}

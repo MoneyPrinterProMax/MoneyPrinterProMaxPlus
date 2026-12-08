@@ -228,7 +228,7 @@ export interface TaskStatusRecord {
   failed_stage?: string;
   error?: string;
   cross_post_state?: "pending" | "processing" | "complete" | "failed";
-  cross_post_results?: Array<Record<string, unknown>>;
+  cross_post_results?: CrossPostPlatformResult[];
   cross_post_error?: string;
   params?: Partial<TaskVideoPayload>;
   generation_activity?: {
@@ -498,3 +498,119 @@ export async function fetchVoicePreviewBlobUrl(payload: {
   const buffer = await response.arrayBuffer();
   return URL.createObjectURL(new Blob([buffer], { type: contentType }));
 }
+
+export interface CrossPostPlatformResult {
+  platform: "youtube" | "facebook" | string;
+  success: boolean;
+  video_id?: string;
+  url?: string;
+  mode?: string;
+  page_id?: string;
+  page_name?: string;
+  privacy_status?: string;
+  error?: string;
+  [extra: string]: unknown;
+}
+
+export interface SocialAccountsSummary {
+  youtube: {
+    connected: boolean;
+    client_id: string;
+    has_client_secret: boolean;
+    channel_id: string;
+    channel_title: string;
+    default_privacy: "private" | "unlisted" | "public";
+    made_for_kids: boolean;
+  };
+  facebook: {
+    connected: boolean;
+    app_id: string;
+    has_app_secret: boolean;
+    default_page_id: string;
+    default_mode: "auto" | "reels" | "video";
+    pages: Array<{ id: string; name: string }>;
+  };
+}
+
+export interface PublishTaskPayload {
+  platforms: Array<"youtube" | "facebook">;
+  title: string;
+  description: string;
+  tags?: string[];
+  youtube_privacy?: string;
+  youtube_made_for_kids?: boolean;
+  facebook_page_id?: string;
+  facebook_mode?: string;
+  video_file?: string;
+}
+
+export const fetchSocialAccounts = () =>
+  apiRequest<SocialAccountsSummary>("/api/studio/social/accounts");
+
+export const saveYoutubeSocialConfig = (payload: {
+  client_id: string;
+  client_secret: string;
+  default_privacy: string;
+  made_for_kids: boolean;
+}) =>
+  apiRequest<SocialAccountsSummary>("/api/studio/social/youtube/config", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+
+export const startYoutubeSocialOAuth = (redirect_uri: string) =>
+  apiRequest<{ state: string; redirect_uri: string; authorize_url: string; expires_at: number }>(
+    "/api/studio/social/youtube/oauth/start",
+    {
+      method: "POST",
+      body: JSON.stringify({ redirect_uri }),
+    },
+  );
+
+export const exchangeYoutubeSocialCallback = (callback_url: string) =>
+  apiRequest<SocialAccountsSummary>("/api/studio/social/youtube/oauth/exchange", {
+    method: "POST",
+    body: JSON.stringify({ callback_url }),
+  });
+
+export const disconnectYoutubeSocial = () =>
+  apiRequest<SocialAccountsSummary>("/api/studio/social/youtube/disconnect", {
+    method: "POST",
+  });
+
+export const connectFacebookSocial = (payload: {
+  access_token: string;
+  app_id: string;
+  app_secret: string;
+  default_page_id: string;
+  default_mode: string;
+}) =>
+  apiRequest<SocialAccountsSummary>("/api/studio/social/facebook/connect", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const patchFacebookSocialDefaults = (payload: {
+  default_page_id: string;
+  default_mode: string;
+}) =>
+  apiRequest<SocialAccountsSummary>("/api/studio/social/facebook/defaults", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+
+export const disconnectFacebookSocial = () =>
+  apiRequest<SocialAccountsSummary>("/api/studio/social/facebook/disconnect", {
+    method: "POST",
+  });
+
+export const publishTaskVideo = (taskId: string, payload: PublishTaskPayload) =>
+  apiRequest<{
+    task_id: string;
+    platforms: string[];
+    video_file: string;
+    cross_post_state: string;
+  }>(`/api/studio/tasks/${encodeURIComponent(taskId)}/publish`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });

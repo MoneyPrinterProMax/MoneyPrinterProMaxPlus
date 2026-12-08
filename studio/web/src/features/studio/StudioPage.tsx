@@ -25,9 +25,16 @@ interface StudioPageProps {
   catalogs?: CatalogsResponse;
   bootstrap?: BootstrapInfo;
   isRemote?: boolean;
+  onOpenSocialSettings?: () => void;
 }
 
-export function StudioPage({ serverId, catalogs, bootstrap, isRemote = false }: StudioPageProps) {
+export function StudioPage({
+  serverId,
+  catalogs,
+  bootstrap,
+  isRemote = false,
+  onOpenSocialSettings,
+}: StudioPageProps) {
   const [params, setParams] = useState<TaskVideoPayload>(() => loadDraftParams());
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -127,12 +134,14 @@ export function StudioPage({ serverId, catalogs, bootstrap, isRemote = false }: 
 
         <div className="lg:sticky lg:top-0">
           <RenderMonitorPanel
+            serverId={serverId}
             params={params}
             activeTaskId={activeTaskId}
             bootstrap={bootstrap}
             isRemote={isRemote}
             onChange={updateParams}
             onTaskSubmitted={setActiveTaskId}
+            onOpenSocialSettings={onOpenSocialSettings}
           />
         </div>
       </div>

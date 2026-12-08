@@ -1,0 +1,1108 @@
+"""Official YouTube Data API v3 and Meta Graph API v26.0 Fanpage video publishers."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import requests
+
+from app.services import state as sm
+from app.utils import utils
+from studio.backend import social_store
+from studio.backend.errors import StudioHttpError
+from studio.backend.log_buffer import log_buffer
+
+YOUTUBE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+YOUTUBE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+YOUTUBE_CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels"
+YOUTUBE_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
+YOUTUBE_SCOPES = (
+    "https://www.googleapis.com/auth/youtube.upload "
+    "https://www.googleapis.com/auth/youtube.readonly"
+)
+YOUTUBE_CHUNK_BYTES = 8 * 1024 * 1024
+
+FB_GRAPH_VERSION = "v26.0"
+FB_GRAPH_BASE = f"https://graph.facebook.com/{FB_GRAPH_VERSION}"
+FB_GRAPH_VIDEO_BASE = f"https://graph-video.facebook.com/{FB_GRAPH_VERSION}"
+
+_OAUTH_FLOW_TTL_SECONDS = 600.0
+_MAX_PENDING_FLOWS = 32
+_RANGE_HEADER_RE = re.compile(r"bytes=\d+-(\d+)")
+
+_pending_lock = threading.Lock()
+_pending_yt_flows: dict[str, dict[str, Any]] = {}
+_yt_token_lock = threading.Lock()
+
+_publish_lock = threading.Lock()
+_active_publishes: dict[str, Future[None]] = {}
+_publish_executor = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="studio-social-publish"
+)
+
+
+def clear_runtime_state() -> None:
+    """Clear in-memory pending OAuth flows and publish trackers (for tests)."""
+    with _pending_lock:
+        _pending_yt_flows.clear()
+    with _publish_lock:
+        _active_publishes.clear()
+
+
+def wait_for_publish(task_id: str, timeout: float = 10.0) -> None:
+    """Wait for an active background publish job on task_id to complete."""
+    with _publish_lock:
+        fut = _active_publishes.get(task_id)
+    if fut is not None:
+        fut.result(timeout=timeout)
+
+
+def _extract_error_message(response: requests.Response) -> str:
+    try:
+        payload = response.json()
+    except ValueError:
+        text = (response.text or "").strip()
+        return text[:280] if text else f"HTTP {response.status_code}"
+
+    if isinstance(payload, dict):
+        err = payload.get("error")
+        if isinstance(err, dict):
+            user_msg = str(err.get("error_user_msg") or "").strip()
+            msg = str(err.get("message") or "").strip()
+            return user_msg or msg or f"HTTP {response.status_code}"
+        desc = str(payload.get("error_description") or "").strip()
+        if desc:
+            return desc
+        if isinstance(err, str) and err.strip():
+            return err.strip()
+        msg = str(payload.get("message") or "").strip()
+        if msg:
+            return msg
+    return f"HTTP {response.status_code}"
+
+
+def _prune_pending_flows(now: float) -> None:
+    expired = [
+        key
+        for key, item in _pending_yt_flows.items()
+        if float(item.get("expires_at") or 0.0) <= now
+    ]
+    for key in expired:
+        _pending_yt_flows.pop(key, None)
+    while len(_pending_yt_flows) >= _MAX_PENDING_FLOWS:
+        oldest = next(iter(_pending_yt_flows))
+        _pending_yt_flows.pop(oldest, None)
+
+
+def start_youtube_oauth(redirect_uri: str) -> dict[str, Any]:
+    """Create a single-use PKCE OAuth authorization URL for Google/YouTube."""
+    clean_redirect = redirect_uri.strip()
+    if not clean_redirect.startswith(("http://", "https://")):
+        raise StudioHttpError(
+            400, "Redirect URI phải bắt đầu bằng http:// hoặc https://", "INVALID_REDIRECT_URI"
+        )
+
+    store = social_store.load_store()
+    yt = store["youtube"]
+    client_id = str(yt.get("client_id") or "").strip()
+    client_secret = str(yt.get("client_secret") or "").strip()
+    if not client_id or not client_secret:
+        raise StudioHttpError(
+            400,
+            "Vui lòng lưu Client ID và Client Secret trước khi kết nối YouTube",
+            "YOUTUBE_CONFIG_MISSING",
+        )
+
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    now = time.time()
+    expires_at = now + _OAUTH_FLOW_TTL_SECONDS
+
+    with _pending_lock:
+        _prune_pending_flows(now)
+        _pending_yt_flows[state] = {
+            "code_verifier": verifier,
+            "redirect_uri": clean_redirect,
+            "expires_at": expires_at,
+        }
+
+    query = urlencode(
+        {
+            "client_id": client_id,
+            "redirect_uri": clean_redirect,
+            "response_type": "code",
+            "scope": YOUTUBE_SCOPES,
+            "access_type": "offline",
+            "prompt": "consent",
+            "include_granted_scopes": "true",
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+    )
+    return {
+        "state": state,
+        "redirect_uri": clean_redirect,
+        "authorize_url": f"{YOUTUBE_AUTH_URL}?{query}",
+        "expires_at": expires_at,
+    }
+
+
+def complete_youtube_oauth(*, code: str, state: str) -> dict[str, Any]:
+    """Exchange Google OAuth authorization code for tokens and save encrypted channel info."""
+    clean_code = code.strip()
+    clean_state = state.strip()
+    if not clean_code or not clean_state:
+        raise StudioHttpError(
+            400,
+            "Thiếu mã xác thực hoặc state từ Google",
+            "YOUTUBE_OAUTH_MISSING_PARAMS",
+        )
+
+    with _pending_lock:
+        flow = _pending_yt_flows.pop(clean_state, None)
+    if not flow or float(flow.get("expires_at") or 0.0) <= time.time():
+        raise StudioHttpError(
+            400,
+            "Phiên đăng nhập YouTube không hợp lệ hoặc đã hết hạn",
+            "YOUTUBE_OAUTH_INVALID_STATE",
+        )
+
+    store = social_store.load_store()
+    yt = store["youtube"]
+    client_id = str(yt.get("client_id") or "").strip()
+    client_secret = str(yt.get("client_secret") or "").strip()
+    if not client_id or not client_secret:
+        raise StudioHttpError(
+            400,
+            "Thiếu Client ID hoặc Client Secret YouTube",
+            "YOUTUBE_CONFIG_MISSING",
+        )
+
+    try:
+        token_resp = requests.post(
+            YOUTUBE_TOKEN_URL,
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "code": clean_code,
+                "code_verifier": str(flow["code_verifier"]),
+                "redirect_uri": str(flow["redirect_uri"]),
+                "grant_type": "authorization_code",
+            },
+            timeout=20,
+        )
+    except requests.RequestException as exc:
+        raise StudioHttpError(
+            502, f"Không thể kết nối Google OAuth: {exc}", "YOUTUBE_OAUTH_NETWORK"
+        ) from exc
+
+    if token_resp.status_code != 200:
+        raise StudioHttpError(
+            400,
+            f"Google từ chối cấp token: {_extract_error_message(token_resp)}",
+            "YOUTUBE_OAUTH_FAILED",
+        )
+
+    token_data = token_resp.json()
+    access_token = str(token_data.get("access_token") or "").strip()
+    refresh_token = str(token_data.get("refresh_token") or "").strip()
+    expires_in = float(token_data.get("expires_in") or 3600)
+    if not access_token:
+        raise StudioHttpError(
+            502, "Google không trả về access_token", "YOUTUBE_OAUTH_INVALID_RESPONSE"
+        )
+
+    try:
+        ch_resp = requests.get(
+            YOUTUBE_CHANNELS_URL,
+            params={"part": "snippet", "mine": "true"},
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=15,
+        )
+    except requests.RequestException as exc:
+        raise StudioHttpError(
+            502, f"Không thể lấy thông tin kênh YouTube: {exc}", "YOUTUBE_CHANNEL_NETWORK"
+        ) from exc
+
+    if ch_resp.status_code != 200:
+        raise StudioHttpError(
+            400,
+            f"Không thể đọc kênh YouTube: {_extract_error_message(ch_resp)}",
+            "YOUTUBE_CHANNEL_ERROR",
+        )
+
+    items = (ch_resp.json() or {}).get("items") or []
+    if not items:
+        raise StudioHttpError(
+            400,
+            "Tài khoản Google này chưa có kênh YouTube",
+            "YOUTUBE_NO_CHANNEL",
+        )
+    channel = items[0]
+    channel_id = str(channel.get("id") or "").strip()
+    snippet = channel.get("snippet") or {}
+    channel_title = str(snippet.get("title") or channel_id).strip()
+
+    updated = social_store.save_youtube_tokens(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_at=time.time() + max(60.0, expires_in),
+        channel_id=channel_id,
+        channel_title=channel_title,
+    )
+    return social_store.get_public_summary(updated)
+
+
+def exchange_youtube_callback_url(callback_url: str) -> dict[str, Any]:
+    """Parse a manually pasted Google OAuth callback URL and complete authorization."""
+    raw = callback_url.strip()
+    if not raw.startswith(("http://", "https://")):
+        raise StudioHttpError(
+            400,
+            "Vui lòng dán đầy đủ URL callback (chứa code và state)",
+            "YOUTUBE_INVALID_CALLBACK_URL",
+        )
+    parsed = urlsplit(raw)
+    qs = parse_qs(parsed.query)
+    if qs.get("error"):
+        err_msg = str(qs["error"][0])
+        raise StudioHttpError(
+            400, f"Google OAuth bị từ chối: {err_msg}", "YOUTUBE_OAUTH_DENIED"
+        )
+    code = (qs.get("code") or [""])[0]
+    state = (qs.get("state") or [""])[0]
+    return complete_youtube_oauth(code=code, state=state)
+
+
+def ensure_youtube_access_token() -> str:
+    """Return a valid YouTube access_token, refreshing via stored refresh_token if needed."""
+    with _yt_token_lock:
+        store = social_store.load_store()
+        yt = store["youtube"]
+        access_token = str(yt.get("access_token") or "").strip()
+        expires_at = float(yt.get("expires_at") or 0.0)
+        if access_token and (expires_at - time.time()) > 120.0:
+            return access_token
+
+        refresh_token = str(yt.get("refresh_token") or "").strip()
+        client_id = str(yt.get("client_id") or "").strip()
+        client_secret = str(yt.get("client_secret") or "").strip()
+        if not refresh_token or not client_id or not client_secret:
+            raise RuntimeError("Chưa kết nối tài khoản YouTube hợp lệ")
+
+        resp = requests.post(
+            YOUTUBE_TOKEN_URL,
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_token,
+                "grant_type": "refresh_token",
+            },
+            timeout=20,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"Làm mới token YouTube thất bại: {_extract_error_message(resp)}"
+            )
+        payload = resp.json()
+        new_token = str(payload.get("access_token") or "").strip()
+        if not new_token:
+            raise RuntimeError("Google không trả về access_token mới")
+        expires_in = float(payload.get("expires_in") or 3600)
+        social_store.save_youtube_tokens(
+            access_token=new_token,
+            refresh_token=str(payload.get("refresh_token") or ""),
+            expires_at=time.time() + max(60.0, expires_in),
+            channel_id=str(yt.get("channel_id") or ""),
+            channel_title=str(yt.get("channel_title") or ""),
+        )
+        return new_token
+
+
+def _normalize_youtube_tags(tags: list[str] | None) -> list[str]:
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    total_chars = 0
+    for raw in tags or []:
+        tag = str(raw).strip().lstrip("#").strip()
+        if not tag or "<" in tag or ">" in tag:
+            continue
+        key = tag.lower()
+        if key in seen:
+            continue
+        added_len = len(tag) + (1 if cleaned else 0)
+        if total_chars + added_len > 450 or len(cleaned) >= 25:
+            break
+        seen.add(key)
+        cleaned.append(tag)
+        total_chars += added_len
+    return cleaned
+
+
+def _parse_committed_offset(range_header: str | None) -> int | None:
+    if not range_header:
+        return None
+    match = _RANGE_HEADER_RE.search(range_header)
+    if not match:
+        return None
+    return int(match.group(1)) + 1
+
+
+def upload_to_youtube(
+    file_path: Path,
+    *,
+    title: str,
+    description: str,
+    tags: list[str],
+    privacy_status: str,
+    made_for_kids: bool,
+    on_progress: Callable[[int], None] | None = None,
+) -> dict[str, Any]:
+    """Upload a local MP4 file to YouTube using resumable chunked uploads."""
+    token = ensure_youtube_access_token()
+    file_size = file_path.stat().st_size
+    if file_size <= 0:
+        raise RuntimeError("Tệp video rỗng")
+
+    privacy = (privacy_status or "private").strip().lower()
+    if privacy not in social_store.VALID_YOUTUBE_PRIVACY:
+        privacy = "private"
+
+    safe_title = (title.strip() or file_path.stem)[:100]
+    safe_desc = description.strip()[:5000]
+    safe_tags = _normalize_youtube_tags(tags)
+
+    metadata = {
+        "snippet": {
+            "title": safe_title,
+            "description": safe_desc,
+            **({"tags": safe_tags} if safe_tags else {}),
+        },
+        "status": {
+            "privacyStatus": privacy,
+            "selfDeclaredMadeForKids": bool(made_for_kids),
+        },
+    }
+
+    init_resp = requests.post(
+        f"{YOUTUBE_UPLOAD_URL}?uploadType=resumable&part=snippet,status",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Length": str(file_size),
+            "X-Upload-Content-Type": "video/mp4",
+        },
+        json=metadata,
+        timeout=30,
+    )
+    if init_resp.status_code not in (200, 201):
+        raise RuntimeError(
+            f"Không thể khởi tạo phiên upload YouTube: {_extract_error_message(init_resp)}"
+        )
+
+    session_uri = str(init_resp.headers.get("Location") or "").strip()
+    if not session_uri.startswith("https://"):
+        raise RuntimeError("YouTube không trả về Location URI hợp lệ")
+
+    offset = 0
+    transient_failures = 0
+    last_pct = -1
+
+    with file_path.open("rb") as handle:
+        while offset < file_size:
+            handle.seek(offset)
+            chunk = handle.read(YOUTUBE_CHUNK_BYTES)
+            if not chunk:
+                break
+            end = offset + len(chunk) - 1
+            headers = {
+                "Content-Length": str(len(chunk)),
+                "Content-Range": f"bytes {offset}-{end}/{file_size}",
+                "Content-Type": "video/mp4",
+            }
+            if session_uri.startswith("https://www.googleapis.com/"):
+                headers["Authorization"] = f"Bearer {token}"
+
+            try:
+                put_resp = requests.put(
+                    session_uri, headers=headers, data=chunk, timeout=180
+                )
+            except requests.RequestException as exc:
+                transient_failures += 1
+                if transient_failures > 3:
+                    raise RuntimeError(
+                        f"Mất kết nối khi tải video lên YouTube: {exc}"
+                    ) from exc
+                time.sleep(min(4.0, 0.5 * transient_failures))
+                offset = _probe_youtube_offset(session_uri, file_size, token, offset)
+                continue
+
+            if put_resp.status_code in (200, 201):
+                body = put_resp.json() if put_resp.content else {}
+                video_id = str(body.get("id") or "").strip()
+                if not video_id:
+                    raise RuntimeError("YouTube không trả về video id")
+                if on_progress:
+                    on_progress(100)
+                return {
+                    "platform": "youtube",
+                    "success": True,
+                    "video_id": video_id,
+                    "url": f"https://youtu.be/{video_id}",
+                    "privacy_status": privacy,
+                }
+
+            if put_resp.status_code == 308:
+                transient_failures = 0
+                committed = _parse_committed_offset(put_resp.headers.get("Range"))
+                offset = committed if committed is not None else end + 1
+                pct = min(99, int(offset * 100 / file_size))
+                if on_progress and pct != last_pct:
+                    last_pct = pct
+                    on_progress(pct)
+                continue
+
+            if put_resp.status_code in (500, 502, 503, 504):
+                transient_failures += 1
+                if transient_failures > 3:
+                    raise RuntimeError(
+                        f"YouTube lỗi máy chủ ({put_resp.status_code}): {_extract_error_message(put_resp)}"
+                    )
+                time.sleep(min(4.0, 0.5 * transient_failures))
+                offset = _probe_youtube_offset(session_uri, file_size, token, offset)
+                continue
+
+            raise RuntimeError(
+                f"YouTube từ chối upload ({put_resp.status_code}): {_extract_error_message(put_resp)}"
+            )
+
+    raise RuntimeError("Upload YouTube kết thúc trước khi hoàn tất tệp")
+
+
+def _probe_youtube_offset(
+    session_uri: str, file_size: int, token: str, fallback_offset: int
+) -> int:
+    headers = {"Content-Length": "0", "Content-Range": f"bytes */{file_size}"}
+    if session_uri.startswith("https://www.googleapis.com/"):
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        resp = requests.put(session_uri, headers=headers, timeout=30)
+    except requests.RequestException:
+        return fallback_offset
+    if resp.status_code == 308:
+        committed = _parse_committed_offset(resp.headers.get("Range"))
+        return committed if committed is not None else 0
+    return fallback_offset
+
+
+def connect_facebook(
+    *,
+    access_token: str,
+    app_id: str = "",
+    app_secret: str = "",
+    default_page_id: str = "",
+    default_mode: str = "auto",
+) -> dict[str, Any]:
+    """Exchange User/System token when App credentials exist and store Page tokens."""
+    existing = social_store.load_store()["facebook"]
+    clean_token = access_token.strip()
+    clean_app_id = app_id.strip() or str(existing.get("app_id") or "")
+    if app_secret == social_store.MASK_SENTINEL:
+        clean_app_secret = str(existing.get("app_secret") or "")
+    else:
+        clean_app_secret = app_secret.strip()
+
+    if not clean_token:
+        if existing.get("pages"):
+            updated = social_store.save_facebook_connection(
+                app_id=clean_app_id,
+                app_secret=app_secret,
+                pages=list(existing["pages"]),
+                default_page_id=default_page_id,
+                default_mode=default_mode,
+            )
+            return social_store.get_public_summary(updated)
+        raise StudioHttpError(
+            400, "Vui lòng nhập Facebook Access Token", "FB_TOKEN_REQUIRED"
+        )
+
+    working_token = clean_token
+    if clean_app_id and clean_app_secret:
+        try:
+            exchange_resp = requests.get(
+                f"{FB_GRAPH_BASE}/oauth/access_token",
+                params={
+                    "grant_type": "fb_exchange_token",
+                    "client_id": clean_app_id,
+                    "client_secret": clean_app_secret,
+                    "fb_exchange_token": clean_token,
+                },
+                timeout=15,
+            )
+            if exchange_resp.status_code == 200:
+                exchanged = str((exchange_resp.json() or {}).get("access_token") or "").strip()
+                if exchanged:
+                    working_token = exchanged
+        except requests.RequestException:
+            # Token may already be a System User or Page token; proceed directly to /me/accounts.
+            pass
+
+    pages: list[dict[str, str]] = []
+    try:
+        acct_resp = requests.get(
+            f"{FB_GRAPH_BASE}/me/accounts",
+            params={"fields": "id,name,access_token", "limit": "100"},
+            headers={"Authorization": f"Bearer {working_token}"},
+            timeout=15,
+        )
+    except requests.RequestException as exc:
+        raise StudioHttpError(
+            502, f"Không thể kết nối Meta Graph API: {exc}", "FB_NETWORK_ERROR"
+        ) from exc
+
+    if acct_resp.status_code == 200:
+        for item in (acct_resp.json() or {}).get("data") or []:
+            if not isinstance(item, dict):
+                continue
+            pid = str(item.get("id") or "").strip()
+            pname = str(item.get("name") or pid).strip()
+            ptoken = str(item.get("access_token") or "").strip()
+            if pid and ptoken:
+                pages.append({"id": pid, "name": pname, "access_token": ptoken})
+    else:
+        # Support pasting a direct Page Access Token (where /me/accounts returns 400 on a Page node).
+        try:
+            me_resp = requests.get(
+                f"{FB_GRAPH_BASE}/me",
+                params={"fields": "id,name,category"},
+                headers={"Authorization": f"Bearer {working_token}"},
+                timeout=15,
+            )
+        except requests.RequestException as exc:
+            raise StudioHttpError(
+                502, f"Không thể kết nối Meta Graph API: {exc}", "FB_NETWORK_ERROR"
+            ) from exc
+        if me_resp.status_code == 200:
+            me = me_resp.json() or {}
+            if me.get("id") and me.get("category"):
+                pages.append(
+                    {
+                        "id": str(me["id"]).strip(),
+                        "name": str(me.get("name") or me["id"]).strip(),
+                        "access_token": working_token,
+                    }
+                )
+        if not pages:
+            raise StudioHttpError(
+                400,
+                f"Token Facebook không hợp lệ: {_extract_error_message(acct_resp)}",
+                "FB_INVALID_TOKEN",
+            )
+
+    if not pages:
+        raise StudioHttpError(
+            400,
+            "Không tìm thấy Fanpage nào từ token này (cần quyền pages_show_list, pages_manage_posts)",
+            "FB_NO_PAGES",
+        )
+
+    updated = social_store.save_facebook_connection(
+        app_id=clean_app_id,
+        app_secret=app_secret,
+        pages=pages,
+        default_page_id=default_page_id,
+        default_mode=default_mode,
+    )
+    return social_store.get_public_summary(updated)
+
+
+def _resolve_ffprobe_binary() -> str:
+    ffmpeg_bin = utils.get_ffmpeg_binary()
+    if ffmpeg_bin and ffmpeg_bin != "ffmpeg":
+        candidate = Path(ffmpeg_bin).with_name(
+            "ffprobe.exe" if sys.platform == "win32" else "ffprobe"
+        )
+        if candidate.is_file():
+            return str(candidate)
+    return "ffprobe"
+
+
+def probe_video_stream(file_path: Path) -> tuple[int, int, float]:
+    """Read (width, height, duration_seconds) via ffprobe without raising on probe error."""
+    ffprobe_bin = _resolve_ffprobe_binary()
+    kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "check": False,
+        "timeout": 10,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        res = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height:format=duration",
+                "-of",
+                "json",
+                str(file_path),
+            ],
+            **kwargs,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return (0, 0, 0.0)
+    if res.returncode != 0:
+        return (0, 0, 0.0)
+    try:
+        parsed = json.loads(res.stdout or "{}")
+    except ValueError:
+        return (0, 0, 0.0)
+    streams = parsed.get("streams") or []
+    stream0 = streams[0] if streams and isinstance(streams[0], dict) else {}
+    fmt = parsed.get("format") if isinstance(parsed.get("format"), dict) else {}
+    try:
+        width = int(stream0.get("width") or 0)
+        height = int(stream0.get("height") or 0)
+        duration = float(fmt.get("duration") or 0.0)
+    except (TypeError, ValueError):
+        return (0, 0, 0.0)
+    return (width, height, duration)
+
+
+def resolve_facebook_mode(
+    requested_mode: str, width: int, height: int, duration: float
+) -> str:
+    """Choose Facebook Reels vs standard Page video automatically from aspect and length."""
+    cleaned = (requested_mode or "auto").strip().lower()
+    if cleaned in {"reels", "video"}:
+        return cleaned
+    if (
+        width > 0
+        and height > width
+        and (width / height) <= 0.65
+        and 3.0 <= duration <= 90.0
+    ):
+        return "reels"
+    return "video"
+
+
+def upload_to_facebook(
+    file_path: Path,
+    *,
+    page_id: str,
+    page_name: str,
+    page_token: str,
+    title: str,
+    description: str,
+    mode: str,
+    on_progress: Callable[[int], None] | None = None,
+) -> dict[str, Any]:
+    """Publish an MP4 to a Facebook Fanpage as a Reel or standard Page video."""
+    file_size = file_path.stat().st_size
+    if file_size <= 0:
+        raise RuntimeError("Tệp video rỗng")
+
+    width, height, duration = probe_video_stream(file_path)
+    effective_mode = resolve_facebook_mode(mode, width, height, duration)
+    caption = description.strip() or title.strip() or file_path.stem
+
+    if effective_mode == "reels":
+        start_resp = requests.post(
+            f"{FB_GRAPH_BASE}/{page_id}/video_reels",
+            headers={"Authorization": f"Bearer {page_token}"},
+            json={"upload_phase": "start"},
+            timeout=30,
+        )
+        if start_resp.status_code != 200:
+            raise RuntimeError(
+                f"Facebook Reels start thất bại: {_extract_error_message(start_resp)}"
+            )
+        start_data = start_resp.json() or {}
+        video_id = str(start_data.get("video_id") or "").strip()
+        upload_url = str(start_data.get("upload_url") or "").strip()
+        if not video_id or not upload_url.startswith("https://"):
+            raise RuntimeError("Facebook không trả về video_id hoặc upload_url hợp lệ")
+
+        if on_progress:
+            on_progress(15)
+        with file_path.open("rb") as handle:
+            up_resp = requests.post(
+                upload_url,
+                headers={
+                    "Authorization": f"OAuth {page_token}",
+                    "offset": "0",
+                    "file_size": str(file_size),
+                    "Content-Type": "application/octet-stream",
+                },
+                data=handle,
+                timeout=600,
+            )
+        if up_resp.status_code not in (200, 201):
+            raise RuntimeError(
+                f"Tải video Reels thất bại: {_extract_error_message(up_resp)}"
+            )
+        if on_progress:
+            on_progress(90)
+
+        finish_resp = requests.post(
+            f"{FB_GRAPH_BASE}/{page_id}/video_reels",
+            headers={"Authorization": f"Bearer {page_token}"},
+            data={
+                "upload_phase": "finish",
+                "video_id": video_id,
+                "video_state": "PUBLISHED",
+                "description": caption[:2200],
+            },
+            timeout=60,
+        )
+        if finish_resp.status_code != 200 or finish_resp.json().get("success") is False:
+            raise RuntimeError(
+                f"Xuất bản Facebook Reels thất bại: {_extract_error_message(finish_resp)}"
+            )
+        if on_progress:
+            on_progress(100)
+        return {
+            "platform": "facebook",
+            "mode": "reels",
+            "page_id": page_id,
+            "page_name": page_name,
+            "success": True,
+            "video_id": video_id,
+            "url": f"https://www.facebook.com/reel/{video_id}",
+        }
+
+    # Standard Page video 3-phase resumable chunk upload via graph-video.facebook.com
+    start_resp = requests.post(
+        f"{FB_GRAPH_VIDEO_BASE}/{page_id}/videos",
+        headers={"Authorization": f"Bearer {page_token}"},
+        data={"upload_phase": "start", "file_size": str(file_size)},
+        timeout=30,
+    )
+    if start_resp.status_code != 200:
+        raise RuntimeError(
+            f"Facebook Video start thất bại: {_extract_error_message(start_resp)}"
+        )
+    start_data = start_resp.json() or {}
+    session_id = str(start_data.get("upload_session_id") or "").strip()
+    video_id = str(start_data.get("video_id") or "").strip()
+    start_offset = int(start_data.get("start_offset") or 0)
+    end_offset = int(start_data.get("end_offset") or 0)
+    if not session_id:
+        raise RuntimeError("Facebook không trả về upload_session_id")
+
+    last_pct = -1
+    with file_path.open("rb") as handle:
+        while start_offset < end_offset and start_offset < file_size:
+            handle.seek(start_offset)
+            chunk = handle.read(end_offset - start_offset)
+            if not chunk:
+                break
+            tr_resp = requests.post(
+                f"{FB_GRAPH_VIDEO_BASE}/{page_id}/videos",
+                headers={"Authorization": f"Bearer {page_token}"},
+                data={
+                    "upload_phase": "transfer",
+                    "upload_session_id": session_id,
+                    "start_offset": str(start_offset),
+                },
+                files={
+                    "video_file_chunk": (
+                        "chunk.mp4",
+                        chunk,
+                        "application/octet-stream",
+                    )
+                },
+                timeout=300,
+            )
+            if tr_resp.status_code != 200:
+                raise RuntimeError(
+                    f"Facebook Video transfer thất bại: {_extract_error_message(tr_resp)}"
+                )
+            tr_data = tr_resp.json() or {}
+            next_start = int(tr_data.get("start_offset") or end_offset)
+            next_end = int(tr_data.get("end_offset") or next_start)
+            if next_start <= start_offset and next_start < file_size:
+                raise RuntimeError("Facebook trả về offset chunk không tiến triển")
+            start_offset = next_start
+            end_offset = next_end
+            pct = min(95, int(start_offset * 100 / file_size))
+            if on_progress and pct != last_pct:
+                last_pct = pct
+                on_progress(pct)
+
+    finish_resp = requests.post(
+        f"{FB_GRAPH_VIDEO_BASE}/{page_id}/videos",
+        headers={"Authorization": f"Bearer {page_token}"},
+        data={
+            "upload_phase": "finish",
+            "upload_session_id": session_id,
+            "title": (title.strip() or file_path.stem)[:255],
+            "description": description.strip()[:5000],
+            "published": "true",
+        },
+        timeout=60,
+    )
+    if finish_resp.status_code != 200 or finish_resp.json().get("success") is False:
+        raise RuntimeError(
+            f"Xuất bản Facebook Video thất bại: {_extract_error_message(finish_resp)}"
+        )
+    if on_progress:
+        on_progress(100)
+    return {
+        "platform": "facebook",
+        "mode": "video",
+        "page_id": page_id,
+        "page_name": page_name,
+        "success": True,
+        "video_id": video_id,
+        "url": f"https://www.facebook.com/{page_id}/videos/{video_id}",
+    }
+
+
+def _resolve_task_video_file(task_id: str, task: dict[str, Any], requested_file: str) -> Path:
+    base_dir = Path(utils.task_dir()).resolve()
+    task_root = (base_dir / task_id).resolve()
+    if not task_root.is_dir() or not task_root.is_relative_to(base_dir):
+        raise StudioHttpError(404, "Không tìm thấy thư mục video", "TASK_DIR_NOT_FOUND")
+
+    cleaned_req = requested_file.strip()
+    if cleaned_req:
+        if cleaned_req.startswith("/tasks/"):
+            rel = cleaned_req.removeprefix("/tasks/").lstrip("/")
+            candidate = (base_dir / rel).resolve()
+        else:
+            raw_path = Path(cleaned_req)
+            candidate = (
+                raw_path.resolve()
+                if raw_path.is_absolute()
+                else (task_root / raw_path).resolve()
+            )
+        if not candidate.is_relative_to(task_root):
+            raise StudioHttpError(
+                403, "Đường dẫn tệp video nằm ngoài thư mục tác vụ", "FORBIDDEN_VIDEO_PATH"
+            )
+        if not candidate.is_file():
+            raise StudioHttpError(404, "Không tìm thấy tệp video đã chọn", "VIDEO_NOT_FOUND")
+        return candidate
+
+    candidates: list[Path] = []
+    for key in ("videos", "combined_videos"):
+        for item in task.get(key) or []:
+            if not isinstance(item, str):
+                continue
+            if item.startswith("/tasks/"):
+                p = (base_dir / item.removeprefix("/tasks/").lstrip("/")).resolve()
+            else:
+                p = Path(item).resolve()
+            if p.is_relative_to(task_root) and p.is_file():
+                candidates.append(p)
+    if not candidates:
+        candidates = sorted(task_root.glob("final-*.mp4"))
+
+    if not candidates:
+        raise StudioHttpError(400, "Tác vụ chưa có tệp video hoàn tất", "VIDEO_NOT_READY")
+    return candidates[0]
+
+
+def schedule_task_publish(
+    task_id: str,
+    *,
+    platforms: list[str],
+    title: str,
+    description: str,
+    tags: list[str] | None = None,
+    youtube_privacy: str = "",
+    youtube_made_for_kids: bool | None = None,
+    facebook_page_id: str = "",
+    facebook_mode: str = "",
+    video_file: str = "",
+) -> dict[str, Any]:
+    """Validate target platforms & video path and start a background publish job."""
+    task = sm.state.get_task(task_id)
+    if task is None:
+        raise StudioHttpError(404, "Không tìm thấy tác vụ", "TASK_NOT_FOUND")
+    if int(task.get("state") or 0) != 1:
+        raise StudioHttpError(400, "Video chưa render xong", "TASK_NOT_COMPLETED")
+
+    selected: list[str] = []
+    for plat in platforms:
+        norm = str(plat).strip().lower()
+        if norm in {"youtube", "facebook"} and norm not in selected:
+            selected.append(norm)
+    if not selected:
+        raise StudioHttpError(
+            400, "Vui lòng chọn ít nhất một nền tảng đăng", "NO_PLATFORMS_SELECTED"
+        )
+
+    target_file = _resolve_task_video_file(task_id, task, video_file)
+    store = social_store.load_store()
+
+    if "youtube" in selected:
+        yt = store["youtube"]
+        if not yt.get("refresh_token") and not yt.get("access_token"):
+            raise StudioHttpError(
+                400, "Chưa kết nối kênh YouTube", "YOUTUBE_NOT_CONNECTED"
+            )
+
+    chosen_fb_page: dict[str, str] | None = None
+    if "facebook" in selected:
+        fb = store["facebook"]
+        pages = fb.get("pages") or []
+        wanted_id = facebook_page_id.strip() or str(fb.get("default_page_id") or "")
+        chosen_fb_page = next((p for p in pages if p["id"] == wanted_id), None)
+        if chosen_fb_page is None:
+            raise StudioHttpError(
+                400, "Chưa kết nối Fanpage Facebook hợp lệ", "FACEBOOK_NOT_CONNECTED"
+            )
+
+    yt_privacy = (
+        youtube_privacy.strip().lower()
+        or str(store["youtube"].get("default_privacy") or "private")
+    )
+    yt_kids = (
+        bool(store["youtube"].get("made_for_kids", False))
+        if youtube_made_for_kids is None
+        else bool(youtube_made_for_kids)
+    )
+    fb_mode = (
+        facebook_mode.strip().lower()
+        or str(store["facebook"].get("default_mode") or "auto")
+    )
+
+    prior_success: dict[str, dict[str, Any]] = {}
+    for entry in task.get("cross_post_results") or []:
+        if (
+            isinstance(entry, dict)
+            and entry.get("success") is True
+            and isinstance(entry.get("platform"), str)
+        ):
+            prior_success[entry["platform"]] = entry
+
+    with _publish_lock:
+        existing_future = _active_publishes.get(task_id)
+        if existing_future is not None and not existing_future.done():
+            raise StudioHttpError(
+                409, "Video đang được tải lên nền tảng khác", "PUBLISH_IN_PROGRESS"
+            )
+
+        sm.state.update_task(
+            task_id, cross_post_state="pending", cross_post_error=None
+        )
+
+        def _worker() -> None:
+            run_results: list[dict[str, Any]] = []
+            errors: list[str] = []
+            try:
+                sm.state.update_task(
+                    task_id, cross_post_state="processing", cross_post_error=None
+                )
+                for plat in selected:
+                    log_buffer.append(
+                        task_id, "INFO", f"[Publish] Bắt đầu tải lên {plat}: {target_file.name}"
+                    )
+                    last_logged = -1
+
+                    def _log_pct(pct: int, platform_name: str = plat) -> None:
+                        nonlocal last_logged
+                        if pct == 100 or pct - last_logged >= 25:
+                            last_logged = pct
+                            log_buffer.append(
+                                task_id,
+                                "INFO",
+                                f"[Publish] {platform_name}: {pct}%",
+                            )
+
+                    try:
+                        if plat == "youtube":
+                            res = upload_to_youtube(
+                                target_file,
+                                title=title,
+                                description=description,
+                                tags=tags or [],
+                                privacy_status=yt_privacy,
+                                made_for_kids=yt_kids,
+                                on_progress=_log_pct,
+                            )
+                        else:
+                            assert chosen_fb_page is not None
+                            res = upload_to_facebook(
+                                target_file,
+                                page_id=chosen_fb_page["id"],
+                                page_name=chosen_fb_page["name"],
+                                page_token=chosen_fb_page["access_token"],
+                                title=title,
+                                description=description,
+                                mode=fb_mode,
+                                on_progress=_log_pct,
+                            )
+                        run_results.append(res)
+                        log_buffer.append(
+                            task_id, "INFO", f"[Publish] {plat} hoàn tất: {res.get('url', '')}"
+                        )
+                    except Exception as exc:
+                        msg = str(exc) or f"{plat} upload failed"
+                        errors.append(f"{plat}: {msg}")
+                        run_results.append(
+                            {"platform": plat, "success": False, "error": msg}
+                        )
+                        log_buffer.append(task_id, "ERROR", f"[Publish] {plat} lỗi: {msg}")
+
+                merged_map = {**prior_success}
+                for item in run_results:
+                    merged_map[str(item["platform"])] = item
+                ordered_keys = [k for k in ("youtube", "facebook") if k in merged_map]
+                merged_results = [merged_map[k] for k in ordered_keys]
+
+                if errors:
+                    sm.state.update_task(
+                        task_id,
+                        cross_post_state="failed",
+                        cross_post_results=merged_results,
+                        cross_post_error="; ".join(errors),
+                    )
+                else:
+                    sm.state.update_task(
+                        task_id,
+                        cross_post_state="complete",
+                        cross_post_results=merged_results,
+                        cross_post_error=None,
+                    )
+            finally:
+                with _publish_lock:
+                    if _active_publishes.get(task_id) is future:
+                        _active_publishes.pop(task_id, None)
+
+        future = _publish_executor.submit(_worker)
+        _active_publishes[task_id] = future
+
+    return {
+        "task_id": task_id,
+        "platforms": selected,
+        "video_file": target_file.name,
+        "cross_post_state": "pending",
+    }

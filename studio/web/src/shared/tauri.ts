@@ -567,3 +567,15 @@ export async function openPathInExplorer(targetPath: string): Promise<void> {
     throw new Error(`Cannot open path (HTTP ${response.status})`);
   }
 }
+
+export async function openExternalUrl(url: string): Promise<void> {
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) {
+    throw new Error("Liên kết không hợp lệ");
+  }
+  if (isTauriRuntime()) {
+    await invoke("open_external_url", { url: trimmed });
+    return;
+  }
+  window.open(trimmed, "_blank", "noopener,noreferrer");
+}
