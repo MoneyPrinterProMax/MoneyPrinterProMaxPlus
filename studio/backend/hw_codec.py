@@ -1,11 +1,14 @@
-"""MoviePy FFMPEG_VideoWriter shim for AMD AMF hardware encoding."""
+"""MoviePy FFMPEG_VideoWriter shim and hardware encoder capability probe."""
 
 from __future__ import annotations
 
 import functools
 import inspect
+import subprocess
+import sys
 import threading
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 
 _AMF_PRESET_MAP: dict[str, str] = {
     "ultrafast": "speed",
@@ -19,9 +22,162 @@ _AMF_PRESET_MAP: dict[str, str] = {
     "veryslow": "high_quality",
 }
 _VALID_AMF_PRESETS = frozenset({"balanced", "speed", "quality", "high_quality"})
+_SUPPORTED_CODECS = (
+    "libx264",
+    "h264_nvenc",
+    "h264_amf",
+    "h264_qsv",
+    "h264_mf",
+    "h264_videotoolbox",
+)
 
 _install_lock = threading.Lock()
 _installed = False
+
+_probe_lock = threading.Lock()
+_codec_cache: dict[str, tuple[list[str], bool]] = {}
+_probing_bins: set[str] = set()
+
+
+def _subprocess_kwargs() -> dict[str, object]:
+    kwargs: dict[str, object] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "check": False,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return kwargs
+
+
+def _list_compiled_codecs(ffmpeg_bin: str) -> list[str]:
+    try:
+        result = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-encoders"],
+            timeout=5,
+            **_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ["libx264"]
+    if result.returncode != 0:
+        return ["libx264"]
+    output = result.stdout or ""
+    found = [codec for codec in _SUPPORTED_CODECS if codec in output]
+    return found or ["libx264"]
+
+
+def _probe_single_hw_codec(ffmpeg_bin: str, codec: str) -> bool:
+    cmd = [
+        ffmpeg_bin,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=128x128:r=30",
+        "-frames:v",
+        "1",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:v",
+        codec,
+    ]
+    if codec == "h264_amf":
+        cmd.extend(["-preset", "balanced"])
+    cmd.extend(["-f", "null", "-"])
+    try:
+        result = subprocess.run(cmd, timeout=3, **_subprocess_kwargs())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def _run_hw_probe(ffmpeg_bin: str, compiled: list[str]) -> list[str]:
+    try:
+        hw_candidates = [codec for codec in compiled if codec != "libx264"]
+        ok_hw: set[str] = set()
+        if hw_candidates:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = {
+                    codec: pool.submit(_probe_single_hw_codec, ffmpeg_bin, codec)
+                    for codec in hw_candidates
+                }
+                for codec, fut in futures.items():
+                    try:
+                        if fut.result():
+                            ok_hw.add(codec)
+                    except Exception:
+                        continue
+        verified = [
+            codec
+            for codec in _SUPPORTED_CODECS
+            if codec in compiled and (codec == "libx264" or codec in ok_hw)
+        ]
+        result = verified or ["libx264"]
+        with _probe_lock:
+            _codec_cache[ffmpeg_bin] = (result, True)
+        return list(result)
+    finally:
+        with _probe_lock:
+            _probing_bins.discard(ffmpeg_bin)
+
+
+def get_video_codec_capabilities(
+    ffmpeg_bin: str, *, wait: bool = False
+) -> tuple[list[str], bool]:
+    """Return available H.264 encoders for ffmpeg_bin and whether HW probing finished."""
+    normalized = (ffmpeg_bin or "").strip()
+    if not normalized:
+        return (["libx264"], False)
+
+    with _probe_lock:
+        cached = _codec_cache.get(normalized)
+        if cached is not None and (cached[1] or not wait):
+            return (list(cached[0]), cached[1])
+
+    compiled = _list_compiled_codecs(normalized)
+    if wait:
+        with _probe_lock:
+            _probing_bins.add(normalized)
+        return (_run_hw_probe(normalized, compiled), True)
+
+    with _probe_lock:
+        cached = _codec_cache.get(normalized)
+        if cached is not None:
+            return (list(cached[0]), cached[1])
+        _codec_cache[normalized] = (list(compiled), False)
+        if normalized not in _probing_bins:
+            _probing_bins.add(normalized)
+            threading.Thread(
+                target=_run_hw_probe,
+                args=(normalized, list(compiled)),
+                daemon=True,
+            ).start()
+    return (list(compiled), False)
+
+
+@functools.lru_cache(maxsize=1)
+def is_cuda_available() -> bool:
+    """Return True when CTranslate2 reports at least one CUDA device."""
+    try:
+        import ctranslate2
+
+        return bool(ctranslate2.get_cuda_device_count() > 0)
+    except Exception:
+        return False
+
+
+def clear_hw_probe_cache() -> None:
+    """Reset cached FFmpeg and CUDA capability results (for tests)."""
+    with _probe_lock:
+        _codec_cache.clear()
+        _probing_bins.clear()
+    cache_clear = getattr(is_cuda_available, "cache_clear", None)
+    if cache_clear is not None:
+        cache_clear()
 
 
 def normalize_amf_writer_args(

@@ -10,6 +10,7 @@ import { StorageSystemForm } from "./StorageSystemForm";
 import { TtsProviderForm } from "./TtsProviderForm";
 
 interface SettingsPageProps {
+  serverId?: string;
   catalogs?: CatalogsResponse;
   bootstrap?: BootstrapInfo;
   backendInfo?: BackendInfo;
@@ -21,6 +22,7 @@ interface SettingsPageProps {
 }
 
 export function SettingsPage({
+  serverId = "local",
   catalogs,
   bootstrap,
   backendInfo,
@@ -33,9 +35,13 @@ export function SettingsPage({
   const [section, setSection] = useState<"llm" | "tts" | "system">("llm");
 
   const settingsQuery = useQuery({
-    queryKey: ["studio-settings"],
+    queryKey: ["studio-settings", serverId],
     queryFn: fetchSettings,
   });
+
+  const isRemote = backendInfo?.isRemote ?? bootstrap?.remote_mode ?? false;
+  const chatGptOAuthSupported =
+    !isRemote && (bootstrap?.capabilities?.chatgpt_oauth_supported ?? true);
 
   function handleSaved() {
     void settingsQuery.refetch();
@@ -99,7 +105,7 @@ export function SettingsPage({
         <LlmProviderForm
           providers={catalogs?.llm_providers ?? []}
           settings={settingsQuery.data}
-          chatGptOAuthSupported={bootstrap?.capabilities?.chatgpt_oauth_supported ?? true}
+          chatGptOAuthSupported={chatGptOAuthSupported}
           onSaved={handleSaved}
         />
       )}

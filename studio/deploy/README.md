@@ -76,10 +76,10 @@ Build bản Desktop gọn nhẹ (~10-20 MB, không kèm Python/FFmpeg, CSP mở 
 
 ```powershell
 # Portable
-.\studio\scripts\build-windows.ps1 -ThinClient
+.\studio\scripts\build-windows.ps1
 
 # Bộ cài NSIS
-.\studio\scripts\build-windows.ps1 -ThinClient -Installer
+.\studio\scripts\build-windows.ps1 -Installer
 ```
 
 *(Nếu kết nối trực tiếp IP Tailscale `http://100.x.y.z:23262` không qua `tailscale serve`, thêm `-BackendOrigin "http://100.x.y.z:23262"` khi build.)*

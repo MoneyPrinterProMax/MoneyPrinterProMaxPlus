@@ -12,6 +12,7 @@ import {
   clearRemoteBackend,
   getBackendInfo,
   isTauriRuntime,
+  LOCAL_SERVER_ID,
   resetBackendInfoCache,
 } from "./shared/tauri";
 
@@ -61,16 +62,22 @@ export function App() {
 
   const isDesktop = isTauriRuntime();
   const isRemote = backendInfo?.isRemote ?? false;
+  const serverId = backendInfo?.serverId ?? LOCAL_SERVER_ID;
+  const serverKey = `${serverId}:${connectionRevision}`;
   const backendStarting = Boolean(isDesktop && !backendInfo);
   const canQueryBackend = Boolean(
     backendInfo && !backendInfo.startupError && (!backendInfo.isRemote || backendInfo.baseUrl),
   );
 
   const bootstrapQuery = useQuery({
-    queryKey: ["studio-bootstrap", connectionRevision],
+    queryKey: ["studio-bootstrap", serverKey],
     queryFn: fetchBootstrap,
     enabled: canQueryBackend,
-    refetchInterval: (query) => ((query.state.data?.active_task_count ?? 0) > 0 ? 5_000 : 30_000),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (data?.ffmpeg_ready && data.machine && !data.machine.codecs_probed) return 1_500;
+      return (data?.active_task_count ?? 0) > 0 ? 5_000 : false;
+    },
     retry: (failureCount, err) => {
       if (err instanceof ApiError && (err.status === 401 || err.code === "BACKEND_UNCONFIGURED")) {
         return false;
@@ -86,20 +93,15 @@ export function App() {
   );
 
   const catalogsQuery = useQuery({
-    queryKey: ["studio-catalogs", connectionRevision],
+    queryKey: ["studio-catalogs", serverKey],
     queryFn: () => fetchCatalogs(false),
     enabled: canQueryBackend,
     staleTime: 60_000,
   });
 
   useEffect(() => {
-    const err = bootstrapQuery.error;
-    if (!err) return;
-    if (
-      err instanceof ApiError &&
-      (err.status === 401 || err.code === "BACKEND_UNCONFIGURED") &&
-      promptedRevisionRef.current !== connectionRevision
-    ) {
+    if (!bootstrapQuery.error) return;
+    if (promptedRevisionRef.current !== connectionRevision) {
       promptedRevisionRef.current = connectionRevision;
       setConnectOpen(true);
     }
@@ -148,6 +150,7 @@ export function App() {
       activeTab={activeTab}
       onTabChange={setActiveTab}
       bootstrap={bootstrapQuery.data}
+      serverName={backendInfo?.serverName}
       backendStarting={backendStarting}
       backendError={hasBackendError}
       isRemote={isRemote}
@@ -155,17 +158,20 @@ export function App() {
     >
       {activeTab === "studio" && (
         <StudioPage
-          key={connectionRevision}
+          key={serverKey}
+          serverId={serverId}
           catalogs={catalogsQuery.data}
           bootstrap={bootstrapQuery.data}
           isRemote={isRemote}
         />
       )}
       {activeTab === "tasks" && (
-        <TasksPage key={connectionRevision} onCreateNew={() => setActiveTab("studio")} />
+        <TasksPage key={serverKey} serverId={serverId} onCreateNew={() => setActiveTab("studio")} />
       )}
       {activeTab === "settings" && (
         <SettingsPage
+          key={serverKey}
+          serverId={serverId}
           catalogs={catalogsQuery.data}
           bootstrap={bootstrapQuery.data}
           backendInfo={backendInfo ?? undefined}
@@ -178,8 +184,6 @@ export function App() {
       )}
       <BackendConnectDialog
         open={connectOpen}
-        initialUrl={backendInfo?.baseUrl ?? ""}
-        initialToken={backendInfo?.token ?? ""}
         onClose={() => setConnectOpen(false)}
         onConnected={handleBackendConnected}
       />

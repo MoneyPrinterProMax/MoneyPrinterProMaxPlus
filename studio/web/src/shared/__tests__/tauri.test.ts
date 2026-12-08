@@ -8,13 +8,20 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import {
   clearRemoteBackend,
+  DEFAULT_LOCAL_BACKEND_URL,
   getBackendInfo,
+  isLoopbackBackendUrl,
+  LOCAL_SERVER_ID,
+  loadServerProfiles,
   loadStoredRemoteBackend,
   normalizeBackendUrl,
+  removeServerProfile,
   resetBackendInfoCache,
   resolveDownloadUrl,
   resolveMediaSrc,
   saveRemoteBackend,
+  selectServerProfile,
+  upsertServerProfile,
 } from "../tauri";
 
 function setTauriFlag(enabled: boolean) {
@@ -26,7 +33,7 @@ function setTauriFlag(enabled: boolean) {
   }
 }
 
-describe("tauri remote connection and media helpers", () => {
+describe("tauri server profiles, connection and media helpers", () => {
   afterEach(() => {
     setTauriFlag(false);
     localStorage.clear();
@@ -34,7 +41,7 @@ describe("tauri remote connection and media helpers", () => {
     vi.clearAllMocks();
   });
 
-  it("normalizes and validates backend URLs", () => {
+  it("normalizes and validates backend URLs and loopback detection", () => {
     expect(normalizeBackendUrl("  ")).toBe("");
     expect(normalizeBackendUrl("https://render-pc.tailnet.ts.net/")).toBe(
       "https://render-pc.tailnet.ts.net",
@@ -42,16 +49,35 @@ describe("tauri remote connection and media helpers", () => {
     expect(normalizeBackendUrl("http://100.64.0.10:23262/")).toBe("http://100.64.0.10:23262");
     expect(() => normalizeBackendUrl("ftp://render-pc.tailnet.ts.net")).toThrow();
     expect(() => normalizeBackendUrl("https://user:pass@render-pc.tailnet.ts.net")).toThrow();
+
+    expect(isLoopbackBackendUrl("")).toBe(true);
+    expect(isLoopbackBackendUrl("http://127.0.0.1:23262")).toBe(true);
+    expect(isLoopbackBackendUrl("http://localhost:23262")).toBe(true);
+    expect(isLoopbackBackendUrl("http://[::1]:23262")).toBe(true);
+    expect(isLoopbackBackendUrl("https://render-pc.tailnet.ts.net")).toBe(false);
   });
 
   it("persists remote backend config and uses it in Tauri thin-client mode", async () => {
     setTauriFlag(true);
-    vi.mocked(invoke).mockResolvedValueOnce({
+    vi.mocked(invoke).mockResolvedValue({
       baseUrl: "",
       token: "",
       mode: "remote",
     });
 
+    // Fresh Tauri thin-client defaults to local loopback backend (isRemote=false).
+    const initial = await getBackendInfo();
+    expect(initial).toEqual({
+      serverId: LOCAL_SERVER_ID,
+      serverName: "Máy này",
+      baseUrl: DEFAULT_LOCAL_BACKEND_URL,
+      token: "",
+      mode: "local",
+      isRemote: false,
+      configuredByEnv: false,
+    });
+
+    resetBackendInfoCache();
     saveRemoteBackend("https://render-pc.tailnet.ts.net/", "secret-123");
     expect(loadStoredRemoteBackend()).toEqual({
       baseUrl: "https://render-pc.tailnet.ts.net",
@@ -60,6 +86,8 @@ describe("tauri remote connection and media helpers", () => {
 
     const info = await getBackendInfo();
     expect(info).toEqual({
+      serverId: "remote-1",
+      serverName: "render-pc.tailnet.ts.net",
       baseUrl: "https://render-pc.tailnet.ts.net",
       token: "secret-123",
       mode: "remote",
@@ -69,6 +97,56 @@ describe("tauri remote connection and media helpers", () => {
 
     clearRemoteBackend();
     expect(loadStoredRemoteBackend()).toBeNull();
+    const afterClear = await getBackendInfo();
+    expect(afterClear.serverId).toBe(LOCAL_SERVER_ID);
+    expect(afterClear.isRemote).toBe(false);
+  });
+
+  it("supports switching saved multi-server profiles and protecting local profile", async () => {
+    setTauriFlag(true);
+    vi.mocked(invoke).mockResolvedValue({
+      baseUrl: "",
+      token: "",
+      mode: "remote",
+    });
+
+    const gpu = upsertServerProfile(
+      {
+        name: "RX 6600 Studio",
+        baseUrl: "https://rx6600.tailnet.ts.net/",
+        token: "gpu-tok",
+      },
+      true,
+    );
+    expect(loadServerProfiles().profiles.map((p) => p.id)).toEqual([LOCAL_SERVER_ID, gpu.id]);
+
+    const onGpu = await getBackendInfo();
+    expect(onGpu).toMatchObject({
+      serverId: gpu.id,
+      serverName: "RX 6600 Studio",
+      baseUrl: "https://rx6600.tailnet.ts.net",
+      token: "gpu-tok",
+      mode: "remote",
+      isRemote: true,
+    });
+
+    selectServerProfile(LOCAL_SERVER_ID);
+    const backLocal = await getBackendInfo();
+    expect(backLocal).toMatchObject({
+      serverId: LOCAL_SERVER_ID,
+      serverName: "Máy này",
+      baseUrl: DEFAULT_LOCAL_BACKEND_URL,
+      mode: "local",
+      isRemote: false,
+    });
+
+    // Cannot delete protected local profile; deleting active remote falls back to local.
+    removeServerProfile(LOCAL_SERVER_ID);
+    expect(loadServerProfiles().profiles).toHaveLength(2);
+    selectServerProfile(gpu.id);
+    const afterDelete = removeServerProfile(gpu.id);
+    expect(afterDelete.activeId).toBe(LOCAL_SERVER_ID);
+    expect(afterDelete.profiles).toHaveLength(1);
   });
 
   it("resolves media URLs safely across local and remote Tauri modes", () => {
@@ -84,6 +162,9 @@ describe("tauri remote connection and media helpers", () => {
       "asset://localhost/C%3A%5CVideos%5Cfinal-1.mp4",
     );
     expect(convertFileSrc).toHaveBeenCalledTimes(1);
+    expect(resolveMediaSrc("/tasks/abc/final-1.mp4", localBackend)).toBe(
+      "http://127.0.0.1:23262/tasks/abc/final-1.mp4?studio_token=tok-local",
+    );
 
     const remoteBackend = {
       baseUrl: "https://render-pc.tailnet.ts.net",

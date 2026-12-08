@@ -37,16 +37,25 @@ if ($MediaToolsDirectory) {
     $ffmpegCandidates += (Join-Path $RepoRoot "storage\studio-desktop\cache\ffmpeg-btbn-win64-gpl-shared\bin")
 }
 
+$ffmpegDir = ""
 foreach ($dir in $ffmpegCandidates) {
     $ffmpegExe = Join-Path $dir "ffmpeg.exe"
     if (Test-Path -LiteralPath $ffmpegExe -PathType Leaf) {
-        $env:PATH = "$dir;$env:PATH"
-        if (-not $env:IMAGEIO_FFMPEG_EXE) {
-            $env:IMAGEIO_FFMPEG_EXE = $ffmpegExe
-        }
-        Write-Host "Using FFmpeg from $dir"
+        $ffmpegDir = $dir
         break
     }
+}
+if (-not $ffmpegDir -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+    $cacheRoot = Join-Path $RepoRoot "storage\studio-desktop\cache"
+    $ffmpegDir = Resolve-PinnedSharedFfmpeg -CacheRoot $cacheRoot
+}
+if ($ffmpegDir) {
+    $ffmpegExe = Join-Path $ffmpegDir "ffmpeg.exe"
+    $env:PATH = "$ffmpegDir;$env:PATH"
+    if (-not $env:IMAGEIO_FFMPEG_EXE) {
+        $env:IMAGEIO_FFMPEG_EXE = $ffmpegExe
+    }
+    Write-Host "Using FFmpeg from $ffmpegDir"
 }
 
 $serverArgs = @(

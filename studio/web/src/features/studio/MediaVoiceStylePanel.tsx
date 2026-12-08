@@ -18,6 +18,7 @@ import { AdvancedSchemaFields } from "./AdvancedSchemaFields";
 interface MediaVoiceStylePanelProps {
   catalogs?: CatalogsResponse;
   params: TaskVideoPayload;
+  maxThreads?: number;
   onChange: (patch: Partial<TaskVideoPayload>) => void;
   onOpenUpload: () => void;
 }
@@ -34,6 +35,7 @@ const LANGUAGE_OPTIONS = [
 export function MediaVoiceStylePanel({
   catalogs,
   params,
+  maxThreads = 16,
   onChange,
   onOpenUpload,
 }: MediaVoiceStylePanelProps) {
@@ -329,7 +331,7 @@ export function MediaVoiceStylePanel({
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <AppInput
                   type="number"
                   label={VI.voiceRateLabel}
@@ -365,6 +367,19 @@ export function MediaVoiceStylePanel({
                   onChange={(next) => {
                     const num = Number.parseFloat(next);
                     onChange({ bgm_volume: Number.isFinite(num) ? num : 0.2 });
+                  }}
+                />
+                <AppInput
+                  type="number"
+                  label={VI.renderThreadsLabel}
+                  min={1}
+                  max={maxThreads}
+                  value={String(params.n_threads)}
+                  onChange={(next) => {
+                    const num = Number.parseInt(next, 10);
+                    onChange({
+                      n_threads: Number.isFinite(num) ? Math.min(maxThreads, Math.max(1, num)) : 2,
+                    });
                   }}
                 />
               </div>

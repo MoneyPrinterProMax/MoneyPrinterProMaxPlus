@@ -19,12 +19,13 @@ import { TaskDeleteDialog } from "./dialog/TaskDeleteDialog";
 import { getTaskStateBadge } from "./utils/taskStatus";
 
 interface TasksPageProps {
+  serverId?: string;
   onCreateNew?: () => void;
 }
 
 type FilterKey = "all" | "processing" | "done" | "failed";
 
-export function TasksPage({ onCreateNew }: TasksPageProps) {
+export function TasksPage({ serverId = "local", onCreateNew }: TasksPageProps) {
   const [filter, setFilter] = useState<FilterKey>("all");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -46,7 +47,7 @@ export function TasksPage({ onCreateNew }: TasksPageProps) {
   }, []);
 
   const tasksQuery = useQuery({
-    queryKey: ["tasks-list"],
+    queryKey: ["tasks-list", serverId],
     queryFn: () => fetchTasks(1, 50),
     refetchInterval: (query) => {
       const list = query.state.data?.tasks ?? [];

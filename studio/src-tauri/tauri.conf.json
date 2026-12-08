@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' http://127.0.0.1:* asset: http://asset.localhost https://asset.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost https://asset.localhost; media-src 'self' data: blob: http://127.0.0.1:* asset: http://asset.localhost https://asset.localhost; connect-src 'self' http://127.0.0.1:* ipc: http://ipc.localhost",
+      "csp": "default-src 'self' http://127.0.0.1:* http://localhost:* asset: http://asset.localhost https://asset.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: http://asset.localhost https://asset.localhost; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https://*.ts.net asset: http://asset.localhost https://asset.localhost; connect-src 'self' http://127.0.0.1:* http://localhost:* https://*.ts.net ipc: http://ipc.localhost",
       "assetProtocol": {
         "enable": true,
         "scope": ["$DOCUMENT/**", "$APPLOCALDATA/**", "$TEMP/**"]

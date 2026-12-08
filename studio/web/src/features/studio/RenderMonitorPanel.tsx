@@ -14,6 +14,7 @@ import {
 import { VI } from "../../shared/i18n";
 import {
   getBackendInfo,
+  isTauriRuntime,
   openPathInExplorer,
   resolveDownloadUrl,
   resolveMediaSrc,
@@ -298,7 +299,7 @@ export function RenderMonitorPanel({
           )}
           {liveQuery.data?.task_dir &&
             !isRemote &&
-            bootstrap?.capabilities?.can_open_folder !== false && (
+            (isTauriRuntime() || bootstrap?.capabilities?.can_open_folder !== false) && (
               <AppButton
                 variant="outline"
                 size="sm"

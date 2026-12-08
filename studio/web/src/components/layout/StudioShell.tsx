@@ -12,6 +12,7 @@ interface StudioShellProps {
   activeTab: StudioTab;
   onTabChange: (tab: StudioTab) => void;
   bootstrap?: BootstrapInfo;
+  serverName?: string;
   backendStarting?: boolean;
   backendError?: boolean;
   isRemote?: boolean;
@@ -23,9 +24,9 @@ export function StudioShell({
   activeTab,
   onTabChange,
   bootstrap,
+  serverName,
   backendStarting = false,
   backendError = false,
-  isRemote = false,
   onOpenConnection,
   children,
 }: StudioShellProps) {
@@ -108,6 +109,11 @@ export function StudioShell({
     { key: "settings", label: VI.tabSettings },
   ];
 
+  const activeServerLabel = serverName || bootstrap?.machine?.hostname || VI.localServerName;
+  const serverPillText = bootstrap?.video_codec_effective
+    ? `${activeServerLabel} · ${bootstrap.video_codec_effective}`
+    : activeServerLabel;
+
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
       <header
@@ -150,7 +156,7 @@ export function StudioShell({
         <div className="flex h-full shrink-0 items-center">
           {(backendStarting ||
             backendError ||
-            isRemote ||
+            Boolean(onOpenConnection) ||
             (bootstrap && !bootstrap.ffmpeg_ready)) && (
             <div className="flex items-center gap-2 px-3">
               {backendStarting && !backendError && (
@@ -166,14 +172,14 @@ export function StudioShell({
                   {VI.ffmpegMissing}
                 </span>
               )}
-              {isRemote && onOpenConnection && !backendError && (
+              {onOpenConnection && !backendError && (
                 <button
                   type="button"
                   onClick={onOpenConnection}
                   className="ui-transition inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
                 >
                   <Server className="size-3" />
-                  <span>{VI.remoteServerBtn}</span>
+                  <span className="max-w-44 truncate">{serverPillText}</span>
                 </button>
               )}
               {backendError &&
@@ -182,9 +188,12 @@ export function StudioShell({
                     <button
                       type="button"
                       onClick={onOpenConnection}
-                      className="ui-transition rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-medium text-destructive-fg hover:opacity-90"
+                      className="ui-transition inline-flex items-center gap-1 rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-medium text-destructive-fg hover:opacity-90"
                     >
-                      {VI.engineOffline}
+                      <Server className="size-3" />
+                      <span className="max-w-44 truncate">
+                        {activeServerLabel} · {VI.engineOffline}
+                      </span>
                     </button>
                   </span>
                 ) : (

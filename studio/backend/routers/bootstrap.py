@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import platform
+import socket
+import sys
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -13,7 +16,7 @@ from app.config import config
 from app.services import state as sm
 from app.services import video as video_service
 from app.utils import utils
-from studio.backend import whisper_http
+from studio.backend import hw_codec, whisper_http
 
 router = APIRouter()
 
@@ -41,7 +44,7 @@ def _read_backup_status(runtime_root: Path) -> dict[str, object] | None:
 
 @router.get("/bootstrap")
 def get_bootstrap() -> dict[str, object]:
-    """Return runtime status, active defaults, and local storage locations."""
+    """Return runtime status, active defaults, machine capabilities, and storage locations."""
     configured_dir = desktop_storage.configured_directory()
     ffmpeg_bin = utils.get_ffmpeg_binary()
     ffmpeg_ready = bool(
@@ -49,6 +52,9 @@ def get_bootstrap() -> dict[str, object]:
     )
     app_snapshot = config.snapshot_config_with_pending(config.app)
     ui_snapshot = config.snapshot_config_with_pending(config.ui)
+    whisper_snapshot = config.snapshot_config_with_pending(
+        config._cfg.get("whisper", config.whisper)
+    )
 
     task_ids = sm.state.list_task_ids(scan_count=100)
     active_count = 0
@@ -61,6 +67,27 @@ def get_bootstrap() -> dict[str, object]:
     remote_mode = os.environ.get("STUDIO_REMOTE_MODE") == "1"
     codec_configured = video_service._get_configured_video_codec()
     codec_effective = video_service._get_effective_video_codec()
+
+    cpu_threads = max(1, int(os.cpu_count() or 2))
+    recommended_n_threads = min(8, max(2, cpu_threads // 2))
+    hostname = platform.node() or socket.gethostname() or "localhost"
+    available_codecs, codecs_probed = (
+        hw_codec.get_video_codec_capabilities(ffmpeg_bin)
+        if ffmpeg_ready
+        else (["libx264"], False)
+    )
+    raw_bgm_volume = ui_snapshot.get("bgm_volume")
+    bgm_volume = (
+        float(raw_bgm_volume)
+        if isinstance(raw_bgm_volume, (int, float))
+        else 0.2
+    )
+
+    whisper_info = {
+        **whisper_http.get_whisper_status(),
+        "model_size": str(whisper_snapshot.get("model_size") or "large-v3"),
+        "device": str(whisper_snapshot.get("device") or "cpu"),
+    }
 
     return {
         "app_name": "MoneyPrinterProMaxPlus",
@@ -80,7 +107,32 @@ def get_bootstrap() -> dict[str, object]:
         "video_codec_configured": codec_configured,
         "video_codec_effective": codec_effective,
         "video_codec_fallback": codec_configured != codec_effective,
-        "whisper": whisper_http.get_whisper_status(),
+        "whisper": whisper_info,
+        "machine": {
+            "hostname": hostname,
+            "os_platform": sys.platform,
+            "cpu_threads": cpu_threads,
+            "recommended_n_threads": recommended_n_threads,
+            "available_video_codecs": available_codecs,
+            "codecs_probed": codecs_probed,
+            "cuda_available": hw_codec.is_cuda_available(),
+            "subtitle_provider": str(app_snapshot.get("subtitle_provider") or "edge"),
+            "defaults": {
+                "video_source": str(app_snapshot.get("video_source") or "pexels"),
+                "voice_name": str(ui_snapshot.get("voice_name") or ""),
+                "font_name": str(ui_snapshot.get("font_name") or ""),
+                "bgm_type": str(ui_snapshot.get("bgm_type") or "random"),
+                "bgm_volume": bgm_volume,
+                "subtitle_enabled": bool(ui_snapshot.get("subtitle_enabled", True)),
+                "subtitle_position": str(ui_snapshot.get("subtitle_position") or "bottom"),
+                "subtitle_display_mode": str(
+                    ui_snapshot.get("subtitle_display_mode") or "sentence"
+                ),
+                "subtitle_animation": str(
+                    ui_snapshot.get("subtitle_animation") or "none"
+                ),
+            },
+        },
         "last_backup": _read_backup_status(paths.runtime_root()),
         "capabilities": {
             "can_open_folder": not remote_mode,

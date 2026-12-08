@@ -13,7 +13,13 @@ import {
   saveStorageDirectory,
 } from "../../shared/api";
 import { MASKED_PLACEHOLDER, VI } from "../../shared/i18n";
-import { type BackendInfo, openPathInExplorer, pickStorageDirectory } from "../../shared/tauri";
+import {
+  type BackendInfo,
+  DEFAULT_LOCAL_BACKEND_URL,
+  isTauriRuntime,
+  openPathInExplorer,
+  pickStorageDirectory,
+} from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { buildDirtySectionPatch, MASK_SENTINEL } from "./utils/settingsMask";
 
@@ -60,7 +66,33 @@ export function StorageSystemForm({
 
   const isRemote = backendInfo?.isRemote ?? bootstrap?.remote_mode ?? false;
   const canEditStorage = !isRemote && (bootstrap?.capabilities?.can_edit_storage ?? true);
-  const canOpenFolder = !isRemote && (bootstrap?.capabilities?.can_open_folder ?? true);
+  const canOpenFolder =
+    !isRemote && (isTauriRuntime() || (bootstrap?.capabilities?.can_open_folder ?? true));
+
+  const machine = bootstrap?.machine;
+  const availableCodecs = machine?.available_video_codecs;
+  const codecsProbed = machine?.codecs_probed ?? false;
+  const availableCodecSet =
+    codecsProbed && availableCodecs && availableCodecs.length > 0 ? new Set(availableCodecs) : null;
+  const codecOptions = VIDEO_CODEC_OPTIONS.map((opt) => {
+    const supported = !availableCodecSet || availableCodecSet.has(opt.value);
+    return {
+      ...opt,
+      disabled: !supported && opt.value !== videoCodec,
+      description: supported ? undefined : "Máy này không hỗ trợ",
+    };
+  });
+
+  const cudaAvailable = machine?.cuda_available ?? true;
+  const whisperDeviceOptions = [
+    { label: "CPU", value: "cpu" },
+    {
+      label: "CUDA (GPU)",
+      value: "cuda",
+      disabled: !cudaAvailable && String(whisper.device ?? "cpu") !== "cuda",
+      description: cudaAvailable ? undefined : "Không có GPU CUDA",
+    },
+  ];
 
   useEffect(() => {
     setStoragePath(
@@ -145,28 +177,56 @@ export function StorageSystemForm({
 
   return (
     <div className="flex flex-col gap-4">
-      {isRemote && (
-        <AppCard title={VI.remoteServerTitle}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-2 text-xs text-foreground">
+      <AppCard title={VI.remoteServerTitle}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-foreground">
               <Server className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate font-mono">{backendInfo?.baseUrl || "-"}</span>
+              <span className="font-semibold">{backendInfo?.serverName || VI.localServerName}</span>
+              <AppBadge
+                size="sm"
+                variant="neutral"
+                label={isRemote ? VI.serverRemoteBadge : VI.serverLocalBadge}
+              />
+              <span className="truncate font-mono text-muted-foreground">
+                {backendInfo?.baseUrl || DEFAULT_LOCAL_BACKEND_URL}
+              </span>
             </div>
-            <div className="flex items-center gap-2">
-              {onOpenConnection && (
-                <AppButton size="sm" variant="outline" onClick={onOpenConnection}>
-                  {VI.remoteChangeBtn}
-                </AppButton>
-              )}
-              {onDisconnectRemote && !backendInfo?.configuredByEnv && (
-                <AppButton size="sm" variant="danger" onClick={onDisconnectRemote}>
-                  {VI.remoteDisconnectBtn}
-                </AppButton>
-              )}
-            </div>
+            {machine && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <AppBadge size="sm" variant="outline" label={machine.hostname} />
+                <AppBadge size="sm" variant="neutral" label={`${machine.cpu_threads} luồng CPU`} />
+                {bootstrap?.video_codec_effective && (
+                  <AppBadge
+                    size="sm"
+                    variant={bootstrap.video_codec_fallback ? "warning" : "success"}
+                    label={bootstrap.video_codec_effective}
+                  />
+                )}
+                <AppBadge
+                  size="sm"
+                  variant="neutral"
+                  label={
+                    bootstrap?.whisper?.backend === "http" ? "Whisper Vulkan" : "Whisper cục bộ"
+                  }
+                />
+              </div>
+            )}
           </div>
-        </AppCard>
-      )}
+          <div className="flex items-center gap-2">
+            {onOpenConnection && (
+              <AppButton size="sm" variant="outline" onClick={onOpenConnection}>
+                {VI.remoteChangeBtn}
+              </AppButton>
+            )}
+            {isRemote && onDisconnectRemote && !backendInfo?.configuredByEnv && (
+              <AppButton size="sm" variant="danger" onClick={onDisconnectRemote}>
+                {VI.remoteDisconnectBtn}
+              </AppButton>
+            )}
+          </div>
+        </div>
+      </AppCard>
 
       <AppCard title="Lưu trữ dữ liệu">
         <div className="flex flex-col gap-3">
@@ -233,7 +293,7 @@ export function StorageSystemForm({
             <AppDropdown
               label="Video codec"
               searchable={false}
-              options={VIDEO_CODEC_OPTIONS}
+              options={codecOptions}
               value={videoCodec}
               onChange={(next) => setVideoCodec(next ?? "libx264")}
             />
@@ -274,7 +334,7 @@ export function StorageSystemForm({
           <div className="flex flex-col gap-3">
             {bootstrap?.whisper?.backend === "http" && (
               <p className="m-0 text-xs text-accent-fg">
-                Vulkan/HTTP: {bootstrap.whisper.endpoint}
+                Vulkan/HTTP: {bootstrap.whisper.endpoint} - Mục dưới chỉ dùng khi dự phòng CPU
               </p>
             )}
             <AppDropdown
@@ -293,10 +353,7 @@ export function StorageSystemForm({
               <AppDropdown
                 label="Thiết bị"
                 searchable={false}
-                options={[
-                  { label: "CPU", value: "cpu" },
-                  { label: "CUDA (GPU)", value: "cuda" },
-                ]}
+                options={whisperDeviceOptions}
                 value={String(whisper.device ?? "cpu")}
                 onChange={(next) => setWhisper((prev) => ({ ...prev, device: next ?? "cpu" }))}
               />

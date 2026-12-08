@@ -23,15 +23,15 @@ Desktop + Web studio (Tauri v2 thin-client + React 19 + standalone FastAPI backe
 
 ## Commands
 
-- Dev (Web + Sidecar): `.\studio\scripts\dev.ps1`
-- Dev (Tauri Desktop): `.\studio\scripts\dev.ps1 -Desktop`
+- Dev (Web + Standalone Backend): `.\studio\scripts\dev.ps1`
+- Dev (Tauri Thin-Client + Standalone Backend): `.\studio\scripts\dev.ps1 -Desktop`
 - Run Windows Backend (Local): `.\studio\scripts\run-backend.ps1 -Local -AllowUnauthenticated`
 - Run Windows Backend (Remote/Tailnet): `.\studio\scripts\run-backend.ps1`
 - Run Whisper Vulkan Server: `.\studio\scripts\run-whisper-vulkan.ps1 -ModelPath <ggml.bin>`
 - Backup State & Media to Cloudflare R2: `.\studio\scripts\backup-r2.ps1 -Bucket <name> [-DryRun]`
 - Sync Upstream: `.\studio\scripts\sync-upstream.ps1`
-- Build Tauri Thin-Client Installer (NSIS): `.\studio\scripts\build-windows.ps1 -ThinClient -Installer [-BackendOrigin <url>]`
-- Build Tauri Thin-Client Portable: `.\studio\scripts\build-windows.ps1 -ThinClient [-BackendOrigin <url>]`
+- Build Tauri Thin-Client Installer (NSIS): `.\studio\scripts\build-windows.ps1 -Installer [-BackendOrigin <url>]`
+- Build Tauri Thin-Client Portable: `.\studio\scripts\build-windows.ps1 [-BackendOrigin <url>]`
 - Backend Checks: `uv run --python 3.12 ruff check studio/backend` and `uv run --python 3.12 pytest studio/backend/tests test/services/test_packaging.py`
 - Frontend Checks: `pnpm --dir studio/web format:check && pnpm --dir studio/web typecheck && pnpm --dir studio/web test --run && pnpm --dir studio/web build`
 - Tauri Check: `cargo check --manifest-path studio/src-tauri/Cargo.toml`

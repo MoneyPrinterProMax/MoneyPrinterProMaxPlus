@@ -56,23 +56,11 @@ fn set_backend_status(shared: &SharedConnection, next: BackendStatus) {
     }
 }
 
-#[cfg_attr(debug_assertions, allow(unused_variables))]
-fn is_thin_client_mode(resources: &Path) -> bool {
-    if matches!(
-        std::env::var("STUDIO_THIN_CLIENT").as_deref(),
+fn is_thin_client_mode(_resources: &Path) -> bool {
+    !matches!(
+        std::env::var("STUDIO_EMBEDDED_SIDECAR").as_deref(),
         Ok("1" | "true" | "TRUE")
-    ) {
-        return true;
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        return match resolve_python_and_script(resources) {
-            Ok((interpreter, _, _)) => !interpreter.is_file(),
-            Err(_) => true,
-        };
-    }
-    #[cfg(debug_assertions)]
-    false
+    )
 }
 
 fn generate_session_token() -> String {

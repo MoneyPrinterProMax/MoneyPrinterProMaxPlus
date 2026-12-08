@@ -30,6 +30,7 @@ def isolated_studio_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(config, "config_file", str(tmp_config))
 
     orig_model = subtitle_service.model
+    hw_codec.clear_hw_probe_cache()
     clear_catalog_cache()
     clear_voice_preview_cache()
     log_buffer.clear()
@@ -37,6 +38,7 @@ def isolated_studio_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         yield tmp_path
     finally:
         subtitle_service.model = orig_model
+        hw_codec.clear_hw_probe_cache()
         clear_catalog_cache()
         clear_voice_preview_cache()
         log_buffer.clear()
@@ -347,3 +349,65 @@ def test_kokoro_unreachable_loopback_fast_fallback(
         group for group in payload["voice_groups"] if group["provider"] == "kokoro"
     )
     assert kokoro_group["voices"] == ["kokoro:af_heart"]
+
+
+def test_machine_codec_probe_and_bootstrap_profile(
+    isolated_studio_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    fake_ffmpeg = isolated_studio_env / "ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"")
+
+    def fake_run(cmd, **kwargs):
+        if "-encoders" in cmd:
+            return SimpleNamespace(
+                returncode=0,
+                stdout=" V..... libx264\n V..... h264_nvenc\n V..... h264_amf\n V..... h264_qsv\n",
+                stderr="",
+            )
+        codec = cmd[cmd.index("-c:v") + 1]
+        ok = codec == "h264_amf"
+        if codec == "h264_amf":
+            assert cmd[cmd.index("-preset") + 1] == "balanced"
+        return SimpleNamespace(returncode=0 if ok else 1, stdout="", stderr="")
+
+    monkeypatch.setattr(hw_codec.subprocess, "run", fake_run)
+    monkeypatch.setattr(hw_codec, "is_cuda_available", lambda: False)
+
+    codecs, probed = hw_codec.get_video_codec_capabilities(str(fake_ffmpeg), wait=True)
+    assert probed is True
+    assert codecs == ["libx264", "h264_amf"]
+
+    from app.utils import utils
+
+    monkeypatch.setattr(utils, "get_ffmpeg_binary", lambda: str(fake_ffmpeg))
+
+    orig_app = dict(config.app)
+    orig_ui = dict(config.ui)
+    try:
+        config.app["subtitle_provider"] = "whisper"
+        config.app["video_source"] = "local"
+        config.ui["voice_name"] = "vi-VN-NamMinhNeural-Male"
+        config.ui["font_name"] = "BeVietnamPro-Bold.ttf"
+
+        app = server.create_studio_app(session_token=TEST_TOKEN)
+        with TestClient(app) as client:
+            res = client.get(
+                "/api/studio/bootstrap", headers={"x-studio-token": TEST_TOKEN}
+            )
+        assert res.status_code == 200
+        machine = res.json()["machine"]
+        assert machine["hostname"]
+        assert machine["cpu_threads"] >= 1
+        assert 2 <= machine["recommended_n_threads"] <= 8
+        assert machine["available_video_codecs"] == ["libx264", "h264_amf"]
+        assert machine["codecs_probed"] is True
+        assert machine["cuda_available"] is False
+        assert machine["subtitle_provider"] == "whisper"
+        assert machine["defaults"]["video_source"] == "local"
+        assert machine["defaults"]["voice_name"] == "vi-VN-NamMinhNeural-Male"
+        assert machine["defaults"]["font_name"] == "BeVietnamPro-Bold.ttf"
+    finally:
+        config.app.clear()
+        config.app.update(orig_app)
+        config.ui.clear()
+        config.ui.update(orig_ui)

@@ -34,6 +34,29 @@ export interface BootstrapInfo {
     backend: string;
     endpoint: string;
     fallback_cpu: boolean;
+    model_size?: string;
+    device?: string;
+  };
+  machine?: {
+    hostname: string;
+    os_platform: string;
+    cpu_threads: number;
+    recommended_n_threads: number;
+    available_video_codecs: string[];
+    codecs_probed: boolean;
+    cuda_available: boolean;
+    subtitle_provider: string;
+    defaults: {
+      video_source: string;
+      voice_name: string;
+      font_name: string;
+      bgm_type: string;
+      bgm_volume: number;
+      subtitle_enabled: boolean;
+      subtitle_position: string;
+      subtitle_display_mode: string;
+      subtitle_animation: string;
+    };
   };
   last_backup?: {
     last_run_utc: string;

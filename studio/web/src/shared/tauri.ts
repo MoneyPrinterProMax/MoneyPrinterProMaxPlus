@@ -1,7 +1,12 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { STUDIO_ENV } from "./env";
 
+export const LOCAL_SERVER_ID = "local";
+export const DEFAULT_LOCAL_BACKEND_URL = "http://127.0.0.1:23262";
+
 export interface BackendInfo {
+  serverId?: string;
+  serverName?: string;
   baseUrl: string;
   token: string;
   mode: "local" | "remote";
@@ -15,12 +20,25 @@ export interface StoredRemoteBackend {
   token: string;
 }
 
+export interface ServerProfile {
+  id: string;
+  name: string;
+  baseUrl: string;
+  token: string;
+}
+
+export interface ServerProfilesState {
+  activeId: string;
+  profiles: ServerProfile[];
+}
+
 interface NativeBackendConnection {
   baseUrl?: string;
   token?: string;
   mode?: string;
 }
 
+const SERVER_PROFILES_STORAGE_KEY = "mppm-server-profiles";
 const REMOTE_BACKEND_STORAGE_KEY = "mppm-remote-backend";
 let cachedBackendInfo: Promise<BackendInfo> | null = null;
 
@@ -47,6 +65,39 @@ export function normalizeBackendUrl(raw: string): string {
   return `${parsed.origin}${cleanPath}`;
 }
 
+export function isLoopbackBackendUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function safeHostname(rawUrl: string, fallback = "Máy chủ"): string {
+  try {
+    return new URL(rawUrl).hostname || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function defaultLocalProfile(): ServerProfile {
+  return {
+    id: LOCAL_SERVER_ID,
+    name: "Máy này",
+    baseUrl: DEFAULT_LOCAL_BACKEND_URL,
+    token: "",
+  };
+}
+
+function defaultServerName(baseUrl: string): string {
+  return isLoopbackBackendUrl(baseUrl) ? "Máy này" : safeHostname(baseUrl);
+}
+
 export function loadStoredRemoteBackend(): StoredRemoteBackend | null {
   try {
     const raw = localStorage.getItem(REMOTE_BACKEND_STORAGE_KEY);
@@ -64,16 +115,196 @@ export function loadStoredRemoteBackend(): StoredRemoteBackend | null {
   }
 }
 
+function normalizeProfilesState(
+  rawState: Partial<ServerProfilesState> | null | undefined,
+): ServerProfilesState {
+  const rawList = Array.isArray(rawState?.profiles) ? rawState.profiles : [];
+  const seenIds = new Set<string>();
+  const profiles: ServerProfile[] = [];
+
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const candidate = item as {
+      id?: unknown;
+      name?: unknown;
+      baseUrl?: unknown;
+      token?: unknown;
+    };
+    const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
+    if (!id || seenIds.has(id) || typeof candidate.baseUrl !== "string") continue;
+    let baseUrl = "";
+    try {
+      baseUrl = normalizeBackendUrl(candidate.baseUrl);
+    } catch {
+      continue;
+    }
+    if (!baseUrl) {
+      if (id !== LOCAL_SERVER_ID) continue;
+      baseUrl = DEFAULT_LOCAL_BACKEND_URL;
+    }
+    seenIds.add(id);
+    const rawName = typeof candidate.name === "string" ? candidate.name.trim() : "";
+    const token = typeof candidate.token === "string" ? candidate.token.trim() : "";
+    profiles.push({
+      id,
+      name: rawName || defaultServerName(baseUrl),
+      baseUrl,
+      token,
+    });
+  }
+
+  const localIdx = profiles.findIndex((p) => p.id === LOCAL_SERVER_ID);
+  if (localIdx < 0) {
+    profiles.unshift(defaultLocalProfile());
+  } else if (localIdx > 0) {
+    const [localProfile] = profiles.splice(localIdx, 1);
+    if (localProfile) {
+      profiles.unshift(localProfile);
+    }
+  }
+
+  const candidateActive = typeof rawState?.activeId === "string" ? rawState.activeId.trim() : "";
+  const activeId = profiles.some((p) => p.id === candidateActive)
+    ? candidateActive
+    : LOCAL_SERVER_ID;
+
+  return { activeId, profiles };
+}
+
+export function loadServerProfiles(): ServerProfilesState {
+  try {
+    const raw = localStorage.getItem(SERVER_PROFILES_STORAGE_KEY);
+    if (raw) {
+      return normalizeProfilesState(JSON.parse(raw) as Partial<ServerProfilesState>);
+    }
+  } catch {
+    // Ignore parse error and fall back to legacy single-server config.
+  }
+
+  const legacy = loadStoredRemoteBackend();
+  if (legacy) {
+    if (isLoopbackBackendUrl(legacy.baseUrl)) {
+      return {
+        activeId: LOCAL_SERVER_ID,
+        profiles: [
+          {
+            ...defaultLocalProfile(),
+            baseUrl: legacy.baseUrl,
+            token: legacy.token,
+          },
+        ],
+      };
+    }
+    return {
+      activeId: "remote-1",
+      profiles: [
+        defaultLocalProfile(),
+        {
+          id: "remote-1",
+          name: safeHostname(legacy.baseUrl),
+          baseUrl: legacy.baseUrl,
+          token: legacy.token,
+        },
+      ],
+    };
+  }
+
+  return {
+    activeId: LOCAL_SERVER_ID,
+    profiles: [defaultLocalProfile()],
+  };
+}
+
+export function saveServerProfiles(state: ServerProfilesState): void {
+  const normalized = normalizeProfilesState(state);
+  try {
+    localStorage.setItem(SERVER_PROFILES_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // Ignore storage write error.
+  }
+  cachedBackendInfo = null;
+}
+
+export function upsertServerProfile(
+  profile: { id?: string; name: string; baseUrl: string; token: string },
+  makeActive = true,
+): ServerProfile {
+  const normalizedUrl = normalizeBackendUrl(profile.baseUrl);
+  if (!normalizedUrl) {
+    throw new Error("Địa chỉ máy chủ không hợp lệ");
+  }
+  const state = loadServerProfiles();
+  const explicitId = profile.id?.trim() ?? "";
+  const id =
+    explicitId || `srv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+  const existing = state.profiles.find((p) => p.id === id);
+  const nextProfile: ServerProfile = {
+    id,
+    name: profile.name.trim() || existing?.name || defaultServerName(normalizedUrl),
+    baseUrl: normalizedUrl,
+    token: profile.token.trim(),
+  };
+
+  const profiles = existing
+    ? state.profiles.map((p) => (p.id === id ? nextProfile : p))
+    : [...state.profiles, nextProfile];
+  saveServerProfiles({
+    activeId: makeActive ? id : state.activeId,
+    profiles,
+  });
+  return nextProfile;
+}
+
+export function selectServerProfile(id: string): ServerProfile | null {
+  const state = loadServerProfiles();
+  const target = state.profiles.find((p) => p.id === id);
+  if (!target) return null;
+  saveServerProfiles({ ...state, activeId: target.id });
+  return target;
+}
+
+export function removeServerProfile(id: string): ServerProfilesState {
+  const state = loadServerProfiles();
+  if (id === LOCAL_SERVER_ID) {
+    return state;
+  }
+  const profiles = state.profiles.filter((p) => p.id !== id);
+  const nextState = normalizeProfilesState({
+    activeId: state.activeId === id ? LOCAL_SERVER_ID : state.activeId,
+    profiles,
+  });
+  saveServerProfiles(nextState);
+  return nextState;
+}
+
 export function saveRemoteBackend(baseUrl: string, token: string): void {
   const normalized = normalizeBackendUrl(baseUrl);
   try {
     if (!normalized) {
       localStorage.removeItem(REMOTE_BACKEND_STORAGE_KEY);
+      selectServerProfile(LOCAL_SERVER_ID);
     } else {
+      const cleanToken = token.trim();
       localStorage.setItem(
         REMOTE_BACKEND_STORAGE_KEY,
-        JSON.stringify({ baseUrl: normalized, token: token.trim() }),
+        JSON.stringify({ baseUrl: normalized, token: cleanToken }),
       );
+      if (isLoopbackBackendUrl(normalized)) {
+        upsertServerProfile(
+          { id: LOCAL_SERVER_ID, name: "Máy này", baseUrl: normalized, token: cleanToken },
+          true,
+        );
+      } else {
+        upsertServerProfile(
+          {
+            id: "remote-1",
+            name: safeHostname(normalized),
+            baseUrl: normalized,
+            token: cleanToken,
+          },
+          true,
+        );
+      }
     }
   } catch {
     // Ignore storage write error.
@@ -84,6 +315,11 @@ export function saveRemoteBackend(baseUrl: string, token: string): void {
 export function clearRemoteBackend(): void {
   try {
     localStorage.removeItem(REMOTE_BACKEND_STORAGE_KEY);
+    const state = loadServerProfiles();
+    saveServerProfiles({
+      activeId: LOCAL_SERVER_ID,
+      profiles: state.profiles.filter((p) => p.id !== "remote-1"),
+    });
   } catch {
     // Ignore storage delete error.
   }
@@ -100,6 +336,30 @@ function resolveEnvBackendUrl(): string {
   } catch {
     return "";
   }
+}
+
+function hasExplicitStoredConfig(): boolean {
+  try {
+    return Boolean(
+      localStorage.getItem(SERVER_PROFILES_STORAGE_KEY) ||
+        localStorage.getItem(REMOTE_BACKEND_STORAGE_KEY),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function buildInfoFromProfile(profile: ServerProfile): BackendInfo {
+  const remoteHost = !isLoopbackBackendUrl(profile.baseUrl);
+  return {
+    serverId: profile.id,
+    serverName: profile.name,
+    baseUrl: profile.baseUrl,
+    token: profile.token,
+    mode: remoteHost ? "remote" : "local",
+    isRemote: remoteHost,
+    configuredByEnv: false,
+  };
 }
 
 function appendStudioToken(url: string, token: string): string {
@@ -122,9 +382,10 @@ export function getBackendInfo(): Promise<BackendInfo> {
     if (isTauriRuntime()) {
       cachedBackendInfo = invoke<NativeBackendConnection>("get_backend_info")
         .then((native) => {
-          const isRemote = native.mode === "remote";
-          if (!isRemote) {
+          if (native.mode !== "remote") {
             return {
+              serverId: LOCAL_SERVER_ID,
+              serverName: "Máy này",
               baseUrl: (native.baseUrl ?? "").replace(/\/+$/, ""),
               token: native.token ?? "",
               mode: "local" as const,
@@ -133,36 +394,43 @@ export function getBackendInfo(): Promise<BackendInfo> {
           }
           const envFromNative = (native.baseUrl ?? "").trim();
           if (envFromNative) {
+            const cleanUrl = envFromNative.replace(/\/+$/, "");
+            const remoteHost = !isLoopbackBackendUrl(cleanUrl);
             return {
-              baseUrl: envFromNative.replace(/\/+$/, ""),
+              serverId: remoteHost ? "env" : LOCAL_SERVER_ID,
+              serverName: defaultServerName(cleanUrl),
+              baseUrl: cleanUrl,
               token: (native.token ?? "").trim(),
-              mode: "remote" as const,
-              isRemote: true,
+              mode: remoteHost ? ("remote" as const) : ("local" as const),
+              isRemote: remoteHost,
               configuredByEnv: true,
             };
           }
-          const stored = loadStoredRemoteBackend();
-          if (stored) {
+          const envFallback = resolveEnvBackendUrl();
+          if (!hasExplicitStoredConfig() && envFallback) {
+            const remoteHost = !isLoopbackBackendUrl(envFallback);
             return {
-              baseUrl: stored.baseUrl,
-              token: stored.token,
-              mode: "remote" as const,
-              isRemote: true,
-              configuredByEnv: false,
+              serverId: remoteHost ? "env" : LOCAL_SERVER_ID,
+              serverName: defaultServerName(envFallback),
+              baseUrl: envFallback,
+              token: "",
+              mode: remoteHost ? ("remote" as const) : ("local" as const),
+              isRemote: remoteHost,
+              configuredByEnv: true,
             };
           }
-          const envFallback = resolveEnvBackendUrl();
-          return {
-            baseUrl: envFallback,
-            token: "",
-            mode: "remote" as const,
-            isRemote: true,
-            configuredByEnv: Boolean(envFallback),
-          };
+          const state = loadServerProfiles();
+          const active =
+            state.profiles.find((p) => p.id === state.activeId) ??
+            state.profiles[0] ??
+            defaultLocalProfile();
+          return buildInfoFromProfile(active);
         })
         .catch((err) => {
           cachedBackendInfo = null;
           return {
+            serverId: LOCAL_SERVER_ID,
+            serverName: "Máy này",
             baseUrl: "",
             token: "",
             mode: "local" as const,
@@ -171,26 +439,36 @@ export function getBackendInfo(): Promise<BackendInfo> {
           };
         });
     } else {
-      const stored = loadStoredRemoteBackend();
+      const explicitStored = hasExplicitStoredConfig();
       const envUrl = resolveEnvBackendUrl();
-      if (stored) {
+      const state = loadServerProfiles();
+      const active =
+        state.profiles.find((p) => p.id === state.activeId) ??
+        state.profiles[0] ??
+        defaultLocalProfile();
+
+      if (!explicitStored && envUrl) {
+        const remoteHost = !isLoopbackBackendUrl(envUrl);
         cachedBackendInfo = Promise.resolve({
-          baseUrl: stored.baseUrl,
-          token: stored.token,
-          mode: "remote",
-          isRemote: true,
-          configuredByEnv: false,
-        });
-      } else if (envUrl) {
-        cachedBackendInfo = Promise.resolve({
+          serverId: remoteHost ? "env" : LOCAL_SERVER_ID,
+          serverName: defaultServerName(envUrl),
           baseUrl: envUrl,
           token: "",
-          mode: "remote",
-          isRemote: true,
+          mode: remoteHost ? "remote" : "local",
+          isRemote: remoteHost,
           configuredByEnv: true,
         });
+      } else if (
+        explicitStored &&
+        (active.id !== LOCAL_SERVER_ID ||
+          active.baseUrl !== DEFAULT_LOCAL_BACKEND_URL ||
+          Boolean(active.token))
+      ) {
+        cachedBackendInfo = Promise.resolve(buildInfoFromProfile(active));
       } else {
         cachedBackendInfo = Promise.resolve({
+          serverId: LOCAL_SERVER_ID,
+          serverName: active.name,
           baseUrl: "",
           token: "",
           mode: "local",
