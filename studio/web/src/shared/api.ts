@@ -272,8 +272,7 @@ function buildHeaders(token: string, hasJsonBody: boolean, extra?: HeadersInit):
   return headers;
 }
 
-async function parseError(response: Response): Promise<ApiError> {
-  const rawText = await response.text();
+function parseErrorText(status: number, rawText: string): ApiError {
   try {
     const parsed = JSON.parse(rawText) as {
       code?: unknown;
@@ -285,12 +284,16 @@ async function parseError(response: Response): Promise<ApiError> {
         ? parsed.message
         : typeof parsed.detail === "string" && parsed.detail
           ? parsed.detail
-          : `HTTP ${response.status}`;
+          : `HTTP ${status}`;
     const code = typeof parsed.code === "string" ? parsed.code : undefined;
-    return new ApiError(response.status, msg, code);
+    return new ApiError(status, msg, code);
   } catch {
-    return new ApiError(response.status, rawText || `HTTP ${response.status}`);
+    return new ApiError(status, rawText || `HTTP ${status}`);
   }
+}
+
+async function parseError(response: Response): Promise<ApiError> {
+  return parseErrorText(response.status, await response.text());
 }
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -1460,24 +1463,66 @@ export const cancelFlowGeneration = (timelineId: string) =>
     { method: "POST" },
   );
 
-export const uploadFlowInboxFiles = (
+export const uploadFlowInboxFiles = async (
   timelineId: string,
   files: File[],
   autoSync = true,
   slotIndex?: number,
-) => {
+  onProgress?: (percent: number) => void,
+): Promise<FlowSyncResponse> => {
   const form = new FormData();
   for (const file of files) {
     form.append("files", file);
   }
   const slotParam = slotIndex ? `&slot_index=${slotIndex}` : "";
-  return apiRequest<FlowSyncResponse>(
-    `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/inbox/upload?auto_sync=${autoSync ? "true" : "false"}${slotParam}`,
-    {
+  const path = `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/inbox/upload?auto_sync=${autoSync ? "true" : "false"}${slotParam}`;
+  if (!onProgress || typeof XMLHttpRequest === "undefined") {
+    return apiRequest<FlowSyncResponse>(path, {
       method: "POST",
       body: form,
-    },
-  );
+    });
+  }
+
+  const backend = await getBackendInfo();
+  if (backend.isRemote && !backend.baseUrl) {
+    throw new ApiError(0, "Chưa cấu hình máy chủ backend", "BACKEND_UNCONFIGURED");
+  }
+  const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
+  const headers = buildHeaders(backend.token, false);
+
+  return new Promise<FlowSyncResponse>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${base}${path}`);
+    headers.forEach((value, key) => {
+      xhr.setRequestHeader(key, value);
+    });
+    xhr.upload.onprogress = (ev) => {
+      const pct =
+        ev.lengthComputable && ev.total > 0
+          ? Math.min(100, Math.round((ev.loaded / ev.total) * 100))
+          : 50;
+      onProgress(pct);
+    };
+    xhr.upload.onload = () => {
+      onProgress(100);
+    };
+    xhr.onerror = () => {
+      reject(new ApiError(0, "Không thể kết nối máy chủ khi tải tệp lên"));
+    };
+    xhr.onload = () => {
+      const rawText = xhr.responseText || "";
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(rawText) as FlowSyncResponse);
+        } catch {
+          reject(new ApiError(xhr.status, "Phản hồi máy chủ không hợp lệ"));
+        }
+        return;
+      }
+      reject(parseErrorText(xhr.status, rawText));
+    };
+    xhr.send(form);
+  });
 };
 
 export const syncFlowInbox = (

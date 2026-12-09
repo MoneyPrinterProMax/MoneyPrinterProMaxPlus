@@ -62,6 +62,7 @@ import { CanvasInspectorPanel } from "./CanvasInspectorPanel";
 import { FlowChatDock } from "./FlowChatDock";
 import { FlowFullPreviewDialog } from "./FlowFullPreviewDialog";
 import { FlowNodeCanvas } from "./FlowNodeCanvas";
+import { planBatchSlotUploads } from "./flowInstructions";
 import { MultiTrackTimeline, type NleTool } from "./MultiTrackTimeline";
 import { StageCanvasPanel } from "./StageCanvasPanel";
 import {
@@ -149,6 +150,8 @@ export function CanvasEditorPage({
   const [timelineHeight, setTimelineHeight] = useState(256);
   const [rendering, setRendering] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
+  const [slotUploadProgress, setSlotUploadProgress] = useState<Record<number, number>>({});
+  const [batchUploadStatus, setBatchUploadStatus] = useState("");
   const [fullPreviewOpen, setFullPreviewOpen] = useState(false);
   const [harmonizing, setHarmonizing] = useState(false);
   const [synthesizing, setSynthesizing] = useState(false);
@@ -872,12 +875,93 @@ export function CanvasEditorPage({
 
   async function handleUploadFlowSlotFile(slotIndex: number, file: File) {
     if (!draft) return;
+    setSlotUploadProgress((prev) => ({ ...prev, [slotIndex]: 0 }));
+    toast.info(`Đang tải ${file.name} lên S${String(slotIndex).padStart(2, "0")}…`);
     try {
-      const res = await uploadFlowInboxFiles(draft.id, [file], true, slotIndex);
-      applyRemoteTimeline(res.timeline);
+      const res = await uploadFlowInboxFiles(draft.id, [file], true, slotIndex, (pct) => {
+        setSlotUploadProgress((prev) => ({ ...prev, [slotIndex]: pct }));
+      });
+      if (res.timeline) {
+        applyRemoteTimeline(res.timeline);
+      }
       toast.success(`Đã nạp clip vào Scene S${String(slotIndex).padStart(2, "0")}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Tải tệp lên Scene thất bại");
+    } finally {
+      setSlotUploadProgress((prev) => {
+        const next = { ...prev };
+        delete next[slotIndex];
+        return next;
+      });
+    }
+  }
+
+  async function handleBatchUploadFlowFiles(files: File[]) {
+    if (!draft) return;
+    const pairs = planBatchSlotUploads(files, draft.flow_slots ?? []);
+    if (pairs.length === 0) {
+      toast.error("Chưa có cảnh nào để gán video");
+      return;
+    }
+    toast.info(`Đang nạp ${pairs.length} clip theo thứ tự cũ -> mới…`);
+    let latestTimeline: TimelineSequence | null = null;
+    let uploadedCount = 0;
+    try {
+      for (let i = 0; i < pairs.length; i += 1) {
+        const pair = pairs[i];
+        if (!pair) continue;
+        setBatchUploadStatus(`${i + 1}/${pairs.length}`);
+        setSlotUploadProgress((prev) => ({ ...prev, [pair.slotIndex]: 0 }));
+        try {
+          const isLast = i === pairs.length - 1;
+          const res = await uploadFlowInboxFiles(
+            draft.id,
+            [pair.file],
+            isLast,
+            pair.slotIndex,
+            (pct) => {
+              setSlotUploadProgress((prev) => ({ ...prev, [pair.slotIndex]: pct }));
+            },
+          );
+          uploadedCount += 1;
+          if (res.timeline) {
+            latestTimeline = res.timeline;
+          }
+        } finally {
+          setSlotUploadProgress((prev) => {
+            const next = { ...prev };
+            delete next[pair.slotIndex];
+            return next;
+          });
+        }
+      }
+      if (latestTimeline) {
+        applyRemoteTimeline(latestTimeline);
+      }
+      const firstIdx = pairs[0]?.slotIndex ?? 1;
+      const lastIdx = pairs[pairs.length - 1]?.slotIndex ?? firstIdx;
+      const rangeLabel =
+        pairs.length === 1
+          ? `S${String(firstIdx).padStart(2, "0")}`
+          : `S${String(firstIdx).padStart(2, "0")}..S${String(lastIdx).padStart(2, "0")}`;
+      toast.success(`Đã nạp xong ${pairs.length} clip vào ${rangeLabel}`);
+    } catch (err) {
+      if (latestTimeline) {
+        applyRemoteTimeline(latestTimeline);
+      } else if (uploadedCount > 0) {
+        try {
+          const synced = await syncFlowInbox(draft.id, {
+            pace_mode: "smart_fit",
+            auto_harmonize: true,
+          });
+          applyRemoteTimeline(synced.timeline);
+        } catch {
+          // Ignore fallback sync error so original upload error surfaces cleanly.
+        }
+      }
+      toast.error(err instanceof Error ? err.message : "Nạp loạt clip thất bại");
+    } finally {
+      setBatchUploadStatus("");
     }
   }
 
@@ -1439,6 +1523,8 @@ export function CanvasEditorPage({
               generatorHasKey={generatorHasKey}
               executionMode={activeExecutionMode}
               rendering={rendering}
+              slotUploadProgress={slotUploadProgress}
+              batchUploadStatus={batchUploadStatus}
               chatDockOpen={chatDockOpen}
               onOpenChatDock={() => {
                 setChatDockOpen(true);
@@ -1452,6 +1538,7 @@ export function CanvasEditorPage({
               }
               onPatchSlots={handlePatchFlowSlots}
               onUploadSlotFile={handleUploadFlowSlotFile}
+              onBatchUploadFiles={handleBatchUploadFlowFiles}
               onGenerateSlot={(idx) => handleRunFlowGeneration([idx])}
               onCancelGeneration={handleCancelFlowGeneration}
               onSwapTake={handleSwapTake}

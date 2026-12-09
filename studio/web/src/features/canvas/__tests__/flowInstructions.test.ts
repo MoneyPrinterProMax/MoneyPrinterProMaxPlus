@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { IngredientAsset, StudioIngredient } from "../../../shared/api";
-import { ingredientDownloadFilename, ingredientDownloadUrl } from "../flowInstructions";
+import {
+  ingredientDownloadFilename,
+  ingredientDownloadUrl,
+  planBatchSlotUploads,
+} from "../flowInstructions";
 
 function makeAsset(overrides: Partial<IngredientAsset> = {}): IngredientAsset {
   return {
@@ -91,5 +95,41 @@ describe("flowInstructions download helpers", () => {
       reference_assets: [makeAsset({ filename: "ref_3fdaa23b.jpg", is_primary: true })],
     });
     expect(ingredientDownloadFilename(legacy)).toBe("tho_don_dep.jpg");
+  });
+
+  it("plans batch uploads with explicit slot prefixes first and unnumbered files oldest-to-newest", () => {
+    const f1Oldest = new File(["a"], "Worker_trimming_weeds_64bb5941_1080p.mp4", {
+      lastModified: 1000,
+    });
+    const f2Mid = new File(["b"], "Worker_washing_porch_82b21e5f_1080p.mp4", {
+      lastModified: 2000,
+    });
+    const f4Newest = new File(["c"], "Cream_brick_house_2ace7697_1080p.mp4", {
+      lastModified: 4000,
+    });
+    const f3Explicit = new File(["d"], "S03_removing_vines.mp4", { lastModified: 500 });
+
+    const slots = [
+      { slot_index: 1, status: "missing" as const },
+      { slot_index: 2, status: "missing" as const },
+      { slot_index: 3, status: "missing" as const },
+      { slot_index: 4, status: "missing" as const },
+    ];
+
+    const planned = planBatchSlotUploads([f4Newest, f3Explicit, f2Mid, f1Oldest], slots);
+    expect(planned.map((p) => [p.slotIndex, p.file.name])).toEqual([
+      [1, f1Oldest.name],
+      [2, f2Mid.name],
+      [3, f3Explicit.name],
+      [4, f4Newest.name],
+    ]);
+
+    // When all slots are already matched, batch still replaces oldest-to-newest from S01.
+    const matchedSlots = slots.map((s) => ({ ...s, status: "matched" as const }));
+    const replaced = planBatchSlotUploads([f4Newest, f1Oldest], matchedSlots);
+    expect(replaced.map((p) => [p.slotIndex, p.file.name])).toEqual([
+      [1, f1Oldest.name],
+      [2, f4Newest.name],
+    ]);
   });
 });

@@ -323,6 +323,7 @@ export function FlowStoryboardPanel({
   const [voiceName, setVoiceName] = useState(timeline.flow_voice_name || defaultVoiceName);
   const [generating, setGenerating] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [unmatchedFiles, setUnmatchedFiles] = useState<string[]>([]);
@@ -390,8 +391,12 @@ export function FlowStoryboardPanel({
     const files = fileList ? Array.from(fileList) : [];
     if (files.length === 0) return;
     setUploading(true);
+    setUploadPct(0);
+    toast.info(`Đang tải ${files.length} tệp vào Flow Inbox…`);
     try {
-      const res = await uploadFlowInboxFiles(timeline.id, files, true);
+      const res = await uploadFlowInboxFiles(timeline.id, files, true, undefined, (pct) => {
+        setUploadPct(pct);
+      });
       setUnmatchedFiles(res.unmatched_files ?? []);
       onTimelineUpdated(res.timeline);
       toast.success(`Đã nạp ${res.uploaded_files?.length ?? files.length} tệp và tự ghép`);
@@ -399,6 +404,7 @@ export function FlowStoryboardPanel({
       toast.error(err instanceof Error ? err.message : "Không thể tải clip vào Inbox");
     } finally {
       setUploading(false);
+      setUploadPct(null);
     }
   }
 
@@ -610,7 +616,11 @@ export function FlowStoryboardPanel({
               iconLeft={<Upload className="size-3.5" />}
               onClick={() => fileInputRef.current?.click()}
             >
-              Tải lô clip
+              {uploading && uploadPct !== null
+                ? uploadPct < 100
+                  ? `Đang tải ${uploadPct}%…`
+                  : "Đang khớp…"
+                : "Tải lô clip"}
             </AppButton>
 
             {!backendInfo?.isRemote && (

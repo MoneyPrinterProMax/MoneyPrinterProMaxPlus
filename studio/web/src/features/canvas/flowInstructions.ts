@@ -141,3 +141,51 @@ export function ingredientDownloadFilename(ing: StudioIngredient, asset?: Ingred
   const safeTag = ing.tag || slugifyIngredientRefName(ing.name) || "ingredient";
   return `${safeTag}${ext}`;
 }
+
+const EXPLICIT_SLOT_PREFIX_RE =
+  /^(?:(?:s|sc|scene|canh|clip|shot)[-_. ]*0*([1-9]\d?)|0*([1-9]\d?))(?:$|[-_. (]|[a-h](?:$|[-_. ]))/i;
+
+/**
+ * Map a batch of local files onto Flow scenes: numbered filenames match directly, while
+ * unnumbered Google Flow downloads are sorted oldest-to-newest (`lastModified`) into S01..SN.
+ */
+export function planBatchSlotUploads(
+  files: File[],
+  slots: Array<Pick<TimelineFlowSlot, "slot_index" | "status">>,
+): Array<{ slotIndex: number; file: File }> {
+  if (files.length === 0 || slots.length === 0) return [];
+  const orderedSlots = [...slots].sort((a, b) => a.slot_index - b.slot_index);
+  const slotSet = new Set(orderedSlots.map((s) => s.slot_index));
+
+  const explicit: Array<{ slotIndex: number; file: File }> = [];
+  const claimedSlots = new Set<number>();
+  const unnumbered: File[] = [];
+
+  for (const file of files) {
+    const stem = file.name.replace(/\.[^.]+$/, "");
+    const m = EXPLICIT_SLOT_PREFIX_RE.exec(stem);
+    const num = m ? Number(m[1] || m[2]) : Number.NaN;
+    if (Number.isInteger(num) && slotSet.has(num)) {
+      explicit.push({ slotIndex: num, file });
+      claimedSlots.add(num);
+    } else {
+      unnumbered.push(file);
+    }
+  }
+
+  unnumbered.sort((a, b) => a.lastModified - b.lastModified || a.name.localeCompare(b.name));
+
+  const unclaimed = orderedSlots.filter((s) => !claimedSlots.has(s.slot_index));
+  const missingTargets = unclaimed.filter((s) => s.status === "missing");
+  const targets =
+    missingTargets.length > 0 && unnumbered.length <= missingTargets.length
+      ? missingTargets
+      : unclaimed;
+
+  const assignedUnnumbered = unnumbered.slice(0, targets.length).map((file, idx) => ({
+    slotIndex: (targets[idx] as Pick<TimelineFlowSlot, "slot_index">).slot_index,
+    file,
+  }));
+
+  return [...explicit, ...assignedUnnumbered].sort((a, b) => a.slotIndex - b.slotIndex);
+}

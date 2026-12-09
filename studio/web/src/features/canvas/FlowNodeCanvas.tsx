@@ -56,6 +56,8 @@ interface FlowNodeCanvasProps {
   generatorHasKey: boolean;
   executionMode: FlowExecutionMode;
   rendering: boolean;
+  slotUploadProgress?: Record<number, number>;
+  batchUploadStatus?: string;
   chatDockOpen?: boolean;
   onOpenChatDock?: () => void;
   onChangeIngredientIds: (nextIds: string[]) => void;
@@ -64,6 +66,7 @@ interface FlowNodeCanvasProps {
   onProjectUpdated?: () => void;
   onPatchSlots: (nextSlots: TimelineFlowSlot[]) => Promise<void>;
   onUploadSlotFile: (slotIndex: number, file: File) => Promise<void>;
+  onBatchUploadFiles?: (files: File[]) => Promise<void>;
   onGenerateSlot: (slotIndex: number) => Promise<void>;
   onCancelGeneration: () => Promise<void>;
   onSwapTake: (slotIndex: number, filename: string) => Promise<void>;
@@ -138,6 +141,8 @@ export function FlowNodeCanvas({
   generatorHasKey,
   executionMode,
   rendering,
+  slotUploadProgress,
+  batchUploadStatus = "",
   chatDockOpen = true,
   onOpenChatDock,
   onChangeIngredientIds,
@@ -146,6 +151,7 @@ export function FlowNodeCanvas({
   onProjectUpdated,
   onPatchSlots,
   onUploadSlotFile,
+  onBatchUploadFiles,
   onGenerateSlot,
   onCancelGeneration,
   onSwapTake,
@@ -475,6 +481,8 @@ export function FlowNodeCanvas({
 
   function renderSlotCard(slot: TimelineFlowSlot, positioned: boolean) {
     const meta = slotStatusMeta(slot.status);
+    const uploadPct = slotUploadProgress?.[slot.slot_index];
+    const isUploading = uploadPct !== undefined;
     const selected = selectedSlotIdx === slot.slot_index;
     const videoSrc =
       slot.video_url && backendInfo ? resolveMediaSrc(slot.video_url, backendInfo) : "";
@@ -587,7 +595,9 @@ export function FlowNodeCanvas({
           ].join(" ")}
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span className={`size-2 shrink-0 rounded-full ${meta.dot}`} />
+            <span
+              className={`size-2 shrink-0 rounded-full ${isUploading ? "animate-pulse bg-primary" : meta.dot}`}
+            />
             <span className="shrink-0 rounded-[5px] bg-primary px-1.5 py-0.5 text-[11px] font-semibold text-primary-foreground tabular-nums">
               S{String(slot.slot_index).padStart(2, "0")}
             </span>
@@ -595,7 +605,13 @@ export function FlowNodeCanvas({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            <AppBadge size="sm" variant={meta.variant} label={meta.label} />
+            <AppBadge
+              size="sm"
+              variant={isUploading ? "default" : meta.variant}
+              label={
+                isUploading ? (uploadPct < 100 ? `Tải ${uploadPct}%` : "Đang khớp…") : meta.label
+              }
+            />
             <button
               type="button"
               aria-label={`Chỉnh sửa S${String(slot.slot_index).padStart(2, "0")}`}
@@ -664,6 +680,33 @@ export function FlowNodeCanvas({
             <span className="absolute right-2 bottom-2 rounded-[5px] bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-white tabular-nums">
               {slot.matched_duration_sec.toFixed(1)}s
             </span>
+            {isUploading && (
+              <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-black/75 px-3 text-center text-white">
+                <Loader2 className="size-4 animate-spin text-primary" />
+                <span className="text-[11px] font-medium">
+                  {uploadPct < 100 ? `Đang tải video ${uploadPct}%` : "Đang trích khung & đồng bộ…"}
+                </span>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-150"
+                    style={{ width: `${Math.max(8, uploadPct)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        ) : isUploading ? (
+          <div className="flex h-28 flex-col items-center justify-center gap-2 rounded-[8px] border border-primary/40 bg-accent-soft/40 px-3 text-center">
+            <Loader2 className="size-5 animate-spin text-primary" />
+            <span className="text-xs font-medium text-foreground">
+              {uploadPct < 100 ? `Đang tải video ${uploadPct}%` : "Đang trích khung & đồng bộ…"}
+            </span>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full rounded-full bg-primary transition-all duration-150"
+                style={{ width: `${Math.max(8, uploadPct)}%` }}
+              />
+            </div>
           </div>
         ) : (
           <div className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-muted/50 p-2">
@@ -737,19 +780,6 @@ export function FlowNodeCanvas({
 
         {/* Node Action Footer: Always adaptive to Generator + API key + Current State */}
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <input
-            id={`flow-upload-s${slot.slot_index}`}
-            type="file"
-            accept="video/*,image/*"
-            aria-label={`Tải tệp cho S${String(slot.slot_index).padStart(2, "0")}`}
-            className="peer sr-only"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              if (file) void onUploadSlotFile(slot.slot_index, file);
-            }}
-          />
-
           {isManualMode ? (
             <>
               <AppButton
@@ -768,11 +798,37 @@ export function FlowNodeCanvas({
                 {copiedSlotIdx === slot.slot_index ? "Đã chép" : "Copy Prompt"}
               </AppButton>
               <label
-                htmlFor={`flow-upload-s${slot.slot_index}`}
-                className="ui-transition inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[8px] border border-transparent bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary-hover peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-card"
+                className={[
+                  "ui-transition inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-transparent bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-card",
+                  isUploading ? "pointer-events-none opacity-70" : "cursor-pointer",
+                ].join(" ")}
               >
-                <Upload className="size-3.5" />
-                <span>{videoSrc ? "Đổi file" : "Upload file"}</span>
+                {isUploading ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <Upload className="size-3.5" />
+                )}
+                <span>
+                  {isUploading
+                    ? uploadPct < 100
+                      ? `${uploadPct}%`
+                      : "Đang khớp…"
+                    : videoSrc
+                      ? "Đổi file"
+                      : "Upload file"}
+                </span>
+                <input
+                  type="file"
+                  disabled={isUploading}
+                  accept="video/*,image/*"
+                  aria-label={`Tải tệp cho S${String(slot.slot_index).padStart(2, "0")}`}
+                  className="sr-only"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) void onUploadSlotFile(slot.slot_index, file);
+                  }}
+                />
               </label>
             </>
           ) : (
@@ -781,7 +837,7 @@ export function FlowNodeCanvas({
                 size="sm"
                 variant={videoSrc ? "outline" : "primary"}
                 className="flex-1"
-                disabled={slot.status === "generating"}
+                disabled={slot.status === "generating" || isUploading}
                 iconLeft={
                   videoSrc ? <RefreshCw className="size-3.5" /> : <Sparkles className="size-3.5" />
                 }
@@ -798,11 +854,29 @@ export function FlowNodeCanvas({
                 onClick={() => void handleCopyPrompt(slot)}
               />
               <label
-                htmlFor={`flow-upload-s${slot.slot_index}`}
                 title="Upload clip thủ công"
-                className="ui-transition inline-flex h-8 cursor-pointer items-center justify-center rounded-[8px] border border-border bg-secondary px-2 text-xs text-foreground hover:bg-secondary-hover peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-card"
+                className={[
+                  "ui-transition inline-flex h-8 items-center justify-center rounded-[8px] border border-border bg-secondary px-2 text-xs text-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-card",
+                  isUploading ? "pointer-events-none opacity-70" : "cursor-pointer",
+                ].join(" ")}
               >
-                <Upload className="size-3.5" />
+                {isUploading ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <Upload className="size-3.5" />
+                )}
+                <input
+                  type="file"
+                  disabled={isUploading}
+                  accept="video/*,image/*"
+                  aria-label={`Tải tệp cho S${String(slot.slot_index).padStart(2, "0")}`}
+                  className="sr-only"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) void onUploadSlotFile(slot.slot_index, file);
+                  }}
+                />
               </label>
             </>
           )}
@@ -1171,6 +1245,34 @@ export function FlowNodeCanvas({
           >
             Thêm cảnh
           </AppButton>
+          {slots.length > 0 && onBatchUploadFiles && (
+            <label
+              title="Chọn nhiều video trong Downloads (tự xếp cũ -> mới vào S01..SN)"
+              className={[
+                "ui-transition inline-flex h-8 items-center justify-center gap-1.5 rounded-[8px] border border-border bg-secondary px-3 text-xs font-medium text-secondary-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+                batchUploadStatus ? "pointer-events-none opacity-60" : "cursor-pointer",
+              ].join(" ")}
+            >
+              {batchUploadStatus ? (
+                <Loader2 className="size-3.5 animate-spin text-primary" />
+              ) : (
+                <Upload className="size-3.5" />
+              )}
+              <span>{batchUploadStatus ? `Đang nạp ${batchUploadStatus}` : "Nạp loạt clip"}</span>
+              <input
+                type="file"
+                multiple
+                disabled={Boolean(batchUploadStatus)}
+                accept="video/*,image/*"
+                className="sr-only"
+                onChange={(e) => {
+                  const picked = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = "";
+                  if (picked.length > 0) void onBatchUploadFiles(picked);
+                }}
+              />
+            </label>
+          )}
           <AppButton
             size="sm"
             variant="ghost"
@@ -1217,14 +1319,44 @@ export function FlowNodeCanvas({
               {matchedCount}/{slots.length} sẵn sàng · ~{totalSec.toFixed(1)}s
             </div>
           </div>
-          <AppButton
-            size="sm"
-            variant="secondary"
-            iconLeft={<Plus className="size-3.5" />}
-            onClick={() => void handleAddSceneNode()}
-          >
-            Thêm cảnh
-          </AppButton>
+          <div className="flex items-center gap-1.5">
+            {slots.length > 0 && onBatchUploadFiles && (
+              <label
+                title="Chọn nhiều video trong Downloads (tự xếp cũ -> mới vào S01..SN)"
+                className={[
+                  "ui-transition inline-flex h-8 items-center justify-center gap-1 rounded-[8px] border border-border bg-secondary px-2.5 text-xs font-medium text-secondary-foreground hover:bg-secondary-hover",
+                  batchUploadStatus ? "pointer-events-none opacity-60" : "cursor-pointer",
+                ].join(" ")}
+              >
+                {batchUploadStatus ? (
+                  <Loader2 className="size-3.5 animate-spin text-primary" />
+                ) : (
+                  <Upload className="size-3.5" />
+                )}
+                <span>{batchUploadStatus || "Nạp loạt"}</span>
+                <input
+                  type="file"
+                  multiple
+                  disabled={Boolean(batchUploadStatus)}
+                  accept="video/*,image/*"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const picked = e.target.files ? Array.from(e.target.files) : [];
+                    e.target.value = "";
+                    if (picked.length > 0) void onBatchUploadFiles(picked);
+                  }}
+                />
+              </label>
+            )}
+            <AppButton
+              size="sm"
+              variant="secondary"
+              iconLeft={<Plus className="size-3.5" />}
+              onClick={() => void handleAddSceneNode()}
+            >
+              Thêm cảnh
+            </AppButton>
+          </div>
         </div>
 
         {slots.map((slot) => renderSlotCard(slot, false))}

@@ -316,7 +316,7 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     expect(screen.getAllByText(/Upload file/).length).toBeGreaterThan(0);
 
     // Keyboard-focusable sr-only file input (not display:none hidden)
-    const uploadInput = container.querySelector("#flow-upload-s1");
+    const uploadInput = container.querySelector('input[type="file"][aria-label="Tải tệp cho S01"]');
     expect(uploadInput?.className).toContain("sr-only");
     expect(uploadInput?.className).not.toContain("hidden");
 
@@ -530,5 +530,43 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     });
 
     vi.restoreAllMocks();
+  });
+
+  it("renders per-slot upload byte progress, post-upload sync label, and batch upload trigger", () => {
+    const baseProps = {
+      timeline: SAMPLE_TIMELINE,
+      project: SAMPLE_PROJECT,
+      ingredients: [SAMPLE_INGREDIENT],
+      selectedIngredientIds: ["ing_villa"],
+      backendInfo: null,
+      generatorId: "manual" as const,
+      generatorHasKey: false,
+      executionMode: "chained" as const,
+      rendering: false,
+      onChangeIngredientIds: vi.fn(),
+      onOpenIngredients: vi.fn(),
+      onPatchSlots: vi.fn(async () => {}),
+      onUploadSlotFile: vi.fn(async () => {}),
+      onBatchUploadFiles: vi.fn(async () => {}),
+      onGenerateSlot: vi.fn(async () => {}),
+      onCancelGeneration: vi.fn(async () => {}),
+      onSwapTake: vi.fn(async () => {}),
+      onOpenFullPreview: vi.fn(),
+      onExportFinal: vi.fn(),
+      onOpenNle: vi.fn(),
+    };
+
+    const { rerender } = render(<FlowNodeCanvas {...baseProps} slotUploadProgress={{ 1: 45 }} />);
+    expect(screen.getAllByText("Tải 45%").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Đang tải video 45%").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Nạp loạt clip")).toBeInTheDocument();
+    expect(document.querySelectorAll("#flow-upload-s1")).toHaveLength(0);
+
+    rerender(
+      <FlowNodeCanvas {...baseProps} slotUploadProgress={{ 1: 100 }} batchUploadStatus="2/8" />,
+    );
+    expect(screen.getAllByText("Đang khớp…").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Đang trích khung & đồng bộ…").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Đang nạp 2/8")).toBeInTheDocument();
   });
 });
