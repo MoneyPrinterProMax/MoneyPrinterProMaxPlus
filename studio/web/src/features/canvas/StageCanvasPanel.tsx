@@ -2,8 +2,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
-  Eye,
-  Film,
   Pause,
   Play,
   SkipBack,
@@ -17,7 +15,6 @@ import type {
   ContinuitySeam,
   MediaLibraryResponse,
   StudioIngredient,
-  TimelineAspect,
   TimelineSequence,
   TimelineSubtitleStyle,
   TimelineV1Clip,
@@ -35,18 +32,14 @@ interface StageCanvasPanelProps {
   isPlaying: boolean;
   seamViewMode: boolean;
   activeSeam: ContinuitySeam | null;
-  rendering: boolean;
   harmonizing: boolean;
   onSeek: (sec: number) => void;
   onTogglePlay: () => void;
   onToggleSeamView: () => void;
   onSelectSeam: (seamId: string) => void;
-  onChangeAspect: (aspect: TimelineAspect) => void;
   onUpdateV2Position: (clipId: string, patch: Partial<TimelineV2Clip>) => void;
   onUpdateSubtitleStyle: (patch: Partial<TimelineSubtitleStyle>) => void;
   onHarmonizeAll: () => void;
-  onRender: (quality: "preview" | "final") => void;
-  onOpenLastTask?: () => void;
 }
 
 function formatClock(sec: number): string {
@@ -88,23 +81,21 @@ export function StageCanvasPanel({
   isPlaying,
   seamViewMode,
   activeSeam,
-  rendering,
   harmonizing,
   onSeek,
   onTogglePlay,
   onToggleSeamView,
   onSelectSeam,
-  onChangeAspect,
   onUpdateV2Position,
   onUpdateSubtitleStyle,
   onHarmonizeAll,
-  onRender,
-  onOpenLastTask,
 }: StageCanvasPanelProps) {
+  const bayRef = useRef<HTMLDivElement | null>(null);
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const v1VideoRef = useRef<HTMLVideoElement | null>(null);
   const a1AudioRef = useRef<HTMLAudioElement | null>(null);
   const a2AudioRef = useRef<HTMLAudioElement | null>(null);
+  const [baySize, setBaySize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [dragState, setDragState] = useState<
     | {
         kind: "subtitle";
@@ -127,6 +118,22 @@ export function StageCanvasPanel({
       }
     | null
   >(null);
+
+  useEffect(() => {
+    const bayEl = bayRef.current;
+    if (!bayEl) return;
+    const measure = () => {
+      setBaySize({
+        w: Math.max(0, bayEl.clientWidth - 28),
+        h: Math.max(0, bayEl.clientHeight - 28),
+      });
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(measure);
+    obs.observe(bayEl);
+    return () => obs.disconnect();
+  }, []);
 
   const v1SlotAndClip = useMemo(() => {
     const layout = timeline.v1_layout ?? [];
@@ -167,76 +174,65 @@ export function StageCanvasPanel({
   }, [
     timeline.v2_clips,
     timeline.track_muted,
+    timeline.id,
     currentTimeSec,
     ingredients,
     mediaLibrary,
-    timeline.id,
     backendInfo,
   ]);
 
   const activeCue = useMemo(() => {
-    if (!timeline.subtitle_style.enabled || timeline.track_muted?.t1) return null;
+    if (timeline.track_muted?.t1) return null;
     return (
-      timeline.t1_items.find((t) => currentTimeSec >= t.start_sec && currentTimeSec <= t.end_sec) ??
-      null
+      timeline.t1_items.find(
+        (t) => currentTimeSec >= t.start_sec && currentTimeSec <= t.end_sec + 0.05,
+      ) ?? null
     );
-  }, [timeline.t1_items, timeline.subtitle_style.enabled, timeline.track_muted, currentTimeSec]);
+  }, [timeline.t1_items, timeline.track_muted, currentTimeSec]);
 
   const activeA1Beat = useMemo(() => {
     if (timeline.track_muted?.a1) return null;
     return (
       timeline.a1_clips.find(
-        (c) =>
-          c.filename && currentTimeSec >= c.start_sec && currentTimeSec <= c.start_sec + c.duration,
+        (a) => currentTimeSec >= a.start_sec && currentTimeSec <= a.start_sec + a.duration,
       ) ?? null
     );
   }, [timeline.a1_clips, timeline.track_muted, currentTimeSec]);
+
+  const activeA1Media = useMemo(() => {
+    if (!activeA1Beat?.filename) return null;
+    return resolveClipSourceUrl(activeA1Beat, ingredients, mediaLibrary, timeline.id, backendInfo);
+  }, [activeA1Beat, ingredients, mediaLibrary, timeline.id, backendInfo]);
 
   const activeA2Bgm = useMemo(() => {
     if (timeline.track_muted?.a2) return null;
     return (
       timeline.a2_clips.find(
-        (c) =>
-          c.filename &&
-          currentTimeSec >= c.start_sec &&
-          (c.loop || currentTimeSec <= c.start_sec + c.duration),
+        (a) =>
+          currentTimeSec >= a.start_sec &&
+          (a.loop || currentTimeSec <= a.start_sec + a.duration + 0.05),
       ) ?? null
     );
   }, [timeline.a2_clips, timeline.track_muted, currentTimeSec]);
 
-  const activeA1Media = useMemo(
-    () =>
-      activeA1Beat
-        ? resolveClipSourceUrl(activeA1Beat, ingredients, mediaLibrary, timeline.id, backendInfo)
-        : null,
-    [activeA1Beat, ingredients, mediaLibrary, timeline.id, backendInfo],
-  );
+  const activeA2Media = useMemo(() => {
+    if (!activeA2Bgm?.filename) return null;
+    return resolveClipSourceUrl(activeA2Bgm, ingredients, mediaLibrary, timeline.id, backendInfo);
+  }, [activeA2Bgm, ingredients, mediaLibrary, timeline.id, backendInfo]);
 
-  const activeA2Media = useMemo(
-    () =>
-      activeA2Bgm
-        ? resolveClipSourceUrl(activeA2Bgm, ingredients, mediaLibrary, timeline.id, backendInfo)
-        : null,
-    [activeA2Bgm, ingredients, mediaLibrary, timeline.id, backendInfo],
-  );
-
-  // Sync V1 HTML5 <video> element time with playhead
+  // Sync <video> to timeline playhead + speed
   useEffect(() => {
     const el = v1VideoRef.current;
     if (!el || !v1SlotAndClip || activeV1Media.mediaKind !== "video") return;
-    const speed = Math.max(0.5, v1SlotAndClip.clip.speed || 1);
-    const desired = Math.max(
-      0,
-      v1SlotAndClip.clip.trim_start + (currentTimeSec - v1SlotAndClip.slot.start_sec) * speed,
-    );
-    el.playbackRate = speed;
-    el.muted = Boolean(timeline.track_muted?.v1) || (v1SlotAndClip.clip.volume ?? 1) <= 0.01;
-    el.volume = Math.max(0, Math.min(1, v1SlotAndClip.clip.volume ?? 1));
-    if (Math.abs(el.currentTime - desired) > (isPlaying ? 0.35 : 0.08)) {
+    const { clip, slot } = v1SlotAndClip;
+    const desiredLocal = clip.trim_start + (currentTimeSec - slot.start_sec) * clip.speed;
+    el.playbackRate = Math.max(0.5, Math.min(2, clip.speed || 1));
+    el.volume = timeline.track_muted?.v1 ? 0 : Math.max(0, Math.min(1, clip.volume ?? 1));
+    if (Math.abs(el.currentTime - desiredLocal) > 0.35) {
       try {
-        el.currentTime = desired;
+        el.currentTime = Math.max(0, desiredLocal);
       } catch {
-        // Ignore seek before metadata loaded.
+        // Ignore seek race before metadata loads.
       }
     }
     if (isPlaying && el.paused) {
@@ -282,15 +278,25 @@ export function StageCanvasPanel({
     if (el.paused) void el.play().catch(() => {});
   }, [isPlaying, activeA2Bgm, activeA2Media, timeline.auto_duck_bgm, activeA1Beat]);
 
-  const aspectClass =
-    timeline.aspect === "16:9"
-      ? "aspect-video w-full max-w-[560px]"
-      : timeline.aspect === "1:1"
-        ? "aspect-square h-full max-h-[360px]"
-        : "aspect-[9/16] h-full max-h-[390px]";
-
   const audit = timeline.continuity;
-  const strictBlocked = Boolean(timeline.strict_continuity && audit && !audit.strict_gate_passed);
+
+  const fittedStageStyle = useMemo<React.CSSProperties>(() => {
+    const ratio = timeline.aspect === "16:9" ? 16 / 9 : timeline.aspect === "1:1" ? 1 : 9 / 16;
+    if (baySize.w > 40 && baySize.h > 40) {
+      const boxW =
+        baySize.w / baySize.h > ratio ? Math.floor(baySize.h * ratio) : Math.floor(baySize.w);
+      const boxH = Math.floor(boxW / ratio);
+      return { width: `${Math.max(120, boxW)}px`, height: `${Math.max(120, boxH)}px` };
+    }
+    return {
+      aspectRatio:
+        timeline.aspect === "16:9" ? "16 / 9" : timeline.aspect === "1:1" ? "1 / 1" : "9 / 16",
+      maxHeight: "360px",
+      maxWidth: "100%",
+      width: timeline.aspect === "16:9" ? "100%" : "auto",
+      height: timeline.aspect === "16:9" ? "auto" : "100%",
+    };
+  }, [timeline.aspect, baySize.w, baySize.h]);
 
   function handleOverlayPointerMove(e: React.PointerEvent<HTMLDivElement>) {
     if (!dragState || !stageBoxRef.current) return;
@@ -332,72 +338,15 @@ export function StageCanvasPanel({
     : 0;
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2.5 rounded-[12px] border border-border bg-card p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 rounded-[8px] border border-border bg-muted p-0.5">
-          {(["9:16", "16:9", "1:1"] as TimelineAspect[]).map((asp) => (
-            <button
-              key={asp}
-              type="button"
-              onClick={() => onChangeAspect(asp)}
-              className={[
-                "ui-transition rounded-[6px] px-2 py-1 text-[11px] font-semibold",
-                timeline.aspect === asp
-                  ? "bg-card text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
-              ].join(" ")}
-            >
-              {asp}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <AppButton
-            size="sm"
-            variant={seamViewMode ? "primary" : "outline"}
-            iconLeft={<Columns2 className="size-3.5" />}
-            onClick={onToggleSeamView}
-          >
-            So khớp điểm nối
-          </AppButton>
-          {timeline.last_task_id && onOpenLastTask && (
-            <AppButton
-              size="sm"
-              variant="outline"
-              iconLeft={<Eye className="size-3.5" />}
-              onClick={onOpenLastTask}
-            >
-              Mở video
-            </AppButton>
-          )}
-          <AppButton
-            size="sm"
-            variant="secondary"
-            loading={rendering}
-            disabled={timeline.v1_clips.length === 0}
-            onClick={() => onRender("preview")}
-          >
-            Xem thử
-          </AppButton>
-          <AppButton
-            size="sm"
-            variant="primary"
-            loading={rendering}
-            disabled={timeline.v1_clips.length === 0}
-            title={strictBlocked ? "Còn điểm nối bị đứt mạch - hãy sửa trước khi xuất" : ""}
-            iconLeft={<Film className="size-3.5" />}
-            onClick={() => onRender("final")}
-          >
-            Xuất video
-          </AppButton>
-        </div>
-      </div>
-
-      <div className="relative flex min-h-[260px] flex-1 items-center justify-center overflow-hidden rounded-[10px] border border-border bg-stage p-3">
+    <div className="flex h-full min-h-0 flex-col bg-stage">
+      {/* True-Fit Monitor Viewport */}
+      <div
+        ref={bayRef}
+        className="relative flex min-h-[280px] flex-1 items-center justify-center overflow-hidden p-3.5"
+      >
         {seamViewMode ? (
           activeSeam ? (
-            <div className="flex h-full w-full flex-col justify-between gap-3">
+            <div className="flex h-full w-full flex-col justify-between gap-3 rounded-[10px] border border-border bg-card/80 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-semibold text-foreground">
@@ -438,7 +387,7 @@ export function StageCanvasPanel({
                       <img
                         src={resolveMediaSrc(activeSeam.from_last_frame_url, backendInfo)}
                         alt={activeSeam.from_label}
-                        className="max-h-full max-w-full object-contain"
+                        className="max-h-full max-w-full object-contain outline outline-1 -outline-offset-1 outline-white/10"
                       />
                     ) : (
                       <span className="text-xs text-muted-foreground">Không có frame</span>
@@ -452,7 +401,7 @@ export function StageCanvasPanel({
                       <img
                         src={resolveMediaSrc(activeSeam.to_first_frame_url, backendInfo)}
                         alt={activeSeam.to_label}
-                        className="max-h-full max-w-full object-contain"
+                        className="max-h-full max-w-full object-contain outline outline-1 -outline-offset-1 outline-white/10"
                       />
                     ) : (
                       <span className="text-xs text-muted-foreground">Không có frame</span>
@@ -495,10 +444,8 @@ export function StageCanvasPanel({
             onPointerMove={handleOverlayPointerMove}
             onPointerUp={() => setDragState(null)}
             onPointerCancel={() => setDragState(null)}
-            className={[
-              "relative overflow-hidden rounded-[8px] border border-border-strong bg-black shadow-lg select-none",
-              aspectClass,
-            ].join(" ")}
+            style={fittedStageStyle}
+            className="relative overflow-hidden rounded-[8px] border border-border-strong bg-black shadow-lg select-none"
           >
             {v1SlotAndClip && activeV1Media.url ? (
               activeV1Media.mediaKind === "video" ? (
@@ -523,7 +470,7 @@ export function StageCanvasPanel({
                 />
               )
             ) : (
-              <div className="flex h-full w-full items-center justify-center text-xs text-white/60">
+              <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs text-white/60">
                 Thêm nguyên liệu hoặc clip vào Track V1
               </div>
             )}
@@ -584,7 +531,7 @@ export function StageCanvasPanel({
                       origW: clip.width_pct,
                     });
                   }}
-                  className="absolute -bottom-1.5 -right-1.5 size-3 cursor-nwse-resize rounded-full border border-white bg-accent opacity-0 group-hover:opacity-100"
+                  className="absolute -bottom-1.5 -right-1.5 size-3 cursor-nwse-resize rounded-full border border-white bg-primary opacity-0 group-hover:opacity-100"
                 />
               </div>
             ))}
@@ -613,7 +560,7 @@ export function StageCanvasPanel({
                   fontSize: `${Math.max(12, Math.round(timeline.subtitle_style.font_size * 0.28))}px`,
                   textShadow: `0 1px 4px ${timeline.subtitle_style.stroke_color}`,
                 }}
-                className="group absolute cursor-move rounded border border-dashed border-white/40 px-2 py-1 text-center font-bold leading-snug hover:border-accent"
+                className="group absolute cursor-move rounded border border-dashed border-white/40 px-2 py-1 text-center font-bold leading-snug hover:border-primary"
               >
                 <span>{activeCue?.text || "Vị trí phụ đề (kéo thả)"}</span>
                 <span
@@ -650,8 +597,9 @@ export function StageCanvasPanel({
         </audio>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <div className="flex items-center gap-1">
+      {/* Integrated Bottom Transport Bar */}
+      <div className="flex h-10 shrink-0 items-center gap-2 border-t border-border bg-sidebar px-3">
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             aria-label="Về đầu"
@@ -672,9 +620,13 @@ export function StageCanvasPanel({
             type="button"
             aria-label={isPlaying ? "Tạm dừng" : "Phát"}
             onClick={onTogglePlay}
-            className="inline-flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground hover:opacity-90"
+            className="mx-0.5 inline-flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground hover:bg-primary-hover"
           >
-            {isPlaying ? <Pause className="size-4" /> : <Play className="size-4" />}
+            {isPlaying ? (
+              <Pause className="size-3.5" />
+            ) : (
+              <Play className="size-3.5 translate-x-[0.5px]" />
+            )}
           </button>
           <button
             type="button"
@@ -702,12 +654,27 @@ export function StageCanvasPanel({
           value={Math.min(timeline.total_duration, currentTimeSec)}
           aria-label="Kim thời gian"
           onChange={(e) => onSeek(Number(e.target.value))}
-          className="h-1.5 min-w-[120px] flex-1 accent-[var(--accent)]"
+          className="h-1.5 min-w-[90px] flex-1 accent-primary"
         />
 
-        <span className="tabular-nums shrink-0 font-mono text-xs text-muted-foreground">
+        <span className="tabular-nums shrink-0 font-mono text-[11px] text-muted-foreground">
           {formatClock(currentTimeSec)} / {formatClock(timeline.total_duration)}
         </span>
+
+        <button
+          type="button"
+          aria-pressed={seamViewMode}
+          onClick={onToggleSeamView}
+          className={[
+            "ui-transition inline-flex h-7 shrink-0 items-center gap-1 rounded-[7px] border px-2 text-[11px] font-medium",
+            seamViewMode
+              ? "border-primary bg-accent-soft text-accent-fg"
+              : "border-border bg-secondary text-foreground hover:bg-secondary-hover",
+          ].join(" ")}
+        >
+          <Columns2 className="size-3.5" />
+          <span className="hidden sm:inline">So khớp nối</span>
+        </button>
       </div>
     </div>
   );

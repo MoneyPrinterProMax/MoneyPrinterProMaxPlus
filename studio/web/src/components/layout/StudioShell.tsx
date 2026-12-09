@@ -24,7 +24,7 @@ interface StudioShellProps {
   onCreateProject?: () => void;
   onEditProject?: () => void;
   onOpenConnection?: () => void;
-  subHeader?: ReactNode;
+  headerRightSlot?: ReactNode;
   children: ReactNode;
 }
 
@@ -42,7 +42,7 @@ export function StudioShell({
   onCreateProject,
   onEditProject,
   onOpenConnection,
-  subHeader,
+  headerRightSlot,
   children,
 }: StudioShellProps) {
   const isDesktop = isTauriRuntime();
@@ -137,7 +137,7 @@ export function StudioShell({
         ref={headerRef}
         className="z-40 flex h-11 w-full shrink-0 items-center border-b border-border bg-sidebar select-none"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 pl-2.5 sm:gap-2 sm:pl-4">
+        <div className="flex min-w-0 flex-1 items-center gap-1 pl-2 sm:gap-2 sm:pl-3.5">
           <AppLogo appName={VI.brandName} size="sm" onClick={() => onTabChange("studio")} />
           {onSelectProject && onCreateProject && onEditProject && (
             <ProjectSwitcher
@@ -166,7 +166,7 @@ export function StudioShell({
                   aria-current={active ? "page" : undefined}
                   onClick={() => onTabChange(item.key)}
                   className={[
-                    "ui-transition inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-xs whitespace-nowrap sm:h-8 sm:px-3 sm:text-[13px]",
+                    "ui-transition inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-1.5 text-xs whitespace-nowrap sm:h-8 sm:px-2.5 sm:text-[13px]",
                     active
                       ? "bg-accent-soft font-semibold text-accent-fg"
                       : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -185,11 +185,13 @@ export function StudioShell({
         </div>
 
         <div className="flex h-full shrink-0 items-center">
-          {(backendStarting ||
+          {(headerRightSlot ||
+            backendStarting ||
             backendError ||
             Boolean(onOpenConnection) ||
             (bootstrap && !bootstrap.ffmpeg_ready)) && (
-            <div className="flex items-center gap-1.5 px-2 sm:gap-2 sm:px-3">
+            <div className="flex items-center gap-1 px-1.5 sm:gap-1.5 sm:px-2.5">
+              {headerRightSlot}
               {backendStarting && !backendError && (
                 <span
                   role="status"
@@ -212,7 +214,7 @@ export function StudioShell({
                   className="ui-transition inline-flex h-7 items-center gap-1 rounded-full border border-border bg-secondary px-2 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
                 >
                   <Server className="size-3 shrink-0" />
-                  <span className="hidden max-w-44 truncate md:inline">{serverPillText}</span>
+                  <span className="hidden max-w-40 truncate lg:inline">{serverPillText}</span>
                 </button>
               )}
               {backendError &&
@@ -226,7 +228,7 @@ export function StudioShell({
                       className="ui-transition inline-flex h-7 items-center gap-1 rounded-full bg-destructive-soft px-2 text-[11px] font-medium text-destructive-fg hover:opacity-90"
                     >
                       <Server className="size-3 shrink-0" />
-                      <span className="hidden max-w-44 truncate md:inline">
+                      <span className="hidden max-w-40 truncate lg:inline">
                         {activeServerLabel} · {VI.engineOffline}
                       </span>
                     </button>
@@ -282,22 +284,15 @@ export function StudioShell({
         </div>
       </header>
 
-      {subHeader}
-
       <main
         className={[
-          "min-h-0 min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]",
+          "min-h-0 min-w-0 flex-1",
           activeTab === "canvas"
-            ? "px-3 py-3 sm:px-4 sm:py-3"
-            : "px-4 py-5 sm:px-6 sm:py-6 lg:px-8",
+            ? "flex flex-col overflow-y-auto p-0 lg:overflow-hidden"
+            : "overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 [scrollbar-gutter:stable]",
         ].join(" ")}
       >
-        <div
-          className={[
-            "mx-auto w-full",
-            activeTab === "canvas" ? "max-w-[1560px]" : "max-w-[1160px]",
-          ].join(" ")}
-        >
+        <div className={activeTab === "canvas" ? "flex min-h-0 w-full flex-1 flex-col" : "w-full"}>
           {children}
         </div>
       </main>

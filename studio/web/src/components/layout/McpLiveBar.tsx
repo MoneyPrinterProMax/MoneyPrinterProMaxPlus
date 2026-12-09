@@ -31,9 +31,10 @@ export function McpLiveBar({
   onToggleFollow,
   onEvents,
 }: McpLiveBarProps) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const lastSeqRef = useRef(0);
   const [recentEvents, setRecentEvents] = useState<McpActivityEvent[]>([]);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [popoverOpen, setPopoverOpen] = useState(false);
 
   const eventsQuery = useQuery({
     queryKey: ["mcp-live-events", serverKey],
@@ -63,6 +64,26 @@ export function McpLiveBar({
     onEventsRef.current(data.events, data);
   }, [eventsQuery.data]);
 
+  useEffect(() => {
+    if (!popoverOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) {
+        setPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setPopoverOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [popoverOpen]);
+
   const data = eventsQuery.data;
   const activeEv = data?.active_event ?? null;
   const latestEv = data?.latest_event ?? recentEvents[0] ?? null;
@@ -77,104 +98,155 @@ export function McpLiveBar({
   const isError = displayEv?.phase === "error";
   const isRunning = Boolean(activeEv);
   const clientLabel = displayEv?.client_name || data?.sessions[0]?.client_name || "MCP Agent";
+  const triggerLabel =
+    isRunning || isError ? (displayEv?.summary ?? clientLabel) : `${clientLabel}`;
 
   return (
-    <div className="relative z-30 shrink-0 border-b border-border bg-card/90 px-3 py-1.5 text-xs backdrop-blur sm:px-5">
-      <div className="mx-auto flex w-full max-w-[1560px] flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span
-            className={[
-              "inline-flex size-2 shrink-0 rounded-full",
-              isError
-                ? "bg-destructive"
-                : isRunning
-                  ? "animate-pulse bg-emerald-500"
-                  : connected
-                    ? "bg-emerald-500"
-                    : "bg-muted-foreground",
-            ].join(" ")}
-          />
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground">
-            <Bot className="size-3 text-accent-fg" />
-            <span className="max-w-28 truncate">{clientLabel}</span>
+    <div ref={rootRef} className="relative flex items-center" data-no-drag="true">
+      <button
+        type="button"
+        aria-expanded={popoverOpen}
+        aria-haspopup="dialog"
+        aria-label={
+          isRunning || isError
+            ? `MCP ${clientLabel}: ${displayEv?.summary ?? ""}`
+            : `MCP ${clientLabel} (${data?.connected_count ?? 0} phiên)`
+        }
+        title={
+          displayEv ? displayEv.summary : `${clientLabel} - ${data?.connected_count ?? 0} phiên`
+        }
+        onClick={() => setPopoverOpen((prev) => !prev)}
+        className={[
+          "ui-transition inline-flex h-7 items-center gap-1.5 rounded-full border px-2 text-[11px] font-medium",
+          isError
+            ? "border-destructive/60 bg-destructive-soft text-destructive-fg"
+            : isRunning
+              ? "border-primary/60 bg-accent-soft text-accent-fg"
+              : "border-border bg-secondary text-foreground hover:bg-secondary-hover",
+        ].join(" ")}
+      >
+        <span
+          className={[
+            "inline-flex size-1.5 shrink-0 rounded-full",
+            isError
+              ? "bg-destructive"
+              : isRunning
+                ? "animate-pulse bg-success"
+                : connected
+                  ? "bg-success"
+                  : "bg-muted-foreground",
+          ].join(" ")}
+        />
+        <Bot className="size-3 shrink-0 text-accent-fg" />
+        <span
+          className={
+            isRunning || isError
+              ? "hidden max-w-44 truncate sm:inline"
+              : "hidden max-w-28 truncate xl:inline"
+          }
+        >
+          {triggerLabel}
+        </span>
+        {typeof displayEv?.progress_pct === "number" && (isRunning || isError) && (
+          <span className="tabular-nums shrink-0 rounded bg-accent-soft px-1 text-[10px] font-semibold text-accent-fg">
+            {displayEv.progress_pct}%
           </span>
-          <span className="min-w-0 truncate font-medium text-foreground">
-            {displayEv ? displayEv.summary : "Đang kết nối sẵn sàng"}
-          </span>
-          {typeof displayEv?.progress_pct === "number" && (
-            <span className="tabular-nums shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent-fg">
-              {displayEv.progress_pct}%
-            </span>
-          )}
-        </div>
+        )}
+        <ChevronDown
+          className={[
+            "size-3 shrink-0 opacity-70 transition-transform",
+            popoverOpen ? "rotate-180" : "",
+          ].join(" ")}
+        />
+      </button>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            aria-pressed={followAgent}
-            onClick={() => onToggleFollow(!followAgent)}
-            className={[
-              "ui-transition inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium",
-              followAgent
-                ? "border-accent bg-accent-soft text-accent-fg"
-                : "border-border bg-secondary text-muted-foreground hover:text-foreground",
-            ].join(" ")}
-          >
-            <Eye className="size-3" />
-            <span>{VI.mcpFollowAgent}</span>
-          </button>
+      {popoverOpen && (
+        <div
+          role="dialog"
+          aria-label={VI.mcpActivityLog}
+          className="absolute right-0 top-full z-50 mt-1.5 w-80 max-w-[calc(100vw-20px)] rounded-[10px] border border-border-strong bg-popover p-2.5 text-xs text-popover-foreground shadow-xl"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={[
+                  "size-2 shrink-0 rounded-full",
+                  isError
+                    ? "bg-destructive"
+                    : isRunning || connected
+                      ? "bg-success"
+                      : "bg-muted-foreground",
+                ].join(" ")}
+              />
+              <span className="truncate font-semibold text-foreground">{clientLabel}</span>
+              <span className="tabular-nums shrink-0 text-[11px] text-muted-foreground">
+                {data?.connected_count ?? 0} phiên
+              </span>
+            </div>
 
-          {recentEvents.length > 0 && (
             <button
               type="button"
-              onClick={() => setDrawerOpen((prev) => !prev)}
-              className="ui-transition inline-flex h-6 items-center gap-1 rounded-full border border-border bg-secondary px-2 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
+              aria-pressed={followAgent}
+              onClick={() => onToggleFollow(!followAgent)}
+              className={[
+                "ui-transition inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium",
+                followAgent
+                  ? "border-primary bg-accent-soft text-accent-fg"
+                  : "border-border bg-secondary text-muted-foreground hover:text-foreground",
+              ].join(" ")}
             >
-              <Activity className="size-3" />
-              <span className="tabular-nums">{recentEvents.length}</span>
-              <ChevronDown
-                className={["size-3 transition-transform", drawerOpen ? "rotate-180" : ""].join(
-                  " ",
-                )}
-              />
+              <Eye className="size-3" />
+              <span>{VI.mcpFollowAgent}</span>
             </button>
-          )}
-        </div>
-      </div>
-
-      {drawerOpen && recentEvents.length > 0 && (
-        <div className="mx-auto mt-1.5 max-h-52 w-full max-w-[1560px] overflow-y-auto rounded-[8px] border border-border bg-background p-2 shadow-sm">
-          <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
-            <span>{VI.mcpActivityLog}</span>
-            <span>{data?.connected_count ?? 0} phiên</span>
           </div>
-          <div className="flex flex-col gap-1">
-            {recentEvents.map((ev) => (
-              <div
-                key={ev.seq}
-                className="flex items-center justify-between gap-2 rounded px-2 py-1 text-[11px] hover:bg-muted"
-              >
-                <div className="flex min-w-0 items-center gap-1.5">
-                  {ev.phase === "error" ? (
-                    <XCircle className="size-3 shrink-0 text-destructive" />
-                  ) : (
-                    <span
-                      className={[
-                        "size-1.5 shrink-0 rounded-full",
-                        ev.phase === "started" ? "bg-amber-400" : "bg-emerald-500",
-                      ].join(" ")}
-                    />
-                  )}
-                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                    {ev.tool_name}
-                  </span>
-                  <span className="truncate text-foreground">{ev.summary}</span>
-                </div>
-                <span className="tabular-nums shrink-0 text-[10px] text-muted-foreground">
-                  {formatTime(ev.ts)}
-                </span>
+
+          <p className="m-0 mt-1.5 truncate text-[11px] text-muted-foreground">
+            {displayEv ? displayEv.summary : "Đang kết nối sẵn sàng"}
+          </p>
+
+          <div className="mt-2 border-t border-border pt-2">
+            <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
+              <span className="inline-flex items-center gap-1">
+                <Activity className="size-3" />
+                <span>{VI.mcpActivityLog}</span>
+              </span>
+              <span className="tabular-nums">{recentEvents.length}</span>
+            </div>
+
+            {recentEvents.length === 0 ? (
+              <p className="m-0 py-2 text-[11px] text-muted-foreground">
+                Chưa có tác vụ Agent nào gần đây
+              </p>
+            ) : (
+              <div className="flex max-h-56 flex-col gap-1 overflow-y-auto overscroll-contain">
+                {recentEvents.map((ev) => (
+                  <div
+                    key={ev.seq}
+                    className="flex items-center justify-between gap-2 rounded px-1.5 py-1 text-[11px] hover:bg-muted"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {ev.phase === "error" ? (
+                        <XCircle className="size-3 shrink-0 text-destructive" />
+                      ) : (
+                        <span
+                          className={[
+                            "size-1.5 shrink-0 rounded-full",
+                            ev.phase === "started" ? "bg-warning" : "bg-success",
+                          ].join(" ")}
+                        />
+                      )}
+                      <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                        {ev.tool_name}
+                      </span>
+                      <span className="truncate text-foreground">{ev.summary}</span>
+                    </div>
+                    <span className="tabular-nums shrink-0 text-[10px] text-muted-foreground">
+                      {formatTime(ev.ts)}
+                    </span>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
           </div>
         </div>
       )}

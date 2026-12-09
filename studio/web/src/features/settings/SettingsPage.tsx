@@ -53,8 +53,16 @@ export function SettingsPage({
     onSettingsChanged();
   }
 
+  const navSections: Array<{ key: SettingsSection; label: string }> = [
+    { key: "llm", label: VI.llmTab },
+    { key: "tts", label: VI.ttsTab },
+    { key: "social", label: VI.socialTab },
+    { key: "mcp", label: VI.mcpTab },
+    { key: "system", label: VI.systemTab },
+  ];
+
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
+    <div className="flex w-full flex-col gap-5">
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="m-0 text-xl font-semibold tracking-[-0.02em] text-foreground">
@@ -94,41 +102,70 @@ export function SettingsPage({
             </fieldset>
           </div>
         </div>
-        <AppTabs
-          variant="underline"
-          value={section}
-          onChange={(next) => onSectionChange?.(next)}
-          items={[
-            { key: "llm", label: VI.llmTab },
-            { key: "tts", label: VI.ttsTab },
-            { key: "social", label: VI.socialTab },
-            { key: "mcp", label: VI.mcpTab },
-            { key: "system", label: VI.systemTab },
-          ]}
-        />
+        <div className="lg:hidden">
+          <AppTabs
+            variant="underline"
+            value={section}
+            onChange={(next) => onSectionChange?.(next)}
+            items={navSections}
+          />
+        </div>
       </div>
 
-      {section === "llm" && (
-        <LlmProviderForm
-          providers={catalogs?.llm_providers ?? []}
-          settings={settingsQuery.data}
-          chatGptOAuthSupported={chatGptOAuthSupported}
-          onSaved={handleSaved}
-        />
-      )}
-      {section === "tts" && <TtsProviderForm settings={settingsQuery.data} onSaved={handleSaved} />}
-      {section === "social" && <SocialAccountsForm serverId={serverId} backendInfo={backendInfo} />}
-      {section === "mcp" && <McpAgentCard bootstrap={bootstrap} backendInfo={backendInfo} />}
-      {section === "system" && (
-        <StorageSystemForm
-          settings={settingsQuery.data}
-          bootstrap={bootstrap}
-          backendInfo={backendInfo}
-          onOpenConnection={onOpenConnection}
-          onDisconnectRemote={onDisconnectRemote}
-          onSaved={handleSaved}
-        />
-      )}
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
+        <nav
+          aria-label="Mục cài đặt"
+          className="hidden flex-col gap-1 rounded-[12px] border border-border bg-card p-2 lg:sticky lg:top-0 lg:flex"
+        >
+          {navSections.map((item) => {
+            const active = section === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                aria-current={active ? "page" : undefined}
+                onClick={() => onSectionChange?.(item.key)}
+                className={[
+                  "ui-transition flex h-9 w-full items-center rounded-[8px] px-3 text-left text-[13px]",
+                  active
+                    ? "bg-accent-soft font-semibold text-accent-fg"
+                    : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground",
+                ].join(" ")}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="min-w-0">
+          {section === "llm" && (
+            <LlmProviderForm
+              providers={catalogs?.llm_providers ?? []}
+              settings={settingsQuery.data}
+              chatGptOAuthSupported={chatGptOAuthSupported}
+              onSaved={handleSaved}
+            />
+          )}
+          {section === "tts" && (
+            <TtsProviderForm settings={settingsQuery.data} onSaved={handleSaved} />
+          )}
+          {section === "social" && (
+            <SocialAccountsForm serverId={serverId} backendInfo={backendInfo} />
+          )}
+          {section === "mcp" && <McpAgentCard bootstrap={bootstrap} backendInfo={backendInfo} />}
+          {section === "system" && (
+            <StorageSystemForm
+              settings={settingsQuery.data}
+              bootstrap={bootstrap}
+              backendInfo={backendInfo}
+              onOpenConnection={onOpenConnection}
+              onDisconnectRemote={onDisconnectRemote}
+              onSaved={handleSaved}
+            />
+          )}
+        </div>
+      </div>
     </div>
   );
 }

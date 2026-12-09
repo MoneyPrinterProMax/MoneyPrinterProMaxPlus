@@ -1,16 +1,5 @@
-import {
-  Magnet,
-  Mic,
-  MousePointer2,
-  Redo2,
-  Scissors,
-  ShieldCheck,
-  Undo2,
-  Volume2,
-  VolumeX,
-} from "lucide-react";
+import { Magnet, Mic, MousePointer2, Redo2, Scissors, Undo2, Volume2, VolumeX } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
-import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import type { TimelineSequence } from "../../shared/api";
 import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
@@ -224,8 +213,6 @@ export function MultiTrackTimeline({
   const ticks: number[] = [];
   for (let t = 0; t <= displaySeconds; t += rulerStepSec) ticks.push(t);
 
-  const audit = timeline.continuity;
-
   const trackMeta: Array<{
     key: NleTrackName;
     label: string;
@@ -239,8 +226,8 @@ export function MultiTrackTimeline({
   ];
 
   return (
-    <div className="flex flex-col gap-2 rounded-[12px] border border-border bg-card p-2.5 select-none">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="flex h-full min-h-0 flex-col bg-card select-none">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-sidebar px-3 py-1">
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
@@ -324,22 +311,6 @@ export function MultiTrackTimeline({
               Tạo giọng toàn bộ
             </AppButton>
           )}
-          {audit && (
-            <button type="button" onClick={() => onSelect(null)}>
-              <AppBadge
-                size="sm"
-                variant={
-                  audit.strict_gate_passed
-                    ? audit.warning_seams_count > 0
-                      ? "warning"
-                      : "success"
-                    : "danger"
-                }
-                iconLeft={<ShieldCheck className="size-3" />}
-                label={`Liền mạch ${audit.overall_score}/100`}
-              />
-            </button>
-          )}
           <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <span>Zoom</span>
             <input
@@ -350,7 +321,7 @@ export function MultiTrackTimeline({
               value={zoomPxPerSec}
               aria-label="Thu phóng Timeline"
               onChange={(e) => onZoomChange(Number(e.target.value))}
-              className="w-20 accent-[var(--accent)]"
+              className="w-20 accent-primary"
             />
           </div>
         </div>
@@ -361,12 +332,12 @@ export function MultiTrackTimeline({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={() => setDrag(null)}
-        className="relative overflow-x-auto rounded-[8px] border border-border bg-muted/40"
+        className="relative min-h-0 flex-1 overflow-auto overscroll-contain bg-stage/40"
       >
-        <div className="relative" style={{ width: `${laneWidthPx + 112}px` }}>
+        <div className="relative min-h-full" style={{ width: `${laneWidthPx + 112}px` }}>
           {/* Ruler Row */}
-          <div className="flex h-6 border-b border-border bg-sidebar">
-            <div className="sticky left-0 z-20 flex w-28 shrink-0 items-center border-r border-border bg-sidebar px-2 text-[10px] font-semibold text-muted-foreground">
+          <div className="sticky top-0 z-25 flex h-6 border-b border-border bg-sidebar">
+            <div className="sticky left-0 z-30 flex w-28 shrink-0 items-center border-r border-border bg-sidebar px-2 text-[10px] font-semibold text-muted-foreground">
               Track
             </div>
             <div

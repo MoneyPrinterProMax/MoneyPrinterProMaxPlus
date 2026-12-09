@@ -1,4 +1,4 @@
-import { Film, Image as ImageIcon, Layers, Music, Plus, Trash2, Upload, Wand2 } from "lucide-react";
+import { Film, Image as ImageIcon, Layers, Music, Upload, Wand2 } from "lucide-react";
 import { useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -9,7 +9,6 @@ import {
   type MediaLibraryItem,
   type MediaLibraryResponse,
   type StudioIngredient,
-  type TimelineSummary,
   uploadBgmFile,
   uploadMaterialFile,
 } from "../../shared/api";
@@ -20,11 +19,6 @@ import { toast } from "../../shared/toastStore";
 type BinSubTab = "ingredients" | "media" | "script";
 
 interface CanvasBinPanelProps {
-  timelines: TimelineSummary[];
-  activeTimelineId: string;
-  onSelectTimeline: (id: string) => void;
-  onCreateTimeline: () => void;
-  onDeleteTimeline: (id: string) => void;
   ingredients: StudioIngredient[];
   mediaLibrary?: MediaLibraryResponse;
   catalogs?: CatalogsResponse;
@@ -38,11 +32,6 @@ interface CanvasBinPanelProps {
 }
 
 export function CanvasBinPanel({
-  timelines,
-  activeTimelineId,
-  onSelectTimeline,
-  onCreateTimeline,
-  onDeleteTimeline,
   ingredients,
   mediaLibrary,
   catalogs,
@@ -58,12 +47,6 @@ export function CanvasBinPanel({
   const [scriptText, setScriptText] = useState("");
   const [voiceName, setVoiceName] = useState(defaultVoiceName);
   const [uploading, setUploading] = useState(false);
-
-  const timelineOptions: DropdownOption<string>[] = timelines.map((tl) => ({
-    value: tl.id,
-    label: tl.name,
-    description: `${tl.aspect} · ${tl.v1_count} clip · ${tl.total_duration.toFixed(1)}s`,
-  }));
 
   const voiceOptions: DropdownOption<string>[] = (catalogs?.voice_groups ?? []).flatMap((g) =>
     g.voices.map((v) => ({ value: v, label: v, description: g.label })),
@@ -94,54 +77,25 @@ export function CanvasBinPanel({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2.5 rounded-[12px] border border-border bg-card p-3">
-      <div className="flex items-end gap-1.5">
-        <div className="min-w-0 flex-1">
-          <AppDropdown
-            label="Sequence"
-            searchable={false}
-            options={timelineOptions}
-            value={activeTimelineId}
-            onChange={(next) => {
-              if (next) onSelectTimeline(next);
-            }}
-          />
-        </div>
-        <AppButton
+    <div className="flex h-full min-h-0 flex-col bg-card">
+      <div className="shrink-0 border-b border-border px-2.5 py-2">
+        <AppTabs
           size="sm"
-          variant="secondary"
-          title="Tạo Sequence mới"
-          aria-label="Tạo Sequence mới"
-          iconLeft={<Plus className="size-3.5" />}
-          onClick={onCreateTimeline}
+          fullWidth
+          value={subTab}
+          onChange={setSubTab}
+          items={[
+            { key: "ingredients", label: "Nguyên liệu" },
+            { key: "media", label: "Kho tệp" },
+            { key: "script", label: "Biên kịch" },
+          ]}
         />
-        {timelines.length > 1 && activeTimelineId && (
-          <AppButton
-            size="sm"
-            variant="danger"
-            title="Xóa Sequence"
-            aria-label="Xóa Sequence"
-            iconLeft={<Trash2 className="size-3.5" />}
-            onClick={() => onDeleteTimeline(activeTimelineId)}
-          />
-        )}
       </div>
 
-      <AppTabs
-        size="sm"
-        value={subTab}
-        onChange={setSubTab}
-        items={[
-          { key: "ingredients", label: "Nguyên liệu" },
-          { key: "media", label: "Kho tệp" },
-          { key: "script", label: "Biên kịch" },
-        ]}
-      />
-
       {subTab === "ingredients" && (
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain p-2.5">
           {ingredients.filter((i) => i.kind !== "audio").length === 0 ? (
-            <p className="m-0 py-6 text-center text-xs text-muted-foreground">
+            <p className="m-0 py-8 text-center text-xs text-muted-foreground">
               Chưa có nguyên liệu hình ảnh
             </p>
           ) : (
@@ -159,9 +113,9 @@ export function CanvasBinPanel({
                 return (
                   <div
                     key={ing.id}
-                    className="flex items-center gap-2.5 rounded-[8px] border border-border bg-muted/60 p-2"
+                    className="ui-transition flex items-center gap-2.5 rounded-[8px] border border-border bg-muted/40 p-2 hover:bg-muted/80"
                   >
-                    <div className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-[6px] border border-border bg-stage">
+                    <div className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-[6px] bg-stage outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10">
                       {thumb ? (
                         <img src={thumb} alt={ing.name} className="h-full w-full object-cover" />
                       ) : (
@@ -182,7 +136,7 @@ export function CanvasBinPanel({
                         type="button"
                         disabled={!hasMedia}
                         onClick={() => onAddIngredientToTrack(ing, "v1")}
-                        className="rounded bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-40"
+                        className="rounded bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-40"
                       >
                         + V1
                       </button>
@@ -204,7 +158,7 @@ export function CanvasBinPanel({
       )}
 
       {subTab === "media" && (
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain p-2.5">
           <div className="flex flex-wrap gap-1.5">
             <label className="ui-transition inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] border border-border bg-secondary px-2 text-[11px] font-medium text-foreground hover:bg-secondary-hover">
               <Upload className="size-3" />
@@ -234,7 +188,7 @@ export function CanvasBinPanel({
             {(mediaLibrary?.local_materials ?? []).map((item) => (
               <div
                 key={`mat:${item.file}`}
-                className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/60 px-2.5 py-1.5"
+                className="ui-transition flex items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/40 px-2.5 py-1.5 hover:bg-muted/80"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   {item.is_image ? (
@@ -255,14 +209,14 @@ export function CanvasBinPanel({
                   <button
                     type="button"
                     onClick={() => onAddMediaToTrack(item, "v1")}
-                    className="rounded bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground"
+                    className="rounded bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground hover:bg-primary-hover"
                   >
                     + V1
                   </button>
                   <button
                     type="button"
                     onClick={() => onAddMediaToTrack(item, "v2")}
-                    className="rounded border border-border bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground"
+                    className="rounded border border-border bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-secondary-hover"
                   >
                     + V2
                   </button>
@@ -298,7 +252,7 @@ export function CanvasBinPanel({
       )}
 
       {subTab === "script" && (
-        <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain p-2.5">
           <AppDropdown
             label="Giọng đọc phân cảnh"
             options={voiceOptions}
@@ -317,7 +271,7 @@ export function CanvasBinPanel({
               placeholder="Gõ mỗi câu là một phân cảnh..."
               value={scriptText}
               onChange={(e) => setScriptText(e.target.value)}
-              className="ui-transition min-h-[110px] flex-1 resize-none rounded-[8px] border border-input bg-input-bg p-2.5 text-xs leading-relaxed text-foreground focus:border-ring focus:outline-none"
+              className="ui-transition min-h-[120px] flex-1 resize-none rounded-[8px] border border-input bg-input-bg p-2.5 text-xs leading-relaxed text-foreground focus:border-ring focus:outline-none"
             />
           </div>
           <AppButton

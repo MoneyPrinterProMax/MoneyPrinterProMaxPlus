@@ -309,7 +309,7 @@ export function App() {
       onCreateProject={() => setProjectDialogMode("create")}
       onEditProject={() => setProjectDialogMode("edit")}
       onOpenConnection={handleOpenConnection}
-      subHeader={
+      headerRightSlot={
         <McpLiveBar
           key={serverKey}
           serverKey={serverKey}

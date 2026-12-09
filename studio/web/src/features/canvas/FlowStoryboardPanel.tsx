@@ -2,7 +2,6 @@ import {
   Check,
   Copy,
   Download,
-  Film,
   FolderOpen,
   Layers,
   RefreshCw,
@@ -13,7 +12,6 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
-import { AppCard } from "../../components/ui/AppCard";
 import {
   type CatalogsResponse,
   type FlowMode,
@@ -39,7 +37,6 @@ interface FlowStoryboardPanelProps {
   rendering: boolean;
   onTimelineUpdated: (next: TimelineSequence) => void;
   onOpenNle: () => void;
-  onRender: (quality: "preview" | "final") => void;
 }
 
 const FLOW_MODE_LABELS: Record<FlowMode, string> = {
@@ -50,7 +47,6 @@ const FLOW_MODE_LABELS: Record<FlowMode, string> = {
 
 function SlotCard({
   slot,
-  timelineId,
   backendInfo,
   busy,
   onCopyText,
@@ -58,7 +54,6 @@ function SlotCard({
   onSwapTake,
 }: {
   slot: TimelineFlowSlot;
-  timelineId: string;
   backendInfo: BackendInfo | null;
   busy: boolean;
   onCopyText: (text: string, label: string) => void;
@@ -122,7 +117,7 @@ function SlotCard({
       data-slot-index={slot.slot_index}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <span className="inline-flex h-6 shrink-0 items-center rounded-[6px] bg-primary px-2 text-xs font-semibold text-primary-foreground">
             S{String(slot.slot_index).padStart(2, "0")}
           </span>
@@ -131,7 +126,7 @@ function SlotCard({
             aria-label={`Tiêu đề cảnh S${String(slot.slot_index).padStart(2, "0")}`}
             value={titleVi}
             onChange={(e) => setTitleVi(e.target.value)}
-            className="min-w-0 flex-1 rounded-[6px] border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-foreground hover:border-border focus:border-ring focus:bg-background focus:outline-none"
+            className="min-w-0 flex-1 rounded-[6px] border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-foreground hover:border-border focus:border-ring focus:bg-input-bg focus:outline-none"
           />
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -140,7 +135,7 @@ function SlotCard({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted px-2.5 py-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/60 px-2.5 py-1.5 text-xs">
         <div className="flex min-w-0 items-center gap-1.5">
           <code className="truncate font-mono text-[11px] text-foreground">
             {slot.slug_filename}
@@ -161,7 +156,7 @@ function SlotCard({
             aria-label={`Chế độ Google Flow S${String(slot.slot_index).padStart(2, "0")}`}
             value={flowMode}
             onChange={(e) => setFlowMode(e.target.value as FlowMode)}
-            className="h-7 rounded-[6px] border border-border bg-card px-2 text-[11px] font-medium text-foreground"
+            className="h-7 rounded-[6px] border border-input bg-input-bg px-2 text-[11px] font-medium text-foreground"
           >
             {(Object.keys(FLOW_MODE_LABELS) as FlowMode[]).map((mode) => (
               <option key={mode} value={mode}>
@@ -173,13 +168,13 @@ function SlotCard({
       </div>
 
       {(prevFrameSrc || endFrameSrc || slot.matched_files.length > 0) && (
-        <div className="flex flex-wrap items-center gap-2.5 rounded-[8px] border border-border bg-background px-2.5 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5 rounded-[8px] border border-border bg-stage px-2.5 py-2 text-xs">
           {prevFrameSrc && (
             <div className="flex items-center gap-2">
               <img
                 src={prevFrameSrc}
                 alt={`Khung cuối cảnh ${slot.slot_index - 1}`}
-                className="h-10 w-10 rounded-[6px] border border-border object-cover"
+                className="h-10 w-10 rounded-[6px] object-cover outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
               />
               <a
                 href={prevFrameSrc}
@@ -197,7 +192,7 @@ function SlotCard({
               <img
                 src={endFrameSrc}
                 alt={`Khung cuối S${String(slot.slot_index).padStart(2, "0")}`}
-                className="h-10 w-10 rounded-[6px] border border-border object-cover"
+                className="h-10 w-10 rounded-[6px] object-cover outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
               />
               <a
                 href={endFrameSrc}
@@ -212,7 +207,7 @@ function SlotCard({
 
           <div className="ml-auto flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
             {slot.matched_files.length > 0 && (
-              <span>
+              <span className="tabular-nums">
                 {slot.matched_files.join(" + ")} · {slot.matched_duration_sec.toFixed(1)}s / thoại{" "}
                 {slot.tts_duration_sec.toFixed(1)}s
               </span>
@@ -223,7 +218,7 @@ function SlotCard({
                 disabled={busy}
                 value={slot.selected_file || slot.matched_files[0] || ""}
                 onChange={(e) => void onSwapTake(slot.slot_index, e.target.value)}
-                className="h-7 rounded-[6px] border border-border bg-card px-1.5 text-[11px] text-foreground"
+                className="h-7 rounded-[6px] border border-input bg-input-bg px-1.5 text-[11px] text-foreground"
               >
                 {allTakes.map((fname) => (
                   <option key={fname} value={fname}>
@@ -242,14 +237,14 @@ function SlotCard({
 
       <div className="grid grid-cols-1 gap-2">
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] font-medium text-muted-foreground">
+          <span className="tabular-nums text-[11px] font-medium text-muted-foreground">
             Lời thoại ({slot.tts_duration_sec.toFixed(1)}s)
           </span>
           <textarea
             rows={2}
             value={voiceoverVi}
             onChange={(e) => setVoiceoverVi(e.target.value)}
-            className="w-full rounded-[8px] border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:border-ring focus:outline-none"
+            className="w-full rounded-[8px] border border-input bg-input-bg px-2.5 py-1.5 text-xs text-foreground focus:border-ring focus:outline-none"
           />
         </label>
 
@@ -259,7 +254,7 @@ function SlotCard({
             rows={3}
             value={veoPromptEn}
             onChange={(e) => setVeoPromptEn(e.target.value)}
-            className="w-full rounded-[8px] border border-border bg-background px-2.5 py-1.5 font-mono text-[11px] text-foreground focus:border-ring focus:outline-none"
+            className="w-full rounded-[8px] border border-input bg-input-bg px-2.5 py-1.5 font-mono text-[11px] text-foreground focus:border-ring focus:outline-none"
           />
         </label>
       </div>
@@ -289,8 +284,6 @@ function SlotCard({
           </AppButton>
         )}
       </div>
-
-      <span className="sr-only">{timelineId}</span>
     </article>
   );
 }
@@ -304,7 +297,6 @@ export function FlowStoryboardPanel({
   rendering,
   onTimelineUpdated,
   onOpenNle,
-  onRender,
 }: FlowStoryboardPanelProps) {
   const [idea, setIdea] = useState(timeline.flow_idea ?? "");
   const [sceneCount, setSceneCount] = useState(
@@ -445,23 +437,27 @@ export function FlowStoryboardPanel({
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      {/* Idea & Prompt Compiler */}
-      <AppCard
-        title="Bảng Prompt Google Flow"
-        subtitle="Tạo lời thoại, tên file và prompt chuẩn Veo"
-        actions={
-          copiedLabel ? (
-            <AppBadge
-              variant="success"
-              size="sm"
-              iconLeft={<Check className="size-3" />}
-              label={`Đã chép ${copiedLabel}`}
-            />
-          ) : null
-        }
-      >
+    <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[350px_minmax(0,1fr)] xl:grid-cols-[380px_minmax(0,1fr)] lg:overflow-hidden">
+      {/* Left Dock: Idea Compiler & Flow Inbox Dropzone */}
+      <aside className="flex flex-col gap-4 border-b border-border bg-card p-3.5 lg:overflow-y-auto lg:overscroll-contain lg:border-b-0 lg:border-r">
         <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="m-0 text-sm font-semibold text-foreground">Bảng Prompt Google Flow</h2>
+              <p className="m-0 mt-0.5 text-xs text-muted-foreground">
+                Tạo lời thoại, tên file và prompt chuẩn Veo
+              </p>
+            </div>
+            {copiedLabel && (
+              <AppBadge
+                variant="success"
+                size="sm"
+                iconLeft={<Check className="size-3" />}
+                label={`Đã chép ${copiedLabel}`}
+              />
+            )}
+          </div>
+
           <div className="flex flex-col gap-1.5">
             <label htmlFor="flow-idea-input" className="text-xs font-medium text-foreground">
               Ý tưởng video
@@ -472,7 +468,7 @@ export function FlowStoryboardPanel({
               value={idea}
               onChange={(e) => setIdea(e.target.value)}
               placeholder="Ví dụ: Dọn sạch nhà hoang @nha_hoang từ ngổn ngang tới sáng bóng trong 1 ngày"
-              className="w-full rounded-[8px] border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
+              className="w-full rounded-[8px] border border-input bg-input-bg px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none"
             />
             {ingredients.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -491,7 +487,7 @@ export function FlowStoryboardPanel({
             )}
           </div>
 
-          <div className="flex flex-wrap items-end gap-2.5">
+          <div className="grid grid-cols-[96px_minmax(0,1fr)] gap-2.5">
             <label className="flex flex-col gap-1 text-xs">
               <span className="font-medium text-muted-foreground">Số cảnh</span>
               <input
@@ -502,16 +498,16 @@ export function FlowStoryboardPanel({
                 onChange={(e) =>
                   setSceneCount(Math.max(1, Math.min(20, Number(e.target.value) || 6)))
                 }
-                className="h-9 w-24 rounded-[8px] border border-border bg-background px-2.5 text-sm text-foreground"
+                className="h-9 w-full rounded-[8px] border border-input bg-input-bg px-2.5 text-sm text-foreground"
               />
             </label>
 
-            <label className="flex min-w-[200px] flex-1 flex-col gap-1 text-xs">
+            <label className="flex min-w-0 flex-col gap-1 text-xs">
               <span className="font-medium text-muted-foreground">Giọng đọc</span>
               <select
                 value={voiceName}
                 onChange={(e) => setVoiceName(e.target.value)}
-                className="h-9 rounded-[8px] border border-border bg-background px-2.5 text-sm text-foreground"
+                className="h-9 w-full rounded-[8px] border border-input bg-input-bg px-2.5 text-sm text-foreground"
               >
                 {voiceName && !allVoices.includes(voiceName) && (
                   <option value={voiceName}>{voiceName}</option>
@@ -523,58 +519,58 @@ export function FlowStoryboardPanel({
                 ))}
               </select>
             </label>
-
-            <AppButton
-              size="md"
-              variant="primary"
-              loading={generating}
-              disabled={busy}
-              iconLeft={<Sparkles className="size-4" />}
-              onClick={() => void handleGenerateStoryboard()}
-            >
-              Tạo bảng Prompt
-            </AppButton>
           </div>
-        </div>
-      </AppCard>
 
-      {/* Batch Dropzone & Auto-Assemble Bar */}
-      <section
-        aria-label="Vùng nhận clip Google Flow"
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragActive(true);
-        }}
-        onDragLeave={() => setDragActive(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragActive(false);
-          void handleUploadFiles(e.dataTransfer.files);
-        }}
-        className={[
-          "flex flex-wrap items-center justify-between gap-2.5 rounded-[12px] border border-dashed p-3.5 transition-colors",
-          dragActive ? "border-primary bg-accent-soft/40" : "border-border-strong bg-card",
-        ].join(" ")}
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <AppBadge
-            variant={slots.length > 0 && matchedCount === slots.length ? "success" : "default"}
+          <AppButton
             size="md"
-            label={`Đã khớp ${matchedCount}/${slots.length}`}
-          />
-          {unmatchedFiles.length > 0 && (
-            <AppBadge
-              variant="warning"
-              size="md"
-              label={`Chưa khớp: ${unmatchedFiles.join(", ")}`}
-            />
-          )}
-          <span className="text-xs text-muted-foreground">
-            Kéo thả hoặc chọn lô clip đặt tên S01, S02, S03 để tự ghép.
-          </span>
+            variant="primary"
+            fullWidth
+            loading={generating}
+            disabled={busy}
+            iconLeft={<Sparkles className="size-4" />}
+            onClick={() => void handleGenerateStoryboard()}
+          >
+            Tạo bảng Prompt
+          </AppButton>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Batch Flow Inbox Dropzone */}
+        <section
+          aria-label="Vùng nhận clip Google Flow"
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragActive(false);
+            void handleUploadFiles(e.dataTransfer.files);
+          }}
+          className={[
+            "flex flex-col gap-3 border-t border-border pt-3.5 transition-colors",
+            dragActive ? "rounded-[10px] bg-accent-soft/40 p-2.5" : "",
+          ].join(" ")}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <AppBadge
+              variant={slots.length > 0 && matchedCount === slots.length ? "success" : "default"}
+              size="md"
+              label={`Đã khớp ${matchedCount}/${slots.length}`}
+            />
+            {unmatchedFiles.length > 0 && (
+              <AppBadge
+                variant="warning"
+                size="sm"
+                label={`Chưa khớp: ${unmatchedFiles.join(", ")}`}
+              />
+            )}
+          </div>
+
+          <p className="m-0 text-xs text-muted-foreground">
+            Kéo thả hoặc chọn lô clip đặt tên S01, S02, S03 để tự ghép.
+          </p>
+
           <input
             ref={fileInputRef}
             type="file"
@@ -586,83 +582,76 @@ export function FlowStoryboardPanel({
               e.target.value = "";
             }}
           />
-          <AppButton
-            size="sm"
-            variant="secondary"
-            loading={uploading}
-            disabled={busy}
-            iconLeft={<Upload className="size-3.5" />}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            Tải lô clip
-          </AppButton>
 
-          {!backendInfo?.isRemote && (
+          <div className="grid grid-cols-2 gap-2">
             <AppButton
               size="sm"
               variant="secondary"
+              loading={uploading}
               disabled={busy}
-              iconLeft={<FolderOpen className="size-3.5" />}
-              onClick={() => void handleOpenInboxFolder()}
+              iconLeft={<Upload className="size-3.5" />}
+              onClick={() => fileInputRef.current?.click()}
             >
-              Mở thư mục Inbox
+              Tải lô clip
             </AppButton>
-          )}
 
-          <AppButton
-            size="sm"
-            variant="secondary"
-            loading={syncing}
-            disabled={busy}
-            iconLeft={<RefreshCw className="size-3.5" />}
-            onClick={() => void handleSyncInbox()}
-          >
-            Quét & Tự Ghép
-          </AppButton>
+            {!backendInfo?.isRemote && (
+              <AppButton
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                iconLeft={<FolderOpen className="size-3.5" />}
+                onClick={() => void handleOpenInboxFolder()}
+              >
+                Mở thư mục Inbox
+              </AppButton>
+            )}
 
-          <AppButton
-            size="sm"
-            variant="outline"
-            iconLeft={<Layers className="size-3.5" />}
-            onClick={onOpenNle}
-          >
-            Mở Bàn dựng
-          </AppButton>
+            <AppButton
+              size="sm"
+              variant="secondary"
+              loading={syncing}
+              disabled={busy}
+              iconLeft={<RefreshCw className="size-3.5" />}
+              onClick={() => void handleSyncInbox()}
+            >
+              Quét & Tự Ghép
+            </AppButton>
 
-          <AppButton
-            size="sm"
-            variant="primary"
-            loading={rendering}
-            disabled={busy || timeline.v1_clips.length === 0}
-            iconLeft={<Film className="size-3.5" />}
-            onClick={() => onRender("preview")}
-          >
-            Xuất thử
-          </AppButton>
-        </div>
-      </section>
+            <AppButton
+              size="sm"
+              variant="outline"
+              iconLeft={<Layers className="size-3.5" />}
+              onClick={onOpenNle}
+            >
+              Mở Bàn dựng
+            </AppButton>
+          </div>
+        </section>
+      </aside>
 
-      {/* Per-Slot Prompt & Relay Cards */}
-      {slots.length === 0 ? (
-        <div className="rounded-[12px] border border-border bg-card px-4 py-10 text-center text-sm text-muted-foreground">
-          Nhập ý tưởng ở trên rồi bấm Tạo bảng Prompt để bắt đầu.
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-          {slots.map((slot) => (
-            <SlotCard
-              key={slot.id}
-              slot={slot}
-              timelineId={timeline.id}
-              backendInfo={backendInfo}
-              busy={busy}
-              onCopyText={(text, label) => void handleCopyText(text, label)}
-              onSaveSlot={handleSaveSlot}
-              onSwapTake={handleSwapTake}
-            />
-          ))}
-        </div>
-      )}
+      {/* Right Shot Board: Responsive Full-Width Card Grid */}
+      <div className="min-h-0 min-w-0 bg-background p-3.5 lg:overflow-y-auto lg:overscroll-contain">
+        {slots.length === 0 ? (
+          <div className="flex h-full min-h-[260px] items-center justify-center rounded-[12px] border border-border bg-card px-4 py-12 text-center text-sm text-muted-foreground">
+            Nhập ý tưởng bên trái rồi bấm Tạo bảng Prompt để bắt đầu.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-3">
+            {slots.map((slot) => (
+              <SlotCard
+                key={slot.id}
+                slot={slot}
+                backendInfo={backendInfo}
+                busy={busy}
+                onCopyText={(text, label) => void handleCopyText(text, label)}
+                onSaveSlot={handleSaveSlot}
+                onSwapTake={handleSwapTake}
+              />
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
