@@ -971,6 +971,36 @@ export const uploadIngredientAsset = (
   );
 };
 
+export const generateIngredientPreview = (payload: {
+  prompt: string;
+  aspect_ratio?: TimelineAspect;
+}) =>
+  apiRequest<{ mime_type: string; filename: string; image_base64: string }>(
+    "/api/studio/ingredients/generate-preview",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const generateIngredientAsset = (
+  ingredientId: string,
+  payload: {
+    prompt?: string;
+    aspect_ratio?: TimelineAspect;
+    stage_label?: string;
+    reference_asset_id?: string;
+    make_primary?: boolean;
+  },
+) =>
+  apiRequest<{ ingredient: StudioIngredient; asset: IngredientAsset }>(
+    `/api/studio/ingredients/${encodeURIComponent(ingredientId)}/assets/generate`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+
 export const patchIngredientAsset = (
   ingredientId: string,
   assetId: string,

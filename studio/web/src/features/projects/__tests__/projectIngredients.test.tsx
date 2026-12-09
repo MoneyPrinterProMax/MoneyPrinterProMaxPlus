@@ -1,7 +1,9 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { StudioIngredient, StudioProject, TaskStatusRecord } from "../../../shared/api";
-import { ProjectSwitcher } from "../ProjectSwitcher";
+import type { IngredientAsset, StudioIngredient, TaskStatusRecord } from "../../../shared/api";
+import * as api from "../../../shared/api";
+import { IngredientDialog } from "../../ingredients/IngredientDialog";
 import {
   buildRemixPayload,
   replaceTagMentions,
@@ -82,64 +84,86 @@ describe("Projects and Ingredients helpers", () => {
     expect(remixed.video_concat_mode).toBe("sequential");
   });
 
-  it("switches projects and triggers create/edit actions in ProjectSwitcher", () => {
-    const projects: StudioProject[] = [
-      {
-        id: "default",
-        name: "Mặc định",
-        template_id: "blank",
-        description: "",
-        visual_style_prompt: "",
-        default_params: {},
-        pinned_ingredient_ids: [],
-        social_defaults: {
-          youtube_privacy: "private",
-          facebook_page_id: "",
-          facebook_mode: "auto",
-          default_hashtags: [],
-        },
-        created_at: 1,
-        updated_at: 1,
+  it("copies reference image prompt and generates AI asset in IngredientDialog", async () => {
+    const origShowModal = HTMLDialogElement.prototype.showModal;
+    const origClose = HTMLDialogElement.prototype.close;
+    HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    };
+    HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    };
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const newAsset: IngredientAsset = {
+      id: "asset_ai_1",
+      filename: "ai_ref.png",
+      thumb_filename: "thumb_ai_1.jpg",
+      width: 720,
+      height: 1280,
+      warnings: [],
+      media_url: "/api/studio/ingredients/media/ing_2/ai_ref.png",
+      thumb_url: "/api/studio/ingredients/media/ing_2/thumb_ai_1.jpg",
+      stage_label: "Hiện trạng cỏ ngập",
+      is_primary: true,
+    };
+
+    const targetIng = SAMPLE_INGREDIENTS[1];
+    if (!targetIng) throw new Error("Missing ingredient fixture");
+
+    const genSpy = vi.spyOn(api, "generateIngredientAsset").mockResolvedValue({
+      ingredient: {
+        ...targetIng,
+        reference_assets: [newAsset],
       },
-      {
-        id: "proj_koc",
-        name: "KOC Review",
-        template_id: "koc_review",
-        description: "",
-        visual_style_prompt: "",
-        default_params: {},
-        pinned_ingredient_ids: [],
-        social_defaults: {
-          youtube_privacy: "private",
-          facebook_page_id: "",
-          facebook_mode: "auto",
-          default_hashtags: [],
-        },
-        created_at: 2,
-        updated_at: 2,
-      },
-    ];
-    const onSelect = vi.fn();
-    const onCreate = vi.fn();
-    const onEdit = vi.fn();
+      asset: newAsset,
+    });
 
-    render(
-      <ProjectSwitcher
-        projects={projects}
-        activeProject={projects[0] ?? null}
-        taskCounts={{ proj_koc: 3 }}
-        onSelectProject={onSelect}
-        onCreateProject={onCreate}
-        onEditActiveProject={onEdit}
-      />,
-    );
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={client}>
+          <IngredientDialog
+            open
+            ingredient={targetIng}
+            activeProjectId="proj_a"
+            defaultAspect="9:16"
+            onClose={vi.fn()}
+            onSaved={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
 
-    fireEvent.click(screen.getByRole("button", { name: "Dự án" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /KOC Review/i }));
-    expect(onSelect).toHaveBeenCalledWith("proj_koc");
+      const stageInput = screen.getByRole("textbox", { name: "Mô tả trạng thái" });
+      fireEvent.change(stageInput, { target: { value: "Hiện trạng cỏ ngập" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "Dự án" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /Dự án mới/i }));
-    expect(onCreate).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: /Copy Prompt/ }));
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText.mock.calls[0]?.[0]).toContain("Blue glass dropper bottle");
+      expect(writeText.mock.calls[0]?.[0]).toContain("9:16");
+
+      fireEvent.click(screen.getByRole("button", { name: /Tạo ảnh AI/ }));
+      await waitFor(() => {
+        expect(genSpy).toHaveBeenCalledWith("ing_2", {
+          prompt: "Blue glass dropper bottle. Hiện trạng cỏ ngập",
+          aspect_ratio: "9:16",
+          stage_label: "Hiện trạng cỏ ngập",
+          reference_asset_id: "",
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByDisplayValue("Hiện trạng cỏ ngập")).toBeInTheDocument();
+      });
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShowModal;
+      HTMLDialogElement.prototype.close = origClose;
+      vi.restoreAllMocks();
+    }
   });
 });

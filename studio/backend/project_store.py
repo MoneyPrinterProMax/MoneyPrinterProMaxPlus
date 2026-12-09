@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import io
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -20,6 +22,7 @@ from filelock import FileLock
 from PIL import Image, ImageEnhance, ImageOps, UnidentifiedImageError
 
 from app import paths
+from app.config import config
 from app.utils import utils
 from studio.backend.errors import StudioHttpError
 
@@ -32,6 +35,7 @@ VALID_FLOW_GENERATORS = frozenset(
     {"manual", "gemini_veo", "useapi_flow", "wavespeed", "volcengine_seedance", "metaso_minimax", "pexels"}
 )
 VALID_EXECUTION_MODES = frozenset({"parallel", "chained"})
+VALID_IMAGE_ASPECTS = frozenset({"9:16", "16:9", "1:1"})
 
 SUPPORTED_REF_EXTENSIONS: dict[str, str] = {
     ".jpg": "JPEG",
@@ -1372,6 +1376,164 @@ def delete_ingredient_reference_asset(ingredient_id: str, asset_id: str) -> dict
     for target in files_to_delete:
         target.unlink(missing_ok=True)
     return result
+
+
+def generate_gemini_reference_image(
+    *,
+    prompt: str,
+    aspect_ratio: str = "9:16",
+    reference_image_bytes: bytes | None = None,
+    reference_mime_type: str = "image/png",
+) -> tuple[bytes, str, str]:
+    """Generate a clean ingredient reference image using the configured Gemini image model."""
+    from google import genai
+    from google.genai import types
+
+    api_key = str(config.app.get("gemini_api_key") or "").strip()
+    if not api_key:
+        raise StudioHttpError(
+            400, "Chưa cấu hình khóa Gemini API trong mục Cài đặt", "GENERATOR_KEY_MISSING"
+        )
+    clean_prompt = str(prompt or "").strip()[:2000]
+    if not clean_prompt:
+        raise StudioHttpError(
+            400, "Vui lòng nhập mô tả để tạo ảnh tham chiếu", "EMPTY_IMAGE_PROMPT"
+        )
+    clean_aspect = str(aspect_ratio or "9:16").strip()
+    if clean_aspect not in VALID_IMAGE_ASPECTS:
+        clean_aspect = "9:16"
+
+    if reference_image_bytes:
+        full_prompt = (
+            "Keep the exact same core subject identity, architectural geometry, outfit, "
+            f"and visual style from the reference image. {clean_prompt}. "
+            f"Clean photorealistic {clean_aspect} reference frame, "
+            "no text overlay, no subtitles, no watermarks."
+        )
+        contents: list[Any] = [
+            types.Part.from_bytes(
+                data=reference_image_bytes,
+                mime_type=reference_mime_type or "image/png",
+            ),
+            full_prompt,
+        ]
+    else:
+        full_prompt = (
+            f"{clean_prompt}. Clean photorealistic {clean_aspect} reference anchor frame, "
+            "consistent subject identity, sharp lighting, no text overlay, no subtitles, no watermarks."
+        )
+        contents = [full_prompt]
+
+    configured_model = str(config.app.get("gemini_image_model") or "").strip()
+    candidates: list[str] = []
+    for candidate in (configured_model, "gemini-2.5-flash-image", "gemini-3.1-flash-image"):
+        if candidate and candidate not in candidates:
+            candidates.append(candidate)
+
+    client = genai.Client(api_key=api_key)
+    gen_config = types.GenerateContentConfig(
+        response_modalities=["IMAGE"],
+        image_config=types.ImageConfig(aspect_ratio=clean_aspect),
+    )
+
+    response = None
+    for idx, model_id in enumerate(candidates):
+        try:
+            response = client.models.generate_content(
+                model=model_id,
+                contents=contents,
+                config=gen_config,
+            )
+            break
+        except Exception as exc:
+            msg_lower = str(exc).lower()
+            if "429" in msg_lower or "resource_exhausted" in msg_lower or "quota" in msg_lower:
+                raise StudioHttpError(
+                    429,
+                    "Hết hạn mức Gemini Image API, vui lòng thử lại sau",
+                    "GEMINI_QUOTA_EXCEEDED",
+                ) from None
+            is_missing = (
+                "404" in msg_lower or "not_found" in msg_lower or "not found" in msg_lower
+            )
+            if is_missing and idx + 1 < len(candidates):
+                continue
+            raise StudioHttpError(
+                502, "Không thể tạo ảnh từ Gemini API", "GEMINI_IMAGE_FAILED"
+            ) from None
+
+    for cand in getattr(response, "candidates", None) or []:
+        content = getattr(cand, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            inline = getattr(part, "inline_data", None)
+            raw_data = getattr(inline, "data", None) if inline else None
+            if not raw_data:
+                continue
+            img_bytes = (
+                base64.b64decode(raw_data) if isinstance(raw_data, str) else bytes(raw_data)
+            )
+            if not img_bytes:
+                continue
+            mime = str(getattr(inline, "mime_type", "") or "image/png").lower()
+            if "jpeg" in mime or "jpg" in mime:
+                return img_bytes, "image/jpeg", ".jpg"
+            if "webp" in mime:
+                return img_bytes, "image/webp", ".webp"
+            return img_bytes, "image/png", ".png"
+
+    raise StudioHttpError(502, "Gemini không trả về ảnh tham chiếu", "EMPTY_GENERATED_IMAGE")
+
+
+def generate_ingredient_reference_asset(
+    ingredient_id: str,
+    *,
+    prompt: str = "",
+    aspect_ratio: str = "9:16",
+    stage_label: str = "",
+    reference_asset_id: str = "",
+    make_primary: bool = False,
+) -> dict[str, Any]:
+    """Generate and attach an AI reference image directly onto an existing Ingredient."""
+    iid = ingredient_id.strip()
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        ing = store["ingredients"].get(iid)
+        if ing is None:
+            raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
+        if len(ing["reference_assets"]) >= MAX_REF_ASSETS_PER_INGREDIENT:
+            raise StudioHttpError(
+                400,
+                f"Tối đa {MAX_REF_ASSETS_PER_INGREDIENT} ảnh tham chiếu mỗi nguyên liệu",
+                "MAX_ASSETS_REACHED",
+            )
+        effective_prompt = (
+            str(prompt or "").strip()
+            or str(ing.get("anchor_prompt") or "").strip()
+            or str(ing.get("name") or "").strip()
+        )
+
+    ref_bytes: bytes | None = None
+    ref_mime = "image/png"
+    ref_aid = reference_asset_id.strip()
+    if ref_aid:
+        _, _, ref_path = resolve_ingredient_asset_file(iid, ref_aid)
+        ref_bytes = ref_path.read_bytes()
+        ref_mime = mimetypes.guess_type(str(ref_path))[0] or "image/png"
+
+    raw_bytes, _, ext = generate_gemini_reference_image(
+        prompt=effective_prompt,
+        aspect_ratio=aspect_ratio,
+        reference_image_bytes=ref_bytes,
+        reference_mime_type=ref_mime,
+    )
+    return add_ingredient_reference_asset(
+        iid,
+        f"ai_ref{ext}",
+        raw_bytes,
+        stage_label=stage_label,
+        make_primary=make_primary,
+    )
 
 
 def resolve_ingredient_media_file(ingredient_id: str, filename: str) -> Path:

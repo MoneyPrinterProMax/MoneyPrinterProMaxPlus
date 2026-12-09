@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 from fastapi import APIRouter, File, Query, UploadFile
@@ -95,6 +96,19 @@ class PromoteMaterialRequest(BaseModel):
     scope: str = Field(default="project", max_length=16)
     project_id: str = Field(default="", max_length=64)
     anchor_prompt: str = Field(default="", max_length=1500)
+
+
+class IngredientPreviewGenerateRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    aspect_ratio: str = Field(default="9:16", max_length=16)
+
+
+class IngredientAssetGenerateRequest(BaseModel):
+    prompt: str = Field(default="", max_length=2000)
+    aspect_ratio: str = Field(default="9:16", max_length=16)
+    stage_label: str = Field(default="", max_length=60)
+    reference_asset_id: str = Field(default="", max_length=64)
+    make_primary: bool = False
 
 
 class TaskLinkRequest(BaseModel):
@@ -229,6 +243,20 @@ def promote_material(body: PromoteMaterialRequest) -> dict[str, Any]:
     return {"ingredient": created}
 
 
+@router.post("/ingredients/generate-preview")
+def generate_ingredient_preview(body: IngredientPreviewGenerateRequest) -> dict[str, Any]:
+    """Generate a temporary AI reference image preview before saving a new Ingredient."""
+    raw_bytes, mime_type, ext = project_store.generate_gemini_reference_image(
+        prompt=body.prompt,
+        aspect_ratio=body.aspect_ratio,
+    )
+    return {
+        "mime_type": mime_type,
+        "filename": f"ai_ref{ext}",
+        "image_base64": base64.b64encode(raw_bytes).decode("ascii"),
+    }
+
+
 @router.get("/ingredients/media/{ingredient_id}/{filename}")
 def get_ingredient_media(ingredient_id: str, filename: str) -> FileResponse:
     """Serve stored reference image or generated video poster inside ingredient storage."""
@@ -273,6 +301,21 @@ async def upload_ingredient_asset(
         replace_asset_id=replace_asset_id,
         make_primary=make_primary,
         keep_history=keep_history,
+    )
+
+
+@router.post("/ingredients/{ingredient_id}/assets/generate")
+def generate_ingredient_asset(
+    ingredient_id: str, body: IngredientAssetGenerateRequest
+) -> dict[str, Any]:
+    """Generate an AI reference image via Gemini and attach it to an Ingredient."""
+    return project_store.generate_ingredient_reference_asset(
+        ingredient_id,
+        prompt=body.prompt,
+        aspect_ratio=body.aspect_ratio,
+        stage_label=body.stage_label,
+        reference_asset_id=body.reference_asset_id,
+        make_primary=body.make_primary,
     )
 
 

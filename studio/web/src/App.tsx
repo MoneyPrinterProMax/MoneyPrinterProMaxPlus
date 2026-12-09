@@ -25,6 +25,7 @@ import {
   setActiveProject,
   type TaskProjectLink,
   type TaskStatusRecord,
+  type TimelineAspect,
 } from "./shared/api";
 import {
   type BackendInfo,
@@ -430,24 +431,11 @@ export function App() {
       activeTab={activeTab}
       onTabChange={handleTabChange}
       edgeToEdge={isProjectsWorkspace}
-      hideProjectSwitcher={isProjectsWorkspace}
       bootstrap={bootstrapQuery.data}
       serverName={backendInfo?.serverName}
       backendStarting={backendStarting}
       backendError={hasBackendError}
       isRemote={isRemote}
-      projects={projects}
-      activeProject={activeProject}
-      projectTaskCounts={projectTaskCounts}
-      onSelectProject={(pid) => void handleOpenProject(pid)}
-      onCreateProject={() => {
-        setEditingProjectId(null);
-        setProjectDialogMode("create");
-      }}
-      onEditProject={() => {
-        setEditingProjectId(activeProject?.id ?? null);
-        setProjectDialogMode("edit");
-      }}
       onOpenConnection={handleOpenConnection}
       headerRightSlot={
         <McpLiveBar
@@ -604,6 +592,9 @@ export function App() {
         open={quickIngredientOpen}
         ingredient={null}
         activeProjectId={activeProject?.id ?? "default"}
+        defaultAspect={
+          (activeProject?.default_params?.video_aspect as TimelineAspect | undefined) ?? "9:16"
+        }
         catalogs={catalogsQuery.data}
         onClose={() => {
           setQuickIngredientOpen(false);

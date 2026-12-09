@@ -1,8 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Minus, Server, Square, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { ProjectSwitcher } from "../../features/projects/ProjectSwitcher";
-import type { BootstrapInfo, StudioProject } from "../../shared/api";
+import type { BootstrapInfo } from "../../shared/api";
 import { VI } from "../../shared/i18n";
 import { isTauriRuntime, startWindowDrag } from "../../shared/tauri";
 import { AppLogo } from "../ui/AppLogo";
@@ -13,18 +12,11 @@ interface StudioShellProps {
   activeTab: StudioTab;
   onTabChange: (tab: StudioTab) => void;
   edgeToEdge?: boolean;
-  hideProjectSwitcher?: boolean;
   bootstrap?: BootstrapInfo;
   serverName?: string;
   backendStarting?: boolean;
   backendError?: boolean;
   isRemote?: boolean;
-  projects?: StudioProject[];
-  activeProject?: StudioProject | null;
-  projectTaskCounts?: Record<string, number>;
-  onSelectProject?: (projectId: string) => void;
-  onCreateProject?: () => void;
-  onEditProject?: () => void;
   onOpenConnection?: () => void;
   headerRightSlot?: ReactNode;
   children: ReactNode;
@@ -34,17 +26,10 @@ export function StudioShell({
   activeTab,
   onTabChange,
   edgeToEdge = false,
-  hideProjectSwitcher = false,
   bootstrap,
   serverName,
   backendStarting = false,
   backendError = false,
-  projects = [],
-  activeProject = null,
-  projectTaskCounts = {},
-  onSelectProject,
-  onCreateProject,
-  onEditProject,
   onOpenConnection,
   headerRightSlot,
   children,
@@ -150,16 +135,6 @@ export function StudioShell({
       >
         <div className="flex min-w-0 flex-1 items-center gap-1 pl-2 sm:gap-2 sm:pl-3.5">
           <AppLogo appName={VI.brandName} size="sm" onClick={() => onTabChange("projects")} />
-          {!hideProjectSwitcher && onSelectProject && onCreateProject && onEditProject && (
-            <ProjectSwitcher
-              projects={projects}
-              activeProject={activeProject}
-              taskCounts={projectTaskCounts}
-              onSelectProject={onSelectProject}
-              onCreateProject={onCreateProject}
-              onEditActiveProject={onEditProject}
-            />
-          )}
           <span
             aria-hidden="true"
             className="mx-0.5 hidden h-4 w-px shrink-0 bg-border-strong sm:block"

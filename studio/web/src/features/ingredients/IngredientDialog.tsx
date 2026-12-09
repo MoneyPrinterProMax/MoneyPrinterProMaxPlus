@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Crop, Star, Trash2, Upload, X } from "lucide-react";
+import { AlertTriangle, Check, Copy, Crop, Sparkles, Star, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -11,12 +11,15 @@ import {
   createIngredient,
   deleteIngredientAsset,
   fetchLocalMaterials,
+  generateIngredientAsset,
+  generateIngredientPreview,
   type IngredientAsset,
   type IngredientKind,
   type IngredientScope,
   patchIngredient,
   patchIngredientAsset,
   type StudioIngredient,
+  type TimelineAspect,
   transformIngredientAsset,
   uploadIngredientAsset,
   uploadMaterialFile,
@@ -29,6 +32,7 @@ interface IngredientDialogProps {
   open: boolean;
   ingredient: StudioIngredient | null;
   activeProjectId: string;
+  defaultAspect?: TimelineAspect;
   catalogs?: CatalogsResponse;
   onClose: () => void;
   onSaved: (ingredient: StudioIngredient) => void;
@@ -51,6 +55,7 @@ export function IngredientDialog({
   open,
   ingredient,
   activeProjectId,
+  defaultAspect = "9:16",
   catalogs,
   onClose,
   onSaved,
@@ -67,7 +72,14 @@ export function IngredientDialog({
   const [localFiles, setLocalFiles] = useState<string[]>([]);
   const [assets, setAssets] = useState<IngredientAsset[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
-  const [pendingImages, setPendingImages] = useState<Array<{ file: File; previewUrl: string }>>([]);
+  const [pendingImages, setPendingImages] = useState<
+    Array<{ id: string; file: File; previewUrl: string; stageLabel?: string }>
+  >([]);
+  const [aiAspect, setAiAspect] = useState<TimelineAspect>(defaultAspect);
+  const [stageNote, setStageNote] = useState("");
+  const [lockToPrimary, setLockToPrimary] = useState(true);
+  const [generatingAi, setGeneratingAi] = useState(false);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -116,7 +128,12 @@ export function IngredientDialog({
       setAssets([]);
       setWarnings([]);
     }
-  }, [open, ingredient]);
+    setAiAspect(defaultAspect);
+    setStageNote("");
+    setLockToPrimary(true);
+    setGeneratingAi(false);
+    setCopiedPrompt(false);
+  }, [open, ingredient, defaultAspect]);
 
   const voiceOptions: DropdownOption<string>[] = [
     { value: "", label: "Theo cấu hình dự án" },
@@ -138,7 +155,8 @@ export function IngredientDialog({
     if (!ingredient) {
       setPendingImages((prev) => {
         const remainingSlots = Math.max(0, 8 - prev.length);
-        const added = files.slice(0, remainingSlots).map((file) => ({
+        const added = files.slice(0, remainingSlots).map((file, idx) => ({
+          id: `pick-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
           file,
           previewUrl: URL.createObjectURL(file),
         }));
@@ -167,7 +185,7 @@ export function IngredientDialog({
   }
 
   async function handleRemoveAsset(assetId: string) {
-    if (!ingredient) return;
+    if (!ingredient || generatingAi) return;
     setBusy(true);
     try {
       const res = await deleteIngredientAsset(ingredient.id, assetId);
@@ -182,7 +200,7 @@ export function IngredientDialog({
   }
 
   async function handleSetPrimaryAsset(assetId: string) {
-    if (!ingredient) return;
+    if (!ingredient || generatingAi) return;
     setBusy(true);
     try {
       const res = await patchIngredientAsset(ingredient.id, assetId, { make_primary: true });
@@ -197,7 +215,7 @@ export function IngredientDialog({
   }
 
   async function handleUpdateStageLabel(assetId: string, label: string) {
-    if (!ingredient) return;
+    if (!ingredient || generatingAi) return;
     try {
       const res = await patchIngredientAsset(ingredient.id, assetId, { stage_label: label });
       setAssets(res.ingredient.reference_assets);
@@ -208,7 +226,7 @@ export function IngredientDialog({
   }
 
   async function handleCropAsset(assetId: string, cropAspect: "9:16" | "16:9") {
-    if (!ingredient) return;
+    if (!ingredient || generatingAi) return;
     setBusy(true);
     try {
       const res = await transformIngredientAsset(ingredient.id, assetId, {
@@ -243,6 +261,87 @@ export function IngredientDialog({
       toast.error(err instanceof Error ? err.message : "Tải lên thất bại");
     } finally {
       setBusy(false);
+    }
+  }
+
+  function buildImagePrompt() {
+    return [anchorPrompt.trim() || name.trim(), stageNote.trim()].filter(Boolean).join(". ");
+  }
+
+  async function handleCopyPrompt() {
+    const core = buildImagePrompt();
+    if (!core) {
+      toast.error("Vui lòng nhập mô tả khóa hình ảnh");
+      return;
+    }
+    const fullPrompt = `${core}. Reference frame (${aiAspect}), photorealistic, consistent subject identity, no text overlay, no watermarks.`;
+    try {
+      await navigator.clipboard.writeText(fullPrompt);
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 1_500);
+      toast.success("Đã chép prompt tạo ảnh");
+    } catch {
+      toast.error("Không thể sao chép vào clipboard");
+    }
+  }
+
+  async function handleGenerateAiImage() {
+    if (busy || generatingAi) return;
+    if (assets.length + pendingImages.length >= 8) {
+      toast.error("Đã đạt tối đa 8 ảnh tham chiếu");
+      return;
+    }
+    const promptText = buildImagePrompt();
+    if (!promptText) {
+      toast.error("Vui lòng nhập mô tả khóa hình ảnh");
+      return;
+    }
+    const cleanStage = stageNote.trim().slice(0, 60);
+    setGeneratingAi(true);
+    try {
+      if (ingredient) {
+        const primaryAsset = assets.find((a) => a.is_primary) ?? assets[0];
+        const res = await generateIngredientAsset(ingredient.id, {
+          prompt: promptText,
+          aspect_ratio: aiAspect,
+          stage_label: cleanStage,
+          reference_asset_id: lockToPrimary && primaryAsset ? primaryAsset.id : "",
+        });
+        setAssets(res.ingredient.reference_assets);
+        setWarnings(res.ingredient.quality_warnings);
+        setStageNote("");
+        void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
+        toast.success("Đã tạo ảnh tham chiếu AI");
+        return;
+      }
+
+      const res = await generateIngredientPreview({
+        prompt: promptText,
+        aspect_ratio: aiAspect,
+      });
+      const binary = atob(res.image_base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const mime = res.mime_type || "image/png";
+      const file = new File([bytes], res.filename || "ai_ref.png", { type: mime });
+      const previewUrl = URL.createObjectURL(file);
+      setPendingImages((prev) => [
+        ...prev.slice(0, Math.max(0, 7 - assets.length)),
+        {
+          id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          file,
+          previewUrl,
+          stageLabel: cleanStage || undefined,
+        },
+      ]);
+      setStageNote("");
+      toast.success("Đã tạo ảnh tham chiếu AI");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tạo ảnh tham chiếu");
+    } finally {
+      setGeneratingAi(false);
     }
   }
 
@@ -288,7 +387,11 @@ export function IngredientDialog({
         });
         saved = res.ingredient;
         for (const item of pendingImages.slice(0, 8)) {
-          const uploaded = await uploadIngredientAsset(saved.id, item.file);
+          const uploaded = await uploadIngredientAsset(
+            saved.id,
+            item.file,
+            item.stageLabel ? { stage_label: item.stageLabel } : undefined,
+          );
           saved = uploaded.ingredient;
         }
       }
@@ -310,10 +413,21 @@ export function IngredientDialog({
       title={ingredient ? "Sửa nguyên liệu" : VI.addIngredientBtn}
       footer={
         <>
-          <AppButton size="sm" variant="secondary" onClick={onClose}>
+          <AppButton
+            size="sm"
+            variant="secondary"
+            disabled={busy || generatingAi}
+            onClick={onClose}
+          >
             {VI.cancelBtn}
           </AppButton>
-          <AppButton size="sm" variant="primary" loading={busy} onClick={handleSave}>
+          <AppButton
+            size="sm"
+            variant="primary"
+            loading={busy}
+            disabled={generatingAi}
+            onClick={handleSave}
+          >
             {VI.saveAsIngredientBtn}
           </AppButton>
         </>
@@ -464,25 +578,94 @@ export function IngredientDialog({
 
         {kind !== "audio" && (
           <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[13px] font-medium text-foreground">
                 Ảnh tham chiếu (tối đa 8 trạng thái)
               </span>
-              {assets.length + pendingImages.length < 8 && (
-                <label className="ui-transition inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] border border-border bg-secondary px-2.5 text-xs font-medium text-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30">
-                  <Upload className="size-3" />
-                  <span>Chọn ảnh</span>
-                  <input
-                    type="file"
-                    multiple
-                    disabled={busy}
-                    accept=".jpg,.jpeg,.png,.webp"
-                    onChange={handleImagePicked}
-                    className="peer sr-only"
-                  />
-                </label>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  aria-label="Tỷ lệ ảnh"
+                  value={aiAspect}
+                  disabled={busy || generatingAi}
+                  onChange={(e) => setAiAspect(e.target.value as TimelineAspect)}
+                  className="h-7 rounded-[7px] border border-input bg-input-bg px-2 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                >
+                  <option value="9:16">9:16</option>
+                  <option value="16:9">16:9</option>
+                  <option value="1:1">1:1</option>
+                </select>
+                <AppButton
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || generatingAi}
+                  iconLeft={
+                    copiedPrompt ? <Check className="size-3" /> : <Copy className="size-3" />
+                  }
+                  onClick={() => void handleCopyPrompt()}
+                >
+                  {copiedPrompt ? "Đã chép" : "Copy Prompt"}
+                </AppButton>
+                {assets.length + pendingImages.length < 8 && (
+                  <>
+                    <AppButton
+                      size="sm"
+                      variant="primary"
+                      loading={generatingAi}
+                      disabled={busy}
+                      iconLeft={<Sparkles className="size-3" />}
+                      onClick={() => void handleGenerateAiImage()}
+                    >
+                      Tạo ảnh AI
+                    </AppButton>
+                    <label
+                      className={[
+                        "ui-transition inline-flex h-7 items-center gap-1 rounded-[7px] border border-border bg-secondary px-2.5 text-xs font-medium text-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30",
+                        busy || generatingAi ? "pointer-events-none opacity-50" : "cursor-pointer",
+                      ].join(" ")}
+                    >
+                      <Upload className="size-3" />
+                      <span>Chọn ảnh</span>
+                      <input
+                        type="file"
+                        multiple
+                        disabled={busy || generatingAi}
+                        accept=".jpg,.jpeg,.png,.webp"
+                        onChange={handleImagePicked}
+                        className="peer sr-only"
+                      />
+                    </label>
+                  </>
+                )}
+              </div>
             </div>
+
+            {assets.length + pendingImages.length < 8 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  name="ingredient-ai-stage"
+                  autoComplete="off"
+                  aria-label="Mô tả trạng thái"
+                  placeholder="Mô tả trạng thái (tùy chọn)…"
+                  value={stageNote}
+                  disabled={busy || generatingAi}
+                  onChange={(e) => setStageNote(e.target.value)}
+                  className="ui-transition h-8 min-w-48 flex-1 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                />
+                {ingredient && assets.length > 0 && (
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      checked={lockToPrimary}
+                      disabled={busy || generatingAi}
+                      onChange={(e) => setLockToPrimary(e.target.checked)}
+                      className="rounded border-border"
+                    />
+                    <span>Khóa theo ảnh chính</span>
+                  </label>
+                )}
+              </div>
+            )}
 
             {warnings.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
@@ -526,9 +709,10 @@ export function IngredientDialog({
                       )}
                       <button
                         type="button"
+                        disabled={busy || generatingAi}
                         aria-label="Xóa ảnh tham chiếu"
                         onClick={() => void handleRemoveAsset(asset.id)}
-                        className="absolute right-1 top-1 rounded-full bg-black/70 p-1 text-white hover:bg-destructive"
+                        className="absolute right-1 top-1 rounded-full bg-black/70 p-1 text-white hover:bg-destructive disabled:opacity-50"
                       >
                         <Trash2 className="size-3" />
                       </button>
@@ -552,10 +736,10 @@ export function IngredientDialog({
                         {!asset.is_primary ? (
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={busy || generatingAi}
                             title="Đặt làm ảnh chính"
                             onClick={() => void handleSetPrimaryAsset(asset.id)}
-                            className="inline-flex items-center gap-0.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-secondary-hover"
+                            className="inline-flex items-center gap-0.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-secondary-hover disabled:opacity-50"
                           >
                             <Star className="size-2.5" />
                             <span>Chính</span>
@@ -566,20 +750,20 @@ export function IngredientDialog({
                         <div className="flex items-center gap-0.5">
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={busy || generatingAi}
                             title="Cắt khung 9:16"
                             onClick={() => void handleCropAsset(asset.id, "9:16")}
-                            className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                            className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"
                           >
                             <Crop className="size-2.5" />
                             <span>9:16</span>
                           </button>
                           <button
                             type="button"
-                            disabled={busy}
+                            disabled={busy || generatingAi}
                             title="Cắt khung 16:9"
                             onClick={() => void handleCropAsset(asset.id, "16:9")}
-                            className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                            className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"
                           >
                             <span>16:9</span>
                           </button>
@@ -590,17 +774,22 @@ export function IngredientDialog({
                 ))}
                 {pendingImages.map((item) => (
                   <div
-                    key={`${item.file.name}-${item.file.size}-${item.file.lastModified}`}
+                    key={item.id}
                     className="relative aspect-square overflow-hidden rounded-[8px] border border-dashed border-border-strong bg-stage"
                   >
                     <img
                       src={item.previewUrl}
-                      alt={item.file.name}
+                      alt={item.stageLabel || item.file.name}
                       width={160}
                       height={160}
                       loading="lazy"
                       className="h-full w-full object-cover"
                     />
+                    {item.stageLabel && (
+                      <span className="absolute right-1 bottom-1 left-1 truncate rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white">
+                        {item.stageLabel}
+                      </span>
+                    )}
                     <button
                       type="button"
                       aria-label="Bỏ ảnh"

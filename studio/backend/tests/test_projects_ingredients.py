@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import io
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -251,3 +253,93 @@ def test_compile_project_plan_and_bootstrap_counts(studio_env: tuple[TestClient,
     assert boot["active_project_id"] == proj["id"]
     assert boot["project_count"] == 2
     assert boot["ingredient_count"] == 2
+
+
+def test_ingredient_ai_image_generate_and_preview(
+    studio_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    import google.genai as genai_pkg
+
+    client, _ = studio_env
+    monkeypatch.setitem(config.app, "gemini_api_key", "")
+
+    missing_key = client.post(
+        "/api/studio/ingredients/generate-preview",
+        headers=HEADERS,
+        json={"prompt": "Old brick abandoned house", "aspect_ratio": "9:16"},
+    )
+    assert missing_key.status_code == 400
+    assert missing_key.json()["code"] == "GENERATOR_KEY_MISSING"
+
+    png_bytes = _make_png_bytes(720, 1280, (48, 92, 64))
+    calls: list[dict[str, object]] = []
+
+    class FakeModels:
+        def generate_content(self, *, model, contents, config):
+            calls.append({"model": model, "contents": contents, "config": config})
+            inline = SimpleNamespace(data=png_bytes, mime_type="image/png")
+            part = SimpleNamespace(inline_data=inline)
+            cand = SimpleNamespace(content=SimpleNamespace(parts=[part]))
+            return SimpleNamespace(candidates=[cand])
+
+    class FakeClient:
+        def __init__(self, *, api_key):
+            assert api_key == "fake-test-key"
+            self.models = FakeModels()
+
+    monkeypatch.setitem(config.app, "gemini_api_key", "fake-test-key")
+    monkeypatch.setattr(genai_pkg, "Client", FakeClient)
+
+    preview = client.post(
+        "/api/studio/ingredients/generate-preview",
+        headers=HEADERS,
+        json={"prompt": "Abandoned overgrown yard", "aspect_ratio": "9:16"},
+    )
+    assert preview.status_code == 200
+    p_body = preview.json()
+    assert p_body["mime_type"] == "image/png"
+    assert base64.b64decode(p_body["image_base64"]) == png_bytes
+    assert len(calls) == 1
+    assert calls[0]["config"].image_config.aspect_ratio == "9:16"
+
+    ing = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={
+            "name": "Nhà Hoang",
+            "tag": "nha_hoang_ai",
+            "kind": "location",
+            "anchor_prompt": "Old brick farmhouse covered in tall weeds",
+        },
+    ).json()["ingredient"]
+
+    first_gen = client.post(
+        f"/api/studio/ingredients/{ing['id']}/assets/generate",
+        headers=HEADERS,
+        json={"aspect_ratio": "9:16", "stage_label": "Hiện trạng cỏ ngập"},
+    )
+    assert first_gen.status_code == 200
+    g1_body = first_gen.json()
+    assert g1_body["asset"]["is_primary"] is True
+    assert g1_body["asset"]["stage_label"] == "Hiện trạng cỏ ngập"
+    assert g1_body["asset"]["width"] == 720
+    assert g1_body["asset"]["height"] == 1280
+    assert "Old brick farmhouse" in calls[-1]["contents"][0]
+    thumb_resp = client.get(f"{g1_body['asset']['thumb_url']}?studio_token={SESSION_TOKEN}")
+    assert thumb_resp.status_code == 200
+
+    second_gen = client.post(
+        f"/api/studio/ingredients/{ing['id']}/assets/generate",
+        headers=HEADERS,
+        json={
+            "prompt": "Cleared concrete courtyard washed clean",
+            "aspect_ratio": "9:16",
+            "stage_label": "Sân sạch bùn",
+            "reference_asset_id": g1_body["asset"]["id"],
+        },
+    )
+    assert second_gen.status_code == 200
+    g2_body = second_gen.json()
+    assert len(g2_body["ingredient"]["reference_assets"]) == 2
+    assert g2_body["asset"]["stage_label"] == "Sân sạch bùn"
+    assert len(calls[-1]["contents"]) == 2

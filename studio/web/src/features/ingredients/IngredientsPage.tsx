@@ -25,6 +25,7 @@ import {
   patchProject,
   type StudioIngredient,
   type StudioProject,
+  type TimelineAspect,
 } from "../../shared/api";
 import { INGREDIENT_KIND_VI, INGREDIENT_SCOPE_VI, VI } from "../../shared/i18n";
 import { type BackendInfo, getBackendInfo, resolveMediaSrc } from "../../shared/tauri";
@@ -76,14 +77,6 @@ export function IngredientsPage({
     if (
       scopeFilter === "project" &&
       !(ing.scope === "project" && ing.project_id === activeProject?.id)
-    ) {
-      return false;
-    }
-    if (
-      scopeFilter === "all" &&
-      ing.scope === "project" &&
-      activeProject &&
-      ing.project_id !== activeProject.id
     ) {
       return false;
     }
@@ -324,6 +317,9 @@ export function IngredientsPage({
         open={dialogOpen}
         ingredient={editing}
         activeProjectId={activeProject?.id ?? "default"}
+        defaultAspect={
+          (activeProject?.default_params?.video_aspect as TimelineAspect | undefined) ?? "9:16"
+        }
         catalogs={catalogs}
         onClose={() => setDialogOpen(false)}
         onSaved={refreshStore}
