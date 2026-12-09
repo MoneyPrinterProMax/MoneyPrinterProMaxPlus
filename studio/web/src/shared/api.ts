@@ -689,6 +689,27 @@ export interface ProjectTemplate {
   default_params: Partial<TaskVideoPayload>;
 }
 
+export type TimelineResolution = "720p" | "1080p" | "4k";
+export type FlowGeneratorId =
+  | "manual"
+  | "gemini_veo"
+  | "useapi_flow"
+  | "wavespeed"
+  | "volcengine_seedance"
+  | "metaso_minimax"
+  | "pexels";
+export type FlowExecutionMode = "parallel" | "chained";
+
+export interface FlowGeneratorInfo {
+  id: FlowGeneratorId;
+  label: string;
+  requires_key: boolean;
+  configured: boolean;
+  supports_start_frame: boolean;
+  settings_section: string;
+  hint_vi: string;
+}
+
 export interface StudioProject {
   id: string;
   name: string;
@@ -696,6 +717,10 @@ export interface StudioProject {
   description: string;
   visual_style_prompt: string;
   default_params: Partial<TaskVideoPayload>;
+  target_duration_sec?: number;
+  resolution?: TimelineResolution;
+  default_video_generator?: FlowGeneratorId;
+  default_execution_mode?: FlowExecutionMode;
   pinned_ingredient_ids: string[];
   social_defaults: ProjectSocialDefaults;
   created_at: number;
@@ -793,6 +818,11 @@ export const createProject = (payload: {
   description?: string;
   visual_style_prompt?: string;
   default_params?: Partial<TaskVideoPayload>;
+  target_duration_sec?: number;
+  resolution?: TimelineResolution;
+  default_video_generator?: FlowGeneratorId;
+  default_execution_mode?: FlowExecutionMode;
+  pinned_ingredient_ids?: string[];
   social_defaults?: Partial<ProjectSocialDefaults>;
   set_active?: boolean;
 }) =>
@@ -814,6 +844,10 @@ export const patchProject = (
     description?: string;
     visual_style_prompt?: string;
     default_params?: Partial<TaskVideoPayload>;
+    target_duration_sec?: number;
+    resolution?: TimelineResolution;
+    default_video_generator?: FlowGeneratorId;
+    default_execution_mode?: FlowExecutionMode;
     pinned_ingredient_ids?: string[];
     social_defaults?: Partial<ProjectSocialDefaults>;
   },
@@ -991,7 +1025,7 @@ export type ClipSourceType =
   | "bgm";
 
 export type FlowMode = "ingredients" | "frame_relay" | "scene_break";
-export type FlowSlotStatus = "missing" | "matched" | "duration_short";
+export type FlowSlotStatus = "missing" | "generating" | "matched" | "duration_short" | "failed";
 
 export interface TimelineFlowSlot {
   id: string;
@@ -1015,6 +1049,19 @@ export interface TimelineFlowSlot {
   matched_duration_sec: number;
   end_frame_url: string;
   prev_end_frame_url: string;
+  video_url?: string;
+  audio_url?: string;
+  node_x?: number | null;
+  node_y?: number | null;
+}
+
+export interface TimelineFlowChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  idea_summary: string;
+  proposed_slots: TimelineFlowSlot[];
+  created_at: number;
 }
 
 export interface FlowSyncResponse {
@@ -1179,6 +1226,8 @@ export interface TimelineSequence {
   project_id: string;
   name: string;
   aspect: TimelineAspect;
+  resolution?: TimelineResolution;
+  target_duration_sec?: number;
   fps: number;
   strict_continuity: boolean;
   auto_duck_bgm: boolean;
@@ -1191,6 +1240,9 @@ export interface TimelineSequence {
   a2_clips: TimelineA2Clip[];
   flow_idea?: string;
   flow_voice_name?: string;
+  flow_generator?: FlowGeneratorId;
+  flow_execution_mode?: FlowExecutionMode;
+  flow_chat_messages?: TimelineFlowChatMessage[];
   flow_slots?: TimelineFlowSlot[];
   v1_layout: TimelineV1LayoutSlot[];
   total_duration: number;
@@ -1206,6 +1258,10 @@ export interface TimelineSummary {
   project_id: string;
   name: string;
   aspect: TimelineAspect;
+  resolution?: TimelineResolution;
+  target_duration_sec?: number;
+  flow_generator?: FlowGeneratorId;
+  flow_execution_mode?: FlowExecutionMode;
   v1_count: number;
   a1_count: number;
   flow_slots_count?: number;
@@ -1243,6 +1299,10 @@ export const createTimeline = (payload: {
   project_id?: string;
   name?: string;
   aspect?: TimelineAspect;
+  resolution?: TimelineResolution;
+  target_duration_sec?: number;
+  flow_generator?: FlowGeneratorId;
+  flow_execution_mode?: FlowExecutionMode;
   strict_continuity?: boolean;
   auto_duck_bgm?: boolean;
   script?: string;
@@ -1267,6 +1327,8 @@ export const patchTimeline = (
     name: string;
     project_id: string;
     aspect: TimelineAspect;
+    resolution: TimelineResolution;
+    target_duration_sec: number;
     strict_continuity: boolean;
     auto_duck_bgm: boolean;
     subtitle_style: Partial<TimelineSubtitleStyle>;
@@ -1278,6 +1340,9 @@ export const patchTimeline = (
     a2_clips: Partial<TimelineA2Clip>[];
     flow_idea: string;
     flow_voice_name: string;
+    flow_generator: FlowGeneratorId;
+    flow_execution_mode: FlowExecutionMode;
+    flow_chat_messages: TimelineFlowChatMessage[];
     flow_slots: Partial<TimelineFlowSlot>[];
     ops: Array<Record<string, unknown>>;
   }>,
@@ -1310,13 +1375,66 @@ export const generateFlowStoryboard = (
     },
   );
 
-export const uploadFlowInboxFiles = (timelineId: string, files: File[], autoSync = true) => {
+export const fetchFlowGenerators = () =>
+  apiRequest<{ generators: FlowGeneratorInfo[] }>("/api/studio/timelines/flow/generators");
+
+export const sendFlowDirectorChat = (
+  timelineId: string,
+  payload: {
+    message: string;
+    auto_spawn?: boolean;
+    auto_synthesize_tts?: boolean;
+  },
+) =>
+  apiRequest<{
+    timeline: TimelineSequence;
+    reply_message: TimelineFlowChatMessage;
+    proposed_slots: TimelineFlowSlot[];
+    spawned: boolean;
+  }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/chat`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const startFlowGeneration = (
+  timelineId: string,
+  payload: {
+    generator?: FlowGeneratorId;
+    execution_mode?: FlowExecutionMode;
+    slot_indices?: number[];
+    force_regenerate?: boolean;
+    wait?: boolean;
+  },
+) =>
+  apiRequest<{
+    timeline: TimelineSequence;
+    started_slots: number[];
+    generator: FlowGeneratorId;
+    execution_mode: FlowExecutionMode;
+  }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/generate`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const cancelFlowGeneration = (timelineId: string) =>
+  apiRequest<{ timeline: TimelineSequence; cancelled: boolean }>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/cancel`,
+    { method: "POST" },
+  );
+
+export const uploadFlowInboxFiles = (
+  timelineId: string,
+  files: File[],
+  autoSync = true,
+  slotIndex?: number,
+) => {
   const form = new FormData();
   for (const file of files) {
     form.append("files", file);
   }
+  const slotParam = slotIndex ? `&slot_index=${slotIndex}` : "";
   return apiRequest<FlowSyncResponse>(
-    `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/inbox/upload?auto_sync=${autoSync ? "true" : "false"}`,
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/inbox/upload?auto_sync=${autoSync ? "true" : "false"}${slotParam}`,
     {
       method: "POST",
       body: form,

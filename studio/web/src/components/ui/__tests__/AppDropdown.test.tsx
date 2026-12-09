@@ -79,7 +79,7 @@ describe("StudioShell desktop drag and startup badge", () => {
     expect(header).not.toBeNull();
     if (!header) return;
 
-    const tabButton = screen.getByRole("button", { name: "Tạo" });
+    const tabButton = screen.getByRole("button", { name: "Dự án" });
     fireEvent.mouseDown(tabButton, { button: 0, detail: 1 });
     expect(invoke).not.toHaveBeenCalledWith("start_window_drag");
 

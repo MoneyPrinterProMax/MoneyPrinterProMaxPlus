@@ -66,8 +66,8 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
 
   const status = statusQuery.data;
   const connectedCount = status?.connected_count ?? 0;
-  const httpTools = status?.http_tools_count ?? 26;
-  const stdioTools = status?.stdio_tools_count ?? 29;
+  const httpTools = status?.http_tools_count ?? 27;
+  const stdioTools = status?.stdio_tools_count ?? 30;
   const sessions = status?.sessions ?? [];
 
   const setupOpts = {

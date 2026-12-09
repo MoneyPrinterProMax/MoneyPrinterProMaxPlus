@@ -547,6 +547,21 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "description": {"type": "string", "default": ""},
                 "visual_style_prompt": {"type": "string"},
                 "default_params": {"type": "object"},
+                "target_duration_sec": {"type": "integer", "minimum": 10, "maximum": 600},
+                "resolution": {"type": "string", "enum": ["720p", "1080p", "4k"]},
+                "default_video_generator": {
+                    "type": "string",
+                    "enum": [
+                        "manual",
+                        "gemini_veo",
+                        "useapi_flow",
+                        "wavespeed",
+                        "volcengine_seedance",
+                        "metaso_minimax",
+                        "pexels",
+                    ],
+                },
+                "default_execution_mode": {"type": "string", "enum": ["parallel", "chained"]},
                 "pinned_ingredient_ids": {"type": "array", "items": {"type": "string"}},
                 "social_defaults": {"type": "object"},
                 "set_active": {"type": "boolean", "default": True},
@@ -945,6 +960,53 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "default": "",
                 },
                 "wait": {"type": "boolean", "default": True},
+            },
+            "required": ["timeline_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+    },
+    {
+        "name": "studio_generate_flow_scenes",
+        "description": (
+            "Generate videos for Flow Scene Nodes using the chosen engine (gemini_veo, useapi_flow, "
+            "wavespeed, volcengine_seedance, metaso_minimax, pexels) either in parallel or chained "
+            "End-Frame Relay order, then sync onto the Timeline."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeline_id": {"type": "string", "minLength": 1},
+                "generator": {
+                    "type": "string",
+                    "enum": [
+                        "",
+                        "gemini_veo",
+                        "useapi_flow",
+                        "wavespeed",
+                        "volcengine_seedance",
+                        "metaso_minimax",
+                        "pexels",
+                    ],
+                    "default": "",
+                },
+                "execution_mode": {
+                    "type": "string",
+                    "enum": ["", "parallel", "chained"],
+                    "default": "",
+                },
+                "slot_indices": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 1, "maximum": 99},
+                },
+                "force_regenerate": {"type": "boolean", "default": False},
+                "wait": {"type": "boolean", "default": True},
+                "auto_synthesize_tts": {"type": "boolean", "default": True},
             },
             "required": ["timeline_id"],
             "additionalProperties": False,
@@ -2099,6 +2161,28 @@ async def _handle_sync_flow_inbox(
     return synced
 
 
+async def _handle_generate_flow_scenes(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    tid = str(args.get("timeline_id") or "").strip()
+    if not tid:
+        raise McpToolError("timeline_id is required")
+    body: dict[str, Any] = {
+        "generator": str(args.get("generator") or "").strip(),
+        "execution_mode": str(args.get("execution_mode") or "").strip(),
+        "force_regenerate": bool(args.get("force_regenerate", False)),
+        "wait": bool(args.get("wait", True)),
+        "auto_synthesize_tts": bool(args.get("auto_synthesize_tts", True)),
+    }
+    if isinstance(args.get("slot_indices"), list):
+        body["slot_indices"] = args["slot_indices"]
+    return await requester.request_json(
+        "POST",
+        f"/api/studio/timelines/{quote(tid, safe='')}/flow/generate",
+        json_body=body,
+    )
+
+
 async def _handle_list_projects(requester: StudioRequester) -> dict[str, Any]:
     return await requester.request_json("GET", "/api/studio/projects")
 
@@ -2117,6 +2201,10 @@ async def _handle_upsert_project(requester: StudioRequester, args: dict[str, Any
             "description",
             "visual_style_prompt",
             "default_params",
+            "target_duration_sec",
+            "resolution",
+            "default_video_generator",
+            "default_execution_mode",
             "pinned_ingredient_ids",
             "social_defaults",
         ):
@@ -2140,7 +2228,16 @@ async def _handle_upsert_project(requester: StudioRequester, args: dict[str, Any
         "description": str(args.get("description") or ""),
         "set_active": bool(args.get("set_active", True)),
     }
-    for field in ("visual_style_prompt", "default_params", "social_defaults"):
+    for field in (
+        "visual_style_prompt",
+        "default_params",
+        "target_duration_sec",
+        "resolution",
+        "default_video_generator",
+        "default_execution_mode",
+        "pinned_ingredient_ids",
+        "social_defaults",
+    ):
         if args.get(field) is not None:
             body[field] = args[field]
     return await requester.request_json("POST", "/api/studio/projects", json_body=body)
@@ -2487,6 +2584,8 @@ async def call_tool(
         return await _handle_upsert_flow_storyboard(requester, arguments)
     if name == "studio_sync_flow_inbox":
         return await _handle_sync_flow_inbox(requester, arguments, public_base_url=public_base_url)
+    if name == "studio_generate_flow_scenes":
+        return await _handle_generate_flow_scenes(requester, arguments)
     if name == "studio_upload_local_file":
         return await _handle_upload_local_file(requester, arguments)
     if name == "studio_download_artifact":

@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from app import desktop_storage
 from app.services import bgm as bgm_service
 from app.utils import utils
-from studio.backend import continuity, flow_bridge, project_store, timeline_renderer, timeline_store
+from studio.backend import continuity, flow_bridge, flow_generator, project_store, timeline_renderer, timeline_store
 from studio.backend.errors import StudioHttpError
 
 router = APIRouter()
@@ -44,6 +44,10 @@ class TimelineCreateRequest(BaseModel):
     project_id: str = Field(default="", max_length=64)
     name: str = Field(default="", max_length=80)
     aspect: str = Field(default="", max_length=16)
+    resolution: str = Field(default="", max_length=16)
+    target_duration_sec: int | None = Field(default=None, ge=10, le=600)
+    flow_generator: str = Field(default="", max_length=32)
+    flow_execution_mode: str = Field(default="", max_length=16)
     strict_continuity: bool = True
     auto_duck_bgm: bool = True
     script: str = Field(default="", max_length=20000)
@@ -64,6 +68,8 @@ class TimelinePatchRequest(BaseModel):
     project_id: str | None = Field(default=None, max_length=64)
     name: str | None = Field(default=None, max_length=80)
     aspect: str | None = Field(default=None, max_length=16)
+    resolution: str | None = Field(default=None, max_length=16)
+    target_duration_sec: int | None = Field(default=None, ge=10, le=600)
     strict_continuity: bool | None = None
     auto_duck_bgm: bool | None = None
     subtitle_style: dict[str, Any] | None = None
@@ -75,8 +81,26 @@ class TimelinePatchRequest(BaseModel):
     a2_clips: list[dict[str, Any]] | None = None
     flow_idea: str | None = Field(default=None, max_length=4000)
     flow_voice_name: str | None = Field(default=None, max_length=128)
+    flow_generator: str | None = Field(default=None, max_length=32)
+    flow_execution_mode: str | None = Field(default=None, max_length=16)
+    flow_chat_messages: list[dict[str, Any]] | None = None
     flow_slots: list[dict[str, Any]] | None = None
     ops: list[dict[str, Any]] | None = None
+
+
+class FlowChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    auto_spawn: bool = False
+    auto_synthesize_tts: bool = True
+
+
+class FlowGenerateRequest(BaseModel):
+    generator: str = Field(default="", max_length=32)
+    execution_mode: str = Field(default="", max_length=16)
+    slot_indices: list[int] | None = None
+    force_regenerate: bool = False
+    wait: bool = False
+    auto_synthesize_tts: bool = True
 
 
 class FlowStoryboardRequest(BaseModel):
@@ -142,6 +166,12 @@ def post_timeline(body: TimelineCreateRequest) -> dict[str, Any]:
     """Create a multi-track timeline sequence."""
     tl = timeline_store.create_timeline(body.model_dump())
     return {"timeline": tl}
+
+
+@router.get("/timelines/flow/generators")
+def get_flow_generators_route() -> dict[str, Any]:
+    """List video generation engines available for Flow Scene Nodes and API key readiness."""
+    return {"generators": flow_generator.list_flow_generators()}
 
 
 @router.get("/timelines/{timeline_id}")
@@ -248,17 +278,24 @@ def create_flow_storyboard_route(
 async def upload_flow_inbox_files_route(
     timeline_id: str,
     files: list[UploadFile] = File(...),
+    slot_index: int | None = Query(default=None, ge=1, le=99),
     auto_sync: bool = Query(default=True),
     auto_synthesize_tts: bool = Query(default=True),
 ) -> dict[str, Any]:
-    """Batch-upload Google Flow MP4/image/audio clips into timelines/<id>/inbox/ keeping numbered names."""
+    """Batch-upload Google Flow MP4/image/audio clips into timelines/<id>/inbox/ keeping or auto-assigning numbered names."""
     timeline_store.get_timeline(timeline_id, run_audit=False)
     inbox_dir = flow_bridge.flow_inbox_dir(timeline_id, create=True)
     uploaded_names: list[str] = []
 
     for upload in files:
         safe_name = flow_bridge.sanitize_inbox_filename(upload.filename or "")
-        dest_path = (inbox_dir / safe_name).resolve()
+        if slot_index is not None:
+            stem = Path(safe_name).stem
+            ext = Path(safe_name).suffix.lower()
+            dest_path = flow_bridge.reserve_slot_take_path(inbox_dir, slot_index, stem, ext)
+            safe_name = dest_path.name
+        else:
+            dest_path = (inbox_dir / safe_name).resolve()
         if not dest_path.is_relative_to(inbox_dir):
             raise StudioHttpError(400, "Tên tệp đích không hợp lệ", "INVALID_FILENAME")
 
@@ -283,6 +320,14 @@ async def upload_flow_inbox_files_route(
                 raise StudioHttpError(400, f"Tệp '{safe_name}' bị rỗng", "EMPTY_UPLOAD")
             os.replace(tmp_path, dest_path)
             uploaded_names.append(safe_name)
+            if slot_index is not None:
+                with timeline_store._timeline_lock(timeline_id):
+                    cur_tl = timeline_store._read_timeline_locked(timeline_id)
+                    for item in cur_tl["flow_slots"]:
+                        if int(item["slot_index"]) == int(slot_index):
+                            item["selected_file"] = safe_name
+                            break
+                    timeline_store._write_timeline_locked(timeline_id, cur_tl)
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
@@ -300,6 +345,39 @@ async def upload_flow_inbox_files_route(
         )
         return {**synced, "uploaded_files": uploaded_names}
     return {"timeline_id": timeline_id, "uploaded_files": uploaded_names, "inbox_dir": str(inbox_dir)}
+
+
+@router.post("/timelines/{timeline_id}/flow/chat")
+async def chat_flow_director_route(timeline_id: str, body: FlowChatRequest) -> dict[str, Any]:
+    """Chat back-and-forth with AI director to brainstorm or refine scenes before spawning nodes."""
+    return await anyio.to_thread.run_sync(
+        lambda: flow_bridge.chat_flow_director(
+            timeline_id,
+            message=body.message,
+            auto_spawn=body.auto_spawn,
+            auto_synthesize_tts=body.auto_synthesize_tts,
+        )
+    )
+
+
+@router.post("/timelines/{timeline_id}/flow/generate")
+def generate_flow_scenes_route(timeline_id: str, body: FlowGenerateRequest) -> dict[str, Any]:
+    """Generate Scene Node videos using selected engine in parallel or chained End-Frame mode."""
+    return flow_generator.start_flow_generation(
+        timeline_id,
+        generator=body.generator,
+        execution_mode=body.execution_mode,
+        slot_indices=body.slot_indices,
+        force_regenerate=body.force_regenerate,
+        wait=body.wait,
+        auto_synthesize_tts=body.auto_synthesize_tts,
+    )
+
+
+@router.post("/timelines/{timeline_id}/flow/cancel")
+def cancel_flow_scenes_route(timeline_id: str) -> dict[str, Any]:
+    """Cancel an active Scene Node generation run."""
+    return flow_generator.cancel_flow_generation(timeline_id)
 
 
 @router.post("/timelines/{timeline_id}/flow/sync")

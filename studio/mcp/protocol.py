@@ -56,6 +56,7 @@ _TOOL_SUMMARY_VI: dict[str, str] = {
     "studio_render_timeline": "Xuất video từ Canvas Timeline",
     "studio_upsert_flow_storyboard": "Soạn bảng phân cảnh Google Flow",
     "studio_sync_flow_inbox": "Quét và tự ghép clip Google Flow",
+    "studio_generate_flow_scenes": "Sinh video AI cho các Node phân cảnh",
     "studio_upload_local_file": "Tải tệp từ máy lên Studio",
     "studio_download_artifact": "Tải video thành phẩm về máy",
     "studio_export_ingredient_asset": "Xuất ảnh gốc ra máy để chỉnh sửa",

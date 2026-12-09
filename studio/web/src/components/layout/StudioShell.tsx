@@ -7,11 +7,13 @@ import { VI } from "../../shared/i18n";
 import { isTauriRuntime, startWindowDrag } from "../../shared/tauri";
 import { AppLogo } from "../ui/AppLogo";
 
-export type StudioTab = "studio" | "canvas" | "ingredients" | "tasks" | "settings";
+export type StudioTab = "projects" | "studio" | "canvas" | "ingredients" | "tasks" | "settings";
 
 interface StudioShellProps {
   activeTab: StudioTab;
   onTabChange: (tab: StudioTab) => void;
+  edgeToEdge?: boolean;
+  hideProjectSwitcher?: boolean;
   bootstrap?: BootstrapInfo;
   serverName?: string;
   backendStarting?: boolean;
@@ -31,6 +33,8 @@ interface StudioShellProps {
 export function StudioShell({
   activeTab,
   onTabChange,
+  edgeToEdge = false,
+  hideProjectSwitcher = false,
   bootstrap,
   serverName,
   backendStarting = false,
@@ -119,12 +123,13 @@ export function StudioShell({
   }, [isDesktop]);
 
   const navItems: Array<{ key: StudioTab; label: string; count?: number }> = [
-    { key: "studio", label: VI.tabStudio },
-    { key: "canvas", label: VI.tabCanvas },
+    { key: "projects", label: VI.projectLabel, count: bootstrap?.project_count },
     { key: "ingredients", label: VI.tabIngredients, count: bootstrap?.ingredient_count },
     { key: "tasks", label: VI.tabTasks, count: bootstrap?.total_task_count },
     { key: "settings", label: VI.tabSettings },
   ];
+
+  const isEdgeLayout = edgeToEdge || activeTab === "canvas" || activeTab === "settings";
 
   const activeServerLabel = serverName || bootstrap?.machine?.hostname || VI.localServerName;
   const serverPillText = bootstrap?.video_codec_effective
@@ -138,8 +143,8 @@ export function StudioShell({
         className="z-40 flex h-11 w-full shrink-0 items-center border-b border-border bg-sidebar select-none"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1 pl-2 sm:gap-2 sm:pl-3.5">
-          <AppLogo appName={VI.brandName} size="sm" onClick={() => onTabChange("studio")} />
-          {onSelectProject && onCreateProject && onEditProject && (
+          <AppLogo appName={VI.brandName} size="sm" onClick={() => onTabChange("projects")} />
+          {!hideProjectSwitcher && onSelectProject && onCreateProject && onEditProject && (
             <ProjectSwitcher
               projects={projects}
               activeProject={activeProject}
@@ -158,7 +163,9 @@ export function StudioShell({
             className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto sm:gap-1"
           >
             {navItems.map((item) => {
-              const active = activeTab === item.key;
+              const active =
+                activeTab === item.key ||
+                (item.key === "projects" && (activeTab === "studio" || activeTab === "canvas"));
               return (
                 <button
                   key={item.key}
@@ -287,18 +294,12 @@ export function StudioShell({
       <main
         className={[
           "min-h-0 min-w-0 flex-1",
-          activeTab === "canvas" || activeTab === "settings"
+          isEdgeLayout
             ? "flex flex-col overflow-y-auto p-0 lg:overflow-hidden"
             : "overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 [scrollbar-gutter:stable]",
         ].join(" ")}
       >
-        <div
-          className={
-            activeTab === "canvas" || activeTab === "settings"
-              ? "flex min-h-0 w-full flex-1 flex-col"
-              : "w-full"
-          }
-        >
+        <div className={isEdgeLayout ? "flex min-h-0 w-full flex-1 flex-col" : "w-full"}>
           {children}
         </div>
       </main>

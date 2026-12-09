@@ -16,6 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from urllib.parse import quote
+
 from filelock import FileLock
 
 from app.services import voice as voice_service
@@ -29,7 +31,7 @@ VALID_MOTIONS = frozenset({"none", "zoom_in", "zoom_out", "pan_up", "pan_down"})
 VALID_TRANSITIONS = frozenset({"none", "xfade"})
 VALID_TRACKS = frozenset({"v1", "v2", "t1", "a1", "a2"})
 VALID_FLOW_MODES = frozenset({"ingredients", "frame_relay", "scene_break"})
-VALID_FLOW_STATUSES = frozenset({"missing", "matched", "duration_short"})
+VALID_FLOW_STATUSES = frozenset({"missing", "generating", "matched", "duration_short", "failed"})
 _PREVIEW_COPY_LOCK = threading.Lock()
 
 
@@ -220,6 +222,39 @@ def _normalize_a2_clip(raw: dict[str, Any], idx: int) -> dict[str, Any]:
     }
 
 
+def _optional_num(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return round(float(value), 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalize_chat_message(raw: dict[str, Any], idx: int) -> dict[str, Any]:
+    role = str(raw.get("role") or "user").strip().lower()
+    if role not in {"user", "assistant"}:
+        role = "user"
+    raw_slots = raw.get("proposed_slots")
+    proposed = (
+        [
+            _normalize_flow_slot(item, i)
+            for i, item in enumerate(raw_slots[:20])
+            if isinstance(item, dict)
+        ]
+        if isinstance(raw_slots, list)
+        else []
+    )
+    return {
+        "id": str(raw.get("id") or f"msg_{idx}_{uuid.uuid4().hex[:6]}").strip()[:64],
+        "role": role,
+        "content": str(raw.get("content") or "").strip()[:4000],
+        "idea_summary": str(raw.get("idea_summary") or "").strip()[:1000],
+        "proposed_slots": proposed,
+        "created_at": float(raw.get("created_at") or time.time()),
+    }
+
+
 def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
     try:
         slot_index = max(1, min(99, int(raw.get("slot_index") or (idx + 1))))
@@ -280,6 +315,10 @@ def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         "matched_duration_sec": round(_clamp_num(raw.get("matched_duration_sec"), 0.0, 0.0, 600.0), 2),
         "end_frame_url": str(raw.get("end_frame_url") or "")[:300],
         "prev_end_frame_url": str(raw.get("prev_end_frame_url") or "")[:300],
+        "video_url": str(raw.get("video_url") or "")[:300],
+        "audio_url": str(raw.get("audio_url") or "")[:300],
+        "node_x": _optional_num(raw.get("node_x")),
+        "node_y": _optional_num(raw.get("node_y")),
     }
 
 
@@ -335,11 +374,46 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         + [float(c["start_sec"]) + float(c["duration"]) for c in a1],
     )
     now = time.time()
+    tl_id = str(raw.get("id") or f"tl_{uuid.uuid4().hex[:8]}").strip()[:64]
+    a1_by_text = {
+        str(c.get("text") or "").strip(): str(c.get("filename") or "").strip()
+        for c in a1
+        if str(c.get("text") or "").strip() and str(c.get("filename") or "").strip()
+    }
+    for slot in flow_slots:
+        sel = str(slot.get("selected_file") or "").strip()
+        if not sel and slot.get("matched_files"):
+            sel = str(slot["matched_files"][0] or "").strip()
+            slot["selected_file"] = sel
+        slot["video_url"] = (
+            f"/api/studio/timelines/media/{tl_id}/inbox/{quote(sel, safe='')}"
+            if sel
+            else ""
+        )
+        vo_text = str(slot.get("voiceover_vi") or "").strip()
+        audio_fname = a1_by_text.get(vo_text, "")
+        slot["audio_url"] = (
+            f"/api/studio/timelines/media/{tl_id}/media/{quote(audio_fname, safe='')}"
+            if audio_fname
+            else ""
+        )
+
+    raw_chat = raw.get("flow_chat_messages") or []
+    chat_messages = [
+        _normalize_chat_message(msg, i)
+        for i, msg in enumerate(raw_chat[-40:])
+        if isinstance(msg, dict)
+    ]
+
     return {
-        "id": str(raw.get("id") or f"tl_{uuid.uuid4().hex[:8]}").strip()[:64],
+        "id": tl_id,
         "project_id": str(raw.get("project_id") or "default").strip()[:64] or "default",
         "name": str(raw.get("name") or "Timeline mới").strip()[:80] or "Timeline mới",
         "aspect": aspect,
+        "resolution": project_store._sanitize_resolution(raw.get("resolution")),
+        "target_duration_sec": project_store._sanitize_target_duration(
+            raw.get("target_duration_sec"), 60
+        ),
         "fps": 30,
         "strict_continuity": bool(raw.get("strict_continuity", True)),
         "auto_duck_bgm": bool(raw.get("auto_duck_bgm", True)),
@@ -352,6 +426,9 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         "a2_clips": a2,
         "flow_idea": str(raw.get("flow_idea") or "").strip()[:4000],
         "flow_voice_name": str(raw.get("flow_voice_name") or "").strip()[:128],
+        "flow_generator": project_store._sanitize_flow_generator(raw.get("flow_generator")),
+        "flow_execution_mode": project_store._sanitize_execution_mode(raw.get("flow_execution_mode")),
+        "flow_chat_messages": chat_messages,
         "flow_slots": flow_slots,
         "v1_layout": v1_layout,
         "total_duration": round(max_other, 3),
@@ -416,6 +493,10 @@ def list_timelines(project_id: str = "") -> list[dict[str, Any]]:
                 "project_id": tl["project_id"],
                 "name": tl["name"],
                 "aspect": tl["aspect"],
+                "resolution": tl["resolution"],
+                "target_duration_sec": tl["target_duration_sec"],
+                "flow_generator": tl["flow_generator"],
+                "flow_execution_mode": tl["flow_execution_mode"],
                 "v1_count": len(tl["v1_clips"]),
                 "a1_count": len(tl["a1_clips"]),
                 "flow_slots_count": len(tl["flow_slots"]),
@@ -685,6 +766,10 @@ def create_timeline(payload: dict[str, Any]) -> dict[str, Any]:
         "project_id": pid,
         "name": str(payload.get("name") or f"{project['name']} - Timeline").strip()[:80],
         "aspect": str(payload.get("aspect") or proj_defaults.get("video_aspect") or "9:16"),
+        "resolution": str(payload.get("resolution") or project.get("resolution") or "1080p"),
+        "target_duration_sec": payload.get("target_duration_sec") or project.get("target_duration_sec") or 60,
+        "flow_generator": str(payload.get("flow_generator") or project.get("default_video_generator") or "manual"),
+        "flow_execution_mode": str(payload.get("flow_execution_mode") or project.get("default_execution_mode") or "parallel"),
         "strict_continuity": payload.get("strict_continuity", True),
         "auto_duck_bgm": payload.get("auto_duck_bgm", True),
         "subtitle_style": payload.get("subtitle_style"),
@@ -707,9 +792,23 @@ def update_timeline(timeline_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     """Update Timeline metadata, track arrays, or apply granular NLE ops."""
     with _timeline_lock(timeline_id):
         tl = _read_timeline_locked(timeline_id)
-        for field in ("name", "project_id", "aspect", "flow_idea", "flow_voice_name"):
+        for field in (
+            "name",
+            "project_id",
+            "aspect",
+            "resolution",
+            "target_duration_sec",
+            "flow_idea",
+            "flow_voice_name",
+            "flow_generator",
+            "flow_execution_mode",
+        ):
             if field in patch and patch[field] is not None:
                 tl[field] = patch[field]
+        if isinstance(patch.get("flow_chat_messages"), list):
+            tl["flow_chat_messages"] = [
+                copy.deepcopy(m) for m in patch["flow_chat_messages"] if isinstance(m, dict)
+            ]
         if isinstance(patch.get("flow_slots"), list):
             tl["flow_slots"] = [copy.deepcopy(s) for s in patch["flow_slots"] if isinstance(s, dict)]
         for bfield in ("strict_continuity", "auto_duck_bgm"):

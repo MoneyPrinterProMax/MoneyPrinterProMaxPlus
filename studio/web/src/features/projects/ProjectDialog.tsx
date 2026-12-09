@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { Check, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
@@ -8,11 +8,17 @@ import { AppInput } from "../../components/ui/AppInput";
 import {
   createProject,
   deleteProject,
+  type FlowExecutionMode,
+  type FlowGeneratorId,
+  type FlowGeneratorInfo,
   fetchSocialAccounts,
   type ProjectSocialDefaults,
   type ProjectTemplate,
   patchProject,
+  type StudioIngredient,
   type StudioProject,
+  type TimelineAspect,
+  type TimelineResolution,
 } from "../../shared/api";
 import { VI } from "../../shared/i18n";
 import { toast } from "../../shared/toastStore";
@@ -22,6 +28,8 @@ interface ProjectDialogProps {
   mode: "create" | "edit";
   project: StudioProject | null;
   templates: ProjectTemplate[];
+  ingredients?: StudioIngredient[];
+  generators?: FlowGeneratorInfo[];
   canDelete: boolean;
   onClose: () => void;
   onSaved: (activeProjectId?: string) => void;
@@ -39,11 +47,37 @@ const FACEBOOK_MODE_OPTIONS = [
   { label: "Video Fanpage", value: "video" },
 ];
 
+const ASPECT_OPTIONS: Array<{ value: TimelineAspect; label: string }> = [
+  { value: "9:16", label: "9:16 Dọc" },
+  { value: "16:9", label: "16:9 Ngang" },
+  { value: "1:1", label: "1:1 Vuông" },
+];
+
+const RESOLUTION_OPTIONS: Array<{ value: TimelineResolution; label: string }> = [
+  { value: "720p", label: "720p HD" },
+  { value: "1080p", label: "1080p Full HD" },
+  { value: "4k", label: "4K UHD" },
+];
+
+const DURATION_PRESETS = [30, 45, 60, 90, 120] as const;
+
+const FALLBACK_GENERATORS: Array<{ value: FlowGeneratorId; label: string }> = [
+  { value: "manual", label: "Thủ công (Google Flow web)" },
+  { value: "gemini_veo", label: "Gemini Veo API" },
+  { value: "useapi_flow", label: "UseAPI (Google Flow)" },
+  { value: "wavespeed", label: "WaveSpeed AI Video" },
+  { value: "volcengine_seedance", label: "Volcano Seedance" },
+  { value: "metaso_minimax", label: "MiniMax Hailuo" },
+  { value: "pexels", label: "Pexels Stock Video" },
+];
+
 export function ProjectDialog({
   open,
   mode,
   project,
   templates,
+  ingredients = [],
+  generators = [],
   canDelete,
   onClose,
   onSaved,
@@ -52,6 +86,12 @@ export function ProjectDialog({
   const [templateId, setTemplateId] = useState("koc_review");
   const [description, setDescription] = useState("");
   const [visualStylePrompt, setVisualStylePrompt] = useState("");
+  const [aspect, setAspect] = useState<TimelineAspect>("9:16");
+  const [resolution, setResolution] = useState<TimelineResolution>("1080p");
+  const [targetDurationSec, setTargetDurationSec] = useState("60");
+  const [defaultGenerator, setDefaultGenerator] = useState<FlowGeneratorId>("manual");
+  const [defaultExecMode, setDefaultExecMode] = useState<FlowExecutionMode>("parallel");
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const [systemPrompt, setSystemPrompt] = useState("");
   const [scriptPrompt, setScriptPrompt] = useState("");
   const [ytPrivacy, setYtPrivacy] = useState<ProjectSocialDefaults["youtube_privacy"]>("private");
@@ -78,6 +118,12 @@ export function ProjectDialog({
       setTemplateId(project.template_id);
       setDescription(project.description);
       setVisualStylePrompt(project.visual_style_prompt);
+      setAspect((project.default_params?.video_aspect as TimelineAspect) || "9:16");
+      setResolution(project.resolution ?? "1080p");
+      setTargetDurationSec(String(project.target_duration_sec ?? 60));
+      setDefaultGenerator(project.default_video_generator ?? "manual");
+      setDefaultExecMode(project.default_execution_mode ?? "parallel");
+      setPinnedIds(project.pinned_ingredient_ids ?? []);
       setSystemPrompt(String(project.default_params?.custom_system_prompt ?? ""));
       setScriptPrompt(String(project.default_params?.video_script_prompt ?? ""));
       setYtPrivacy(project.social_defaults?.youtube_privacy ?? "private");
@@ -85,10 +131,19 @@ export function ProjectDialog({
       setFbMode(project.social_defaults?.facebook_mode ?? "auto");
       setHashtagsText((project.social_defaults?.default_hashtags ?? []).join(", "));
     } else {
+      const tpl = templates.find((t) => t.template_id === "koc_review") ?? templates[0];
       setName("");
-      setTemplateId("koc_review");
+      setTemplateId(tpl?.template_id ?? "koc_review");
       setDescription("");
-      setVisualStylePrompt("");
+      setVisualStylePrompt(tpl?.visual_style_prompt ?? "");
+      setAspect(
+        ((tpl?.default_params?.video_aspect as TimelineAspect) || "9:16") as TimelineAspect,
+      );
+      setResolution("1080p");
+      setTargetDurationSec("60");
+      setDefaultGenerator("manual");
+      setDefaultExecMode(tpl?.template_id === "timelapse_makeover" ? "chained" : "parallel");
+      setPinnedIds([]);
       setSystemPrompt("");
       setScriptPrompt("");
       setYtPrivacy("private");
@@ -96,7 +151,25 @@ export function ProjectDialog({
       setFbMode("auto");
       setHashtagsText("");
     }
-  }, [open, mode, project]);
+  }, [open, mode, project, templates]);
+
+  function handleSelectTemplate(nextTplId: string) {
+    setTemplateId(nextTplId);
+    const tpl = templates.find((t) => t.template_id === nextTplId);
+    if (!tpl) return;
+    setVisualStylePrompt(tpl.visual_style_prompt);
+    const tplAspect = tpl.default_params?.video_aspect;
+    if (tplAspect === "9:16" || tplAspect === "16:9" || tplAspect === "1:1") {
+      setAspect(tplAspect);
+    }
+    setDefaultExecMode(nextTplId === "timelapse_makeover" ? "chained" : "parallel");
+  }
+
+  function togglePin(id: string) {
+    setPinnedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }
 
   const fbPageOptions = [
     { label: "Theo cài đặt chung", value: "" },
@@ -106,11 +179,20 @@ export function ProjectDialog({
     })),
   ];
 
+  const generatorOptions =
+    generators.length > 0
+      ? generators.map((g) => ({
+          value: g.id,
+          label: g.configured ? g.label : `${g.label} (Chưa có key)`,
+        }))
+      : FALLBACK_GENERATORS;
+
   async function handleSubmit() {
     if (!name.trim()) {
       toast.error("Vui lòng nhập tên dự án");
       return;
     }
+    const parsedDur = Math.max(10, Math.min(600, Math.round(Number(targetDurationSec) || 60)));
     setBusy(true);
     try {
       if (mode === "create") {
@@ -118,6 +200,13 @@ export function ProjectDialog({
           name: name.trim(),
           template_id: templateId,
           description: description.trim(),
+          visual_style_prompt: visualStylePrompt.trim(),
+          target_duration_sec: parsedDur,
+          resolution,
+          default_video_generator: defaultGenerator,
+          default_execution_mode: defaultExecMode,
+          pinned_ingredient_ids: pinnedIds,
+          default_params: { video_aspect: aspect },
           set_active: true,
         });
         toast.success("Đã tạo dự án mới");
@@ -132,7 +221,13 @@ export function ProjectDialog({
           name: name.trim(),
           description: description.trim(),
           visual_style_prompt: visualStylePrompt.trim(),
+          target_duration_sec: parsedDur,
+          resolution,
+          default_video_generator: defaultGenerator,
+          default_execution_mode: defaultExecMode,
+          pinned_ingredient_ids: pinnedIds,
           default_params: {
+            video_aspect: aspect,
             custom_system_prompt: systemPrompt.trim(),
             video_script_prompt: scriptPrompt.trim(),
           },
@@ -188,7 +283,7 @@ export function ProjectDialog({
                 variant="danger"
                 iconLeft={<Trash2 className="size-3.5" />}
                 loading={busy}
-                onClick={handleDelete}
+                onClick={() => void handleDelete()}
               >
                 {confirmDelete ? "Xác nhận xóa" : VI.deleteBtn}
               </AppButton>
@@ -198,7 +293,12 @@ export function ProjectDialog({
             <AppButton size="sm" variant="secondary" onClick={onClose}>
               {VI.cancelBtn}
             </AppButton>
-            <AppButton size="sm" variant="primary" loading={busy} onClick={handleSubmit}>
+            <AppButton
+              size="sm"
+              variant="primary"
+              loading={busy}
+              onClick={() => void handleSubmit()}
+            >
               {mode === "create" ? VI.newProjectBtn : VI.saveProjectBtn}
             </AppButton>
           </div>
@@ -206,13 +306,21 @@ export function ProjectDialog({
       }
     >
       <div className="flex flex-col gap-4">
-        <AppInput
-          label="Tên dự án"
-          required
-          placeholder="KOC Linh Review"
-          value={name}
-          onChange={setName}
-        />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <AppInput
+            label="Tên dự án"
+            required
+            placeholder="Dọn Nhà Hoang Timelapse"
+            value={name}
+            onChange={setName}
+          />
+          <AppInput
+            label="Chủ đề cố định"
+            placeholder="Cải tạo nhà bỏ hoang um tùm..."
+            value={description}
+            onChange={setDescription}
+          />
+        </div>
 
         {mode === "create" && templates.length > 0 && (
           <div className="flex flex-col gap-1.5">
@@ -225,9 +333,9 @@ export function ProjectDialog({
                     key={tpl.template_id}
                     type="button"
                     aria-pressed={selected}
-                    onClick={() => setTemplateId(tpl.template_id)}
+                    onClick={() => handleSelectTemplate(tpl.template_id)}
                     className={[
-                      "ui-transition flex flex-col gap-1 rounded-[10px] border p-3 text-left",
+                      "ui-transition flex flex-col gap-1 rounded-[10px] border p-2.5 text-left",
                       selected
                         ? "border-primary bg-accent-soft"
                         : "border-border bg-muted hover:border-input-hover",
@@ -242,29 +350,135 @@ export function ProjectDialog({
           </div>
         )}
 
-        <AppInput
-          label="Mô tả ngắn"
-          placeholder="Kênh video dọc về..."
-          value={description}
-          onChange={setDescription}
-        />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <AppDropdown
+            label="Khung hình"
+            searchable={false}
+            options={ASPECT_OPTIONS}
+            value={aspect}
+            onChange={(next) => setAspect((next as TimelineAspect) ?? "9:16")}
+          />
+          <AppDropdown
+            label="Độ phân giải"
+            searchable={false}
+            options={RESOLUTION_OPTIONS}
+            value={resolution}
+            onChange={(next) => setResolution((next as TimelineResolution) ?? "1080p")}
+          />
+          <div className="flex flex-col gap-1.5">
+            <AppInput
+              type="number"
+              label="Thời lượng mục tiêu (giây)"
+              min={10}
+              max={600}
+              value={targetDurationSec}
+              onChange={setTargetDurationSec}
+            />
+            <div className="flex flex-wrap gap-1">
+              {DURATION_PRESETS.map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => setTargetDurationSec(String(sec))}
+                  className={[
+                    "rounded-[6px] border px-1.5 py-0.5 text-[11px] tabular-nums",
+                    Number(targetDurationSec) === sec
+                      ? "border-primary bg-accent-soft font-semibold text-accent-fg"
+                      : "border-border bg-muted text-muted-foreground hover:text-foreground",
+                  ].join(" ")}
+                >
+                  {sec}s
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <AppDropdown
+            label="Nguồn sinh video"
+            searchable={false}
+            options={generatorOptions}
+            value={defaultGenerator}
+            onChange={(next) => setDefaultGenerator((next as FlowGeneratorId) ?? "manual")}
+          />
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium text-foreground">Kiểu sinh các cảnh</span>
+            <div className="grid grid-cols-2 gap-1 rounded-[8px] border border-border bg-muted p-1">
+              {(
+                [
+                  { value: "parallel", label: "Sinh đồng loạt" },
+                  { value: "chained", label: "Nối tiếp End-Frame" },
+                ] as const
+              ).map((opt) => {
+                const active = defaultExecMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setDefaultExecMode(opt.value)}
+                    className={[
+                      "ui-transition h-7 rounded-[6px] px-2 text-xs",
+                      active
+                        ? "border border-border bg-card font-semibold text-foreground"
+                        : "border border-transparent font-medium text-muted-foreground hover:text-foreground",
+                    ].join(" ")}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="mppm-proj-visual" className="text-[13px] font-medium text-foreground">
+            Phong cách hình ảnh
+          </label>
+          <textarea
+            id="mppm-proj-visual"
+            rows={2}
+            placeholder="Photorealistic, natural lighting, locked camera geometry, zero text..."
+            value={visualStylePrompt}
+            onChange={(e) => setVisualStylePrompt(e.target.value)}
+            className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus:border-ring focus:outline-none"
+          />
+        </div>
+
+        {ingredients.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium text-foreground">
+              Bộ nhân vật & Props gắn cứng ({pinnedIds.length})
+            </span>
+            <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto rounded-[8px] border border-border bg-muted/40 p-2">
+              {ingredients.map((ing) => {
+                const active = pinnedIds.includes(ing.id);
+                return (
+                  <button
+                    key={ing.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => togglePin(ing.id)}
+                    className={[
+                      "ui-transition inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs",
+                      active
+                        ? "border-primary bg-accent-soft font-semibold text-accent-fg"
+                        : "border-border bg-card text-muted-foreground hover:text-foreground",
+                    ].join(" ")}
+                  >
+                    {active && <Check className="size-3" />}
+                    <span>@{ing.tag}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {mode === "edit" && (
           <>
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="mppm-proj-visual" className="text-[13px] font-medium text-foreground">
-                Phong cách hình ảnh
-              </label>
-              <textarea
-                id="mppm-proj-visual"
-                rows={2}
-                placeholder="Photorealistic, natural lighting, zero text..."
-                value={visualStylePrompt}
-                onChange={(e) => setVisualStylePrompt(e.target.value)}
-                className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus:border-ring focus:outline-none"
-              />
-            </div>
-
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="mppm-proj-sys" className="text-[13px] font-medium text-foreground">
@@ -272,7 +486,7 @@ export function ProjectDialog({
                 </label>
                 <textarea
                   id="mppm-proj-sys"
-                  rows={3}
+                  rows={2}
                   value={systemPrompt}
                   onChange={(e) => setSystemPrompt(e.target.value)}
                   className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus:border-ring focus:outline-none"
@@ -284,7 +498,7 @@ export function ProjectDialog({
                 </label>
                 <textarea
                   id="mppm-proj-scr"
-                  rows={3}
+                  rows={2}
                   value={scriptPrompt}
                   onChange={(e) => setScriptPrompt(e.target.value)}
                   className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus:border-ring focus:outline-none"

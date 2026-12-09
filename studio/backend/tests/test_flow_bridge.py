@@ -307,3 +307,168 @@ def test_mcp_flow_storyboard_and_sync_tools(flow_env: tuple[TestClient, Path]):
     # Short clip 2.0s against ~3.4s beat triggers speed slow-down >= 0.78x.
     assert sync_payload["timeline"]["v1_clips"][1]["speed"] < 1.0
     assert sync_payload["timeline"]["v1_clips"][1]["speed"] >= 0.78
+
+
+def test_project_dna_chat_per_slot_upload_and_chained_vs_parallel_generation(
+    flow_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    client, _ = flow_env
+
+    # 1. Create a project with full DNA (duration, resolution, generator, execution mode).
+    p_res = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={
+            "name": "Kênh Nhà Hoang 4K",
+            "template_id": "timelapse_makeover",
+            "description": "Cải tạo biệt thự bỏ hoang um tùm",
+            "target_duration_sec": 45,
+            "resolution": "720p",
+            "default_video_generator": "pexels",
+            "default_execution_mode": "chained",
+            "default_params": {"video_aspect": "16:9"},
+            "set_active": True,
+        },
+    )
+    assert p_res.status_code == 200
+    project = p_res.json()["project"]
+    assert project["target_duration_sec"] == 45
+    assert project["resolution"] == "720p"
+    assert project["default_video_generator"] == "pexels"
+    assert project["default_execution_mode"] == "chained"
+
+    # 2. Verify generators catalog reports manual configured and manual rejection on generate.
+    gen_res = client.get("/api/studio/timelines/flow/generators", headers=HEADERS)
+    assert gen_res.status_code == 200
+    gen_ids = [g["id"] for g in gen_res.json()["generators"]]
+    assert "manual" in gen_ids and "gemini_veo" in gen_ids
+
+    # Create a timeline inheriting project DNA.
+    tl_res = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": project["id"], "name": "Tập 01 Nhà Gỗ"},
+    )
+    assert tl_res.status_code == 200
+    tl = tl_res.json()["timeline"]
+    assert tl["aspect"] == "16:9"
+    assert tl["resolution"] == "720p"
+    assert tl["target_duration_sec"] == 45
+    assert tl["flow_generator"] == "pexels"
+    assert tl["flow_execution_mode"] == "chained"
+    tid = tl["id"]
+
+    # Empty flow refuses generation before spawn; manual generator refuses after spawn.
+    empty_err = client.post(
+        f"/api/studio/timelines/{tid}/flow/generate",
+        headers=HEADERS,
+        json={"generator": "manual", "wait": True},
+    )
+    assert empty_err.status_code == 400
+    assert empty_err.json()["code"] == "EMPTY_FLOW_SLOTS"
+
+    # 3. Chat back-and-forth with AI Director -> draft 3 scenes -> spawn nodes.
+    chat1 = client.post(
+        f"/api/studio/timelines/{tid}/flow/chat",
+        headers=HEADERS,
+        json={"message": "Lên 3 cảnh dọn cổng biệt thự Đà Lạt", "auto_spawn": False, "auto_synthesize_tts": False},
+    )
+    assert chat1.status_code == 200
+    c1_data = chat1.json()
+    assert len(c1_data["proposed_slots"]) == 3
+    assert len(c1_data["timeline"]["flow_chat_messages"]) == 2
+    assert c1_data["spawned"] is False
+
+    chat2 = client.post(
+        f"/api/studio/timelines/{tid}/flow/chat",
+        headers=HEADERS,
+        json={"message": "Chốt 2 cảnh thôi và spawn luôn", "auto_spawn": True, "auto_synthesize_tts": False},
+    )
+    assert chat2.status_code == 200
+    assert chat2.json()["spawned"] is True
+    assert len(chat2.json()["timeline"]["flow_slots"]) == 2
+
+    manual_err = client.post(
+        f"/api/studio/timelines/{tid}/flow/generate",
+        headers=HEADERS,
+        json={"generator": "manual", "wait": True},
+    )
+    assert manual_err.status_code == 400
+    assert manual_err.json()["code"] == "GENERATOR_KEY_MISSING"
+
+    # 4. Manual unnumbered upload directly onto Scene Node 2 (`?slot_index=2`).
+    raw_upload = tmp_path / "random_flow_download.mp4"
+    _make_solid_mp4(raw_upload, duration=3.5, color="#335577", size="640x360")
+    with raw_upload.open("rb") as fh:
+        up_res = client.post(
+            f"/api/studio/timelines/{tid}/flow/inbox/upload?slot_index=2&auto_synthesize_tts=false",
+            headers=HEADERS,
+            files={"files": ("random_flow_download.mp4", fh, "video/mp4")},
+        )
+    assert up_res.status_code == 200
+    slots_after_up = up_res.json()["timeline"]["flow_slots"]
+    assert slots_after_up[1]["selected_file"].startswith("S02_take01_")
+    assert "/api/studio/timelines/media/" in slots_after_up[1]["video_url"]
+    assert slots_after_up[1]["end_frame_url"].startswith(f"/api/studio/timelines/media/{tid}/end_frames/")
+
+    # 5. Mock pexels adapter + verify chained sequential execution propagates End-Frame from S01 -> S02!
+    from studio.backend import flow_generator
+
+    execution_order: list[int] = []
+    seen_start_frames: dict[int, bool] = {}
+
+    monkeypatch.setattr(config, "app", {**config.app, "pexels_api_keys": ["dummy-pexels-key"]})
+
+    orig_resolve = flow_generator._resolve_slot_start_image
+
+    def _spy_resolve(tl_arg, slot_arg, inbox_arg, mode_arg):
+        img = orig_resolve(tl_arg, slot_arg, inbox_arg, mode_arg)
+        seen_start_frames[int(slot_arg["slot_index"])] = img is not None
+        return img
+
+    def _fake_material_adapter(*, generator_id, prompt, title_vi, duration_sec, aspect, dest_path):
+        import re
+
+        m = re.search(r"S0*(\d+)_", dest_path.name)
+        idx = int(m.group(1)) if m else 0
+        execution_order.append(idx)
+        _make_solid_mp4(dest_path, duration=4.2, color="#446688", size="640x360")
+
+    monkeypatch.setattr(flow_generator, "_resolve_slot_start_image", _spy_resolve)
+    monkeypatch.setattr(flow_generator, "_run_material_adapter", _fake_material_adapter)
+
+    gen_chained = client.post(
+        f"/api/studio/timelines/{tid}/flow/generate",
+        headers=HEADERS,
+        json={
+            "generator": "pexels",
+            "execution_mode": "chained",
+            "force_regenerate": True,
+            "wait": True,
+            "auto_synthesize_tts": False,
+        },
+    )
+    assert gen_chained.status_code == 200
+    chained_tl = gen_chained.json()["timeline"]
+    assert execution_order == [1, 2]
+    assert seen_start_frames[2] is True
+    assert chained_tl["flow_slots"][1]["prev_end_frame_url"].endswith("S01_end_frame.png" + chained_tl["flow_slots"][1]["prev_end_frame_url"][chained_tl["flow_slots"][1]["prev_end_frame_url"].find("?v="):])
+    assert len(chained_tl["flow_slots"][1]["matched_files"]) == 1
+    assert len(chained_tl["flow_slots"][1]["alternate_takes"]) >= 1
+
+    # Also test parallel mode across both nodes.
+    execution_order.clear()
+    gen_parallel = client.post(
+        f"/api/studio/timelines/{tid}/flow/generate",
+        headers=HEADERS,
+        json={
+            "generator": "pexels",
+            "execution_mode": "parallel",
+            "force_regenerate": True,
+            "wait": True,
+            "auto_synthesize_tts": False,
+        },
+    )
+    assert gen_parallel.status_code == 200
+    assert sorted(execution_order) == [1, 2]
+

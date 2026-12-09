@@ -20,6 +20,11 @@ class ProjectCreateRequest(BaseModel):
     description: str = Field(default="", max_length=240)
     visual_style_prompt: str | None = Field(default=None, max_length=1000)
     default_params: dict[str, Any] | None = None
+    target_duration_sec: int = Field(default=60, ge=10, le=600)
+    resolution: str = Field(default="1080p", max_length=16)
+    default_video_generator: str = Field(default="manual", max_length=32)
+    default_execution_mode: str = Field(default="", max_length=16)
+    pinned_ingredient_ids: list[str] | None = None
     social_defaults: dict[str, Any] | None = None
     set_active: bool = True
 
@@ -33,6 +38,10 @@ class ProjectUpdateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=240)
     visual_style_prompt: str | None = Field(default=None, max_length=1000)
     default_params: dict[str, Any] | None = None
+    target_duration_sec: int | None = Field(default=None, ge=10, le=600)
+    resolution: str | None = Field(default=None, max_length=16)
+    default_video_generator: str | None = Field(default=None, max_length=32)
+    default_execution_mode: str | None = Field(default=None, max_length=16)
     pinned_ingredient_ids: list[str] | None = None
     social_defaults: dict[str, Any] | None = None
 
@@ -144,6 +153,11 @@ def create_project(body: ProjectCreateRequest) -> dict[str, Any]:
         description=body.description,
         visual_style_prompt=body.visual_style_prompt,
         default_params=body.default_params,
+        target_duration_sec=body.target_duration_sec,
+        resolution=body.resolution,
+        default_video_generator=body.default_video_generator,
+        default_execution_mode=body.default_execution_mode,
+        pinned_ingredient_ids=body.pinned_ingredient_ids,
         social_defaults=body.social_defaults,
         set_active=body.set_active,
     )

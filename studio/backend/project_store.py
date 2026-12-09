@@ -27,6 +27,11 @@ VALID_INGREDIENT_KINDS = frozenset({"character", "location", "product", "footage
 VALID_SCOPES = frozenset({"global", "project"})
 VALID_YOUTUBE_PRIVACY = frozenset({"private", "unlisted", "public"})
 VALID_FACEBOOK_MODES = frozenset({"auto", "reels", "video"})
+VALID_RESOLUTIONS = frozenset({"720p", "1080p", "4k"})
+VALID_FLOW_GENERATORS = frozenset(
+    {"manual", "gemini_veo", "useapi_flow", "wavespeed", "volcengine_seedance", "metaso_minimax", "pexels"}
+)
+VALID_EXECUTION_MODES = frozenset({"parallel", "chained"})
 
 SUPPORTED_REF_EXTENSIONS: dict[str, str] = {
     ".jpg": "JPEG",
@@ -218,6 +223,31 @@ def _ingredients_media_root() -> Path:
     return _studio_dir() / "ingredients"
 
 
+def _sanitize_resolution(raw: Any) -> str:
+    val = str(raw or "1080p").strip().lower()
+    return val if val in VALID_RESOLUTIONS else "1080p"
+
+
+def _sanitize_target_duration(raw: Any, fallback: int = 60) -> int:
+    try:
+        val = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return fallback
+    return max(10, min(600, val))
+
+
+def _sanitize_flow_generator(raw: Any) -> str:
+    val = str(raw or "manual").strip().lower()
+    return val if val in VALID_FLOW_GENERATORS else "manual"
+
+
+def _sanitize_execution_mode(raw: Any, template_id: str = "blank") -> str:
+    val = str(raw or "").strip().lower()
+    if val in VALID_EXECUTION_MODES:
+        return val
+    return "chained" if template_id == "timelapse_makeover" else "parallel"
+
+
 def _default_social_defaults() -> dict[str, Any]:
     return {
         "youtube_privacy": "private",
@@ -259,6 +289,10 @@ def _seed_default_project(now: float | None = None) -> dict[str, Any]:
         "description": "Dự án khởi tạo mặc định.",
         "visual_style_prompt": "",
         "default_params": copy.deepcopy(tpl["default_params"]),
+        "target_duration_sec": 60,
+        "resolution": "1080p",
+        "default_video_generator": "manual",
+        "default_execution_mode": "parallel",
         "pinned_ingredient_ids": [],
         "social_defaults": _default_social_defaults(),
         "created_at": ts,
@@ -302,6 +336,12 @@ def _normalize_store(raw: Any) -> dict[str, Any]:
                 "description": str(proj.get("description") or "").strip()[:240],
                 "visual_style_prompt": str(proj.get("visual_style_prompt") or "").strip()[:1000],
                 "default_params": defaults,
+                "target_duration_sec": _sanitize_target_duration(proj.get("target_duration_sec"), 60),
+                "resolution": _sanitize_resolution(proj.get("resolution")),
+                "default_video_generator": _sanitize_flow_generator(proj.get("default_video_generator")),
+                "default_execution_mode": _sanitize_execution_mode(
+                    proj.get("default_execution_mode"), tpl_id
+                ),
                 "pinned_ingredient_ids": [
                     str(item).strip()
                     for item in (proj.get("pinned_ingredient_ids") or [])
@@ -602,6 +642,11 @@ def create_project(
     description: str = "",
     visual_style_prompt: str | None = None,
     default_params: dict[str, Any] | None = None,
+    target_duration_sec: int = 60,
+    resolution: str = "1080p",
+    default_video_generator: str = "manual",
+    default_execution_mode: str = "",
+    pinned_ingredient_ids: list[str] | None = None,
     social_defaults: dict[str, Any] | None = None,
     set_active: bool = True,
 ) -> dict[str, Any]:
@@ -618,26 +663,34 @@ def create_project(
     if isinstance(default_params, dict):
         params.update(default_params)
 
-    project = {
-        "id": proj_id,
-        "name": clean_name,
-        "template_id": tpl_key,
-        "description": description.strip()[:240],
-        "visual_style_prompt": (
-            visual_style_prompt.strip()[:1000]
-            if isinstance(visual_style_prompt, str)
-            else tpl["visual_style_prompt"]
-        ),
-        "default_params": params,
-        "pinned_ingredient_ids": [],
-        "social_defaults": _sanitize_social_defaults(social_defaults),
-        "created_at": now,
-        "updated_at": now,
-    }
-
     path = _db_path()
     with _db_lock(path):
         store = _read_locked(path)
+        valid_pins = [
+            str(iid).strip()
+            for iid in (pinned_ingredient_ids or [])
+            if str(iid).strip() in store["ingredients"]
+        ]
+        project = {
+            "id": proj_id,
+            "name": clean_name,
+            "template_id": tpl_key,
+            "description": description.strip()[:240],
+            "visual_style_prompt": (
+                visual_style_prompt.strip()[:1000]
+                if isinstance(visual_style_prompt, str)
+                else tpl["visual_style_prompt"]
+            ),
+            "default_params": params,
+            "target_duration_sec": _sanitize_target_duration(target_duration_sec, 60),
+            "resolution": _sanitize_resolution(resolution),
+            "default_video_generator": _sanitize_flow_generator(default_video_generator),
+            "default_execution_mode": _sanitize_execution_mode(default_execution_mode, tpl_key),
+            "pinned_ingredient_ids": valid_pins,
+            "social_defaults": _sanitize_social_defaults(social_defaults),
+            "created_at": now,
+            "updated_at": now,
+        }
         store["projects"][proj_id] = project
         if set_active:
             store["active_project_id"] = proj_id
@@ -679,6 +732,20 @@ def update_project(project_id: str, patch: dict[str, Any]) -> dict[str, Any]:
             proj["visual_style_prompt"] = str(patch["visual_style_prompt"]).strip()[:1000]
         if isinstance(patch.get("default_params"), dict):
             proj["default_params"] = {**proj["default_params"], **patch["default_params"]}
+        if "target_duration_sec" in patch and patch["target_duration_sec"] is not None:
+            proj["target_duration_sec"] = _sanitize_target_duration(
+                patch["target_duration_sec"], int(proj.get("target_duration_sec") or 60)
+            )
+        if "resolution" in patch and patch["resolution"] is not None:
+            proj["resolution"] = _sanitize_resolution(patch["resolution"])
+        if "default_video_generator" in patch and patch["default_video_generator"] is not None:
+            proj["default_video_generator"] = _sanitize_flow_generator(
+                patch["default_video_generator"]
+            )
+        if "default_execution_mode" in patch and patch["default_execution_mode"] is not None:
+            proj["default_execution_mode"] = _sanitize_execution_mode(
+                patch["default_execution_mode"], proj.get("template_id", "blank")
+            )
         if isinstance(patch.get("pinned_ingredient_ids"), list):
             proj["pinned_ingredient_ids"] = [
                 str(iid).strip()

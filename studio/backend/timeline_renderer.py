@@ -18,6 +18,9 @@ from studio.backend.errors import StudioHttpError
 from studio.backend.log_buffer import log_buffer
 
 _ASPECT_SIZES: dict[str, dict[str, tuple[int, int]]] = {
+    "720p": {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (720, 720)},
+    "1080p": {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080)},
+    "4k": {"9:16": (2160, 3840), "16:9": (3840, 2160), "1:1": (2160, 2160)},
     "final": {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080)},
     "preview": {"9:16": (540, 960), "16:9": (960, 540), "1:1": (540, 540)},
 }
@@ -194,7 +197,8 @@ def _execute_timeline_render(
         raise StudioHttpError(500, "Thiếu FFmpeg để xuất video", "FFMPEG_MISSING")
 
     aspect = str(tl.get("aspect") or "9:16")
-    width, height = _ASPECT_SIZES.get(quality, _ASPECT_SIZES["final"]).get(aspect, (1080, 1920))
+    res_key = "preview" if quality == "preview" else str(tl.get("resolution") or "1080p").lower()
+    width, height = _ASPECT_SIZES.get(res_key, _ASPECT_SIZES["1080p"]).get(aspect, (1080, 1920))
     total_dur = max(0.5, float(tl.get("total_duration") or 0.5))
     layout_by_id = {entry["clip_id"]: entry for entry in (tl.get("v1_layout") or [])}
     track_muted = tl.get("track_muted") or {}

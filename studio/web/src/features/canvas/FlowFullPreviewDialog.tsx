@@ -1,0 +1,254 @@
+import { Film, Pause, Play, RefreshCw, SkipForward } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AppBadge } from "../../components/ui/AppBadge";
+import { AppButton } from "../../components/ui/AppButton";
+import { AppDialog } from "../../components/ui/AppDialog";
+import type { TimelineFlowSlot, TimelineSequence } from "../../shared/api";
+import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
+
+interface FlowFullPreviewDialogProps {
+  open: boolean;
+  timeline: TimelineSequence;
+  backendInfo: BackendInfo | null;
+  canAutoRegenerate: boolean;
+  onClose: () => void;
+  onRegenerateSlot: (slotIndex: number) => void;
+  onExportFinal: () => void;
+}
+
+export function FlowFullPreviewDialog({
+  open,
+  timeline,
+  backendInfo,
+  canAutoRegenerate,
+  onClose,
+  onRegenerateSlot,
+  onExportFinal,
+}: FlowFullPreviewDialogProps) {
+  const slots: TimelineFlowSlot[] = timeline.flow_slots ?? [];
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [playing, setPlaying] = useState(true);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const activeSlot = slots[activeIndex] ?? slots[0];
+  const videoSrc =
+    activeSlot?.video_url && backendInfo ? resolveMediaSrc(activeSlot.video_url, backendInfo) : "";
+  const audioSrc =
+    activeSlot?.audio_url && backendInfo ? resolveMediaSrc(activeSlot.audio_url, backendInfo) : "";
+  const isImageClip = Boolean(
+    activeSlot?.selected_file && /\.(jpg|jpeg|png|webp)$/i.test(activeSlot.selected_file),
+  );
+
+  useEffect(() => {
+    if (!open) {
+      setPlaying(false);
+      return;
+    }
+    setActiveIndex(0);
+    setPlaying(true);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !activeSlot) return;
+    const vid = videoRef.current;
+    const aud = audioRef.current;
+
+    if (playing) {
+      if (vid && !isImageClip) {
+        vid.currentTime = 0;
+        void vid.play().catch(() => {});
+      }
+      if (aud && audioSrc) {
+        aud.currentTime = 0;
+        void aud.play().catch(() => {});
+      }
+    } else {
+      vid?.pause();
+      aud?.pause();
+    }
+  }, [open, playing, audioSrc, activeSlot, isImageClip]);
+
+  // Fallback timer when slot has image or missing video (no <video onEnded>).
+  useEffect(() => {
+    if (!open || !playing || !activeSlot) return;
+    if (videoSrc && !isImageClip) return;
+    const ms = Math.max(1800, (activeSlot.tts_duration_sec || 3.5) * 1000);
+    const timer = window.setTimeout(() => {
+      if (activeIndex + 1 < slots.length) {
+        setActiveIndex((i) => i + 1);
+      } else {
+        setPlaying(false);
+      }
+    }, ms);
+    return () => window.clearTimeout(timer);
+  }, [open, playing, activeIndex, slots.length, activeSlot, videoSrc, isImageClip]);
+
+  function advanceNext() {
+    if (activeIndex + 1 < slots.length) {
+      setActiveIndex((i) => i + 1);
+    } else {
+      setPlaying(false);
+    }
+  }
+
+  return (
+    <AppDialog
+      open={open}
+      onClose={onClose}
+      size="lg"
+      title={`Xem thử toàn bộ (${slots.length} cảnh · ${timeline.aspect})`}
+      footer={
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {activeSlot && canAutoRegenerate && (
+              <AppButton
+                size="sm"
+                variant="outline"
+                iconLeft={<RefreshCw className="size-3.5" />}
+                onClick={() => {
+                  onClose();
+                  onRegenerateSlot(activeSlot.slot_index);
+                }}
+              >
+                Gen lại S{String(activeSlot.slot_index).padStart(2, "0")}
+              </AppButton>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <AppButton size="sm" variant="secondary" onClick={onClose}>
+              Đóng
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant="primary"
+              disabled={timeline.v1_clips.length === 0}
+              iconLeft={<Film className="size-3.5" />}
+              onClick={() => {
+                onClose();
+                onExportFinal();
+              }}
+            >
+              Xuất MP4
+            </AppButton>
+          </div>
+        </div>
+      }
+    >
+      {!activeSlot ? (
+        <p className="m-0 py-8 text-center text-sm text-muted-foreground">
+          Chưa có cảnh nào để phát
+        </p>
+      ) : (
+        <div className="flex flex-col gap-3">
+          <div className="relative flex h-[420px] w-full items-center justify-center overflow-hidden rounded-[10px] border border-border bg-black">
+            {videoSrc ? (
+              isImageClip ? (
+                <img
+                  src={videoSrc}
+                  alt={activeSlot.title_vi}
+                  className="h-full w-full object-contain"
+                />
+              ) : (
+                <video
+                  ref={videoRef}
+                  src={videoSrc}
+                  muted
+                  playsInline
+                  onEnded={advanceNext}
+                  className="h-full w-full object-contain"
+                >
+                  <track kind="captions" />
+                </video>
+              )
+            ) : (
+              <div className="flex flex-col items-center gap-2 px-6 text-center">
+                <AppBadge
+                  variant="warning"
+                  label={`S${String(activeSlot.slot_index).padStart(2, "0")} chưa có clip`}
+                />
+                <p className="m-0 max-w-md text-xs text-zinc-300">{activeSlot.veo_prompt_en}</p>
+              </div>
+            )}
+
+            {activeSlot.voiceover_vi && (
+              <div className="pointer-events-none absolute right-4 bottom-4 left-4 flex justify-center">
+                <span className="rounded-[8px] bg-black/75 px-3 py-1.5 text-center text-sm font-medium text-white">
+                  {activeSlot.voiceover_vi}
+                </span>
+              </div>
+            )}
+
+            {audioSrc && (
+              <audio ref={audioRef} src={audioSrc}>
+                <track kind="captions" />
+              </audio>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AppButton
+                size="sm"
+                variant="secondary"
+                iconLeft={playing ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
+                onClick={() => setPlaying((p) => !p)}
+              >
+                {playing ? "Tạm dừng" : "Phát tiếp"}
+              </AppButton>
+              <AppButton
+                size="sm"
+                variant="ghost"
+                iconLeft={<SkipForward className="size-3.5" />}
+                onClick={advanceNext}
+              >
+                Cảnh kế
+              </AppButton>
+            </div>
+            <span className="text-xs font-medium text-muted-foreground tabular-nums">
+              Đang phát S{String(activeSlot.slot_index).padStart(2, "0")} · {activeSlot.title_vi}
+            </span>
+          </div>
+
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            {slots.map((slot, idx) => {
+              const isCur = idx === activeIndex;
+              const ready = slot.status === "matched" || slot.status === "duration_short";
+              return (
+                <button
+                  key={slot.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveIndex(idx);
+                    setPlaying(true);
+                  }}
+                  className={[
+                    "ui-transition flex min-w-[96px] shrink-0 flex-col gap-0.5 rounded-[8px] border px-2.5 py-1.5 text-left text-xs",
+                    isCur
+                      ? "border-primary bg-accent-soft text-accent-fg"
+                      : "border-border bg-muted text-foreground hover:bg-secondary",
+                  ].join(" ")}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-semibold">
+                      S{String(slot.slot_index).padStart(2, "0")}
+                    </span>
+                    <span
+                      className={[
+                        "size-1.5 rounded-full",
+                        ready ? "bg-emerald-500" : "bg-amber-500",
+                      ].join(" ")}
+                    />
+                  </div>
+                  <span className="truncate text-[11px] text-muted-foreground">
+                    {slot.title_vi}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </AppDialog>
+  );
+}

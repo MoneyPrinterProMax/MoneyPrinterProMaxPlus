@@ -7,21 +7,21 @@ import { Toaster } from "./components/ui/Toaster";
 import { CanvasEditorPage } from "./features/canvas/CanvasEditorPage";
 import { IngredientsPage } from "./features/ingredients/IngredientsPage";
 import { ProjectDialog } from "./features/projects/ProjectDialog";
-import { buildRemixPayload } from "./features/projects/utils/ingredientMentions";
+import { ProjectHubPage } from "./features/projects/ProjectHubPage";
 import { SettingsPage, type SettingsSection } from "./features/settings/SettingsPage";
-import { StudioPage } from "./features/studio/StudioPage";
 import { TasksPage } from "./features/tasks/TasksPage";
 import {
   ApiError,
   fetchBootstrap,
   fetchCatalogs,
+  fetchFlowGenerators,
   fetchIngredients,
   fetchProjects,
+  fetchTimelines,
   type McpActivityEvent,
   setActiveProject,
   type TaskProjectLink,
   type TaskStatusRecord,
-  type TaskVideoPayload,
 } from "./shared/api";
 import {
   type BackendInfo,
@@ -51,7 +51,9 @@ function readInitialFollowAgent(): boolean {
 
 export function App() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<StudioTab>("studio");
+  const [activeTab, setActiveTab] = useState<StudioTab>("projects");
+  const [openedProjectId, setOpenedProjectId] = useState<string | null>(null);
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("llm");
   const [theme, setTheme] = useState<"dark" | "light">(() => readInitialTheme());
   const [followAgent, setFollowAgent] = useState<boolean>(() => readInitialFollowAgent());
@@ -61,12 +63,6 @@ export function App() {
   const [connectionRevision, setConnectionRevision] = useState(0);
   const [connectOpen, setConnectOpen] = useState(false);
   const [projectDialogMode, setProjectDialogMode] = useState<"create" | "edit" | null>(null);
-  const [remixSeed, setRemixSeed] = useState<{
-    seq: number;
-    params: TaskVideoPayload;
-    ingredientIds: string[];
-  } | null>(null);
-  const remixSeqRef = useRef(0);
   const promptedRevisionRef = useRef(-1);
 
   useEffect(() => {
@@ -149,12 +145,31 @@ export function App() {
     staleTime: 30_000,
   });
 
+  const generatorsQuery = useQuery({
+    queryKey: ["flow-generators", serverKey],
+    queryFn: fetchFlowGenerators,
+    enabled: canQueryBackend,
+    staleTime: 30_000,
+  });
+
+  const allTimelinesQuery = useQuery({
+    queryKey: ["studio-timelines-all", serverKey],
+    queryFn: () => fetchTimelines(""),
+    enabled: canQueryBackend,
+    staleTime: 15_000,
+  });
+
   const projects = projectsQuery.data?.projects ?? [];
   const activeProject =
-    projects.find((p) => p.id === projectsQuery.data?.active_project_id) ?? projects[0] ?? null;
+    projects.find((p) => p.id === (openedProjectId || projectsQuery.data?.active_project_id)) ??
+    projects[0] ??
+    null;
+  const dialogTargetProject = projects.find((p) => p.id === editingProjectId) ?? activeProject;
   const projectTemplates = projectsQuery.data?.templates ?? [];
   const projectTaskCounts = projectsQuery.data?.task_counts ?? {};
   const ingredients = ingredientsQuery.data?.ingredients ?? [];
+  const generators = generatorsQuery.data?.generators ?? [];
+  const allTimelines = allTimelinesQuery.data?.timelines ?? [];
 
   async function handleSelectProject(projectId: string) {
     try {
@@ -166,20 +181,22 @@ export function App() {
     }
   }
 
-  async function handleRemixTask(task: TaskStatusRecord, link?: TaskProjectLink | null) {
+  async function handleOpenProjectCanvas(projectId: string) {
+    setRequestedTimelineId("");
+    setOpenedProjectId(projectId);
+    setActiveTab("projects");
+    if (projectId !== projectsQuery.data?.active_project_id) {
+      await handleSelectProject(projectId);
+    }
+  }
+
+  async function handleRemixTask(_task: TaskStatusRecord, link?: TaskProjectLink | null) {
     const targetProject =
       (link?.project_id ? projects.find((p) => p.id === link.project_id) : null) ?? activeProject;
-    if (targetProject && targetProject.id !== activeProject?.id) {
-      await handleSelectProject(targetProject.id);
+    if (targetProject) {
+      await handleOpenProjectCanvas(targetProject.id);
+      toast.success(`Đã mở lại dự án ${targetProject.name}`);
     }
-    remixSeqRef.current += 1;
-    setRemixSeed({
-      seq: remixSeqRef.current,
-      params: buildRemixPayload(targetProject?.default_params ?? {}, task, link),
-      ingredientIds: link?.ingredient_ids ?? targetProject?.pinned_ingredient_ids ?? [],
-    });
-    setActiveTab("studio");
-    toast.success("Đã nạp lại cấu hình vào Studio");
   }
 
   useEffect(() => {
@@ -193,6 +210,7 @@ export function App() {
   function handleSettingsChanged() {
     void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
     void queryClient.invalidateQueries({ queryKey: ["studio-catalogs"] });
+    void queryClient.invalidateQueries({ queryKey: ["flow-generators"] });
   }
 
   function handleToggleFollowAgent(next: boolean) {
@@ -216,6 +234,7 @@ export function App() {
     }
     if (types.has("timeline")) {
       void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
       void queryClient.invalidateQueries({ queryKey: ["studio-timeline"] });
     }
     if (types.has("task")) {
@@ -230,6 +249,7 @@ export function App() {
     if (types.has("settings")) {
       void queryClient.invalidateQueries({ queryKey: ["studio-settings"] });
       void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+      void queryClient.invalidateQueries({ queryKey: ["flow-generators"] });
     }
 
     if (!followAgent) return;
@@ -247,7 +267,9 @@ export function App() {
     const latest = events[events.length - 1];
     if (!latest) return;
     if (latest.entity_type === "timeline") {
-      setActiveTab("canvas");
+      setActiveTab("projects");
+      if (latest.project_id) setOpenedProjectId(latest.project_id);
+      else if (activeProject) setOpenedProjectId(activeProject.id);
       if (latest.entity_id) setRequestedTimelineId(latest.entity_id);
     } else if (latest.entity_type === "ingredient") {
       setActiveTab("ingredients");
@@ -258,6 +280,13 @@ export function App() {
     } else if (latest.entity_type === "task" && latest.tool_name !== "studio_render_timeline") {
       setActiveTab("tasks");
     }
+  }
+
+  function handleTabChange(nextTab: StudioTab) {
+    if (nextTab === "projects" && activeTab === "projects") {
+      setOpenedProjectId(null);
+    }
+    setActiveTab(nextTab);
   }
 
   function handleBackendConnected() {
@@ -293,10 +322,15 @@ export function App() {
     setConnectOpen(true);
   }
 
+  const isProjectsWorkspace =
+    activeTab === "projects" || activeTab === "studio" || activeTab === "canvas";
+
   return (
     <StudioShell
       activeTab={activeTab}
-      onTabChange={setActiveTab}
+      onTabChange={handleTabChange}
+      edgeToEdge={isProjectsWorkspace}
+      hideProjectSwitcher={isProjectsWorkspace}
       bootstrap={bootstrapQuery.data}
       serverName={backendInfo?.serverName}
       backendStarting={backendStarting}
@@ -305,9 +339,15 @@ export function App() {
       projects={projects}
       activeProject={activeProject}
       projectTaskCounts={projectTaskCounts}
-      onSelectProject={(pid) => void handleSelectProject(pid)}
-      onCreateProject={() => setProjectDialogMode("create")}
-      onEditProject={() => setProjectDialogMode("edit")}
+      onSelectProject={(pid) => void handleOpenProjectCanvas(pid)}
+      onCreateProject={() => {
+        setEditingProjectId(null);
+        setProjectDialogMode("create");
+      }}
+      onEditProject={() => {
+        setEditingProjectId(activeProject?.id ?? null);
+        setProjectDialogMode("edit");
+      }}
       onOpenConnection={handleOpenConnection}
       headerRightSlot={
         <McpLiveBar
@@ -320,32 +360,47 @@ export function App() {
         />
       }
     >
-      {activeTab === "studio" && (
-        <StudioPage
-          key={serverKey}
-          serverId={serverId}
-          catalogs={catalogsQuery.data}
-          bootstrap={bootstrapQuery.data}
-          isRemote={isRemote}
-          activeProject={activeProject}
-          ingredients={ingredients}
-          remixSeed={remixSeed}
-          onOpenSocialSettings={() => {
-            setSettingsSection("social");
-            setActiveTab("settings");
-          }}
-        />
-      )}
-      {activeTab === "canvas" && (
-        <CanvasEditorPage
-          key={serverKey}
-          serverId={serverId}
-          activeProject={activeProject}
-          ingredients={ingredients}
-          catalogs={catalogsQuery.data}
-          requestedTimelineId={requestedTimelineId}
-        />
-      )}
+      {isProjectsWorkspace &&
+        (openedProjectId === null ? (
+          <ProjectHubPage
+            projects={projects}
+            activeProjectId={activeProject?.id ?? "default"}
+            taskCounts={projectTaskCounts}
+            timelines={allTimelines}
+            ingredients={ingredients}
+            generators={generators}
+            backendInfo={backendInfo}
+            onOpenProject={(pid) => void handleOpenProjectCanvas(pid)}
+            onCreateProject={() => {
+              setEditingProjectId(null);
+              setProjectDialogMode("create");
+            }}
+            onEditProject={(pid) => {
+              setEditingProjectId(pid);
+              setProjectDialogMode("edit");
+            }}
+          />
+        ) : (
+          <CanvasEditorPage
+            key={`${serverKey}:${activeProject?.id ?? ""}`}
+            serverId={serverId}
+            activeProject={activeProject}
+            ingredients={ingredients}
+            catalogs={catalogsQuery.data}
+            generators={generators}
+            requestedTimelineId={requestedTimelineId}
+            onBackToProjects={() => setOpenedProjectId(null)}
+            onEditProject={() => {
+              setEditingProjectId(activeProject?.id ?? null);
+              setProjectDialogMode("edit");
+            }}
+            onOpenSocialSettings={() => {
+              setSettingsSection("social");
+              setActiveTab("settings");
+            }}
+          />
+        ))}
+
       {activeTab === "ingredients" && (
         <IngredientsPage
           key={serverKey}
@@ -362,7 +417,10 @@ export function App() {
           projects={projects}
           activeProject={activeProject}
           onRemixTask={(task, link) => void handleRemixTask(task, link)}
-          onCreateNew={() => setActiveTab("studio")}
+          onCreateNew={() => {
+            setOpenedProjectId(activeProject?.id ?? projects[0]?.id ?? null);
+            setActiveTab("projects");
+          }}
           onOpenSocialSettings={() => {
             setSettingsSection("social");
             setActiveTab("settings");
@@ -393,15 +451,21 @@ export function App() {
       <ProjectDialog
         open={projectDialogMode !== null}
         mode={projectDialogMode ?? "create"}
-        project={activeProject}
+        project={dialogTargetProject}
         templates={projectTemplates}
+        ingredients={ingredients}
+        generators={generators}
         canDelete={projects.length > 1}
         onClose={() => setProjectDialogMode(null)}
-        onSaved={() => {
+        onSaved={(savedId) => {
           void queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
           void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
           void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
           void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+          if (projectDialogMode === "create" && savedId) {
+            setOpenedProjectId(savedId);
+            setActiveTab("projects");
+          }
         }}
       />
       <Toaster />

@@ -1,0 +1,530 @@
+"""Multi-engine Flow scene runner supporting parallel generation and End-Frame chained continuity."""
+
+from __future__ import annotations
+
+import mimetypes
+import os
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from app.config import config
+from app.models.schema import VideoAspect
+from app.services import material as material_service
+from studio.backend import flow_bridge, project_store, timeline_store
+from studio.backend.errors import StudioHttpError
+
+_JOBS_LOCK = threading.Lock()
+_ACTIVE_JOBS: dict[str, threading.Event] = {}
+
+FLOW_GENERATOR_SPECS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "manual",
+        "label": "Thủ công (Google Flow web)",
+        "requires_key": False,
+        "supports_start_frame": True,
+        "settings_section": "",
+        "hint_vi": "Hiện nút Copy Prompt và Upload file trên từng Node cảnh",
+    },
+    {
+        "id": "gemini_veo",
+        "label": "Gemini Veo API",
+        "requires_key": True,
+        "supports_start_frame": True,
+        "settings_section": "llm",
+        "hint_vi": "Dùng khóa Gemini API, nhận ảnh Start-Frame từ @Nguyên liệu hoặc End-Frame",
+    },
+    {
+        "id": "useapi_flow",
+        "label": "UseAPI (Google Flow)",
+        "requires_key": True,
+        "supports_start_frame": True,
+        "settings_section": "system",
+        "hint_vi": "Chạy Veo qua tài khoản Google Flow kết nối trên UseAPI",
+    },
+    {
+        "id": "wavespeed",
+        "label": "WaveSpeed AI Video",
+        "requires_key": True,
+        "supports_start_frame": False,
+        "settings_section": "tts",
+        "hint_vi": "Dùng khóa WaveSpeed AI Video trong mục Giọng đọc & Nguồn",
+    },
+    {
+        "id": "volcengine_seedance",
+        "label": "Volcano Seedance",
+        "requires_key": True,
+        "supports_start_frame": False,
+        "settings_section": "system",
+        "hint_vi": "Dùng khóa Volcano Ark Seedance trong config.toml",
+    },
+    {
+        "id": "metaso_minimax",
+        "label": "MiniMax Hailuo",
+        "requires_key": True,
+        "supports_start_frame": False,
+        "settings_section": "system",
+        "hint_vi": "Dùng khóa Metaso MiniMax trong config.toml",
+    },
+    {
+        "id": "pexels",
+        "label": "Pexels Stock Video",
+        "requires_key": True,
+        "supports_start_frame": False,
+        "settings_section": "tts",
+        "hint_vi": "Tìm clip có sẵn từ Pexels theo từng cảnh (miễn phí)",
+    },
+)
+
+
+def _has_list_key(app_key: str) -> bool:
+    raw = config.app.get(app_key)
+    if isinstance(raw, list):
+        return any(str(v).strip() for v in raw)
+    return bool(str(raw or "").strip())
+
+
+def _is_generator_configured(generator_id: str) -> bool:
+    gid = generator_id.strip().lower()
+    if gid == "manual":
+        return True
+    if gid == "gemini_veo":
+        return bool(str(config.app.get("gemini_api_key") or "").strip())
+    if gid == "wavespeed":
+        return _has_list_key("wavespeed_api_keys")
+    if gid == "pexels":
+        return _has_list_key("pexels_api_keys")
+    if gid == "useapi_flow":
+        try:
+            from app.services import useapi
+
+            return bool(str(useapi.get_api_key() or "").strip())
+        except Exception:
+            return False
+    if gid == "volcengine_seedance":
+        try:
+            from app.services import volcengine_seedance
+
+            return bool(str(volcengine_seedance.get_api_key() or "").strip())
+        except Exception:
+            return False
+    if gid == "metaso_minimax":
+        try:
+            from app.services import metaso_minimax
+
+            return bool(str(metaso_minimax.get_api_key() or "").strip())
+        except Exception:
+            return False
+    return False
+
+
+def list_flow_generators() -> list[dict[str, Any]]:
+    """Return available Flow video generators paired with live API-key configuration status."""
+    return [{**spec, "configured": _is_generator_configured(spec["id"])} for spec in FLOW_GENERATOR_SPECS]
+
+
+def _aspect_enum(aspect: str) -> VideoAspect:
+    if aspect == "16:9":
+        return VideoAspect.landscape
+    if aspect == "1:1":
+        return VideoAspect.square
+    return VideoAspect.portrait
+
+
+def _download_url_to_file(url: str, dest_path: Path) -> None:
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".flowgen-", suffix=".tmp", dir=str(dest_path.parent))
+    tmp_path = Path(tmp_name)
+    os.close(fd)
+    try:
+        resp = requests.get(
+            url,
+            stream=True,
+            timeout=(20, 180),
+            proxies=config.proxy,
+        )
+        resp.raise_for_status()
+        with tmp_path.open("wb") as handle:
+            for chunk in resp.iter_content(chunk_size=1024 * 256):
+                if chunk:
+                    handle.write(chunk)
+        if tmp_path.stat().st_size <= 0:
+            raise StudioHttpError(502, "Tệp video tải về bị rỗng", "EMPTY_GENERATED_VIDEO")
+        os.replace(tmp_path, dest_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _resolve_slot_start_image(
+    tl: dict[str, Any],
+    slot: dict[str, Any],
+    inbox_dir: Path,
+    execution_mode: str,
+) -> Path | None:
+    sidx = int(slot["slot_index"])
+    if execution_mode == "chained" and sidx > 1 and slot.get("flow_mode") != "scene_break":
+        prev_end = (inbox_dir / "end_frames" / f"S{sidx - 1:02d}_end_frame.png").resolve()
+        if prev_end.is_file() and prev_end.stat().st_size > 0:
+            return prev_end
+
+    candidate_ing_ids: list[str] = []
+    if slot.get("anchor_ingredient_id"):
+        candidate_ing_ids.append(str(slot["anchor_ingredient_id"]))
+    all_ing = project_store.list_ingredients(project_id=tl.get("project_id") or "", include_global=True)
+    for tag in slot.get("ingredient_tags") or []:
+        matched = next((i["id"] for i in all_ing if i.get("tag", "").lower() == str(tag).lower()), "")
+        if matched and matched not in candidate_ing_ids:
+            candidate_ing_ids.append(matched)
+
+    for iid in candidate_ing_ids:
+        ing = next((i for i in all_ing if i["id"] == iid), None)
+        if not ing:
+            continue
+        assets = ing.get("reference_assets") or []
+        primary = next((a for a in assets if a.get("is_primary")), assets[0] if assets else None)
+        if primary:
+            try:
+                asset_path, _ = project_store.resolve_ingredient_asset_path(iid, primary["id"])
+                if asset_path.is_file():
+                    return asset_path
+            except Exception:
+                continue
+    return None
+
+
+def _run_gemini_veo(
+    *,
+    prompt: str,
+    duration_sec: int,
+    aspect: str,
+    resolution: str,
+    start_image: Path | None,
+    dest_path: Path,
+    cancel_event: threading.Event,
+) -> None:
+    from google import genai
+    from google.genai import types
+
+    api_key = str(config.app.get("gemini_api_key") or "").strip()
+    if not api_key:
+        raise StudioHttpError(400, "Thiếu gemini_api_key để chạy Gemini Veo", "GENERATOR_KEY_MISSING")
+
+    client = genai.Client(api_key=api_key)
+    model_id = str(config.app.get("gemini_veo_model") or "veo-2.0-generate-001").strip()
+    veo_dur = 8 if duration_sec >= 6 else 5
+    veo_aspect = aspect if aspect in {"16:9", "9:16"} else "16:9"
+
+    image_arg = None
+    if start_image and start_image.is_file():
+        mime = mimetypes.guess_type(str(start_image))[0] or "image/png"
+        image_arg = types.Image(image_bytes=start_image.read_bytes(), mime_type=mime)
+
+    cfg_kwargs: dict[str, Any] = {
+        "aspect_ratio": veo_aspect,
+        "duration_seconds": veo_dur,
+    }
+    if resolution in {"720p", "1080p"} and "veo-3" in model_id.lower():
+        cfg_kwargs["resolution"] = resolution
+
+    op = client.models.generate_videos(
+        model=model_id,
+        prompt=prompt,
+        image=image_arg,
+        config=types.GenerateVideosConfig(**cfg_kwargs),
+    )
+    deadline = time.monotonic() + 600.0
+    while not op.done:
+        if cancel_event.is_set():
+            raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+        if time.monotonic() > deadline:
+            raise StudioHttpError(504, "Gemini Veo quá thời gian chờ", "GENERATOR_TIMEOUT")
+        time.sleep(6.0)
+        op = client.operations.get(op)
+
+    videos = (op.response.generated_videos if op.response else None) or []
+    if not videos or not videos[0].video:
+        raise StudioHttpError(502, "Gemini Veo không trả về video", "EMPTY_GENERATED_VIDEO")
+
+    video_bytes = client.files.download(file=videos[0])
+    if not video_bytes:
+        raise StudioHttpError(502, "Tệp video Veo bị rỗng", "EMPTY_GENERATED_VIDEO")
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    dest_path.write_bytes(video_bytes)
+
+
+def _run_material_adapter(
+    *,
+    generator_id: str,
+    prompt: str,
+    title_vi: str,
+    duration_sec: int,
+    aspect: str,
+    dest_path: Path,
+) -> None:
+    aspect_enum = _aspect_enum(aspect)
+    search_term = prompt if generator_id != "pexels" else flow_bridge.fold_vi_ascii(title_vi or prompt[:60])
+
+    if generator_id == "useapi_flow":
+        from app.services import useapi
+
+        items = useapi.generate_videos(search_term, duration_sec, aspect_enum)
+    elif generator_id == "wavespeed":
+        items = material_service.generate_videos_wavespeed(search_term, duration_sec, aspect_enum)
+    elif generator_id == "volcengine_seedance":
+        from app.services import volcengine_seedance
+
+        items = volcengine_seedance.generate_videos(search_term, duration_sec, aspect_enum)
+    elif generator_id == "metaso_minimax":
+        from app.services import metaso_minimax
+
+        items = metaso_minimax.generate_videos(search_term, duration_sec, aspect_enum)
+    elif generator_id == "pexels":
+        items = material_service.search_videos_pexels(search_term, max(3, duration_sec), aspect_enum)
+    else:
+        raise StudioHttpError(400, f"Nguồn sinh video không hỗ trợ: {generator_id}", "INVALID_GENERATOR")
+
+    if not items or not getattr(items[0], "url", ""):
+        raise StudioHttpError(502, f"Nguồn {generator_id} không trả về clip nào", "EMPTY_GENERATED_VIDEO")
+    _download_url_to_file(items[0].url, dest_path)
+
+
+def _generate_one_slot_clip(
+    timeline_id: str,
+    slot_index: int,
+    generator_id: str,
+    execution_mode: str,
+    cancel_event: threading.Event,
+    auto_synthesize_tts: bool,
+) -> None:
+    if cancel_event.is_set():
+        return
+
+    with timeline_store._timeline_lock(timeline_id):
+        tl = timeline_store._read_timeline_locked(timeline_id)
+        slot = next((s for s in tl["flow_slots"] if int(s["slot_index"]) == slot_index), None)
+        if slot is None:
+            return
+        slot["status"] = "generating"
+        slot["status_note"] = f"Đang chạy {generator_id}..."
+        timeline_store._write_timeline_locked(timeline_id, tl)
+
+    inbox_dir = flow_bridge.flow_inbox_dir(timeline_id, create=True)
+    start_img = _resolve_slot_start_image(tl, slot, inbox_dir, execution_mode)
+    prompt = str(slot.get("veo_prompt_en") or slot.get("title_vi") or f"Scene {slot_index}").strip()
+    if start_img and execution_mode == "chained" and "continue seamlessly" not in prompt.lower():
+        prompt = f"Continue seamlessly from the reference start frame. {prompt}"
+    dur_sec = max(4, int(slot.get("recommended_flow_seconds") or 5))
+    dest_path = flow_bridge.reserve_slot_take_path(inbox_dir, slot_index, generator_id, ".mp4")
+
+    try:
+        if generator_id == "gemini_veo":
+            _run_gemini_veo(
+                prompt=prompt,
+                duration_sec=dur_sec,
+                aspect=tl["aspect"],
+                resolution=tl["resolution"],
+                start_image=start_img,
+                dest_path=dest_path,
+                cancel_event=cancel_event,
+            )
+        else:
+            _run_material_adapter(
+                generator_id=generator_id,
+                prompt=prompt,
+                title_vi=str(slot.get("title_vi") or ""),
+                duration_sec=dur_sec,
+                aspect=tl["aspect"],
+                dest_path=dest_path,
+            )
+
+        with timeline_store._timeline_lock(timeline_id):
+            latest_tl = timeline_store._read_timeline_locked(timeline_id)
+            for item in latest_tl["flow_slots"]:
+                if int(item["slot_index"]) == slot_index:
+                    item["selected_file"] = dest_path.name
+                    item["status"] = "matched"
+                    item["status_note"] = ""
+                    break
+            timeline_store._write_timeline_locked(timeline_id, latest_tl)
+
+        flow_bridge.sync_flow_inbox(
+            timeline_id,
+            pace_mode="smart_fit",
+            auto_harmonize=True,
+            auto_synthesize_tts=auto_synthesize_tts,
+        )
+    except Exception as exc:
+        msg = getattr(exc, "message", str(exc))[:220]
+        with timeline_store._timeline_lock(timeline_id):
+            latest_tl = timeline_store._read_timeline_locked(timeline_id)
+            for item in latest_tl["flow_slots"]:
+                if int(item["slot_index"]) == slot_index:
+                    if item.get("matched_files"):
+                        item["status"] = "matched"
+                        item["status_note"] = f"Lỗi gen lại: {msg}"[:220]
+                    else:
+                        item["status"] = "failed"
+                        item["status_note"] = msg
+                    break
+            timeline_store._write_timeline_locked(timeline_id, latest_tl)
+        if isinstance(exc, StudioHttpError):
+            raise
+        raise StudioHttpError(500, msg, "SCENE_GENERATION_FAILED") from exc
+
+
+def start_flow_generation(
+    timeline_id: str,
+    *,
+    generator: str = "",
+    execution_mode: str = "",
+    slot_indices: list[int] | None = None,
+    force_regenerate: bool = False,
+    wait: bool = False,
+    auto_synthesize_tts: bool = True,
+) -> dict[str, Any]:
+    """Run AI video generation across Flow Scene Nodes in parallel or chained End-Frame order."""
+    with _JOBS_LOCK:
+        active = _ACTIVE_JOBS.get(timeline_id)
+        if active is not None and not active.is_set():
+            raise StudioHttpError(409, "Flow đang sinh cảnh, vui lòng chờ", "GENERATION_ALREADY_RUNNING")
+
+    with timeline_store._timeline_lock(timeline_id):
+        tl = timeline_store._read_timeline_locked(timeline_id)
+
+    slots = list(tl.get("flow_slots") or [])
+    if not slots:
+        raise StudioHttpError(400, "Chưa có Scene Node nào để chạy", "EMPTY_FLOW_SLOTS")
+
+    use_gen = project_store._sanitize_flow_generator(generator or tl.get("flow_generator") or "manual")
+    use_mode = project_store._sanitize_execution_mode(execution_mode or tl.get("flow_execution_mode") or "parallel")
+
+    if use_gen == "manual":
+        raise StudioHttpError(
+            400,
+            "Đang chọn Thủ công Google Flow - dùng Copy Prompt & Upload file hoặc chọn nguồn API AI",
+            "GENERATOR_KEY_MISSING",
+        )
+    if not _is_generator_configured(use_gen):
+        raise StudioHttpError(
+            400,
+            f"Nguồn '{use_gen}' chưa có khóa API trong Cài đặt",
+            "GENERATOR_KEY_MISSING",
+        )
+
+    requested_set = {int(i) for i in (slot_indices or []) if 1 <= int(i) <= 99}
+    target_indices: list[int] = []
+    for slot in sorted(slots, key=lambda s: int(s["slot_index"])):
+        sidx = int(slot["slot_index"])
+        if requested_set and sidx not in requested_set:
+            continue
+        if requested_set or force_regenerate or slot.get("status") not in {"matched", "duration_short"}:
+            target_indices.append(sidx)
+
+    if not target_indices:
+        return {
+            "timeline": timeline_store.get_timeline(timeline_id, run_audit=True),
+            "started_slots": [],
+            "generator": use_gen,
+            "execution_mode": use_mode,
+        }
+
+    target_set = set(target_indices)
+    with timeline_store._timeline_lock(timeline_id):
+        tl = timeline_store._read_timeline_locked(timeline_id)
+        tl["flow_generator"] = use_gen
+        tl["flow_execution_mode"] = use_mode
+        for slot in tl["flow_slots"]:
+            if int(slot["slot_index"]) in target_set:
+                slot["status"] = "generating"
+                slot["status_note"] = "Đang chờ chạy..."
+        tl["updated_at"] = time.time()
+        timeline_store._write_timeline_locked(timeline_id, tl)
+
+    cancel_event = threading.Event()
+    with _JOBS_LOCK:
+        _ACTIVE_JOBS[timeline_id] = cancel_event
+
+    def _run_job() -> None:
+        try:
+            if use_mode == "parallel" and len(target_indices) > 1:
+                with ThreadPoolExecutor(max_workers=min(3, len(target_indices))) as pool:
+                    futures = [
+                        pool.submit(
+                            _generate_one_slot_clip,
+                            timeline_id,
+                            sidx,
+                            use_gen,
+                            use_mode,
+                            cancel_event,
+                            auto_synthesize_tts,
+                        )
+                        for sidx in target_indices
+                    ]
+                    for fut in futures:
+                        try:
+                            fut.result()
+                        except Exception:
+                            pass
+            else:
+                for sidx in target_indices:
+                    if cancel_event.is_set():
+                        break
+                    try:
+                        _generate_one_slot_clip(
+                            timeline_id,
+                            sidx,
+                            use_gen,
+                            use_mode,
+                            cancel_event,
+                            auto_synthesize_tts,
+                        )
+                    except Exception:
+                        if len(target_indices) == 1 and wait:
+                            raise
+                        continue
+        finally:
+            with _JOBS_LOCK:
+                if _ACTIVE_JOBS.get(timeline_id) is cancel_event:
+                    _ACTIVE_JOBS.pop(timeline_id, None)
+
+    if wait:
+        _run_job()
+        return {
+            "timeline": timeline_store.get_timeline(timeline_id, run_audit=True),
+            "started_slots": target_indices,
+            "generator": use_gen,
+            "execution_mode": use_mode,
+        }
+
+    thread = threading.Thread(target=_run_job, name=f"flow-gen-{timeline_id[:8]}", daemon=True)
+    thread.start()
+    return {
+        "timeline": timeline_store.get_timeline(timeline_id, run_audit=False),
+        "started_slots": target_indices,
+        "generator": use_gen,
+        "execution_mode": use_mode,
+    }
+
+
+def cancel_flow_generation(timeline_id: str) -> dict[str, Any]:
+    """Cancel an active Scene Node generation run and clear pending spinners."""
+    with _JOBS_LOCK:
+        ev = _ACTIVE_JOBS.pop(timeline_id, None)
+        if ev is not None:
+            ev.set()
+
+    with timeline_store._timeline_lock(timeline_id):
+        tl = timeline_store._read_timeline_locked(timeline_id)
+        for slot in tl["flow_slots"]:
+            if slot.get("status") == "generating":
+                slot["status"] = "matched" if slot.get("matched_files") else "missing"
+                slot["status_note"] = ""
+        tl["updated_at"] = time.time()
+        timeline_store._write_timeline_locked(timeline_id, tl)
+
+    return {"timeline": timeline_store.get_timeline(timeline_id, run_audit=True), "cancelled": True}
