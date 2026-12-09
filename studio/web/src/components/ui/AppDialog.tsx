@@ -84,7 +84,7 @@ export function AppDialog({
             </button>
           )}
         </header>
-        <div className="max-h-[75vh] overflow-y-auto p-5">{children}</div>
+        <div className="max-h-[75vh] overflow-y-auto overscroll-contain p-5">{children}</div>
         {footer && (
           <footer className="flex items-center justify-end gap-2 border-t border-border bg-muted px-5 py-3.5">
             {footer}

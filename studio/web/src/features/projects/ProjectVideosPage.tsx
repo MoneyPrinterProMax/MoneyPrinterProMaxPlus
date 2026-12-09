@@ -10,7 +10,7 @@ import {
   Share2,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
@@ -46,6 +46,16 @@ interface ProjectVideosPageProps {
 }
 
 type VideoFilter = "all" | "active" | "done" | "published";
+
+function readInitialVideoFilter(): VideoFilter {
+  try {
+    const val = new URLSearchParams(window.location.search).get("vfilter");
+    if (val === "active" || val === "done" || val === "published") return val;
+  } catch {
+    // Ignore URL errors.
+  }
+  return "all";
+}
 
 interface ProjectVideoRow {
   key: string;
@@ -185,12 +195,43 @@ export function ProjectVideosPage({
   onOpenSocialSettings,
 }: ProjectVideosPageProps) {
   const queryClient = useQueryClient();
-  const [filter, setFilter] = useState<VideoFilter>("all");
+  const [filter, setFilter] = useState<VideoFilter>(() => readInitialVideoFilter());
   const [creating, setCreating] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [deleteBusyKey, setDeleteBusyKey] = useState<string | null>(null);
   const [previewRow, setPreviewRow] = useState<{ title: string; src: string } | null>(null);
   const [publishTarget, setPublishTarget] = useState<ProjectVideoRow | null>(null);
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (filter === "all") params.delete("vfilter");
+      else params.set("vfilter", filter);
+      const nextSearch = params.toString();
+      const targetUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (targetUrl !== currentUrl) {
+        window.history.replaceState(null, "", targetUrl);
+      }
+    } catch {
+      // Ignore history errors.
+    }
+  }, [filter]);
+
+  useEffect(() => {
+    if (!confirmDeleteKey) return;
+    const timer = window.setTimeout(() => setConfirmDeleteKey(null), 4_000);
+    function onDocPointerDown(e: PointerEvent) {
+      if (!(e.target as HTMLElement | null)?.closest("[data-confirm-delete]")) {
+        setConfirmDeleteKey(null);
+      }
+    }
+    document.addEventListener("pointerdown", onDocPointerDown);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("pointerdown", onDocPointerDown);
+    };
+  }, [confirmDeleteKey]);
 
   const timelinesQuery = useQuery({
     queryKey: ["studio-timelines", serverId, project.id],
@@ -459,7 +500,7 @@ export function ProjectVideosPage({
                               <div
                                 style={{ width: `${row.progress}%` }}
                                 className={[
-                                  "h-full rounded-full transition-all",
+                                  "h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none",
                                   row.statusVariant === "danger"
                                     ? "bg-destructive"
                                     : row.isDone
@@ -529,16 +570,18 @@ export function ProjectVideosPage({
                                 Đăng
                               </AppButton>
                             )}
-                            <AppButton
-                              size="sm"
-                              variant={confirmDel ? "danger" : "ghost"}
-                              loading={busyDel}
-                              aria-label={confirmDel ? "Xác nhận xóa" : `Xóa ${row.title}`}
-                              iconLeft={<Trash2 className="size-3.5" />}
-                              onClick={() => void handleDeleteRow(row)}
-                            >
-                              {confirmDel ? "Xác nhận" : ""}
-                            </AppButton>
+                            <span data-confirm-delete className="inline-flex">
+                              <AppButton
+                                size="sm"
+                                variant={confirmDel ? "danger" : "ghost"}
+                                loading={busyDel}
+                                aria-label={confirmDel ? "Xác nhận xóa" : `Xóa ${row.title}`}
+                                iconLeft={<Trash2 className="size-3.5" />}
+                                onClick={() => void handleDeleteRow(row)}
+                              >
+                                {confirmDel ? "Xác nhận" : ""}
+                              </AppButton>
+                            </span>
                           </div>
                         </td>
                       </tr>

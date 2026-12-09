@@ -132,6 +132,7 @@ export function CanvasEditorPage({
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
   const [lastRenderedTaskId, setLastRenderedTaskId] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [confirmDeleteVideo, setConfirmDeleteVideo] = useState(false);
 
   const saveTimerRef = useRef<number | null>(null);
   const lastRemoteUpdatedAtRef = useRef<number>(0);
@@ -140,7 +141,25 @@ export function CanvasEditorPage({
 
   useEffect(() => {
     void getBackendInfo().then(setBackendInfo);
+    return () => {
+      document.body.classList.remove("select-none");
+    };
   }, []);
+
+  useEffect(() => {
+    if (!confirmDeleteVideo) return;
+    const timer = window.setTimeout(() => setConfirmDeleteVideo(false), 4_000);
+    function onDocPointerDown(e: PointerEvent) {
+      if (!(e.target as HTMLElement | null)?.closest("[data-confirm-video-delete]")) {
+        setConfirmDeleteVideo(false);
+      }
+    }
+    document.addEventListener("pointerdown", onDocPointerDown);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("pointerdown", onDocPointerDown);
+    };
+  }, [confirmDeleteVideo]);
 
   const timelinesQuery = useQuery({
     queryKey: ["studio-timelines", serverId, activeProject?.id ?? ""],
@@ -959,6 +978,7 @@ export function CanvasEditorPage({
               aria-label="Chọn video"
               value={draft.id}
               onChange={(e) => {
+                setConfirmDeleteVideo(false);
                 setActiveTimelineId(e.target.value);
                 onSelectTimeline?.(e.target.value);
                 setSelection(null);
@@ -980,15 +1000,30 @@ export function CanvasEditorPage({
             >
               <Plus className="size-3.5" />
             </button>
-            <button
-              type="button"
-              aria-label="Xóa video"
-              title="Xóa video"
-              onClick={() => void handleDeleteTimeline(draft.id)}
-              className="ui-transition inline-flex size-7 items-center justify-center rounded-[7px] border border-border bg-secondary text-destructive-fg hover:bg-destructive-soft"
-            >
-              <Trash2 className="size-3.5" />
-            </button>
+            <span data-confirm-video-delete className="inline-flex">
+              <button
+                type="button"
+                aria-label={confirmDeleteVideo ? "Xác nhận xóa video" : "Xóa video"}
+                title={confirmDeleteVideo ? "Xác nhận xóa video" : "Xóa video"}
+                onClick={() => {
+                  if (!confirmDeleteVideo) {
+                    setConfirmDeleteVideo(true);
+                    return;
+                  }
+                  setConfirmDeleteVideo(false);
+                  void handleDeleteTimeline(draft.id);
+                }}
+                className={[
+                  "ui-transition inline-flex h-7 items-center justify-center gap-1 rounded-[7px] border px-2 text-xs font-medium",
+                  confirmDeleteVideo
+                    ? "border-destructive bg-destructive text-destructive-foreground"
+                    : "w-7 border-border bg-secondary px-0 text-destructive-fg hover:bg-destructive-soft",
+                ].join(" ")}
+              >
+                <Trash2 className="size-3.5" />
+                {confirmDeleteVideo && <span>Xác nhận</span>}
+              </button>
+            </span>
           </div>
 
           <span aria-hidden="true" className="hidden h-4 w-px bg-border-strong xl:block" />
@@ -1413,6 +1448,7 @@ export function CanvasEditorPage({
             aria-label="Kéo hoặc nhấn mũi tên lên/xuống để đổi chiều cao Timeline"
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
+              document.body.classList.add("select-none");
               resizeDragRef.current = { startY: e.clientY, origH: timelineHeight };
             }}
             onPointerMove={(e) => {
@@ -1423,9 +1459,11 @@ export function CanvasEditorPage({
             }}
             onPointerUp={() => {
               resizeDragRef.current = null;
+              document.body.classList.remove("select-none");
             }}
             onPointerCancel={() => {
               resizeDragRef.current = null;
+              document.body.classList.remove("select-none");
             }}
             onKeyDown={(e) => {
               if (e.key === "ArrowUp") {

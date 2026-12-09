@@ -24,6 +24,7 @@ export function FlowIngredientPicker({
 }: FlowIngredientPickerProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedItems = useMemo(
@@ -38,6 +39,9 @@ export function FlowIngredientPicker({
 
   useEffect(() => {
     if (!open) return;
+    const firstBtn = dialogRef.current?.querySelector<HTMLButtonElement>("button");
+    firstBtn?.focus();
+
     function onDocPointerDown(e: PointerEvent) {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -53,6 +57,19 @@ export function FlowIngredientPicker({
       document.removeEventListener("keydown", onDocKeyDown);
     };
   }, [open]);
+
+  function handlePopoverKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const buttons = Array.from(
+      dialogRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+    );
+    if (buttons.length === 0) return;
+    e.preventDefault();
+    const activeIdx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const delta = e.key === "ArrowDown" ? 1 : -1;
+    const nextIdx = activeIdx < 0 ? 0 : (activeIdx + delta + buttons.length) % buttons.length;
+    buttons[nextIdx]?.focus();
+  }
 
   function toggleIngredient(id: string) {
     if (selectedSet.has(id)) {
@@ -85,6 +102,9 @@ export function FlowIngredientPicker({
               <img
                 src={thumb}
                 alt={ing.name}
+                width={14}
+                height={14}
+                loading="lazy"
                 className="size-3.5 shrink-0 rounded-full object-cover"
               />
             )}
@@ -104,7 +124,7 @@ export function FlowIngredientPicker({
       <button
         type="button"
         aria-expanded={open}
-        aria-haspopup="listbox"
+        aria-haspopup="dialog"
         onClick={() => setOpen((v) => !v)}
         className={[
           "ui-transition inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong bg-muted/60 font-medium text-foreground hover:border-primary hover:bg-secondary",
@@ -117,11 +137,13 @@ export function FlowIngredientPicker({
 
       {open && (
         <div
+          ref={dialogRef}
           role="dialog"
           aria-label="Chọn nguyên liệu"
+          onKeyDown={handlePopoverKeyDown}
           className="absolute top-full left-0 z-40 mt-1.5 flex w-64 flex-col rounded-[10px] border border-border bg-card shadow-lg"
         >
-          <div className="max-h-56 overflow-y-auto p-1.5">
+          <div className="max-h-56 overflow-y-auto overscroll-contain p-1.5">
             {orderedIngredients.length === 0 ? (
               <p className="m-0 px-2.5 py-3 text-center text-xs text-muted-foreground">
                 Chưa có nguyên liệu
@@ -150,6 +172,9 @@ export function FlowIngredientPicker({
                           <img
                             src={thumb}
                             alt={ing.name}
+                            width={20}
+                            height={20}
+                            loading="lazy"
                             className="size-5 shrink-0 rounded-[4px] object-cover"
                           />
                         ) : (

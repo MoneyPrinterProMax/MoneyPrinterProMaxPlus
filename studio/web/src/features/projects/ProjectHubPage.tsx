@@ -67,12 +67,14 @@ export function ProjectHubPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="ui-transition flex h-9 w-56 items-center gap-2 rounded-[8px] border border-input bg-input-bg px-2.5 text-[13px] focus-within:border-ring">
+          <div className="ui-transition flex h-9 w-56 items-center gap-2 rounded-[8px] border border-input bg-input-bg px-2.5 text-[13px] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30">
             <Search className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               type="search"
+              name="project-search"
+              autoComplete="off"
               aria-label="Tìm dự án"
-              placeholder="Tìm dự án..."
+              placeholder="Tìm dự án…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
@@ -186,6 +188,9 @@ export function ProjectHubPage({
                               <img
                                 src={thumbUrl}
                                 alt={ing.name}
+                                width={16}
+                                height={16}
+                                loading="lazy"
                                 className="size-4 rounded-full object-cover"
                               />
                             )}

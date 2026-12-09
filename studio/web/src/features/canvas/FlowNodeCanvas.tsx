@@ -107,7 +107,11 @@ function slotStatusMeta(status: TimelineFlowSlot["status"]) {
     return { label: "Hụt giờ", variant: "warning" as const, dot: "bg-amber-500" };
   }
   if (status === "generating") {
-    return { label: "Đang gen", variant: "default" as const, dot: "bg-sky-500 animate-pulse" };
+    return {
+      label: "Đang gen",
+      variant: "default" as const,
+      dot: "bg-sky-500 motion-safe:animate-pulse",
+    };
   }
   if (status === "failed") return { label: "Lỗi", variant: "danger" as const, dot: "bg-red-500" };
   return { label: "Chờ clip", variant: "soft" as const, dot: "bg-zinc-500" };
@@ -155,6 +159,7 @@ export function FlowNodeCanvas({
   const [editCamera, setEditCamera] = useState("");
   const [editTags, setEditTags] = useState<string[]>([]);
   const [savingInspector, setSavingInspector] = useState(false);
+  const [confirmDeleteSlot, setConfirmDeleteSlot] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const panDragRef = useRef<{
@@ -176,6 +181,11 @@ export function FlowNodeCanvas({
     [slots, selectedSlotIdx],
   );
 
+  useEffect(() => {
+    if (!confirmDeleteSlot) return;
+    const timer = window.setTimeout(() => setConfirmDeleteSlot(false), 4_000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteSlot]);
   useEffect(() => {
     if (!selectedSlot) return;
     setEditTitle(selectedSlot.title_vi);
@@ -472,7 +482,7 @@ export function FlowNodeCanvas({
               : undefined
           }
           className={[
-            "flex min-h-6 items-center justify-between gap-2",
+            "flex min-h-6 items-center justify-between gap-2 select-none",
             positioned ? "cursor-grab active:cursor-grabbing" : "",
           ].join(" ")}
         >
@@ -489,9 +499,10 @@ export function FlowNodeCanvas({
             <button
               type="button"
               aria-label={`Chỉnh sửa S${String(slot.slot_index).padStart(2, "0")}`}
-              onClick={() =>
-                setSelectedSlotIdx((cur) => (cur === slot.slot_index ? null : slot.slot_index))
-              }
+              onClick={() => {
+                setConfirmDeleteSlot(false);
+                setSelectedSlotIdx((cur) => (cur === slot.slot_index ? null : slot.slot_index));
+              }}
               className="ui-transition inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
               <SlidersHorizontal className="size-3.5" />
@@ -504,7 +515,7 @@ export function FlowNodeCanvas({
           <div className="flex h-28 flex-col items-center justify-center gap-2 rounded-[8px] border border-primary/30 bg-accent-soft/50 px-3 text-center">
             <Loader2 className="size-5 animate-spin text-primary" />
             <span className="text-xs font-medium text-foreground">
-              {slot.status_note || "Đang tạo..."}
+              {slot.status_note || "Đang tạo…"}
             </span>
             <AppButton size="sm" variant="outline" onClick={() => void onCancelGeneration()}>
               Hủy
@@ -513,7 +524,14 @@ export function FlowNodeCanvas({
         ) : videoSrc ? (
           <div className="relative h-28 overflow-hidden rounded-[8px] border border-border bg-black">
             {isImageClip ? (
-              <img src={videoSrc} alt={slot.title_vi} className="h-full w-full object-cover" />
+              <img
+                src={videoSrc}
+                alt={slot.title_vi}
+                width={260}
+                height={112}
+                loading="lazy"
+                className="h-full w-full object-cover"
+              />
             ) : (
               <video
                 src={videoSrc}
@@ -573,6 +591,9 @@ export function FlowNodeCanvas({
                   <img
                     src={prevFrameSrc}
                     alt="Start frame"
+                    width={24}
+                    height={24}
+                    loading="lazy"
                     className="size-6 shrink-0 rounded-[4px] object-cover"
                   />
                   <span className="truncate text-[10px] text-muted-foreground">
@@ -615,7 +636,8 @@ export function FlowNodeCanvas({
             id={`flow-upload-s${slot.slot_index}`}
             type="file"
             accept="video/*,image/*"
-            className="hidden"
+            aria-label={`Tải tệp cho S${String(slot.slot_index).padStart(2, "0")}`}
+            className="peer sr-only"
             onChange={(e) => {
               const file = e.target.files?.[0];
               e.target.value = "";
@@ -642,7 +664,7 @@ export function FlowNodeCanvas({
               </AppButton>
               <label
                 htmlFor={`flow-upload-s${slot.slot_index}`}
-                className="ui-transition inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[8px] border border-transparent bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary-hover"
+                className="ui-transition inline-flex h-8 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[8px] border border-transparent bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary-hover peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-card"
               >
                 <Upload className="size-3.5" />
                 <span>{videoSrc ? "Đổi file" : "Upload file"}</span>
@@ -673,7 +695,7 @@ export function FlowNodeCanvas({
               <label
                 htmlFor={`flow-upload-s${slot.slot_index}`}
                 title="Upload clip thủ công"
-                className="ui-transition inline-flex h-8 cursor-pointer items-center justify-center rounded-[8px] border border-border bg-secondary px-2 text-xs text-foreground hover:bg-secondary-hover"
+                className="ui-transition inline-flex h-8 cursor-pointer items-center justify-center rounded-[8px] border border-border bg-secondary px-2 text-xs text-foreground hover:bg-secondary-hover peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-card"
               >
                 <Upload className="size-3.5" />
               </label>
@@ -706,7 +728,38 @@ export function FlowNodeCanvas({
       </audio>
 
       {/* Desktop n8n Pan & Zoom Graph Canvas */}
-      <div
+      <section
+        aria-label="Sơ đồ phân cảnh"
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget && !(e.ctrlKey || e.metaKey || e.altKey)) {
+            if ((e.target as HTMLElement).closest("input, textarea, select, button, a, label")) {
+              return;
+            }
+          }
+          if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            setPan((p) => ({ ...p, x: p.x + 60 }));
+          } else if (e.key === "ArrowRight") {
+            e.preventDefault();
+            setPan((p) => ({ ...p, x: p.x - 60 }));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setPan((p) => ({ ...p, y: p.y + 60 }));
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setPan((p) => ({ ...p, y: p.y - 60 }));
+          } else if (e.key === "+" || e.key === "=") {
+            e.preventDefault();
+            setZoom((z) => Math.min(1.35, Number((z + 0.1).toFixed(2))));
+          } else if (e.key === "-") {
+            e.preventDefault();
+            setZoom((z) => Math.max(0.55, Number((z - 0.1).toFixed(2))));
+          } else if (e.key === "0") {
+            e.preventDefault();
+            setPan({ x: 16, y: 12 });
+            setZoom(0.92);
+          }
+        }}
         onPointerDown={(e) => {
           const target = e.target as HTMLElement;
           if (target.closest("article, button, input, select, textarea, label, a")) return;
@@ -743,7 +796,7 @@ export function FlowNodeCanvas({
           backgroundSize: "20px 20px",
           backgroundPosition: `${pan.x}px ${pan.y}px`,
         }}
-        className="relative hidden min-h-0 flex-1 cursor-grab overflow-hidden bg-background active:cursor-grabbing md:block"
+        className="relative hidden min-h-0 flex-1 cursor-grab overflow-hidden bg-background select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing md:block"
       >
         {!chatDockOpen && onOpenChatDock && (
           <div className="absolute top-3 left-3 z-20">
@@ -1016,7 +1069,7 @@ export function FlowNodeCanvas({
             Bàn cắt NLE
           </AppButton>
         </div>
-      </div>
+      </section>
 
       {/* Mobile Stacked Vertical Node Pipeline */}
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 md:hidden">
@@ -1082,14 +1135,16 @@ export function FlowNodeCanvas({
             </button>
           </div>
 
-          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 text-xs">
+          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-xs">
             <label className="flex flex-col gap-1">
               <span className="font-medium text-foreground">Tiêu đề</span>
               <input
                 type="text"
+                name="slot-title"
+                autoComplete="off"
                 value={editTitle}
                 onChange={(e) => setEditTitle(e.target.value)}
-                className="h-8 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs text-foreground focus:border-ring focus:outline-none"
+                className="h-8 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
               />
             </label>
 
@@ -1097,9 +1152,11 @@ export function FlowNodeCanvas({
               <span className="font-medium text-foreground">Lời thoại</span>
               <textarea
                 rows={3}
+                name="slot-voiceover"
+                autoComplete="off"
                 value={editVo}
                 onChange={(e) => setEditVo(e.target.value)}
-                className="rounded-[8px] border border-input bg-input-bg p-2 text-xs text-foreground focus:border-ring focus:outline-none"
+                className="rounded-[8px] border border-input bg-input-bg p-2 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
               />
             </label>
 
@@ -1107,9 +1164,11 @@ export function FlowNodeCanvas({
               <span className="font-medium text-foreground">Prompt video</span>
               <textarea
                 rows={5}
+                name="slot-prompt"
+                autoComplete="off"
                 value={editPrompt}
                 onChange={(e) => setEditPrompt(e.target.value)}
-                className="rounded-[8px] border border-input bg-input-bg p-2 font-mono text-[11px] leading-relaxed text-foreground focus:border-ring focus:outline-none"
+                className="rounded-[8px] border border-input bg-input-bg p-2 font-mono text-[11px] leading-relaxed text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
               />
             </label>
 
@@ -1150,9 +1209,10 @@ export function FlowNodeCanvas({
             <label className="flex flex-col gap-1">
               <span className="font-medium text-foreground">Nối cảnh</span>
               <select
+                name="slot-flow-mode"
                 value={editFlowMode}
                 onChange={(e) => setEditFlowMode(e.target.value as FlowMode)}
-                className="h-8 rounded-[8px] border border-input bg-input-bg px-2 text-xs text-foreground focus:outline-none"
+                className="h-8 rounded-[8px] border border-input bg-input-bg px-2 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
               >
                 <option value="ingredients">Theo nguyên liệu</option>
                 <option value="frame_relay">Nối End-Frame</option>
@@ -1164,9 +1224,11 @@ export function FlowNodeCanvas({
               <span className="font-medium text-foreground">Góc máy</span>
               <input
                 type="text"
+                name="slot-camera-motion"
+                autoComplete="off"
                 value={editCamera}
                 onChange={(e) => setEditCamera(e.target.value)}
-                className="h-8 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs text-foreground focus:border-ring focus:outline-none"
+                className="h-8 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
               />
             </label>
 
@@ -1175,9 +1237,16 @@ export function FlowNodeCanvas({
                 size="sm"
                 variant="danger"
                 iconLeft={<Trash2 className="size-3.5" />}
-                onClick={() => void handleDeleteSelectedSlot()}
+                onClick={() => {
+                  if (!confirmDeleteSlot) {
+                    setConfirmDeleteSlot(true);
+                    return;
+                  }
+                  setConfirmDeleteSlot(false);
+                  void handleDeleteSelectedSlot();
+                }}
               >
-                Xóa
+                {confirmDeleteSlot ? "Xác nhận xóa" : "Xóa"}
               </AppButton>
               <AppButton
                 size="sm"

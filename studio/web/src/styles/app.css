@@ -170,6 +170,22 @@ body {
   border-radius: 9999px;
 }
 
+button,
+a,
+summary,
+select,
+input,
+textarea,
+label {
+  touch-action: manipulation;
+}
+
+select,
+select option {
+  background-color: var(--input-bg);
+  color: var(--foreground);
+}
+
 button:not(:disabled) {
   cursor: pointer;
 }
@@ -190,6 +206,14 @@ button:not(:disabled) {
 @media (prefers-reduced-motion: reduce) {
   .ui-transition {
     transition: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    scroll-behavior: auto;
   }
 }
 

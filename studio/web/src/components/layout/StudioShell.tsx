@@ -138,6 +138,12 @@ export function StudioShell({
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-[8px] focus:bg-primary focus:px-3 focus:py-1.5 focus:text-xs focus:font-semibold focus:text-primary-foreground"
+      >
+        Chuyển tới nội dung chính
+      </a>
       <header
         ref={headerRef}
         className="z-40 flex h-11 w-full shrink-0 items-center border-b border-border bg-sidebar select-none"
@@ -292,8 +298,10 @@ export function StudioShell({
       </header>
 
       <main
+        id="main-content"
+        tabIndex={-1}
         className={[
-          "min-h-0 min-w-0 flex-1",
+          "min-h-0 min-w-0 flex-1 focus:outline-none",
           isEdgeLayout
             ? "flex flex-col overflow-y-auto p-0 md:overflow-hidden"
             : "overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 [scrollbar-gutter:stable]",

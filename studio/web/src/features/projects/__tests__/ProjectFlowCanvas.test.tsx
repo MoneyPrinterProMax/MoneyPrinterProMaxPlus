@@ -309,5 +309,18 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
 
     expect(screen.getAllByRole("button", { name: /Copy Prompt/ }).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Upload file/).length).toBeGreaterThan(0);
+
+    // Keyboard-focusable sr-only file input (not display:none hidden)
+    const uploadInput = container.querySelector("#flow-upload-s1");
+    expect(uploadInput?.className).toContain("sr-only");
+    expect(uploadInput?.className).not.toContain("hidden");
+
+    // 2-step delete confirmation in Scene Inspector
+    const editButtons = screen.getAllByRole("button", { name: /Chỉnh sửa S01/ });
+    const editBtn = editButtons[0];
+    if (editBtn) fireEvent.click(editBtn);
+    const firstDeleteBtn = screen.getByRole("button", { name: "Xóa" });
+    fireEvent.click(firstDeleteBtn);
+    expect(screen.getByRole("button", { name: "Xác nhận xóa" })).toBeInTheDocument();
   });
 });

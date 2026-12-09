@@ -98,8 +98,10 @@ export function FlowChatDock({
         <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
           <textarea
             rows={4}
+            name="flow-idea"
+            autoComplete="off"
             aria-label="Ý tưởng video"
-            placeholder="Mô tả ý tưởng video (vd: Dọn nhà hoang tua nhanh 6 cảnh)..."
+            placeholder="Mô tả ý tưởng video (vd: Dọn nhà hoang tua nhanh 6 cảnh)…"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -108,7 +110,7 @@ export function FlowChatDock({
                 void handleSubmit(true);
               }
             }}
-            className="ui-transition w-full resize-none rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+            className="ui-transition w-full resize-none rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
           />
 
           <AppButton
@@ -137,7 +139,7 @@ export function FlowChatDock({
           {busy && (
             <div className="flex items-center gap-2 rounded-[10px] border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" />
-              <span>Đang lên cảnh...</span>
+              <span>Đang lên cảnh…</span>
             </div>
           )}
         </div>
@@ -197,7 +199,7 @@ export function FlowChatDock({
             {busy && (
               <div className="flex items-center gap-2 rounded-[10px] border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">
                 <Loader2 className="size-3.5 animate-spin" />
-                <span>Đang lên cảnh...</span>
+                <span>Đang lên cảnh…</span>
               </div>
             )}
           </div>
@@ -205,8 +207,10 @@ export function FlowChatDock({
           <div className="flex shrink-0 flex-col gap-2 border-t border-border bg-card p-3">
             <textarea
               rows={3}
+              name="flow-idea-followup"
+              autoComplete="off"
               aria-label="Ý tưởng video"
-              placeholder="Nhập chỉnh sửa hoặc ý tưởng mới..."
+              placeholder="Nhập chỉnh sửa hoặc ý tưởng mới…"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -215,7 +219,7 @@ export function FlowChatDock({
                   void handleSubmit(false);
                 }
               }}
-              className="ui-transition w-full resize-none rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+              className="ui-transition w-full resize-none rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
             />
             <div className="flex items-center justify-between gap-2">
               <AppButton

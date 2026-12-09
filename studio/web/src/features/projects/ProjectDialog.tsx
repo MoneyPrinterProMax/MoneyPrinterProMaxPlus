@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Check, FolderPlus, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
 import { AppDropdown } from "../../components/ui/AppDropdown";
@@ -102,6 +102,29 @@ export function ProjectDialog({
   const [hashtagsText, setHashtagsText] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const initialSnapshotRef = useRef("");
+
+  const currentSnapshot = JSON.stringify({
+    name,
+    templateId,
+    description,
+    visualStylePrompt,
+    aspect,
+    resolution,
+    targetDurationSec,
+    defaultGenerator,
+    defaultExecMode,
+    pinnedIds,
+    systemPrompt,
+    scriptPrompt,
+    ytPrivacy,
+    fbPageId,
+    fbMode,
+    hashtagsText,
+  });
+  const isDirty =
+    open && initialSnapshotRef.current !== "" && currentSnapshot !== initialSnapshotRef.current;
 
   const socialQuery = useQuery({
     queryKey: ["social-accounts-project-dialog"],
@@ -113,38 +136,78 @@ export function ProjectDialog({
   useEffect(() => {
     if (!open) {
       setConfirmDelete(false);
+      setConfirmDiscard(false);
+      initialSnapshotRef.current = "";
       return;
     }
+    setConfirmDiscard(false);
     if (mode === "edit" && project) {
-      setName(project.name);
-      setTemplateId(project.template_id);
-      setDescription(project.description);
-      setVisualStylePrompt(project.visual_style_prompt);
-      setAspect((project.default_params?.video_aspect as TimelineAspect) || "9:16");
-      setResolution(project.resolution ?? "1080p");
-      setTargetDurationSec(String(project.target_duration_sec ?? 60));
-      setDefaultGenerator(project.default_video_generator ?? "manual");
-      setDefaultExecMode(project.default_execution_mode ?? "parallel");
-      setPinnedIds(project.pinned_ingredient_ids ?? []);
-      setSystemPrompt(String(project.default_params?.custom_system_prompt ?? ""));
-      setScriptPrompt(String(project.default_params?.video_script_prompt ?? ""));
-      setYtPrivacy(project.social_defaults?.youtube_privacy ?? "private");
-      setFbPageId(project.social_defaults?.facebook_page_id ?? "");
-      setFbMode(project.social_defaults?.facebook_mode ?? "auto");
-      setHashtagsText((project.social_defaults?.default_hashtags ?? []).join(", "));
+      const nextName = project.name;
+      const nextTplId = project.template_id;
+      const nextDesc = project.description;
+      const nextVisual = project.visual_style_prompt;
+      const nextAspect = (project.default_params?.video_aspect as TimelineAspect) || "9:16";
+      const nextRes = project.resolution ?? "1080p";
+      const nextDur = String(project.target_duration_sec ?? 60);
+      const nextGen = project.default_video_generator ?? "manual";
+      const nextExec = project.default_execution_mode ?? "parallel";
+      const nextPins = project.pinned_ingredient_ids ?? [];
+      const nextSys = String(project.default_params?.custom_system_prompt ?? "");
+      const nextScr = String(project.default_params?.video_script_prompt ?? "");
+      const nextYt = project.social_defaults?.youtube_privacy ?? "private";
+      const nextFbPage = project.social_defaults?.facebook_page_id ?? "";
+      const nextFbMode = project.social_defaults?.facebook_mode ?? "auto";
+      const nextTags = (project.social_defaults?.default_hashtags ?? []).join(", ");
+      setName(nextName);
+      setTemplateId(nextTplId);
+      setDescription(nextDesc);
+      setVisualStylePrompt(nextVisual);
+      setAspect(nextAspect);
+      setResolution(nextRes);
+      setTargetDurationSec(nextDur);
+      setDefaultGenerator(nextGen);
+      setDefaultExecMode(nextExec);
+      setPinnedIds(nextPins);
+      setSystemPrompt(nextSys);
+      setScriptPrompt(nextScr);
+      setYtPrivacy(nextYt);
+      setFbPageId(nextFbPage);
+      setFbMode(nextFbMode);
+      setHashtagsText(nextTags);
+      initialSnapshotRef.current = JSON.stringify({
+        name: nextName,
+        templateId: nextTplId,
+        description: nextDesc,
+        visualStylePrompt: nextVisual,
+        aspect: nextAspect,
+        resolution: nextRes,
+        targetDurationSec: nextDur,
+        defaultGenerator: nextGen,
+        defaultExecMode: nextExec,
+        pinnedIds: nextPins,
+        systemPrompt: nextSys,
+        scriptPrompt: nextScr,
+        ytPrivacy: nextYt,
+        fbPageId: nextFbPage,
+        fbMode: nextFbMode,
+        hashtagsText: nextTags,
+      });
     } else {
       const tpl = templates.find((t) => t.template_id === "koc_review") ?? templates[0];
+      const nextTplId = tpl?.template_id ?? "koc_review";
+      const nextVisual = tpl?.visual_style_prompt ?? "";
+      const nextAspect = ((tpl?.default_params?.video_aspect as TimelineAspect) ||
+        "9:16") as TimelineAspect;
+      const nextExec = tpl?.template_id === "timelapse_makeover" ? "chained" : "parallel";
       setName("");
-      setTemplateId(tpl?.template_id ?? "koc_review");
+      setTemplateId(nextTplId);
       setDescription("");
-      setVisualStylePrompt(tpl?.visual_style_prompt ?? "");
-      setAspect(
-        ((tpl?.default_params?.video_aspect as TimelineAspect) || "9:16") as TimelineAspect,
-      );
+      setVisualStylePrompt(nextVisual);
+      setAspect(nextAspect);
       setResolution("1080p");
       setTargetDurationSec("60");
       setDefaultGenerator("manual");
-      setDefaultExecMode(tpl?.template_id === "timelapse_makeover" ? "chained" : "parallel");
+      setDefaultExecMode(nextExec);
       setPinnedIds([]);
       setSystemPrompt("");
       setScriptPrompt("");
@@ -152,8 +215,36 @@ export function ProjectDialog({
       setFbPageId("");
       setFbMode("auto");
       setHashtagsText("");
+      initialSnapshotRef.current = JSON.stringify({
+        name: "",
+        templateId: nextTplId,
+        description: "",
+        visualStylePrompt: nextVisual,
+        aspect: nextAspect,
+        resolution: "1080p",
+        targetDurationSec: "60",
+        defaultGenerator: "manual",
+        defaultExecMode: nextExec,
+        pinnedIds: [],
+        systemPrompt: "",
+        scriptPrompt: "",
+        ytPrivacy: "private",
+        fbPageId: "",
+        fbMode: "auto",
+        hashtagsText: "",
+      });
     }
   }, [open, mode, project, templates]);
+
+  function handleRequestClose() {
+    if (busy) return;
+    if (!isDirty || confirmDiscard) {
+      setConfirmDiscard(false);
+      onClose();
+      return;
+    }
+    setConfirmDiscard(true);
+  }
 
   function handleSelectTemplate(nextTplId: string) {
     setTemplateId(nextTplId);
@@ -273,7 +364,7 @@ export function ProjectDialog({
   return (
     <AppDialog
       open={open}
-      onClose={onClose}
+      onClose={handleRequestClose}
       size="lg"
       title={mode === "create" ? VI.newProjectBtn : VI.editProjectBtn}
       footer={
@@ -292,8 +383,12 @@ export function ProjectDialog({
             )}
           </div>
           <div className="flex items-center gap-2">
-            <AppButton size="sm" variant="secondary" onClick={onClose}>
-              {VI.cancelBtn}
+            <AppButton
+              size="sm"
+              variant={confirmDiscard ? "danger" : "secondary"}
+              onClick={handleRequestClose}
+            >
+              {confirmDiscard ? "Bỏ thay đổi?" : VI.cancelBtn}
             </AppButton>
             <AppButton
               size="sm"
@@ -310,17 +405,25 @@ export function ProjectDialog({
       <div className="flex flex-col gap-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <AppInput
+            name="project-name"
             label="Tên dự án"
             required
             placeholder="Dọn Nhà Hoang Timelapse"
             value={name}
-            onChange={setName}
+            onChange={(val) => {
+              setConfirmDiscard(false);
+              setName(val);
+            }}
           />
           <AppInput
+            name="project-description"
             label="Chủ đề cố định"
-            placeholder="Cải tạo nhà bỏ hoang um tùm..."
+            placeholder="Cải tạo nhà bỏ hoang um tùm…"
             value={description}
-            onChange={setDescription}
+            onChange={(val) => {
+              setConfirmDiscard(false);
+              setDescription(val);
+            }}
           />
         </div>
 
@@ -440,11 +543,16 @@ export function ProjectDialog({
           </label>
           <textarea
             id="mppm-proj-visual"
+            name="project-visual-style"
+            autoComplete="off"
             rows={2}
-            placeholder="Photorealistic, natural lighting..."
+            placeholder="Photorealistic, natural lighting…"
             value={visualStylePrompt}
-            onChange={(e) => setVisualStylePrompt(e.target.value)}
-            className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus:border-ring focus:outline-none"
+            onChange={(e) => {
+              setConfirmDiscard(false);
+              setVisualStylePrompt(e.target.value);
+            }}
+            className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
           />
         </div>
 
@@ -503,10 +611,15 @@ export function ProjectDialog({
                 </label>
                 <textarea
                   id="mppm-proj-sys"
+                  name="project-system-prompt"
+                  autoComplete="off"
                   rows={2}
                   value={systemPrompt}
-                  onChange={(e) => setSystemPrompt(e.target.value)}
-                  className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus:border-ring focus:outline-none"
+                  onChange={(e) => {
+                    setConfirmDiscard(false);
+                    setSystemPrompt(e.target.value);
+                  }}
+                  className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
                 />
               </div>
               <div className="flex flex-col gap-1.5">
@@ -515,10 +628,15 @@ export function ProjectDialog({
                 </label>
                 <textarea
                   id="mppm-proj-scr"
+                  name="project-script-prompt"
+                  autoComplete="off"
                   rows={2}
                   value={scriptPrompt}
-                  onChange={(e) => setScriptPrompt(e.target.value)}
-                  className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus:border-ring focus:outline-none"
+                  onChange={(e) => {
+                    setConfirmDiscard(false);
+                    setScriptPrompt(e.target.value);
+                  }}
+                  className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
                 />
               </div>
             </div>

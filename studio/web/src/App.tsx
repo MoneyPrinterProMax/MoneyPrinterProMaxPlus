@@ -50,11 +50,42 @@ function readInitialFollowAgent(): boolean {
   }
 }
 
+const VALID_TABS: ReadonlySet<StudioTab> = new Set([
+  "projects",
+  "studio",
+  "canvas",
+  "ingredients",
+  "tasks",
+  "settings",
+]);
+
+function readInitialRouteFromUrl(): {
+  tab: StudioTab;
+  projectId: string | null;
+  timelineId: string | null;
+} {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawTab = (params.get("tab") ?? "projects") as StudioTab;
+    const tab: StudioTab = VALID_TABS.has(rawTab) ? rawTab : "projects";
+    const projectId = params.get("project")?.trim() || null;
+    const timelineId = params.get("video")?.trim() || null;
+    return { tab, projectId, timelineId: projectId ? timelineId : null };
+  } catch {
+    return { tab: "projects", projectId: null, timelineId: null };
+  }
+}
+
 export function App() {
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<StudioTab>("projects");
-  const [openedProjectId, setOpenedProjectId] = useState<string | null>(null);
-  const [openedTimelineId, setOpenedTimelineId] = useState<string | null>(null);
+  const initialRouteRef = useRef(readInitialRouteFromUrl());
+  const [activeTab, setActiveTab] = useState<StudioTab>(initialRouteRef.current.tab);
+  const [openedProjectId, setOpenedProjectId] = useState<string | null>(
+    initialRouteRef.current.projectId,
+  );
+  const [openedTimelineId, setOpenedTimelineId] = useState<string | null>(
+    initialRouteRef.current.timelineId,
+  );
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("llm");
   const [theme, setTheme] = useState<"dark" | "light">(() => readInitialTheme());
@@ -161,6 +192,55 @@ export function App() {
   });
 
   const projects = projectsQuery.data?.projects ?? [];
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      params.set("tab", activeTab);
+      const inProjectsFlow =
+        activeTab === "projects" || activeTab === "studio" || activeTab === "canvas";
+      if (inProjectsFlow && openedProjectId) {
+        params.set("project", openedProjectId);
+        if (openedTimelineId) {
+          params.set("video", openedTimelineId);
+          params.delete("vfilter");
+        } else {
+          params.delete("video");
+        }
+      } else {
+        params.delete("project");
+        params.delete("video");
+        params.delete("vfilter");
+      }
+      const nextSearch = params.toString();
+      const targetUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (targetUrl !== currentUrl) {
+        window.history.replaceState(null, "", targetUrl);
+      }
+    } catch {
+      // Ignore history errors in restricted environments.
+    }
+  }, [activeTab, openedProjectId, openedTimelineId]);
+
+  useEffect(() => {
+    function handlePopState() {
+      const next = readInitialRouteFromUrl();
+      setActiveTab(next.tab);
+      setOpenedProjectId(next.projectId);
+      setOpenedTimelineId(next.timelineId);
+    }
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (!projectsQuery.isSuccess || !openedProjectId || projects.length === 0) return;
+    if (!projects.some((p) => p.id === openedProjectId)) {
+      setOpenedTimelineId(null);
+      setOpenedProjectId(null);
+    }
+  }, [projectsQuery.isSuccess, openedProjectId, projects]);
   const activeProject =
     projects.find((p) => p.id === (openedProjectId || projectsQuery.data?.active_project_id)) ??
     projects[0] ??

@@ -4,6 +4,8 @@ import { type ReactNode, useId, useState } from "react";
 interface AppInputProps {
   variant?: "default" | "bare";
   type?: "text" | "password" | "search" | "number" | "url";
+  name?: string;
+  autoComplete?: string;
   label?: string;
   labelAction?: ReactNode;
   error?: string;
@@ -26,6 +28,8 @@ interface AppInputProps {
 export function AppInput({
   variant = "default",
   type = "text",
+  name,
+  autoComplete,
   label,
   labelAction,
   error,
@@ -78,7 +82,7 @@ export function AppInput({
           "ui-transition flex h-9 items-center gap-2 rounded-[8px] px-3 text-[13px]",
           variant === "bare"
             ? "bg-transparent border-0 px-0"
-            : "border border-input bg-input-bg text-foreground hover:border-input-hover focus-within:border-ring",
+            : "border border-input bg-input-bg text-foreground hover:border-input-hover focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30",
           error ? "border-destructive" : "",
           disabled ? "opacity-45" : "",
           className,
@@ -89,7 +93,9 @@ export function AppInput({
         {iconLeft && <span className="shrink-0 text-muted-foreground">{iconLeft}</span>}
         <input
           id={inputId}
+          name={name}
           type={effectiveType}
+          autoComplete={autoComplete ?? (isPassword ? "current-password" : "off")}
           value={value}
           disabled={disabled}
           required={required}
@@ -101,7 +107,12 @@ export function AppInput({
           aria-describedby={error ? errorId : undefined}
           onChange={(event) => onChange?.(event.target.value)}
           onKeyDown={onKeyDown}
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none tabular-nums"
+          className={[
+            "min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none",
+            type === "number" ? "tabular-nums" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
         />
         {isPassword && (
           <button
