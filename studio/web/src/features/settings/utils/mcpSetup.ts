@@ -39,7 +39,7 @@ export const MCP_SETUP_OVERVIEW_ITEMS = [
   {
     key: "transport",
     title: "3. HTTP & stdio",
-    detail: "10 công cụ HTTP, 12 công cụ stdio",
+    detail: "26 công cụ HTTP, 29 công cụ stdio",
   },
   {
     key: "security",
@@ -138,8 +138,8 @@ export function buildStudioMcpSetupPrompt(opts: McpSetupOptions): string {
     "Nhận diện IDE/AI host đang chạy (Antigravity, Claude Code, Cursor, Codex hoặc Claude Desktop) và kiểm tra đủ 4 hạng mục sau:",
     `1. Trạng thái Studio Backend (${origin}): gọi thử GET ${origin}/ping xem đã trả về pong chưa.${pingHint}`,
     "2. Chọn chế độ kết nối phù hợp (Streamable HTTP vs stdio):",
-    `  + Streamable HTTP (${mcpHttpUrl}, 10 tools): gọn nhất cho Antigravity, Claude Code, Cursor, Codex (không cần cài Python trên máy khách, hoạt động cả local lẫn Tailnet).`,
-    `  + Local stdio (python "${opts.stdioScriptPath}", 12 tools): bắt buộc cho Claude Desktop, hoặc chọn khi muốn dùng thêm 2 công cụ chép file trực tiếp trên máy khách (studio_upload_local_file, studio_download_artifact) và tự bật ngầm backend local. Nếu chọn stdio, kiểm tra python --version (>= 3.10, thuần Python stdlib không cần cài pip).`,
+    `  + Streamable HTTP (${mcpHttpUrl}, 26 tools): gọn nhất cho Antigravity, Claude Code, Cursor, Codex (không cần cài Python trên máy khách, hoạt động cả local lẫn Tailnet).`,
+    `  + Local stdio (python "${opts.stdioScriptPath}", 29 tools): bắt buộc cho Claude Desktop, hoặc chọn khi muốn dùng thêm 2 công cụ chép file trực tiếp trên máy khách (studio_upload_local_file, studio_download_artifact) và tự bật ngầm backend local. Nếu chọn stdio, kiểm tra python --version (>= 3.10, thuần Python stdlib không cần cài pip).`,
     "3. Cấu hình MCP hiện tại của host:",
     `  Kiểm tra file cấu hình tương ứng của host đang chạy (~/.gemini/config/mcp_config.json cho Antigravity, ~/.claude.json hoặc claude mcp list cho Claude Code, ~/.cursor/mcp.json hoặc .cursor/mcp.json cho Cursor, ~/.codex/config.toml cho Codex, %APPDATA%/Claude/claude_desktop_config.json hoặc ~/Library/Application Support/Claude/claude_desktop_config.json cho Claude Desktop) xem đã có server moneyprinter đúng địa chỉ chưa${tokenAuditNote}`,
     "4. Kết nối thực tế (nếu MCP đã nạp trong phiên): gọi thử tool studio_get_status để kiểm tra FFmpeg, encoder, giọng đọc mặc định và trạng thái kênh YouTube / Fanpage.",
@@ -155,7 +155,7 @@ export function buildStudioMcpSetupPrompt(opts: McpSetupOptions): string {
     `- Claude Code: chạy lệnh claude mcp add --transport http moneyprinter ${mcpHttpUrl}${claudeCodeHeaderFlag} hoặc merge vào ~/.claude.json.`,
     `- Cursor: merge khối mcpServers.moneyprinter với url = "${mcpHttpUrl}" vào ~/.cursor/mcp.json (hoặc .cursor/mcp.json).`,
     `- Codex: merge khối [mcp_servers.moneyprinter] với url = "${mcpHttpUrl}"${codexTokenNote} vào ~/.codex/config.toml.`,
-    `- Chế độ stdio (cho Claude Desktop hoặc khi user muốn đủ 12 tools kèm upload/download file cục bộ): merge mcpServers.moneyprinter gồm command = "python", args = ["${opts.stdioScriptPath}"], env = { "STUDIO_API_URL": "${origin}"${stdioTokenEnv} }.`,
+    `- Chế độ stdio (cho Claude Desktop hoặc khi user muốn đủ 29 tools kèm upload/download file cục bộ): merge mcpServers.moneyprinter gồm command = "python", args = ["${opts.stdioScriptPath}"], env = { "STUDIO_API_URL": "${origin}"${stdioTokenEnv} }.`,
     "",
     "BƯỚC 2 - KIỂM CHỨNG SAU KHI CÀI & QUY TẮC VẬN HÀNH STUDIO:",
     "- Kiểm tra lại file JSON/TOML sau khi merge đảm bảo đúng cú pháp và không mất cấu hình cũ.",
@@ -250,7 +250,7 @@ export function buildClientMcpGuide(client: McpClientId, opts: McpSetupOptions):
         id: client,
         label: "Claude Desktop",
         configPath: "%APPDATA%/Claude/claude_desktop_config.json",
-        summary: "Chế độ stdio thuần Python stdlib gồm đủ 12 công cụ chép tệp",
+        summary: "Chế độ stdio thuần Python stdlib gồm đủ 29 công cụ chép tệp",
         snippetLabel: "Cấu hình claude_desktop_config.json",
         snippet: buildStdioJsonSnippet(opts),
         steps: [

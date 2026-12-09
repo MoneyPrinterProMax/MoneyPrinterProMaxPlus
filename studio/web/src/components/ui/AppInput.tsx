@@ -5,6 +5,7 @@ interface AppInputProps {
   variant?: "default" | "bare";
   type?: "text" | "password" | "search" | "number" | "url";
   label?: string;
+  labelAction?: ReactNode;
   error?: string;
   required?: boolean;
   disabled?: boolean;
@@ -26,6 +27,7 @@ export function AppInput({
   variant = "default",
   type = "text",
   label,
+  labelAction,
   error,
   required = false,
   disabled = false,
@@ -55,11 +57,21 @@ export function AppInput({
         fullWidth ? "flex w-full flex-col gap-1.5 min-w-0" : "flex flex-col gap-1.5 min-w-0"
       }
     >
-      {label && (
-        <label htmlFor={inputId} className="text-[13px] font-medium leading-tight text-foreground">
-          {label}
-          {required && <span className="ml-0.5 text-destructive">*</span>}
-        </label>
+      {(label || labelAction) && (
+        <div className="flex items-center justify-between gap-2">
+          {label ? (
+            <label
+              htmlFor={inputId}
+              className="text-[13px] font-medium leading-tight text-foreground"
+            >
+              {label}
+              {required && <span className="ml-0.5 text-destructive">*</span>}
+            </label>
+          ) : (
+            <span />
+          )}
+          {labelAction}
+        </div>
       )}
       <div
         className={[

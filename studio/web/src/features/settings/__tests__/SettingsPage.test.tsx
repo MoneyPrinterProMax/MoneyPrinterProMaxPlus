@@ -1,0 +1,251 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { BootstrapInfo, CatalogsResponse, SettingsResponse } from "../../../shared/api";
+import { SettingsPage } from "../SettingsPage";
+
+const SAMPLE_SETTINGS: SettingsResponse = {
+  sections: {
+    app: {
+      llm_provider: "gemini",
+      gemini_model_name: "gemini-2.5-flash",
+      video_codec: "h264_amf",
+      max_concurrent_tasks: 2,
+      video_clip_concurrency: 4,
+    },
+    azure: { speech_region: "eastasia" },
+    elevenlabs: {},
+    whisper: { model_size: "large-v3", device: "cpu", compute_type: "int8" },
+    proxy: {},
+    diagnostics: { log_level: "INFO", log_requests: false },
+  },
+  secrets: {
+    app: {
+      gemini_api_key: { configured: true, masked: "AIza...1234", count: 1 },
+      pexels_api_keys: { configured: true, masked: "px_...9999", count: 1 },
+    },
+    azure: {
+      speech_key: { configured: true, masked: "az_...8888", count: 1 },
+    },
+    proxy: {
+      http: { configured: false, masked: "", count: 0 },
+      https: { configured: false, masked: "", count: 0 },
+    },
+  },
+  storage: {
+    active_directory: "D:/MPT_Data",
+    configured_directory: "D:/MPT_Data",
+    can_pick_directory: false,
+  },
+  config_file: "D:/MPT_Data/config.toml",
+};
+
+const SAMPLE_CATALOGS: CatalogsResponse = {
+  llm_providers: [
+    {
+      provider_id: "gemini",
+      default_label: "Gemini",
+      adapter: "google",
+      default_model: "gemini-2.5-flash",
+      default_base_url: "",
+      api_key_url: "https://aistudio.google.com/apikey",
+      model_docs_url: "",
+      requires_api_key: true,
+      requires_base_url: false,
+      show_api_key: true,
+      show_base_url: false,
+      requires_model_name: true,
+      default_endpoint_id: "",
+      international_endpoint_id: "",
+      endpoints: [],
+      extra_fields: [],
+    },
+    {
+      provider_id: "moonshot",
+      default_label: "Moonshot",
+      adapter: "openai",
+      default_model: "moonshot-v1-8k",
+      default_base_url: "https://api.moonshot.cn/v1",
+      api_key_url: "",
+      model_docs_url: "",
+      requires_api_key: true,
+      requires_base_url: true,
+      show_api_key: true,
+      show_base_url: true,
+      requires_model_name: true,
+      default_endpoint_id: "",
+      international_endpoint_id: "",
+      endpoints: [],
+      extra_fields: [],
+    },
+  ],
+  voice_groups: [],
+  video_sources: [],
+  fonts: [],
+  bgm_files: [],
+  task_video_schema: {},
+};
+
+const SAMPLE_BOOTSTRAP: BootstrapInfo = {
+  app_name: "MPPMP",
+  upstream_version: "1.0.0",
+  runtime_root: "D:/Projects/MoneyPrinterProMax",
+  storage_root: "D:/MPT_Data",
+  configured_storage_dir: "D:/MPT_Data",
+  desktop_mode: true,
+  ffmpeg_ready: true,
+  ffmpeg_path: "ffmpeg.exe",
+  redis_enabled: false,
+  active_task_count: 0,
+  total_task_count: 0,
+  active_llm_provider: "gemini",
+  active_voice_name: "vi-VN-HoaiMyNeural",
+  video_codec_effective: "h264_amf",
+  machine: {
+    hostname: "WORKSTATION",
+    os_platform: "Windows",
+    cpu_threads: 16,
+    recommended_n_threads: 4,
+    available_video_codecs: ["libx264", "h264_amf"],
+    codecs_probed: true,
+    cuda_available: false,
+    subtitle_provider: "whisper",
+    defaults: {
+      video_source: "pexels",
+      voice_name: "vi-VN-HoaiMyNeural",
+      font_name: "BeVietnamPro.ttf",
+      bgm_type: "none",
+      bgm_volume: 0.2,
+      subtitle_enabled: true,
+      subtitle_position: "bottom",
+      subtitle_display_mode: "sentence",
+      subtitle_animation: "none",
+    },
+  },
+};
+
+vi.mock("../../../shared/api", async () => {
+  const actual = await vi.importActual<typeof import("../../../shared/api")>("../../../shared/api");
+  return {
+    ...actual,
+    fetchSettings: vi.fn(async () => SAMPLE_SETTINGS),
+    fetchSocialAccounts: vi.fn(async () => ({
+      youtube: {
+        connected: true,
+        channel_id: "ch1",
+        channel_title: "Tuấn Channel",
+        client_id: "cid-1",
+        has_client_secret: true,
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: false,
+        app_id: "",
+        has_app_secret: false,
+        default_page_id: "",
+        default_mode: "auto",
+        pages: [],
+      },
+    })),
+    fetchMcpStatus: vi.fn(async () => ({
+      server_ready: true,
+      connected_count: 1,
+      http_tools_count: 26,
+      stdio_tools_count: 29,
+      sessions: [],
+    })),
+    fetchOAuthStatus: vi.fn(async () => ({
+      openai_chatgpt: { authorized: false },
+      openai_codex: { authorized: false },
+      kimi_code: { authorized: false },
+    })),
+  };
+});
+
+function renderWithQuery(section: "llm" | "tts" | "social" | "mcp" | "system") {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <SettingsPage
+        section={section}
+        catalogs={SAMPLE_CATALOGS}
+        bootstrap={SAMPLE_BOOTSTRAP}
+        theme="dark"
+        onThemeChange={() => {}}
+        onSettingsChanged={() => {}}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+describe("SettingsPage workstation layout", () => {
+  it("shows live status pills in the docked rail and lets user preview LLM providers before saving", async () => {
+    renderWithQuery("llm");
+
+    const nav = screen.getByRole("navigation", { name: "Mục cài đặt" });
+    await waitFor(() => {
+      expect(within(nav).getByText("2 khóa")).toBeInTheDocument();
+      expect(within(nav).getByText("YT")).toBeInTheDocument();
+      expect(within(nav).getByText("AMF")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("Cấu hình: Gemini")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Moonshot/ }));
+    expect(screen.getByText("Cấu hình: Moonshot")).toBeInTheDocument();
+    expect(screen.getByText("Chưa lưu")).toBeInTheDocument();
+    expect(screen.getByText("Chờ lưu làm mặc định")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Hoàn tác" }));
+    expect(screen.getByText("Cấu hình: Gemini")).toBeInTheDocument();
+    expect(screen.queryByText("Chưa lưu")).not.toBeInTheDocument();
+  });
+
+  it("switches TTS engines in Master-Detail while preserving unsaved edits across engines", async () => {
+    renderWithQuery("tts");
+
+    await waitFor(() => {
+      expect(screen.getByText("Nguồn tư liệu video Stock")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /ElevenLabs/ }));
+    expect(screen.getByRole("heading", { name: "ElevenLabs" })).toBeInTheDocument();
+
+    const apiKeyInput = screen.getByLabelText("Khóa API") as HTMLInputElement;
+    fireEvent.change(apiKeyInput, { target: { value: "el-test-key" } });
+    expect(screen.getByText("Chưa lưu")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Azure Speech/ }));
+    fireEvent.click(screen.getByRole("button", { name: /ElevenLabs/ }));
+    expect((screen.getByLabelText("Khóa API") as HTMLInputElement).value).toBe("el-test-key");
+  });
+
+  it("places diagnostics controls inside Proxy & Nhật ký rather than Whisper ASR", async () => {
+    renderWithQuery("system");
+
+    await waitFor(() => {
+      expect(screen.getByText("Phụ đề Whisper ASR")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Chưa lưu")).not.toBeInTheDocument();
+
+    const whisperSection = screen
+      .getByRole("heading", { name: "Phụ đề Whisper ASR" })
+      .closest("section");
+    const proxySection = screen
+      .getByRole("heading", { name: "Mạng Proxy & Nhật ký" })
+      .closest("section");
+    expect(whisperSection).not.toBeNull();
+    expect(proxySection).not.toBeNull();
+
+    expect(
+      within(whisperSection as HTMLElement).queryByText("Mức ghi nhật ký"),
+    ).not.toBeInTheDocument();
+    expect(within(proxySection as HTMLElement).getByText("Mức ghi nhật ký")).toBeInTheDocument();
+    expect(
+      within(proxySection as HTMLElement).getByRole("switch", { name: "Ghi chi tiết yêu cầu API" }),
+    ).toBeInTheDocument();
+  });
+});

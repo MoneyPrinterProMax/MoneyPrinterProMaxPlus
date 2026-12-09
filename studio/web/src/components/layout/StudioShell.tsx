@@ -287,12 +287,18 @@ export function StudioShell({
       <main
         className={[
           "min-h-0 min-w-0 flex-1",
-          activeTab === "canvas"
+          activeTab === "canvas" || activeTab === "settings"
             ? "flex flex-col overflow-y-auto p-0 lg:overflow-hidden"
             : "overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 [scrollbar-gutter:stable]",
         ].join(" ")}
       >
-        <div className={activeTab === "canvas" ? "flex min-h-0 w-full flex-1 flex-col" : "w-full"}>
+        <div
+          className={
+            activeTab === "canvas" || activeTab === "settings"
+              ? "flex min-h-0 w-full flex-1 flex-col"
+              : "w-full"
+          }
+        >
           {children}
         </div>
       </main>

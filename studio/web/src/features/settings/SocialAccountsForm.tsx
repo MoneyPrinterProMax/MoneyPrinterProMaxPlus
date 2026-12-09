@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, ExternalLink, KeyRound, Save, Unplug } from "lucide-react";
+import { Check, Copy, ExternalLink, KeyRound, RefreshCw, Save, Unplug } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -237,230 +237,276 @@ export function SocialAccountsForm({ serverId, backendInfo }: SocialAccountsForm
   }));
 
   return (
-    <div className="flex flex-col gap-4">
-      <AppCard
-        title="YouTube Data API v3"
-        actions={
-          ytConnected ? (
-            <AppBadge
-              size="sm"
-              variant="success"
-              label={data?.youtube.channel_title || "Đã kết nối"}
+    <div className="flex min-h-0 flex-1 flex-col">
+      <header className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2 sm:px-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
+            {VI.socialTab}
+          </h2>
+          <AppBadge
+            size="sm"
+            variant={ytConnected ? "success" : "neutral"}
+            label={
+              ytConnected
+                ? `YouTube: ${data?.youtube.channel_title || "Đã nối"}`
+                : "YouTube: Chưa nối"
+            }
+          />
+          <AppBadge
+            size="sm"
+            variant={fbConnected ? "success" : "neutral"}
+            label={
+              fbConnected
+                ? `Facebook: ${data?.facebook.pages.length ?? 0} Trang`
+                : "Facebook: Chưa nối"
+            }
+          />
+        </div>
+        <AppButton
+          size="sm"
+          variant="ghost"
+          iconLeft={
+            <RefreshCw
+              className={accountsQuery.isFetching ? "size-3.5 animate-spin" : "size-3.5"}
             />
-          ) : (
-            <AppBadge size="sm" variant="neutral" label="Chưa kết nối" />
-          )
-        }
-      >
-        <div className="flex flex-col gap-3.5">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <AppInput
-              label="Client ID"
-              placeholder="123456-abc.apps.googleusercontent.com"
-              value={ytClientId}
-              onChange={setYtClientId}
-            />
-            <AppInput
-              type="password"
-              label="Client Secret"
-              placeholder={data?.youtube.has_client_secret ? MASKED_PLACEHOLDER : "GOCSPX-..."}
-              revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
-              value={ytClientSecret}
-              onChange={setYtClientSecret}
-            />
-          </div>
+          }
+          onClick={() => void refreshAccounts()}
+        >
+          {VI.refreshBtn}
+        </AppButton>
+      </header>
 
-          <div className="flex items-end gap-2">
-            <div className="min-w-0 flex-1">
-              <AppInput
-                label="Redirect URI"
-                value={youtubeRedirectUri}
-                disabled
-                onChange={() => {}}
-              />
-            </div>
-            <AppButton
-              variant="outline"
-              iconLeft={
-                copiedRedirect ? <Check className="size-3.5" /> : <Copy className="size-3.5" />
-              }
-              onClick={() => {
-                void navigator.clipboard?.writeText(youtubeRedirectUri);
-                setCopiedRedirect(true);
-                window.setTimeout(() => setCopiedRedirect(false), 1500);
-              }}
-            >
-              Sao chép
-            </AppButton>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
-            <AppDropdown
-              label={VI.youtubePrivacyLabel}
-              searchable={false}
-              options={PRIVACY_OPTIONS}
-              value={ytPrivacy}
-              onChange={(next) => setYtPrivacy(next ?? "private")}
-            />
-            <div className="flex h-9 items-center justify-between rounded-[8px] border border-input bg-input-bg px-3">
-              <span className="text-[13px] font-medium text-foreground">Nội dung trẻ em</span>
-              <AppToggle
-                aria-label="Nội dung trẻ em"
-                checked={ytMadeForKids}
-                onChange={setYtMadeForKids}
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <AppButton
-              variant="outline"
-              loading={ytBusy}
-              iconLeft={<Save className="size-3.5" />}
-              onClick={handleSaveYoutubeConfig}
-            >
-              {VI.saveSettingsBtn}
-            </AppButton>
-            <AppButton
-              variant="primary"
-              loading={ytBusy}
-              iconLeft={<ExternalLink className="size-3.5" />}
-              onClick={handleStartYoutubeOAuth}
-            >
-              {ytConnected ? "Kết nối lại YouTube" : "Kết nối YouTube"}
-            </AppButton>
-            {ytConnected && (
-              <AppButton
-                variant="danger"
-                loading={ytBusy}
-                iconLeft={<Unplug className="size-3.5" />}
-                onClick={handleDisconnectYoutube}
-              >
-                {VI.remoteDisconnectBtn}
-              </AppButton>
-            )}
-          </div>
-
-          {ytPending && (
-            <div className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
-              <div className="min-w-[240px] flex-1">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+        <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
+          <AppCard
+            title="YouTube Data API v3"
+            actions={
+              ytConnected ? (
+                <AppBadge
+                  size="sm"
+                  variant="success"
+                  label={data?.youtube.channel_title || "Đã kết nối"}
+                />
+              ) : (
+                <AppBadge size="sm" variant="neutral" label="Chưa kết nối" />
+              )
+            }
+          >
+            <div className="flex flex-col gap-3.5">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 <AppInput
-                  label="URL callback dự phòng"
-                  placeholder="Dán URL nếu trình duyệt không tự quay về"
-                  value={ytCallbackUrl}
-                  onChange={setYtCallbackUrl}
+                  label="Client ID"
+                  placeholder="123456-abc.apps.googleusercontent.com"
+                  value={ytClientId}
+                  onChange={setYtClientId}
+                />
+                <AppInput
+                  type="password"
+                  label="Client Secret"
+                  placeholder={data?.youtube.has_client_secret ? MASKED_PLACEHOLDER : "GOCSPX-..."}
+                  revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
+                  value={ytClientSecret}
+                  onChange={setYtClientSecret}
                 />
               </div>
-              <AppButton variant="secondary" loading={ytBusy} onClick={handleExchangeCallback}>
-                Xác nhận
-              </AppButton>
+
+              <div className="flex items-end gap-2">
+                <div className="min-w-0 flex-1">
+                  <AppInput
+                    label="Redirect URI"
+                    value={youtubeRedirectUri}
+                    disabled
+                    onChange={() => {}}
+                  />
+                </div>
+                <AppButton
+                  variant="outline"
+                  iconLeft={
+                    copiedRedirect ? <Check className="size-3.5" /> : <Copy className="size-3.5" />
+                  }
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(youtubeRedirectUri);
+                    setCopiedRedirect(true);
+                    window.setTimeout(() => setCopiedRedirect(false), 1500);
+                  }}
+                >
+                  Sao chép
+                </AppButton>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
+                <AppDropdown
+                  label={VI.youtubePrivacyLabel}
+                  searchable={false}
+                  options={PRIVACY_OPTIONS}
+                  value={ytPrivacy}
+                  onChange={(next) => setYtPrivacy(next ?? "private")}
+                />
+                <div className="flex h-9 items-center justify-between rounded-[8px] border border-input bg-input-bg px-3">
+                  <span className="text-[13px] font-medium text-foreground">Nội dung trẻ em</span>
+                  <AppToggle
+                    aria-label="Nội dung trẻ em"
+                    checked={ytMadeForKids}
+                    onChange={setYtMadeForKids}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <AppButton
+                  variant="outline"
+                  loading={ytBusy}
+                  iconLeft={<Save className="size-3.5" />}
+                  onClick={() => void handleSaveYoutubeConfig()}
+                >
+                  {VI.saveSettingsBtn}
+                </AppButton>
+                <AppButton
+                  variant="primary"
+                  loading={ytBusy}
+                  iconLeft={<ExternalLink className="size-3.5" />}
+                  onClick={() => void handleStartYoutubeOAuth()}
+                >
+                  {ytConnected ? "Kết nối lại YouTube" : "Kết nối YouTube"}
+                </AppButton>
+                {ytConnected && (
+                  <AppButton
+                    variant="danger"
+                    loading={ytBusy}
+                    iconLeft={<Unplug className="size-3.5" />}
+                    onClick={() => void handleDisconnectYoutube()}
+                  >
+                    {VI.remoteDisconnectBtn}
+                  </AppButton>
+                )}
+              </div>
+
+              {ytPending && (
+                <div className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
+                  <div className="min-w-[220px] flex-1">
+                    <AppInput
+                      label="URL callback dự phòng"
+                      placeholder="Dán URL nếu trình duyệt không tự quay về"
+                      value={ytCallbackUrl}
+                      onChange={setYtCallbackUrl}
+                    />
+                  </div>
+                  <AppButton
+                    variant="secondary"
+                    loading={ytBusy}
+                    onClick={() => void handleExchangeCallback()}
+                  >
+                    Xác nhận
+                  </AppButton>
+                </div>
+              )}
+
+              <p className="m-0 text-xs text-muted-foreground">
+                App chưa qua Google Audit chỉ tải lên ở chế độ riêng tư trước khi mở công khai
+              </p>
             </div>
-          )}
+          </AppCard>
 
-          <p className="m-0 text-xs text-muted-foreground">
-            App chưa qua Google Audit chỉ tải lên ở chế độ riêng tư trước khi mở công khai
-          </p>
-        </div>
-      </AppCard>
-
-      <AppCard
-        title="Facebook Fanpage (Graph v26.0)"
-        actions={
-          fbConnected ? (
-            <AppBadge
-              size="sm"
-              variant="success"
-              label={`${data?.facebook.pages.length ?? 0} Fanpage`}
-            />
-          ) : (
-            <AppBadge size="sm" variant="neutral" label="Chưa kết nối" />
-          )
-        }
-      >
-        <div className="flex flex-col gap-3.5">
-          <AppInput
-            type="password"
-            label="Access Token"
-            placeholder={
-              fbConnected
-                ? "Đã lưu token Fanpage (dán mới để cập nhật)"
-                : "Dán User / System / Page Access Token"
+          <AppCard
+            title="Facebook Fanpage (Graph v26.0)"
+            actions={
+              fbConnected ? (
+                <AppBadge
+                  size="sm"
+                  variant="success"
+                  label={`${data?.facebook.pages.length ?? 0} Fanpage`}
+                />
+              ) : (
+                <AppBadge size="sm" variant="neutral" label="Chưa kết nối" />
+              )
             }
-            revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
-            value={fbToken}
-            onChange={setFbToken}
-          />
-
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <AppInput
-              label="App ID (tùy chọn)"
-              placeholder="Đổi sang Page Token vĩnh viễn"
-              value={fbAppId}
-              onChange={setFbAppId}
-            />
-            <AppInput
-              type="password"
-              label="App Secret (tùy chọn)"
-              placeholder={data?.facebook.has_app_secret ? MASKED_PLACEHOLDER : "Tùy chọn"}
-              revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
-              value={fbAppSecret}
-              onChange={setFbAppSecret}
-            />
-          </div>
-
-          {fbConnected && (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <AppDropdown
-                label={VI.facebookPageLabel}
-                searchable={false}
-                options={fbPageOptions}
-                value={fbPageId}
-                onChange={(next) => {
-                  const chosen = next ?? "";
-                  setFbPageId(chosen);
-                  if (chosen) void handleSaveFacebookDefaults(chosen, fbMode);
-                }}
+          >
+            <div className="flex flex-col gap-3.5">
+              <AppInput
+                type="password"
+                label="Access Token"
+                placeholder={
+                  fbConnected
+                    ? "Đã lưu token Fanpage (dán mới để cập nhật)"
+                    : "Dán User / System / Page Access Token"
+                }
+                revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
+                value={fbToken}
+                onChange={setFbToken}
               />
-              <AppDropdown
-                label={VI.facebookModeLabel}
-                searchable={false}
-                options={FACEBOOK_MODE_OPTIONS}
-                value={fbMode}
-                onChange={(next) => {
-                  const chosen = next ?? "auto";
-                  setFbMode(chosen);
-                  void handleSaveFacebookDefaults(fbPageId, chosen);
-                }}
-              />
+
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <AppInput
+                  label="App ID (tùy chọn)"
+                  placeholder="Đổi sang Page Token vĩnh viễn"
+                  value={fbAppId}
+                  onChange={setFbAppId}
+                />
+                <AppInput
+                  type="password"
+                  label="App Secret (tùy chọn)"
+                  placeholder={data?.facebook.has_app_secret ? MASKED_PLACEHOLDER : "Tùy chọn"}
+                  revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
+                  value={fbAppSecret}
+                  onChange={setFbAppSecret}
+                />
+              </div>
+
+              {fbConnected && (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <AppDropdown
+                    label={VI.facebookPageLabel}
+                    searchable={false}
+                    options={fbPageOptions}
+                    value={fbPageId}
+                    onChange={(next) => {
+                      const chosen = next ?? "";
+                      setFbPageId(chosen);
+                      if (chosen) void handleSaveFacebookDefaults(chosen, fbMode);
+                    }}
+                  />
+                  <AppDropdown
+                    label={VI.facebookModeLabel}
+                    searchable={false}
+                    options={FACEBOOK_MODE_OPTIONS}
+                    value={fbMode}
+                    onChange={(next) => {
+                      const chosen = next ?? "auto";
+                      setFbMode(chosen);
+                      void handleSaveFacebookDefaults(fbPageId, chosen);
+                    }}
+                  />
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <AppButton
+                  variant="primary"
+                  loading={fbBusy}
+                  iconLeft={<KeyRound className="size-3.5" />}
+                  onClick={() => void handleConnectFacebook()}
+                >
+                  Lưu và lấy Fanpage
+                </AppButton>
+                {fbConnected && (
+                  <AppButton
+                    variant="danger"
+                    loading={fbBusy}
+                    iconLeft={<Unplug className="size-3.5" />}
+                    onClick={() => void handleDisconnectFacebook()}
+                  >
+                    {VI.remoteDisconnectBtn}
+                  </AppButton>
+                )}
+              </div>
+
+              <p className="m-0 text-xs text-muted-foreground">
+                Cần quyền pages_show_list, pages_read_engagement và pages_manage_posts trên Fanpage
+              </p>
             </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <AppButton
-              variant="primary"
-              loading={fbBusy}
-              iconLeft={<KeyRound className="size-3.5" />}
-              onClick={handleConnectFacebook}
-            >
-              Lưu và lấy Fanpage
-            </AppButton>
-            {fbConnected && (
-              <AppButton
-                variant="danger"
-                loading={fbBusy}
-                iconLeft={<Unplug className="size-3.5" />}
-                onClick={handleDisconnectFacebook}
-              >
-                {VI.remoteDisconnectBtn}
-              </AppButton>
-            )}
-          </div>
-
-          <p className="m-0 text-xs text-muted-foreground">
-            Cần quyền pages_show_list, pages_read_engagement và pages_manage_posts trên Fanpage
-          </p>
+          </AppCard>
         </div>
-      </AppCard>
+      </div>
     </div>
   );
 }
