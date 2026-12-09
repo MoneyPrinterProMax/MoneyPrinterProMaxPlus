@@ -7,7 +7,7 @@ import { VI } from "../../shared/i18n";
 import { isTauriRuntime, startWindowDrag } from "../../shared/tauri";
 import { AppLogo } from "../ui/AppLogo";
 
-export type StudioTab = "studio" | "ingredients" | "tasks" | "settings";
+export type StudioTab = "studio" | "canvas" | "ingredients" | "tasks" | "settings";
 
 interface StudioShellProps {
   activeTab: StudioTab;
@@ -24,6 +24,7 @@ interface StudioShellProps {
   onCreateProject?: () => void;
   onEditProject?: () => void;
   onOpenConnection?: () => void;
+  subHeader?: ReactNode;
   children: ReactNode;
 }
 
@@ -41,6 +42,7 @@ export function StudioShell({
   onCreateProject,
   onEditProject,
   onOpenConnection,
+  subHeader,
   children,
 }: StudioShellProps) {
   const isDesktop = isTauriRuntime();
@@ -118,6 +120,7 @@ export function StudioShell({
 
   const navItems: Array<{ key: StudioTab; label: string; count?: number }> = [
     { key: "studio", label: VI.tabStudio },
+    { key: "canvas", label: VI.tabCanvas },
     { key: "ingredients", label: VI.tabIngredients, count: bootstrap?.ingredient_count },
     { key: "tasks", label: VI.tabTasks, count: bootstrap?.total_task_count },
     { key: "settings", label: VI.tabSettings },
@@ -279,8 +282,24 @@ export function StudioShell({
         </div>
       </header>
 
-      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 [scrollbar-gutter:stable] sm:px-6 sm:py-6 lg:px-8">
-        <div className="mx-auto w-full max-w-[1160px]">{children}</div>
+      {subHeader}
+
+      <main
+        className={[
+          "min-h-0 min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]",
+          activeTab === "canvas"
+            ? "px-3 py-3 sm:px-4 sm:py-3"
+            : "px-4 py-5 sm:px-6 sm:py-6 lg:px-8",
+        ].join(" ")}
+      >
+        <div
+          className={[
+            "mx-auto w-full",
+            activeTab === "canvas" ? "max-w-[1560px]" : "max-w-[1160px]",
+          ].join(" ")}
+        >
+          {children}
+        </div>
       </main>
     </div>
   );

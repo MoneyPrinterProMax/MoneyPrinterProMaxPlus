@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Trash2, Upload, X } from "lucide-react";
+import { AlertTriangle, Crop, Star, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -15,7 +15,9 @@ import {
   type IngredientKind,
   type IngredientScope,
   patchIngredient,
+  patchIngredientAsset,
   type StudioIngredient,
+  transformIngredientAsset,
   uploadIngredientAsset,
   uploadMaterialFile,
 } from "../../shared/api";
@@ -135,7 +137,7 @@ export function IngredientDialog({
 
     if (!ingredient) {
       setPendingImages((prev) => {
-        const remainingSlots = Math.max(0, 4 - prev.length);
+        const remainingSlots = Math.max(0, 8 - prev.length);
         const added = files.slice(0, remainingSlots).map((file) => ({
           file,
           previewUrl: URL.createObjectURL(file),
@@ -149,7 +151,7 @@ export function IngredientDialog({
     try {
       let latest = ingredient;
       for (const file of files) {
-        if (latest.reference_assets.length >= 4) break;
+        if (latest.reference_assets.length >= 8) break;
         const res = await uploadIngredientAsset(latest.id, file);
         latest = res.ingredient;
       }
@@ -174,6 +176,54 @@ export function IngredientDialog({
       void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể xóa ảnh");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSetPrimaryAsset(assetId: string) {
+    if (!ingredient) return;
+    setBusy(true);
+    try {
+      const res = await patchIngredientAsset(ingredient.id, assetId, { make_primary: true });
+      setAssets(res.ingredient.reference_assets);
+      void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
+      toast.success("Đã đặt làm ảnh chính");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể đổi ảnh chính");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUpdateStageLabel(assetId: string, label: string) {
+    if (!ingredient) return;
+    try {
+      const res = await patchIngredientAsset(ingredient.id, assetId, { stage_label: label });
+      setAssets(res.ingredient.reference_assets);
+      void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể lưu nhãn");
+    }
+  }
+
+  async function handleCropAsset(assetId: string, cropAspect: "9:16" | "16:9") {
+    if (!ingredient) return;
+    setBusy(true);
+    try {
+      const res = await transformIngredientAsset(ingredient.id, assetId, {
+        crop_aspect: cropAspect,
+        stage_label: `Khung ${cropAspect}`,
+        replace: true,
+        make_primary: true,
+        keep_history: true,
+      });
+      setAssets(res.ingredient.reference_assets);
+      setWarnings(res.ingredient.quality_warnings);
+      void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
+      toast.success(`Đã tạo bản ${cropAspect}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể cắt ảnh");
     } finally {
       setBusy(false);
     }
@@ -237,7 +287,7 @@ export function IngredientDialog({
           local_material_files: localFiles,
         });
         saved = res.ingredient;
-        for (const item of pendingImages.slice(0, 4)) {
+        for (const item of pendingImages.slice(0, 8)) {
           const uploaded = await uploadIngredientAsset(saved.id, item.file);
           saved = uploaded.ingredient;
         }
@@ -398,9 +448,9 @@ export function IngredientDialog({
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <span className="text-[13px] font-medium text-foreground">
-                Ảnh tham chiếu (tối đa 4)
+                Ảnh tham chiếu (tối đa 8 trạng thái)
               </span>
-              {assets.length + pendingImages.length < 4 && (
+              {assets.length + pendingImages.length < 8 && (
                 <label className="ui-transition inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] border border-border bg-secondary px-2.5 text-xs font-medium text-foreground hover:bg-secondary-hover">
                   <Upload className="size-3" />
                   <span>Chọn ảnh</span>
@@ -431,27 +481,88 @@ export function IngredientDialog({
             )}
 
             {(assets.length > 0 || pendingImages.length > 0) && (
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 {assets.map((asset) => (
                   <div
                     key={asset.id}
-                    className="group relative aspect-square overflow-hidden rounded-[8px] border border-border bg-stage"
+                    className={[
+                      "group relative flex flex-col overflow-hidden rounded-[8px] border bg-stage",
+                      asset.is_primary ? "border-accent ring-1 ring-accent" : "border-border",
+                    ].join(" ")}
                   >
-                    {backendInfo && (
-                      <img
-                        src={resolveMediaSrc(asset.thumb_url, backendInfo)}
-                        alt={asset.filename}
-                        className="h-full w-full object-cover"
+                    <div className="relative aspect-square w-full overflow-hidden">
+                      {backendInfo && (
+                        <img
+                          src={resolveMediaSrc(asset.thumb_url, backendInfo)}
+                          alt={asset.stage_label || asset.filename}
+                          className="h-full w-full object-cover"
+                        />
+                      )}
+                      {asset.is_primary && (
+                        <span className="absolute left-1 top-1 rounded bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-accent-foreground">
+                          Chính
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        aria-label="Xóa ảnh tham chiếu"
+                        onClick={() => void handleRemoveAsset(asset.id)}
+                        className="absolute right-1 top-1 rounded-full bg-black/70 p-1 text-white hover:bg-destructive"
+                      >
+                        <Trash2 className="size-3" />
+                      </button>
+                    </div>
+                    <div className="flex flex-col gap-1 border-t border-border bg-card p-1.5">
+                      <input
+                        type="text"
+                        defaultValue={asset.stage_label ?? ""}
+                        placeholder="Trạng thái..."
+                        onBlur={(e) => {
+                          const next = e.target.value.trim();
+                          if (next !== (asset.stage_label ?? "")) {
+                            void handleUpdateStageLabel(asset.id, next);
+                          }
+                        }}
+                        className="w-full rounded border border-input bg-input-bg px-1.5 py-0.5 text-[11px] text-foreground focus:border-ring focus:outline-none"
                       />
-                    )}
-                    <button
-                      type="button"
-                      aria-label="Xóa ảnh tham chiếu"
-                      onClick={() => void handleRemoveAsset(asset.id)}
-                      className="absolute right-1 top-1 rounded-full bg-black/70 p-1 text-white hover:bg-destructive"
-                    >
-                      <Trash2 className="size-3" />
-                    </button>
+                      <div className="flex items-center justify-between gap-1">
+                        {!asset.is_primary ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            title="Đặt làm ảnh chính"
+                            onClick={() => void handleSetPrimaryAsset(asset.id)}
+                            className="inline-flex items-center gap-0.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-secondary-hover"
+                          >
+                            <Star className="size-2.5" />
+                            <span>Chính</span>
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-muted-foreground">Đang dùng</span>
+                        )}
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            title="Cắt khung 9:16"
+                            onClick={() => void handleCropAsset(asset.id, "9:16")}
+                            className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                          >
+                            <Crop className="size-2.5" />
+                            <span>9:16</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            title="Cắt khung 16:9"
+                            onClick={() => void handleCropAsset(asset.id, "16:9")}
+                            className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                          >
+                            <span>16:9</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 ))}
                 {pendingImages.map((item) => (

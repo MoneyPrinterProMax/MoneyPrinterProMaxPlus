@@ -315,10 +315,12 @@ class StdlibHttpRequester:
 
 
 class StdioSessionReporter:
-    """Report stdio initialize/tool/disconnect signals to backend without waking it up."""
+    """Report stdio initialize/tool/disconnect signals and live tool events to backend."""
 
     def __init__(self, base_url: str, token: str = "") -> None:
-        self._url = f"{base_url.rstrip('/')}/api/studio/mcp/sessions/heartbeat"
+        base = base_url.rstrip("/")
+        self._url = f"{base}/api/studio/mcp/sessions/heartbeat"
+        self._events_url = f"{base}/api/studio/mcp/events"
         self._token = token.strip()
         self._session_id = f"stdio-{uuid.uuid4().hex[:18]}"
         self._lock = threading.Lock()
@@ -328,6 +330,23 @@ class StdioSessionReporter:
         self._client_name = "mcp-stdio-client"
         self._client_version = ""
         self._protocol_version = ""
+
+    def _post_json_sync(self, url: str, payload: dict[str, Any], timeout: float = 0.8) -> None:
+        headers = {"Content-Type": "application/json"}
+        if self._token:
+            headers["x-studio-token"] = self._token
+            headers["Authorization"] = f"Bearer {self._token}"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout):
+                pass
+        except Exception:
+            pass
 
     def _send_sync(self, event: str, activity: str = "", timeout: float = 0.8) -> None:
         with self._lock:
@@ -340,26 +359,33 @@ class StdioSessionReporter:
                 "protocol_version": self._protocol_version,
                 "activity": activity,
             }
-        headers = {"Content-Type": "application/json"}
-        if self._token:
-            headers["x-studio-token"] = self._token
-            headers["Authorization"] = f"Bearer {self._token}"
-        req = urllib.request.Request(
-            self._url,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout):
-                pass
-        except Exception:
-            pass
+        self._post_json_sync(self._url, payload, timeout=timeout)
 
     def _spawn_send(self, event: str, activity: str = "") -> None:
         threading.Thread(
             target=self._send_sync,
             args=(event, activity),
+            daemon=True,
+        ).start()
+
+    def emit_event(self, event_dict: dict[str, Any]) -> None:
+        """Forward structured stdio tool execution events asynchronously to backend UI telemetry."""
+        with self._lock:
+            payload = {
+                "session_id": self._session_id,
+                "transport": "stdio",
+                "client_name": self._client_name,
+                "tool_name": str(event_dict.get("tool_name") or "tool"),
+                "phase": str(event_dict.get("phase") or "started"),
+                "summary": str(event_dict.get("summary") or ""),
+                "entity_type": str(event_dict.get("entity_type") or ""),
+                "entity_id": str(event_dict.get("entity_id") or ""),
+                "project_id": str(event_dict.get("project_id") or ""),
+                "task_id": str(event_dict.get("task_id") or ""),
+            }
+        threading.Thread(
+            target=self._post_json_sync,
+            args=(self._events_url, payload, 0.8),
             daemon=True,
         ).start()
 
@@ -464,6 +490,7 @@ def main(argv: list[str] | None = None) -> None:
         requester,
         public_base_url=args.url,
         include_local_file_tools=True,
+        event_sink=reporter.emit_event,
     )
     try:
         asyncio.run(run_stdio_loop(mcp_server, reporter=reporter))

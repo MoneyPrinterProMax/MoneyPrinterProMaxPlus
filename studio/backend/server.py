@@ -39,6 +39,8 @@ _MEDIA_QUERY_AUTH_PREFIXES = (
     "/api/v1/download/",
     "/tasks/",
     "/api/studio/ingredients/media/",
+    "/api/studio/timelines/media/",
+    "/api/studio/media/stream/",
 )
 
 

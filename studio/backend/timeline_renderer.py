@@ -1,0 +1,609 @@
+"""FFmpeg multi-track Timeline compiler with true xfade transitions, GPU encoding, and Continuity Gate."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import threading
+import uuid
+from pathlib import Path
+from typing import Any
+
+from PIL import ImageFont
+
+from app.services import state as sm
+from app.utils import utils
+from studio.backend import continuity, hw_codec, project_store, timeline_store
+from studio.backend.errors import StudioHttpError
+from studio.backend.log_buffer import log_buffer
+
+_ASPECT_SIZES: dict[str, dict[str, tuple[int, int]]] = {
+    "final": {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080)},
+    "preview": {"9:16": (540, 960), "16:9": (960, 540), "1:1": (540, 540)},
+}
+
+
+def _css_hex_to_ass(color_hex: str, default: str = "&H00FFFFFF") -> str:
+    cleaned = str(color_hex or "").strip().lstrip("#")
+    if len(cleaned) == 3:
+        cleaned = "".join(ch * 2 for ch in cleaned)
+    if len(cleaned) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in cleaned):
+        return default
+    rr, gg, bb = cleaned[0:2], cleaned[2:4], cleaned[4:6]
+    return f"&H00{bb.upper()}{gg.upper()}{rr.upper()}"
+
+
+def _format_ass_time(seconds: float) -> str:
+    total_cs = max(0, int(round(seconds * 100)))
+    hrs = total_cs // 360000
+    mins = (total_cs % 360000) // 6000
+    secs = (total_cs % 6000) // 100
+    cs = total_cs % 100
+    return f"{hrs}:{mins:02d}:{secs:02d}.{cs:02d}"
+
+
+def _prepare_ass_subtitles(
+    timeline: dict[str, Any], task_dir: Path, width: int, height: int
+) -> tuple[bool, str]:
+    style = timeline.get("subtitle_style") or {}
+    muted = bool((timeline.get("track_muted") or {}).get("t1", False))
+    items = [t for t in (timeline.get("t1_items") or []) if str(t.get("text") or "").strip()]
+    if not style.get("enabled", True) or muted or not items:
+        return False, ""
+
+    fonts_src_root = Path(utils.font_dir()).resolve()
+    fonts_dest_dir = task_dir / "fonts"
+    fonts_dest_dir.mkdir(parents=True, exist_ok=True)
+    req_font = str(style.get("font_name") or "BeVietnamPro-Bold.ttf").replace("\\", "/")
+    candidate = (fonts_src_root / req_font).resolve()
+    if not candidate.is_relative_to(fonts_src_root) or not candidate.is_file():
+        all_ttf = sorted(fonts_src_root.rglob("*.ttf"))
+        candidate = all_ttf[0] if all_ttf else candidate
+
+    font_family = "Arial"
+    if candidate.is_file():
+        copied_font = fonts_dest_dir / candidate.name
+        shutil.copy2(candidate, copied_font)
+        try:
+            font_family = str(ImageFont.truetype(str(copied_font), 40).getname()[0] or candidate.stem)
+        except Exception:
+            font_family = candidate.stem
+
+    scale_ratio = width / 1080.0
+    font_size = max(18, int(round(float(style.get("font_size") or 58) * scale_ratio)))
+    outline = max(1, int(round(float(style.get("stroke_width") or 4) * scale_ratio)))
+    primary = _css_hex_to_ass(str(style.get("text_color") or "#FFFFFF"), "&H00FFFFFF")
+    outline_col = _css_hex_to_ass(str(style.get("stroke_color") or "#000000"), "&H00000000")
+
+    x_pct = float(style.get("x_pct") or 50.0)
+    y_pct = float(style.get("y_pct") or 82.0)
+    max_w_pct = float(style.get("max_width_pct") or 86.0)
+    pos_x = int(round(width * x_pct / 100.0))
+    pos_y = int(round(height * y_pct / 100.0))
+    margin_lr = max(24, int(round(width * (100.0 - max_w_pct) / 200.0)))
+
+    header = "\n".join(
+        [
+            "[Script Info]",
+            "ScriptType: v4.00+",
+            f"PlayResX: {width}",
+            f"PlayResY: {height}",
+            "WrapStyle: 1",
+            "ScaledBorderAndShadow: yes",
+            "",
+            "[V4+ Styles]",
+            (
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+                "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, "
+                "ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
+                "MarginL, MarginR, MarginV, Encoding"
+            ),
+            (
+                f"Style: Default,{font_family},{font_size},{primary},&H0000FFFF,{outline_col},"
+                f"&H80000000,1,0,0,0,100,100,0,0,1,{outline},1,5,{margin_lr},{margin_lr},24,1"
+            ),
+            "",
+            "[Events]",
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        ]
+    )
+
+    events: list[str] = []
+    for item in items:
+        text = (
+            str(item["text"])
+            .replace("\r\n", " ")
+            .replace("\n", "\\N")
+            .replace("{", "(")
+            .replace("}", ")")
+        )
+        start_str = _format_ass_time(float(item["start_sec"]))
+        end_str = _format_ass_time(float(item["end_sec"]))
+        events.append(f"Dialogue: 0,{start_str},{end_str},Default,,0,0,0,,{{\\pos({pos_x},{pos_y})}}{text}")
+
+    ass_path = task_dir / "captions.ass"
+    ass_path.write_text(header + "\n" + "\n".join(events) + "\n", encoding="utf-8")
+    return True, "ass=captions.ass:fontsdir=fonts"
+
+
+def _build_color_filter(clip: dict[str, Any]) -> str:
+    if not clip.get("auto_color_match"):
+        return ""
+    adj = clip.get("color_adjust") or {}
+    brightness = max(-0.35, min(0.35, float(adj.get("brightness") or 0.0)))
+    contrast = max(0.65, min(1.45, float(adj.get("contrast") or 1.0)))
+    red_shift = max(-0.3, min(0.3, float(adj.get("red_shift") or 0.0)))
+    blue_shift = max(-0.3, min(0.3, float(adj.get("blue_shift") or 0.0)))
+    parts: list[str] = []
+    if abs(brightness) > 0.005 or abs(contrast - 1.0) > 0.005:
+        parts.append(f"eq=brightness={brightness:.3f}:contrast={contrast:.3f}")
+    if abs(red_shift) > 0.005 or abs(blue_shift) > 0.005:
+        parts.append(f"colorbalance=rm={red_shift:.3f}:gm=0:bm={blue_shift:.3f}")
+    return ",".join(parts)
+
+
+def _build_fit_filter(fit_mode: str, width: int, height: int) -> str:
+    if fit_mode == "contain":
+        return (
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
+        )
+    return f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
+
+
+def _build_zoompan_filter(motion: str, frames: int, width: int, height: int) -> str:
+    max_f = max(1, frames - 1)
+    m = (motion or "none").lower()
+    if m == "zoom_out":
+        expr = f"z='max(1.15-0.15*on/{max_f},1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+    elif m == "pan_up":
+        expr = f"z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{max_f})'"
+    elif m == "pan_down":
+        expr = f"z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(on/{max_f})'"
+    else:
+        expr = f"z='min(1.0+0.15*on/{max_f},1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+    return f"zoompan={expr}:d={frames}:fps=30:s={width}x{height}"
+
+
+def _select_video_encoder_args(ffmpeg_bin: str) -> tuple[str, list[str]]:
+    codecs, _ = hw_codec.get_video_codec_capabilities(ffmpeg_bin, wait=False)
+    for hw in ("h264_amf", "h264_nvenc", "h264_qsv", "h264_videotoolbox"):
+        if hw in codecs:
+            if hw == "h264_amf":
+                return hw, ["-c:v", "h264_amf", "-preset", "balanced"]
+            return hw, ["-c:v", hw]
+    return "libx264", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+
+
+def _execute_timeline_render(
+    *,
+    timeline_id: str,
+    task_id: str,
+    quality: str,
+    audit_snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+    tl_dir = continuity.timeline_dir(timeline_id)
+    task_dir = Path(utils.task_dir(task_id)).resolve()
+    task_dir.mkdir(parents=True, exist_ok=True)
+    out_filename = "final-1.mp4"
+    out_path = task_dir / out_filename
+
+    ffmpeg_bin = utils.get_ffmpeg_binary()
+    if not ffmpeg_bin:
+        raise StudioHttpError(500, "Thiếu FFmpeg để xuất video", "FFMPEG_MISSING")
+
+    aspect = str(tl.get("aspect") or "9:16")
+    width, height = _ASPECT_SIZES.get(quality, _ASPECT_SIZES["final"]).get(aspect, (1080, 1920))
+    total_dur = max(0.5, float(tl.get("total_duration") or 0.5))
+    layout_by_id = {entry["clip_id"]: entry for entry in (tl.get("v1_layout") or [])}
+    track_muted = tl.get("track_muted") or {}
+
+    inputs: list[str] = []
+    input_idx = 0
+    filter_lines: list[str] = []
+    v1_labels: list[str] = []
+    audio_labels: list[str] = []
+    a1_intervals: list[tuple[float, float]] = []
+
+    # 1. Track V1 video/image sources
+    for idx, clip in enumerate(tl.get("v1_clips") or []):
+        src_path, media_kind = continuity.resolve_clip_source_path(clip, timeline_id=timeline_id)
+        probed = continuity.probe_media_file(src_path)
+        slot = layout_by_id[clip["id"]]
+        eff_dur = float(slot["effective_duration"])
+        speed = max(0.5, float(clip.get("speed") or 1.0))
+        trim_start = float(clip.get("trim_start") or 0.0)
+        trim_end = float(clip.get("trim_end") or (trim_start + eff_dur * speed))
+        motion = str(clip.get("motion") or "none").lower()
+        fit_filter = _build_fit_filter(str(clip.get("fit_mode") or "cover"), width, height)
+        color_filter = _build_color_filter(clip)
+        in_index = input_idx
+        input_idx += 1
+
+        if probed["is_image"]:
+            if motion != "none":
+                inputs.extend(["-i", str(src_path)])
+                frames = max(2, int(round(eff_dur * 30)))
+                chain = [
+                    f"[{in_index}:v]{fit_filter}",
+                    _build_zoompan_filter(motion, frames, width, height),
+                ]
+            else:
+                inputs.extend(["-loop", "1", "-framerate", "30", "-t", f"{eff_dur:.3f}", "-i", str(src_path)])
+                chain = [f"[{in_index}:v]{fit_filter}"]
+        else:
+            inputs.extend(["-i", str(src_path)])
+            chain = [
+                f"[{in_index}:v]trim=start={trim_start:.3f}:end={trim_end:.3f}",
+                "setpts=PTS-STARTPTS",
+                f"setpts=PTS/{speed:.3f}" if abs(speed - 1.0) > 1e-3 else "",
+                fit_filter,
+            ]
+            if probed["has_audio"] and not track_muted.get("v1") and float(clip.get("volume") or 0.0) > 0.0:
+                delay_ms = int(round(float(slot["start_sec"]) * 1000))
+                vol = float(clip["volume"])
+                a_lbl = f"[av1_{idx}]"
+                a_chain = [
+                    f"[{in_index}:a]atrim=start={trim_start:.3f}:end={trim_end:.3f}",
+                    "asetpts=PTS-STARTPTS",
+                    f"atempo={speed:.3f}" if abs(speed - 1.0) > 1e-3 else "",
+                    "aresample=44100",
+                    "aformat=sample_fmts=fltp:channel_layouts=stereo",
+                    f"volume={vol:.2f}",
+                    f"adelay={delay_ms}:all=1",
+                ]
+                filter_lines.append(",".join(p for p in a_chain if p) + a_lbl)
+                audio_labels.append(a_lbl)
+
+        if color_filter:
+            chain.append(color_filter)
+        chain.append("fps=30,format=yuv420p,setsar=1,settb=1/30")
+        v_lbl = f"[v1_{idx}]"
+        filter_lines.append(",".join(p for p in chain if p) + v_lbl)
+        v1_labels.append(v_lbl)
+
+    # 2. Chain V1 with true xfade or concat (never fade to black)
+    cur_video_lbl = v1_labels[0]
+    for idx in range(1, len(v1_labels)):
+        clip = tl["v1_clips"][idx]
+        slot = layout_by_id[clip["id"]]
+        prev_slot = layout_by_id[tl["v1_clips"][idx - 1]["id"]]
+        overlap = float(slot["overlap_in_sec"])
+        next_lbl = f"[vxf_{idx}]"
+        if clip.get("transition_in") == "xfade" and overlap >= 0.05:
+            offset = max(0.05, float(prev_slot["end_sec"]) - overlap)
+            filter_lines.append(
+                f"{cur_video_lbl}{v1_labels[idx]}xfade=transition=fade:duration={overlap:.3f}:offset={offset:.3f},"
+                f"fps=30,format=yuv420p,setsar=1,settb=1/30{next_lbl}"
+            )
+        else:
+            filter_lines.append(
+                f"{cur_video_lbl}{v1_labels[idx]}concat=n=2:v=1:a=0,fps=30,format=yuv420p,setsar=1,settb=1/30{next_lbl}"
+            )
+        cur_video_lbl = next_lbl
+
+    # 3. Track V2 Overlays (PIP / B-Roll)
+    if not track_muted.get("v2"):
+        for idx, ov in enumerate(tl.get("v2_clips") or []):
+            try:
+                src_path, _ = continuity.resolve_clip_source_path(ov, timeline_id=timeline_id)
+            except StudioHttpError:
+                continue
+            probed = continuity.probe_media_file(src_path)
+            start_s = float(ov["start_sec"])
+            dur_s = float(ov["duration"])
+            end_s = start_s + dur_s
+            trim_s = float(ov.get("trim_start") or 0.0)
+            ov_idx = input_idx
+            input_idx += 1
+            if probed["is_image"]:
+                inputs.extend(["-loop", "1", "-framerate", "30", "-t", f"{end_s + 0.1:.3f}", "-i", str(src_path)])
+                ov_chain = [f"[{ov_idx}:v]fps=30"]
+            else:
+                inputs.extend(["-i", str(src_path)])
+                ov_chain = [
+                    f"[{ov_idx}:v]trim=start={trim_s:.3f}:end={trim_s + dur_s:.3f}",
+                    f"setpts=PTS-STARTPTS+{start_s:.3f}/TB",
+                    "fps=30",
+                ]
+            ov_w = max(32, (int(round(width * float(ov["width_pct"]) / 100.0)) // 2) * 2)
+            ov_chain.append(f"scale={ov_w}:-2:force_original_aspect_ratio=decrease")
+            opacity = float(ov.get("opacity") or 1.0)
+            if opacity < 0.99:
+                ov_chain.append(f"format=rgba,colorchannelmixer=aa={opacity:.2f}")
+            ov_stream = f"[v2_{idx}]"
+            filter_lines.append(",".join(ov_chain) + ov_stream)
+
+            cx = int(round(width * float(ov["x_pct"]) / 100.0))
+            cy = int(round(height * float(ov["y_pct"]) / 100.0))
+            composed_lbl = f"[vov_{idx}]"
+            filter_lines.append(
+                f"{cur_video_lbl}{ov_stream}overlay=x={cx}-w/2:y={cy}-h/2:eof_action=pass:format=auto:"
+                f"enable='between(t,{start_s:.3f},{end_s:.3f})'{composed_lbl}"
+            )
+            cur_video_lbl = composed_lbl
+
+    # 4. Track T1 Subtitles via libass + BT.709 color tagging
+    has_ass, ass_expr = _prepare_ass_subtitles(tl, task_dir, width, height)
+    final_video_chain = [cur_video_lbl]
+    if has_ass:
+        final_video_chain.append(ass_expr)
+    final_video_chain.append(
+        "scale=out_color_matrix=bt709:out_range=tv,"
+        "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,"
+        "format=yuv420p"
+    )
+    filter_lines.append(
+        final_video_chain[0] + ",".join(final_video_chain[1:]) + "[v_out]"
+        if len(final_video_chain) > 1
+        else f"{cur_video_lbl}format=yuv420p[v_out]"
+    )
+
+    # 5. Track A1 Per-Beat Voiceover
+    if not track_muted.get("a1"):
+        for idx, beat in enumerate(tl.get("a1_clips") or []):
+            if not str(beat.get("filename") or "").strip():
+                continue
+            try:
+                src_path, _ = continuity.resolve_clip_source_path(beat, timeline_id=timeline_id)
+            except StudioHttpError:
+                continue
+            a1_idx = input_idx
+            input_idx += 1
+            inputs.extend(["-i", str(src_path)])
+            start_s = float(beat["start_sec"])
+            dur_s = float(beat["duration"])
+            trim_s = float(beat.get("trim_start") or 0.0)
+            trim_e = max(trim_s + 0.1, float(beat.get("trim_end") or (trim_s + dur_s)))
+            vol = float(beat.get("volume") or 1.0)
+            delay_ms = int(round(start_s * 1000))
+            lbl = f"[a1_{idx}]"
+            filter_lines.append(
+                f"[{a1_idx}:a]atrim=start={trim_s:.3f}:end={trim_e:.3f},asetpts=PTS-STARTPTS,"
+                f"aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"volume={vol:.2f},adelay={delay_ms}:all=1{lbl}"
+            )
+            audio_labels.append(lbl)
+            a1_intervals.append((start_s, start_s + (trim_e - trim_s)))
+
+    # 6. Track A2 BGM with Fade + Auto-Ducking under A1
+    if not track_muted.get("a2"):
+        for idx, bgm in enumerate(tl.get("a2_clips") or []):
+            if not str(bgm.get("filename") or "").strip():
+                continue
+            try:
+                src_path, _ = continuity.resolve_clip_source_path(bgm, timeline_id=timeline_id)
+            except StudioHttpError:
+                continue
+            a2_idx = input_idx
+            input_idx += 1
+            start_s = float(bgm["start_sec"])
+            play_dur = max(0.5, total_dur - start_s) if bgm.get("loop", True) else float(bgm["duration"])
+            if bgm.get("loop", True):
+                inputs.extend(["-stream_loop", "-1", "-i", str(src_path)])
+            else:
+                inputs.extend(["-i", str(src_path)])
+            trim_s = float(bgm.get("trim_start") or 0.0)
+            vol = float(bgm.get("volume") or 0.18)
+            delay_ms = int(round(start_s * 1000))
+            fade_in = min(float(bgm.get("fade_in") or 0.0), play_dur * 0.4)
+            fade_out = min(float(bgm.get("fade_out") or 0.0), play_dur * 0.4)
+            chain = [
+                f"[{a2_idx}:a]atrim=start={trim_s:.3f}:end={trim_s + play_dur:.3f}",
+                "asetpts=PTS-STARTPTS",
+                "aresample=44100",
+                "aformat=sample_fmts=fltp:channel_layouts=stereo",
+            ]
+            if fade_in > 0.05:
+                chain.append(f"afade=t=in:st=0:d={fade_in:.2f}")
+            if fade_out > 0.05:
+                chain.append(f"afade=t=out:st={max(0.0, play_dur - fade_out):.2f}:d={fade_out:.2f}")
+            chain.append(f"volume={vol:.3f}")
+            chain.append(f"adelay={delay_ms}:all=1")
+            if tl.get("auto_duck_bgm", True) and a1_intervals:
+                between_expr = "+".join(f"between(t,{s:.2f},{e:.2f})" for s, e in a1_intervals)
+                chain.append(f"volume=volume=0.35:enable='{between_expr}'")
+            lbl = f"[a2_{idx}]"
+            filter_lines.append(",".join(chain) + lbl)
+            audio_labels.append(lbl)
+
+    if audio_labels:
+        joined = "".join(audio_labels)
+        filter_lines.append(
+            f"{joined}amix=inputs={len(audio_labels)}:duration=longest:dropout_transition=0:normalize=0,"
+            f"atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[a_out]"
+        )
+    else:
+        filter_lines.append(f"anullsrc=r=44100:cl=stereo,atrim=0:{total_dur:.3f}[a_out]")
+
+    compact_fg = ";".join(filter_lines)
+    script_path = task_dir / "filtergraph.txt"
+    script_path.write_text(";\n".join(filter_lines), encoding="utf-8")
+
+    # Inline -filter_complex works uniformly across FFmpeg 4..8/nightly; use file arg only for huge graphs.
+    if len(compact_fg) <= 18000:
+        fg_args = ["-filter_complex", compact_fg]
+    else:
+        help_out = (
+            subprocess.run(
+                [ffmpeg_bin, "-hide_banner", "-h", "long"],
+                timeout=5,
+                **continuity.subprocess_hidden_kwargs(),
+            ).stdout
+            or ""
+        )
+        fg_flag = "-filter_complex_script" if "filter_complex_script" in help_out else "-/filter_complex"
+        fg_args = [fg_flag, "filtergraph.txt"]
+
+    sm.state.update_task(task_id, state=4, progress=35)
+    log_buffer.append(task_id, "INFO", f"Bắt đầu biên dịch Timeline ({width}x{height}, {len(tl['v1_clips'])} clip)")
+
+    codec_name, codec_args = _select_video_encoder_args(ffmpeg_bin)
+    candidates = [(codec_name, codec_args)]
+    if codec_name != "libx264":
+        candidates.append(("libx264", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]))
+
+    last_err = ""
+    rendered_ok = False
+    for attempt_codec, enc_args in candidates:
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            *inputs,
+            *fg_args,
+            "-map",
+            "[v_out]",
+            "-map",
+            "[a_out]",
+            *enc_args,
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            "-t",
+            f"{total_dur:.3f}",
+            out_filename,
+        ]
+        log_buffer.append(task_id, "INFO", f"Đang xuất bằng codec {attempt_codec}...")
+        proc = subprocess.run(
+            cmd,
+            cwd=str(task_dir),
+            timeout=900,
+            **continuity.subprocess_hidden_kwargs(),
+        )
+        if proc.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 0:
+            rendered_ok = True
+            break
+        last_err = (proc.stderr or proc.stdout or "").strip()[:500]
+        log_buffer.append(task_id, "WARNING", f"Codec {attempt_codec} thất bại: {last_err}")
+
+    if not rendered_ok:
+        sm.state.update_task(
+            task_id,
+            state=-1,
+            progress=0,
+            error=last_err or "FFmpeg timeline render failed",
+            failed_stage="timeline_render",
+        )
+        raise StudioHttpError(500, f"Xuất Timeline thất bại: {last_err}", "TIMELINE_RENDER_FAILED")
+
+    preview_name = ""
+    if quality == "preview":
+        media_dir = tl_dir / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        preview_name = f"preview_{uuid.uuid4().hex[:8]}.mp4"
+        shutil.copy2(out_path, media_dir / preview_name)
+
+    timeline_store.record_timeline_render_result(
+        timeline_id,
+        task_id=task_id,
+        preview_filename=preview_name,
+    )
+    sm.state.update_task(
+        task_id,
+        state=1,
+        progress=100,
+        videos=[str(out_path)],
+        combined_videos=[str(out_path)],
+    )
+    log_buffer.append(task_id, "INFO", f"Hoàn tất xuất Timeline: {out_path}")
+    return {
+        "task_id": task_id,
+        "timeline_id": timeline_id,
+        "quality": quality,
+        "overall_continuity_score": audit_snapshot["overall_score"],
+        "video_path": str(out_path),
+        "video_url": f"/tasks/{task_id}/{out_filename}",
+        "preview_url": (
+            f"/api/studio/timelines/media/{timeline_id}/media/{preview_name}"
+            if preview_name
+            else f"/tasks/{task_id}/{out_filename}"
+        ),
+    }
+
+
+def start_timeline_render(
+    timeline_id: str,
+    *,
+    quality: str = "final",
+    force_bypass_continuity: bool = False,
+    wait: bool = False,
+) -> dict[str, Any]:
+    """Enforce Continuity Gate and queue/run FFmpeg multi-track Timeline render."""
+    norm_quality = "preview" if str(quality).strip().lower() == "preview" else "final"
+    tl = timeline_store.get_timeline(timeline_id, run_audit=True)
+    if not tl.get("v1_clips"):
+        raise StudioHttpError(400, "Timeline chưa có clip nào ở Track V1", "EMPTY_TIMELINE")
+
+    audit = tl.get("continuity") or continuity.audit_timeline_continuity(tl)
+    if tl.get("strict_continuity", True) and not audit.get("strict_gate_passed", True) and not force_bypass_continuity:
+        bad = [
+            f"{s['from_label']}->{s['to_label']} ({s['score']}/100)"
+            for s in audit.get("seams") or []
+            if s.get("status") == "broken"
+        ]
+        raise StudioHttpError(
+            409,
+            f"Chặn xuất video: Còn điểm nối bị đứt mạch ({', '.join(bad)}). Hãy tự cân màu, thêm xfade hoặc sửa clip bị lệch.",
+            "CONTINUITY_GATE_BLOCKED",
+        )
+
+    task_id = (
+        f"tlprev-{timeline_id}-{uuid.uuid4().hex[:6]}"
+        if norm_quality == "preview"
+        else str(uuid.uuid4())
+    )
+    sm.state.update_task(
+        task_id,
+        state=4,
+        progress=10,
+        params={
+            "video_subject": f"{tl['name']}" + (" (Xem thử)" if norm_quality == "preview" else ""),
+            "video_aspect": tl["aspect"],
+        },
+        generation_activity={"timeline_id": timeline_id, "quality": norm_quality},
+    )
+    project_store.link_task_to_project(
+        task_id=task_id,
+        project_id=tl["project_id"],
+        params_snapshot={"video_subject": tl["name"], "video_aspect": tl["aspect"]},
+    )
+
+    if wait:
+        res = _execute_timeline_render(
+            timeline_id=timeline_id,
+            task_id=task_id,
+            quality=norm_quality,
+            audit_snapshot=audit,
+        )
+        return {"state": 1, "progress": 100, **res}
+
+    def _worker() -> None:
+        try:
+            _execute_timeline_render(
+                timeline_id=timeline_id,
+                task_id=task_id,
+                quality=norm_quality,
+                audit_snapshot=audit,
+            )
+        except Exception as exc:
+            msg = getattr(exc, "message", str(exc))
+            sm.state.update_task(task_id, state=-1, progress=0, error=msg, failed_stage="timeline_render")
+            log_buffer.append(task_id, "ERROR", f"Lỗi xuất Timeline: {msg}")
+
+    thread = threading.Thread(target=_worker, name=f"tl-render-{task_id[:8]}", daemon=True)
+    thread.start()
+    return {
+        "task_id": task_id,
+        "timeline_id": timeline_id,
+        "quality": norm_quality,
+        "state": 4,
+        "progress": 10,
+        "overall_continuity_score": audit["overall_score"],
+    }

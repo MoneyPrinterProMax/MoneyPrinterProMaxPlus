@@ -170,16 +170,21 @@ def test_http_mcp_tools_list_and_calls(mcp_client: TestClient):
     list_res = mcp_client.post("/mcp", headers=_auth_headers(), json=_rpc("tools/list"))
     assert list_res.status_code == 200
     tool_names = [t["name"] for t in list_res.json()["result"]["tools"]]
-    assert len(tool_names) == 14
+    assert len(tool_names) == 24
     assert "studio_get_status" in tool_names
     assert "studio_create_video" in tool_names
-    assert "studio_publish_video" in tool_names
+    assert "studio_publish_video" not in tool_names
+    assert "studio_stage_publish_draft" in tool_names
+    assert "studio_upsert_timeline" in tool_names
+    assert "studio_audit_timeline_continuity" in tool_names
+    assert "studio_render_timeline" in tool_names
     assert "studio_list_projects" in tool_names
     assert "studio_upsert_project" in tool_names
     assert "studio_list_ingredients" in tool_names
     assert "studio_upsert_ingredient" in tool_names
     assert "studio_upload_local_file" not in tool_names
     assert "studio_download_artifact" not in tool_names
+    assert "studio_export_ingredient_asset" not in tool_names
 
     status_res = mcp_client.post(
         "/mcp",
@@ -282,9 +287,10 @@ def test_stdio_mcp_subprocess_and_local_file_tools(tmp_path: Path):
     assert lines[0]["result"]["serverInfo"]["name"] == "moneyprinter-studio"
 
     stdio_tools = [t["name"] for t in lines[1]["result"]["tools"]]
-    assert len(stdio_tools) == 16
+    assert len(stdio_tools) == 27
     assert "studio_upload_local_file" in stdio_tools
     assert "studio_download_artifact" in stdio_tools
+    assert "studio_export_ingredient_asset" in stdio_tools
 
     # Unit-test local file upload & atomic download handlers.
     class _FakeRequester:
@@ -623,3 +629,87 @@ def test_mcp_project_and_ingredient_compilation_and_linking(mcp_client: TestClie
     assert links[task_id]["project_id"] == project_id
     assert links[task_id]["ingredient_ids"] == [ing_id]
     assert links[task_id]["params_snapshot"]["video_subject"] == "Review cùng Linh KOC"
+
+
+def test_mcp_security_guardrails_publish_draft_and_live_events(mcp_client: TestClient):
+    headers = _auth_headers()
+    init_res = mcp_client.post(
+        "/mcp",
+        headers=headers,
+        json=_rpc("initialize", {"protocolVersion": "2025-03-26", "clientInfo": {"name": "antigravity"}}, req_id=1),
+    )
+    session_id = init_res.headers.get("mcp-session-id")
+    assert session_id
+    sess_headers = _auth_headers({"Mcp-Session-Id": session_id})
+
+    # 1. Autonomous publish must be completely removed / rejected.
+    pub_res = mcp_client.post(
+        "/mcp",
+        headers=sess_headers,
+        json=_rpc("tools/call", {"name": "studio_publish_video", "arguments": {}}, req_id=2),
+    )
+    assert pub_res.json()["error"]["code"] == -32602
+
+    # 2. Settings write succeeds on non-secret keys and fails closed on API keys / proxy auth.
+    ok_cfg = mcp_client.post(
+        "/mcp",
+        headers=sess_headers,
+        json=_rpc(
+            "tools/call",
+            {"name": "studio_update_settings", "arguments": {"sections": {"ui": {"font_size": 58}}}},
+            req_id=3,
+        ),
+    )
+    assert ok_cfg.json()["result"]["isError"] is False
+    cfg_payload = json.loads(ok_cfg.json()["result"]["content"][0]["text"])
+    assert cfg_payload["sections"]["ui"]["font_size"] == 58
+
+    for bad_sec in ({"app": {"openai_api_key": "sk-evil"}}, {"proxy": {"http": "http://u:p@1.2.3.4"}}):
+        bad_cfg = mcp_client.post(
+            "/mcp",
+            headers=sess_headers,
+            json=_rpc(
+                "tools/call",
+                {"name": "studio_update_settings", "arguments": {"sections": bad_sec}},
+                req_id=4,
+            ),
+        )
+        assert bad_cfg.json()["result"]["isError"] is True
+        assert "FORBIDDEN" in bad_cfg.json()["result"]["content"][0]["text"] or "403" in bad_cfg.json()["result"]["content"][0]["text"]
+
+    assert config.app.get("openai_api_key") != "sk-evil"
+
+    # 3. Publish draft stores metadata pending human approval without external upload.
+    draft_res = mcp_client.post(
+        "/mcp",
+        headers=sess_headers,
+        json=_rpc(
+            "tools/call",
+            {
+                "name": "studio_stage_publish_draft",
+                "arguments": {
+                    "task_id": "task-ready-42",
+                    "platforms": ["youtube", "facebook"],
+                    "title": "Video test cho duyệt",
+                    "description": "Nội dung đã chuẩn bị",
+                    "tags": ["test"],
+                    "youtube_privacy": "unlisted",
+                },
+            },
+            req_id=5,
+        ),
+    )
+    assert draft_res.json()["result"]["isError"] is False
+    draft_data = json.loads(draft_res.json()["result"]["content"][0]["text"])
+    assert draft_data["status"] == "draft_pending_human_approval"
+    links = mcp_client.get("/api/studio/tasks/links", headers=headers).json()["links"]
+    assert links["task-ready-42"]["publish_draft"]["title"] == "Video test cho duyệt"
+    assert links["task-ready-42"]["publish_draft"]["youtube_privacy"] == "unlisted"
+
+    # 4. Live activity events feed records started + completed/error with monotonic seq.
+    events_payload = mcp_client.get("/api/studio/mcp/events?after=0", headers=headers).json()
+    assert events_payload["latest_seq"] >= 4
+    seqs = [int(ev["seq"]) for ev in events_payload["events"]]
+    assert seqs == sorted(seqs)
+    assert any(ev["tool_name"] == "studio_stage_publish_draft" and ev["phase"] == "completed" for ev in events_payload["events"])
+    assert any(ev["tool_name"] == "studio_update_settings" and ev["phase"] == "error" for ev in events_payload["events"])

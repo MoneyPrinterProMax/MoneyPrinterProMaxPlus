@@ -322,6 +322,8 @@ export function TasksPage({
                               }
                               label={crossPostLabel}
                             />
+                          ) : link?.publish_draft ? (
+                            <AppBadge size="sm" variant="default" label={VI.publishDraftBadge} />
                           ) : (
                             <span className="text-muted-foreground">-</span>
                           )}
@@ -376,11 +378,17 @@ export function TasksPage({
                           {task.state === 1 && hasVideo && (
                             <AppButton
                               size="sm"
-                              variant="outline"
+                              variant={
+                                link?.publish_draft && !task.cross_post_state
+                                  ? "primary"
+                                  : "outline"
+                              }
                               iconLeft={<Share2 className="size-3.5" />}
                               onClick={() => setPublishTask(task)}
                             >
-                              {VI.publishShortBtn}
+                              {link?.publish_draft && !task.cross_post_state
+                                ? VI.publishReviewBtn
+                                : VI.publishShortBtn}
                             </AppButton>
                           )}
                           {downloadHref && (
@@ -426,6 +434,7 @@ export function TasksPage({
         taskId={publishTask?.task_id ?? null}
         task={publishTask}
         paramsSnapshot={publishTask ? taskLinks[publishTask.task_id]?.params_snapshot : null}
+        publishDraft={publishTask ? taskLinks[publishTask.task_id]?.publish_draft : null}
         projectSocialDefaults={
           (publishTask
             ? projectMap.get(taskLinks[publishTask.task_id]?.project_id ?? "")?.social_defaults

@@ -26,6 +26,20 @@ class McpHeartbeatRequest(BaseModel):
     activity: str = Field(default="", max_length=96)
 
 
+class McpActivityEventRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=128)
+    transport: str = Field(default="stdio", max_length=16)
+    client_name: str = Field(default="", max_length=64)
+    tool_name: str = Field(min_length=1, max_length=64)
+    phase: str = Field(default="started", max_length=16)
+    summary: str = Field(default="", max_length=180)
+    entity_type: str = Field(default="", max_length=32)
+    entity_id: str = Field(default="", max_length=128)
+    project_id: str = Field(default="", max_length=64)
+    task_id: str = Field(default="", max_length=128)
+    progress_pct: int | None = Field(default=None, ge=0, le=100)
+
+
 def _extract_error_detail(response: httpx.Response) -> str:
     try:
         parsed = response.json()
@@ -169,11 +183,29 @@ def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
             if incoming_sid:
                 response_headers["Mcp-Session-Id"] = incoming_sid
 
+        resolved_client_name = info["client_name"] or ("" if incoming_sid else "mcp-http-client")
+
+        def _http_event_sink(evt: dict[str, Any]) -> None:
+            mcp_session_registry.record_event(
+                session_id=sid,
+                transport="http",
+                client_name=resolved_client_name,
+                tool_name=str(evt.get("tool_name") or ""),
+                phase=str(evt.get("phase") or "started"),
+                summary=str(evt.get("summary") or ""),
+                entity_type=str(evt.get("entity_type") or ""),
+                entity_id=str(evt.get("entity_id") or ""),
+                project_id=str(evt.get("project_id") or ""),
+                task_id=str(evt.get("task_id") or ""),
+                progress_pct=evt.get("progress_pct"),
+            )
+
         public_base_url = str(request.base_url).rstrip("/")
         server = McpProtocolServer(
             AsgiRequester(request),
             public_base_url=public_base_url,
             include_local_file_tools=False,
+            event_sink=_http_event_sink,
         )
         result = await server.handle_payload(payload)
         if result is None:
@@ -218,6 +250,30 @@ def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
             call_delta=1 if body.event == "tool_call" else 0,
         )
         return {"ok": True}
+
+    @router.post("/api/studio/mcp/events")
+    def post_mcp_event(body: McpActivityEventRequest) -> dict[str, Any]:
+        evt = mcp_session_registry.record_event(
+            session_id=body.session_id,
+            transport="stdio" if body.transport != "http" else "http",
+            client_name=body.client_name,
+            tool_name=body.tool_name,
+            phase=body.phase,
+            summary=body.summary,
+            entity_type=body.entity_type,
+            entity_id=body.entity_id,
+            project_id=body.project_id,
+            task_id=body.task_id,
+            progress_pct=body.progress_pct,
+        )
+        return {"ok": True, "event": evt}
+
+    @router.get("/api/studio/mcp/events")
+    def get_mcp_events(
+        after: int = 0,
+        limit: int = 40,
+    ) -> dict[str, Any]:
+        return mcp_session_registry.events_since(after_seq=max(0, after), limit=limit)
 
     @router.get("/api/studio/mcp/status")
     async def get_mcp_status(request: Request) -> dict[str, Any]:

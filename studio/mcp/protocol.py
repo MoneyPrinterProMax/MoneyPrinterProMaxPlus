@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import sys
+from collections.abc import Callable
 from typing import Any
 
 from studio.mcp import (
@@ -15,13 +17,120 @@ from studio.mcp import (
 from studio.mcp.tools import McpToolError, StudioRequester, call_tool, get_tool_definitions
 
 _SERVER_INSTRUCTIONS = (
-    "MoneyPrinterProMaxPlus MCP server creates AI narrated short/long videos and optionally "
-    "publishes completed tasks to YouTube or Facebook Fanpage. Prefer studio_get_status and "
-    "studio_list_catalogs first to pick available voices/fonts (e.g. Vietnamese vi-VN voices and "
-    "BeVietnamPro fonts), then studio_generate_script / studio_create_video(wait=true). Only call "
-    "studio_publish_video when the user explicitly requests publishing, and keep youtube_privacy "
-    "at 'private' unless told otherwise."
+    "MoneyPrinterProMaxPlus MCP server manages Projects, editable multi-stage Ingredients, "
+    "multi-track Canvas timelines with mandatory sub-clip continuity checks, non-secret Studio "
+    "settings, local media, and human-reviewed publish drafts. Prefer studio_get_status and "
+    "studio_list_catalogs first. For seamless multi-clip videos, assemble scenes via "
+    "studio_upsert_timeline, generate beat voiceovers via studio_synthesize_timeline_beats, "
+    "audit continuity via studio_audit_timeline_continuity, and render via studio_render_timeline. "
+    "Autonomous social publishing is disabled: call studio_stage_publish_draft so the user approves "
+    "and clicks Publish in Studio."
 )
+
+_TOOL_SUMMARY_VI: dict[str, str] = {
+    "studio_get_status": "Kiểm tra trạng thái Studio",
+    "studio_list_catalogs": "Đọc danh mục giọng đọc, phông chữ, nguồn",
+    "studio_generate_script": "Sinh kịch bản AI",
+    "studio_generate_social_metadata": "Soạn mô tả mạng xã hội",
+    "studio_create_video": "Khởi tạo tác vụ dựng video",
+    "studio_get_task": "Kiểm tra tiến độ tác vụ",
+    "studio_wait_for_task": "Chờ tác vụ hoàn tất",
+    "studio_list_tasks": "Đọc danh sách tác vụ",
+    "studio_delete_task": "Xóa tác vụ",
+    "studio_stage_publish_draft": "Lưu bản nháp chờ duyệt đăng",
+    "studio_list_projects": "Đọc danh sách dự án",
+    "studio_upsert_project": "Cập nhật dự án",
+    "studio_list_ingredients": "Đọc kho nguyên liệu",
+    "studio_upsert_ingredient": "Cập nhật nguyên liệu",
+    "studio_edit_ingredient_asset": "Chỉnh sửa ảnh nguyên liệu",
+    "studio_get_settings": "Đọc cấu hình không nhạy cảm",
+    "studio_update_settings": "Cập nhật cấu hình kỹ thuật",
+    "studio_manage_media": "Quản lý kho tệp media",
+    "studio_list_timelines": "Đọc danh sách Timeline",
+    "studio_get_timeline": "Đọc chi tiết Timeline Canvas",
+    "studio_upsert_timeline": "Biên tập phân cảnh trên Timeline",
+    "studio_synthesize_timeline_beats": "Tổng hợp lời thoại từng phân cảnh",
+    "studio_audit_timeline_continuity": "Kiểm tra liền mạch giữa các clip",
+    "studio_render_timeline": "Xuất video từ Canvas Timeline",
+    "studio_upload_local_file": "Tải tệp từ máy lên Studio",
+    "studio_download_artifact": "Tải video thành phẩm về máy",
+    "studio_export_ingredient_asset": "Xuất ảnh gốc ra máy để chỉnh sửa",
+}
+
+
+def _extract_id(source: Any, *keys: str) -> str:
+    if not isinstance(source, dict):
+        return ""
+    for k in keys:
+        val = source.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:128]
+    return ""
+
+
+def summarize_tool_activity(
+    tool_name: str,
+    arguments: dict[str, Any],
+    phase: str,
+    result: Any = None,
+    error_msg: str = "",
+) -> dict[str, str]:
+    """Build structured Vietnamese UI activity metadata for an MCP tool invocation."""
+    base = _TOOL_SUMMARY_VI.get(tool_name, tool_name)
+    res = result if isinstance(result, dict) else {}
+
+    project_id = _extract_id(res, "project_id") or _extract_id(arguments, "project_id")
+    if not project_id and isinstance(res.get("project"), dict):
+        project_id = _extract_id(res["project"], "id")
+    if not project_id and isinstance(res.get("timeline"), dict):
+        project_id = _extract_id(res["timeline"], "project_id")
+
+    task_id = _extract_id(res, "task_id") or _extract_id(arguments, "task_id")
+
+    entity_type = ""
+    entity_id = ""
+    if "timeline" in tool_name:
+        entity_type = "timeline"
+        entity_id = (
+            _extract_id(res, "timeline_id")
+            or (_extract_id(res["timeline"], "id") if isinstance(res.get("timeline"), dict) else "")
+            or _extract_id(arguments, "timeline_id")
+        )
+    elif "ingredient" in tool_name:
+        entity_type = "ingredient"
+        entity_id = (
+            _extract_id(res, "ingredient_id")
+            or (_extract_id(res["ingredient"], "id") if isinstance(res.get("ingredient"), dict) else "")
+            or _extract_id(arguments, "ingredient_id")
+        )
+    elif "project" in tool_name:
+        entity_type = "project"
+        entity_id = project_id
+    elif task_id or "video" in tool_name or "task" in tool_name or "publish" in tool_name:
+        entity_type = "task"
+        entity_id = task_id
+    elif "media" in tool_name or "upload" in tool_name:
+        entity_type = "media"
+    elif "settings" in tool_name:
+        entity_type = "settings"
+
+    detail = (
+        str(arguments.get("stage_label") or "")
+        or str(arguments.get("name") or "")
+        or str(arguments.get("video_subject") or "")
+        or str(arguments.get("action") or "")
+    ).strip()[:48]
+    summary = f"{base}: {detail}" if detail else base
+    if phase == "error" and error_msg:
+        summary = f"Lỗi {base}: {error_msg[:80]}"
+
+    return {
+        "summary": summary[:180],
+        "entity_type": entity_type,
+        "entity_id": entity_id,
+        "project_id": project_id,
+        "task_id": task_id,
+    }
 
 
 def _jsonrpc_result(req_id: Any, result: Any) -> dict[str, Any]:
@@ -100,10 +209,32 @@ class McpProtocolServer:
         *,
         public_base_url: str = "",
         include_local_file_tools: bool = False,
+        event_sink: Callable[[dict[str, Any]], Any] | None = None,
     ) -> None:
         self._requester = requester
         self._public_base_url = public_base_url.rstrip("/")
         self._include_local_file_tools = include_local_file_tools
+        self._event_sink = event_sink
+
+    async def _emit_event(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        phase: str,
+        *,
+        result: Any = None,
+        error_msg: str = "",
+    ) -> None:
+        if self._event_sink is None:
+            return
+        meta = summarize_tool_activity(tool_name, arguments, phase, result=result, error_msg=error_msg)
+        payload = {"tool_name": tool_name, "phase": phase, **meta}
+        try:
+            maybe = self._event_sink(payload)
+            if inspect.isawaitable(maybe):
+                await maybe
+        except Exception:
+            pass
 
     async def handle_payload(
         self, payload: Any
@@ -203,6 +334,7 @@ class McpProtocolServer:
             elif not isinstance(arguments, dict):
                 return _jsonrpc_error(req_id, -32602, "tools/call arguments must be an object")
 
+            await self._emit_event(tool_name, arguments, "started")
             try:
                 result = await call_tool(
                     tool_name,
@@ -211,10 +343,13 @@ class McpProtocolServer:
                     public_base_url=self._public_base_url,
                     include_local_file_tools=self._include_local_file_tools,
                 )
+                await self._emit_event(tool_name, arguments, "completed", result=result)
                 return _jsonrpc_result(req_id, _tool_text_response(result, is_error=False))
             except McpToolError as exc:
+                await self._emit_event(tool_name, arguments, "error", error_msg=str(exc))
                 return _jsonrpc_result(req_id, _tool_text_response(str(exc), is_error=True))
             except Exception as exc:
+                await self._emit_event(tool_name, arguments, "error", error_msg=str(exc))
                 print(
                     f"[studio-mcp] unexpected error running {tool_name}: {type(exc).__name__}: {exc}",
                     file=sys.stderr,

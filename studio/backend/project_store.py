@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from filelock import FileLock
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageEnhance, ImageOps, UnidentifiedImageError
 
 from app import paths
 from app.utils import utils
@@ -36,7 +36,7 @@ SUPPORTED_REF_EXTENSIONS: dict[str, str] = {
 }
 SUPPORTED_VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".avi", ".flv", ".mkv", ".webm"})
 MAX_REF_ASSET_BYTES = 20 * 1024 * 1024
-MAX_REF_ASSETS_PER_INGREDIENT = 4
+MAX_REF_ASSETS_PER_INGREDIENT = 8
 MAX_FACTS_PER_INGREDIENT = 12
 MAX_FACT_LENGTH = 240
 MAX_TASK_LINKS = 1000
@@ -340,7 +340,8 @@ def _normalize_store(raw: Any) -> dict[str, Any]:
             elif proj_id not in projects:
                 proj_id = active_id
 
-            assets = [a for a in (item.get("reference_assets") or []) if isinstance(a, dict)]
+            raw_assets = [a for a in (item.get("reference_assets") or []) if isinstance(a, dict)]
+            assets = _normalize_reference_assets(raw_assets[:MAX_REF_ASSETS_PER_INGREDIENT])
             ingredients[key] = {
                 "id": key,
                 "tag": str(item.get("tag") or "asset").strip()[:32],
@@ -355,8 +356,8 @@ def _normalize_store(raw: Any) -> dict[str, Any]:
                 "bgm_file": str(item.get("bgm_file") or "").strip()[:256],
                 "bgm_volume": _optional_float(item.get("bgm_volume"), 0.0, 1.0),
                 "local_material_files": _normalize_str_list(item.get("local_material_files"), 24),
-                "reference_assets": assets[:MAX_REF_ASSETS_PER_INGREDIENT],
-                "quality_warnings": _collect_asset_warnings(assets[:MAX_REF_ASSETS_PER_INGREDIENT]),
+                "reference_assets": assets,
+                "quality_warnings": _collect_asset_warnings(assets),
                 "created_at": float(item.get("created_at") or time.time()),
                 "updated_at": float(item.get("updated_at") or time.time()),
             }
@@ -391,6 +392,7 @@ def _normalize_store(raw: Any) -> dict[str, Any]:
                     if isinstance(entry.get("params_snapshot"), dict)
                     else {}
                 ),
+                "publish_draft": _sanitize_publish_draft(entry.get("publish_draft")),
                 "created_at": float(entry.get("created_at") or time.time()),
             }
 
@@ -443,6 +445,64 @@ def _normalize_str_list(raw: Any, limit: int) -> list[str]:
         if len(out) >= limit:
             break
     return out
+
+
+def _normalize_reference_assets(raw_assets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    primary_idx = -1
+    for entry in raw_assets:
+        item = copy.deepcopy(entry)
+        item["stage_label"] = str(item.get("stage_label") or "").strip()[:60]
+        item["parent_asset_id"] = str(item.get("parent_asset_id") or "").strip()[:32]
+        is_primary = bool(item.get("is_primary", False))
+        item["is_primary"] = is_primary
+        item["created_at"] = float(item.get("created_at") or time.time())
+        if is_primary:
+            primary_idx = len(normalized)
+        normalized.append(item)
+    if normalized:
+        if primary_idx < 0:
+            primary_idx = 0
+        for idx, item in enumerate(normalized):
+            item["is_primary"] = idx == primary_idx
+    return normalized
+
+
+def _sanitize_publish_draft(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    platforms = [
+        str(p).strip().lower()
+        for p in (raw.get("platforms") or [])
+        if str(p).strip().lower() in {"youtube", "facebook"}
+    ]
+    if not platforms:
+        return None
+    dedup_platforms: list[str] = []
+    for p in platforms:
+        if p not in dedup_platforms:
+            dedup_platforms.append(p)
+    privacy = str(raw.get("youtube_privacy") or "private").strip().lower()
+    if privacy not in VALID_YOUTUBE_PRIVACY:
+        privacy = "private"
+    fb_mode = str(raw.get("facebook_mode") or "auto").strip().lower()
+    if fb_mode not in VALID_FACEBOOK_MODES:
+        fb_mode = "auto"
+    tags = _normalize_str_list(raw.get("tags") or [], 30)
+    made_for_kids = raw.get("youtube_made_for_kids")
+    return {
+        "platforms": dedup_platforms,
+        "title": str(raw.get("title") or "").strip()[:255],
+        "description": str(raw.get("description") or "").strip()[:5000],
+        "tags": [t.lstrip("#")[:64] for t in tags if t.lstrip("#")],
+        "youtube_privacy": privacy,
+        "youtube_made_for_kids": bool(made_for_kids) if made_for_kids is not None else None,
+        "facebook_page_id": str(raw.get("facebook_page_id") or "").strip()[:128],
+        "facebook_mode": fb_mode,
+        "video_file": str(raw.get("video_file") or "").strip()[:1024],
+        "staged_by": str(raw.get("staged_by") or "mcp").strip()[:64] or "mcp",
+        "staged_at": float(raw.get("staged_at") or time.time()),
+    }
 
 
 def _collect_asset_warnings(assets: list[dict[str, Any]]) -> list[str]:
@@ -889,27 +949,68 @@ def _save_image_asset_files(ingredient_id: str, original_ext: str, raw_bytes: by
         "media_url": f"/api/studio/ingredients/media/{ingredient_id}/{filename}",
         "thumb_url": f"/api/studio/ingredients/media/{ingredient_id}/{thumb_name}",
         "local_path": str(raw_path),
+        "stage_label": "",
+        "parent_asset_id": "",
+        "is_primary": False,
+        "created_at": time.time(),
     }
 
 
+def _asset_files_to_remove(ingredient_id: str, entry: dict[str, Any]) -> list[Path]:
+    base_dir = (_ingredients_media_root() / ingredient_id).resolve()
+    targets: list[Path] = []
+    for key in ("filename", "thumb_filename"):
+        fname = str(entry.get(key) or "").strip()
+        if fname and _SAFE_FILENAME_RE.match(fname):
+            candidate = (base_dir / fname).resolve()
+            if candidate.is_relative_to(base_dir):
+                targets.append(candidate)
+    return targets
+
+
+def _clamp_factor(raw: Any, default: float, min_val: float, max_val: float) -> float:
+    try:
+        parsed = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(min_val, min(max_val, parsed))
+
+
 def add_ingredient_reference_asset(
-    ingredient_id: str, original_filename: str, raw_bytes: bytes
+    ingredient_id: str,
+    original_filename: str,
+    raw_bytes: bytes,
+    *,
+    stage_label: str = "",
+    replace_asset_id: str = "",
+    make_primary: bool = False,
+    keep_history: bool = True,
 ) -> dict[str, Any]:
     """Validate and save one reference image + thumbnail onto an Ingredient."""
     iid = ingredient_id.strip()
     ext = Path(original_filename or "image.png").suffix.lower() or ".png"
+    clean_stage = str(stage_label or "").strip()[:60]
+    replace_aid = str(replace_asset_id or "").strip()
     path = _db_path()
     with _db_lock(path):
         store = _read_locked(path)
         ing = store["ingredients"].get(iid)
         if ing is None:
             raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
-        if len(ing["reference_assets"]) >= MAX_REF_ASSETS_PER_INGREDIENT:
+        if replace_aid and not any(a.get("id") == replace_aid for a in ing["reference_assets"]):
+            raise StudioHttpError(404, "Không tìm thấy ảnh tham chiếu cần thay", "ASSET_NOT_FOUND")
+        if (
+            not replace_aid
+            and len(ing["reference_assets"]) >= MAX_REF_ASSETS_PER_INGREDIENT
+        ):
             raise StudioHttpError(
-                400, "Tối đa 4 ảnh tham chiếu mỗi nguyên liệu", "MAX_ASSETS_REACHED"
+                400,
+                f"Tối đa {MAX_REF_ASSETS_PER_INGREDIENT} ảnh tham chiếu mỗi nguyên liệu",
+                "MAX_ASSETS_REACHED",
             )
 
     asset = _save_image_asset_files(iid, ext, raw_bytes)
+    files_to_delete: list[Path] = []
 
     with _db_lock(path):
         store = _read_locked(path)
@@ -917,15 +1018,261 @@ def add_ingredient_reference_asset(
         if ing is None:
             shutil.rmtree(_ingredients_media_root() / iid, ignore_errors=True)
             raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
-        if len(ing["reference_assets"]) >= MAX_REF_ASSETS_PER_INGREDIENT:
-            raise StudioHttpError(
-                400, "Tối đa 4 ảnh tham chiếu mỗi nguyên liệu", "MAX_ASSETS_REACHED"
-            )
-        ing["reference_assets"].append(asset)
+
+        assets_list: list[dict[str, Any]] = list(ing["reference_assets"])
+        if replace_aid:
+            idx = next((i for i, a in enumerate(assets_list) if a.get("id") == replace_aid), -1)
+            if idx < 0:
+                files_to_delete.extend(_asset_files_to_remove(iid, asset))
+                for target in files_to_delete:
+                    target.unlink(missing_ok=True)
+                raise StudioHttpError(404, "Không tìm thấy ảnh tham chiếu cần thay", "ASSET_NOT_FOUND")
+            old_asset = assets_list[idx]
+            asset["parent_asset_id"] = replace_aid
+            asset["stage_label"] = clean_stage or "Bản cập nhật"
+            asset["is_primary"] = True if (make_primary or old_asset.get("is_primary")) else False
+            if keep_history:
+                if not old_asset.get("stage_label"):
+                    old_asset["stage_label"] = "Bản gốc"
+                if asset["is_primary"]:
+                    for existing in assets_list:
+                        existing["is_primary"] = False
+                if len(assets_list) >= MAX_REF_ASSETS_PER_INGREDIENT:
+                    drop_idx = next(
+                        (i for i, a in enumerate(assets_list) if not a.get("is_primary") and a.get("id") != replace_aid),
+                        next((i for i, a in enumerate(assets_list) if a.get("id") != replace_aid), 0),
+                    )
+                    dropped = assets_list.pop(drop_idx)
+                    files_to_delete.extend(_asset_files_to_remove(iid, dropped))
+                    idx = next((i for i, a in enumerate(assets_list) if a.get("id") == replace_aid), len(assets_list) - 1)
+                assets_list.insert(idx + 1, asset)
+            else:
+                if asset["is_primary"]:
+                    for existing in assets_list:
+                        existing["is_primary"] = False
+                assets_list[idx] = asset
+                files_to_delete.extend(_asset_files_to_remove(iid, old_asset))
+        else:
+            if len(assets_list) >= MAX_REF_ASSETS_PER_INGREDIENT:
+                files_to_delete.extend(_asset_files_to_remove(iid, asset))
+                for target in files_to_delete:
+                    target.unlink(missing_ok=True)
+                raise StudioHttpError(
+                    400,
+                    f"Tối đa {MAX_REF_ASSETS_PER_INGREDIENT} ảnh tham chiếu mỗi nguyên liệu",
+                    "MAX_ASSETS_REACHED",
+                )
+            asset["stage_label"] = clean_stage
+            should_primary = bool(make_primary) or len(assets_list) == 0
+            if should_primary:
+                for existing in assets_list:
+                    existing["is_primary"] = False
+            asset["is_primary"] = should_primary
+            assets_list.append(asset)
+
+        ing["reference_assets"] = _normalize_reference_assets(assets_list)
         ing["quality_warnings"] = _collect_asset_warnings(ing["reference_assets"])
         ing["updated_at"] = time.time()
         _write_locked(path, store)
-        return {"ingredient": copy.deepcopy(ing), "asset": asset}
+        updated_asset = next(
+            (copy.deepcopy(a) for a in ing["reference_assets"] if a.get("id") == asset["id"]),
+            copy.deepcopy(asset),
+        )
+        result = {"ingredient": copy.deepcopy(ing), "asset": updated_asset}
+
+    for target in files_to_delete:
+        target.unlink(missing_ok=True)
+    return result
+
+
+def update_ingredient_reference_asset(
+    ingredient_id: str,
+    asset_id: str,
+    *,
+    stage_label: str | None = None,
+    make_primary: bool | None = None,
+) -> dict[str, Any]:
+    """Update stage label or primary flag of an existing Ingredient reference asset."""
+    iid = ingredient_id.strip()
+    aid = asset_id.strip()
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        ing = store["ingredients"].get(iid)
+        if ing is None:
+            raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
+        found = None
+        for entry in ing["reference_assets"]:
+            if entry.get("id") == aid:
+                found = entry
+                break
+        if found is None:
+            raise StudioHttpError(404, "Không tìm thấy ảnh tham chiếu", "ASSET_NOT_FOUND")
+        if stage_label is not None:
+            found["stage_label"] = str(stage_label).strip()[:60]
+        if make_primary is True:
+            for entry in ing["reference_assets"]:
+                entry["is_primary"] = entry.get("id") == aid
+        elif make_primary is False and found.get("is_primary"):
+            found["is_primary"] = False
+        ing["reference_assets"] = _normalize_reference_assets(ing["reference_assets"])
+        ing["updated_at"] = time.time()
+        _write_locked(path, store)
+        return copy.deepcopy(ing)
+
+
+def resolve_ingredient_asset_file(ingredient_id: str, asset_id: str = "") -> tuple[dict[str, Any], dict[str, Any], Path]:
+    """Resolve the requested (or primary) reference asset metadata and local file path."""
+    iid = ingredient_id.strip()
+    aid = asset_id.strip()
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        ing = store["ingredients"].get(iid)
+        if ing is None:
+            raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
+        assets = ing.get("reference_assets") or []
+        if not assets:
+            raise StudioHttpError(404, "Nguyên liệu chưa có ảnh tham chiếu", "ASSET_NOT_FOUND")
+        target = (
+            next((a for a in assets if a.get("id") == aid), None)
+            if aid
+            else next((a for a in assets if a.get("is_primary")), assets[0])
+        )
+        if target is None:
+            raise StudioHttpError(404, "Không tìm thấy ảnh tham chiếu", "ASSET_NOT_FOUND")
+        ing_copy = copy.deepcopy(ing)
+        asset_copy = copy.deepcopy(target)
+    file_path = resolve_ingredient_media_file(iid, str(asset_copy.get("filename") or ""))
+    return ing_copy, asset_copy, file_path
+
+
+def _apply_channel_color_match(source_img: Image.Image, ref_img: Image.Image, strength: float) -> Image.Image:
+    src_small = source_img.resize((64, 64), Image.Resampling.BILINEAR).convert("RGB")
+    ref_small = ref_img.resize((64, 64), Image.Resampling.BILINEAR).convert("RGB")
+    src_bytes = src_small.tobytes()
+    ref_bytes = ref_small.tobytes()
+    n_px = 64 * 64
+
+    src_means = [0.0, 0.0, 0.0]
+    ref_means = [0.0, 0.0, 0.0]
+    src_sq = [0.0, 0.0, 0.0]
+    ref_sq = [0.0, 0.0, 0.0]
+    for i in range(0, len(src_bytes), 3):
+        for c in range(3):
+            sv = src_bytes[i + c]
+            rv = ref_bytes[i + c]
+            src_means[c] += sv
+            ref_means[c] += rv
+            src_sq[c] += sv * sv
+            ref_sq[c] += rv * rv
+
+    src_m = [v / n_px for v in src_means]
+    ref_m = [v / n_px for v in ref_means]
+    src_std = [max(8.0, ((sq / n_px) - (m * m)) ** 0.5) for sq, m in zip(src_sq, src_m, strict=True)]
+    ref_std = [max(8.0, ((sq / n_px) - (m * m)) ** 0.5) for sq, m in zip(ref_sq, ref_m, strict=True)]
+
+    r_band, g_band, b_band = source_img.split()
+    bands_out = []
+    for c, band in enumerate((r_band, g_band, b_band)):
+        scale = max(0.55, min(1.65, ref_std[c] / src_std[c]))
+        blend_scale = 1.0 + (scale - 1.0) * strength
+        shift = (ref_m[c] - src_m[c] * blend_scale) * strength
+        lut = [
+            max(0, min(255, round(val * blend_scale + shift)))
+            for val in range(256)
+        ]
+        bands_out.append(band.point(lut))
+    return Image.merge("RGB", tuple(bands_out))
+
+
+def transform_ingredient_reference_asset(
+    ingredient_id: str,
+    asset_id: str,
+    options: dict[str, Any],
+) -> dict[str, Any]:
+    """Apply lossless/non-destructive PIL transforms to an Ingredient asset and save version."""
+    _, _, src_path = resolve_ingredient_asset_file(ingredient_id, asset_id)
+    match_asset_id = str(options.get("match_asset_id") or "").strip()
+    match_ingredient_id = str(options.get("match_ingredient_id") or ingredient_id).strip()
+    match_path: Path | None = None
+    if match_asset_id:
+        _, _, match_path = resolve_ingredient_asset_file(match_ingredient_id, match_asset_id)
+
+    with Image.open(src_path) as opened:
+        opened.load()
+        img = ImageOps.exif_transpose(opened)
+        if img.mode in {"RGBA", "LA", "P"}:
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (243, 244, 246))
+            bg.paste(rgba, mask=rgba.split()[3])
+            img = bg
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+
+    if bool(options.get("flip_horizontal", False)):
+        img = ImageOps.mirror(img)
+
+    crop_aspect = str(options.get("crop_aspect") or "").strip()
+    if crop_aspect in {"9:16", "16:9", "1:1"}:
+        w, h = img.size
+        ratio_map = {"9:16": 9.0 / 16.0, "16:9": 16.0 / 9.0, "1:1": 1.0}
+        target_ratio = ratio_map[crop_aspect]
+        cur_ratio = w / max(1, h)
+        if cur_ratio > target_ratio:
+            new_w = max(64, int(round(h * target_ratio)))
+            new_h = h
+        else:
+            new_w = w
+            new_h = max(64, int(round(w / target_ratio)))
+        img = ImageOps.fit(img, (new_w, new_h), method=Image.Resampling.LANCZOS)
+
+    resize_max = options.get("resize_max")
+    if resize_max is not None:
+        max_dim = max(256, min(4096, int(resize_max)))
+        if max(img.size) > max_dim:
+            img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+
+    if match_path is not None:
+        strength = _clamp_factor(options.get("match_strength"), 0.75, 0.1, 1.0)
+        with Image.open(match_path) as m_open:
+            m_open.load()
+            ref_img = ImageOps.exif_transpose(m_open).convert("RGB")
+        img = _apply_channel_color_match(img, ref_img, strength)
+
+    brightness = _clamp_factor(options.get("brightness"), 1.0, 0.5, 1.8)
+    contrast = _clamp_factor(options.get("contrast"), 1.0, 0.5, 1.8)
+    saturation = _clamp_factor(options.get("saturation"), 1.0, 0.0, 2.0)
+    warmth = _clamp_factor(options.get("warmth"), 0.0, -1.0, 1.0)
+
+    if abs(brightness - 1.0) > 1e-3:
+        img = ImageEnhance.Brightness(img).enhance(brightness)
+    if abs(contrast - 1.0) > 1e-3:
+        img = ImageEnhance.Contrast(img).enhance(contrast)
+    if abs(saturation - 1.0) > 1e-3:
+        img = ImageEnhance.Color(img).enhance(saturation)
+    if abs(warmth) > 1e-3:
+        delta = round(18.0 * warmth)
+        r_b, g_b, b_b = img.split()
+        r_lut = [max(0, min(255, v + delta)) for v in range(256)]
+        b_lut = [max(0, min(255, v - delta)) for v in range(256)]
+        img = Image.merge("RGB", (r_b.point(r_lut), g_b, b_b.point(b_lut)))
+
+    out_buf = io.BytesIO()
+    img.save(out_buf, format="JPEG", quality=92, optimize=True)
+    replace_existing = bool(options.get("replace", True))
+    keep_history = bool(options.get("keep_history", True))
+    make_primary = bool(options.get("make_primary", True))
+    stage_label = str(options.get("stage_label") or "Đã chỉnh sửa").strip()[:60]
+    return add_ingredient_reference_asset(
+        ingredient_id,
+        "transformed.jpg",
+        out_buf.getvalue(),
+        stage_label=stage_label,
+        replace_asset_id=asset_id if replace_existing else "",
+        make_primary=make_primary,
+        keep_history=keep_history,
+    )
 
 
 def delete_ingredient_reference_asset(ingredient_id: str, asset_id: str) -> dict[str, Any]:
@@ -941,22 +1288,16 @@ def delete_ingredient_reference_asset(ingredient_id: str, asset_id: str) -> dict
             raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
         remaining: list[dict[str, Any]] = []
         removed = False
-        base_dir = (_ingredients_media_root() / iid).resolve()
         for entry in ing["reference_assets"]:
             if entry.get("id") == aid:
                 removed = True
-                for key in ("filename", "thumb_filename"):
-                    fname = str(entry.get(key) or "").strip()
-                    if fname and _SAFE_FILENAME_RE.match(fname):
-                        candidate = (base_dir / fname).resolve()
-                        if candidate.is_relative_to(base_dir):
-                            files_to_delete.append(candidate)
+                files_to_delete.extend(_asset_files_to_remove(iid, entry))
             else:
                 remaining.append(entry)
         if not removed:
             raise StudioHttpError(404, "Không tìm thấy ảnh tham chiếu", "ASSET_NOT_FOUND")
-        ing["reference_assets"] = remaining
-        ing["quality_warnings"] = _collect_asset_warnings(remaining)
+        ing["reference_assets"] = _normalize_reference_assets(remaining)
+        ing["quality_warnings"] = _collect_asset_warnings(ing["reference_assets"])
         ing["updated_at"] = time.time()
         _write_locked(path, store)
         result = copy.deepcopy(ing)
@@ -1023,6 +1364,10 @@ def _extract_video_poster(video_path: Path, ingredient_id: str) -> dict[str, Any
                     "media_url": f"/api/studio/ingredients/media/{ingredient_id}/{thumb_name}",
                     "thumb_url": f"/api/studio/ingredients/media/{ingredient_id}/{thumb_name}",
                     "local_path": str(thumb_path),
+                    "stage_label": "Poster",
+                    "parent_asset_id": "",
+                    "is_primary": True,
+                    "created_at": time.time(),
                 }
         except (OSError, subprocess.TimeoutExpired, UnidentifiedImageError):
             thumb_path.unlink(missing_ok=True)
@@ -1254,6 +1599,63 @@ def list_task_links() -> dict[str, dict[str, Any]]:
         return copy.deepcopy(store["task_links"])
 
 
+def get_task_link(task_id: str) -> dict[str, Any] | None:
+    """Return the link record (including optional publish draft) for one task ID."""
+    tid = task_id.strip()
+    if not tid:
+        return None
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        entry = store["task_links"].get(tid)
+        return copy.deepcopy(entry) if entry is not None else None
+
+
+def save_task_publish_draft(task_id: str, draft_payload: dict[str, Any]) -> dict[str, Any]:
+    """Attach or clear a human-review publish draft for a completed task."""
+    tid = task_id.strip()
+    if not tid:
+        raise StudioHttpError(400, "Mã tác vụ không được để trống", "INVALID_TASK_ID")
+    sanitized = _sanitize_publish_draft(draft_payload)
+    if sanitized is None:
+        raise StudioHttpError(
+            400, "Bản nháp phải chọn ít nhất youtube hoặc facebook", "INVALID_PUBLISH_DRAFT"
+        )
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        link = store["task_links"].get(tid)
+        if link is None:
+            link = {
+                "task_id": tid,
+                "project_id": store["active_project_id"],
+                "ingredient_ids": [],
+                "params_snapshot": {},
+                "publish_draft": None,
+                "created_at": time.time(),
+            }
+            store["task_links"][tid] = link
+        link["publish_draft"] = sanitized
+        _write_locked(path, store)
+        return copy.deepcopy(link)
+
+
+def clear_task_publish_draft(task_id: str) -> dict[str, Any] | None:
+    """Clear any staged publish draft from a task link."""
+    tid = task_id.strip()
+    if not tid:
+        return None
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        link = store["task_links"].get(tid)
+        if link is None:
+            return None
+        link["publish_draft"] = None
+        _write_locked(path, store)
+        return copy.deepcopy(link)
+
+
 def link_task_to_project(
     *,
     task_id: str,
@@ -1276,6 +1678,7 @@ def link_task_to_project(
             for iid in (ingredient_ids or [])
             if iid.strip() in store["ingredients"]
         ]
+        existing = store["task_links"].get(tid) or {}
         record = {
             "task_id": tid,
             "project_id": pid,
@@ -1283,6 +1686,7 @@ def link_task_to_project(
             "params_snapshot": (
                 copy.deepcopy(params_snapshot) if isinstance(params_snapshot, dict) else {}
             ),
+            "publish_draft": existing.get("publish_draft"),
             "created_at": time.time(),
         }
         store["task_links"][tid] = record

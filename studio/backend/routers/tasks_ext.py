@@ -22,6 +22,7 @@ from app.services import chatgpt_auth, codex_oauth, kimi_code_oauth
 from app.services import state as sm
 from app.services import voice as voice_service
 from app.utils import utils
+from studio.backend import project_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.log_buffer import GLOBAL_LOG_KEY, log_buffer
 
@@ -118,6 +119,7 @@ def get_task_live(task_id: str, after: int = Query(default=0, ge=0)) -> dict[str
                         rel = resolved.relative_to(base_dir).as_posix()
                         video_urls.append(f"/tasks/{quote(rel, safe='/')}")
 
+    link_record = project_store.get_task_link(task_id) if task_id != GLOBAL_LOG_KEY else None
     return {
         "task_id": task_id,
         "task": task,
@@ -125,6 +127,7 @@ def get_task_live(task_id: str, after: int = Query(default=0, ge=0)) -> dict[str
         "task_dir": task_dir,
         "local_files": local_files,
         "video_urls": video_urls,
+        "publish_draft": link_record.get("publish_draft") if link_record else None,
         "next_seq": next_seq,
         "lines": lines,
     }

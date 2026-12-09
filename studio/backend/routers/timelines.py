@@ -1,0 +1,388 @@
+"""Routes for multi-track Canvas Timelines, continuity checks, renders, and local media ops."""
+
+from __future__ import annotations
+
+import subprocess
+import uuid
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import APIRouter, Query
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from app.services import bgm as bgm_service
+from app.utils import utils
+from studio.backend import continuity, project_store, timeline_renderer, timeline_store
+from studio.backend.errors import StudioHttpError
+
+router = APIRouter()
+
+# shortcut: bounded in-memory file-stat cache so GET /media/library avoids repeated ffprobe spawns
+_PROBE_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+
+
+def _cached_probe(file_path: Path) -> dict[str, Any]:
+    st = file_path.stat()
+    key = (str(file_path), int(st.st_mtime_ns), int(st.st_size))
+    hit = _PROBE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    probed = continuity.probe_media_file(file_path)
+    if len(_PROBE_CACHE) > 512:
+        _PROBE_CACHE.clear()
+    _PROBE_CACHE[key] = probed
+    return probed
+
+
+class TimelineCreateRequest(BaseModel):
+    project_id: str = Field(default="", max_length=64)
+    name: str = Field(default="", max_length=80)
+    aspect: str = Field(default="", max_length=16)
+    strict_continuity: bool = True
+    auto_duck_bgm: bool = True
+    script: str = Field(default="", max_length=20000)
+    ingredient_ids: list[str] = Field(default_factory=list, max_length=32)
+    voice_name: str = Field(default="", max_length=128)
+    voice_rate: float | None = Field(default=None, ge=0.5, le=2.0)
+    beats: list[dict[str, Any]] = Field(default_factory=list)
+    subtitle_style: dict[str, Any] | None = None
+    track_muted: dict[str, bool] | None = None
+    v1_clips: list[dict[str, Any]] = Field(default_factory=list)
+    v2_clips: list[dict[str, Any]] = Field(default_factory=list)
+    t1_items: list[dict[str, Any]] = Field(default_factory=list)
+    a1_clips: list[dict[str, Any]] = Field(default_factory=list)
+    a2_clips: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class TimelinePatchRequest(BaseModel):
+    project_id: str | None = Field(default=None, max_length=64)
+    name: str | None = Field(default=None, max_length=80)
+    aspect: str | None = Field(default=None, max_length=16)
+    strict_continuity: bool | None = None
+    auto_duck_bgm: bool | None = None
+    subtitle_style: dict[str, Any] | None = None
+    track_muted: dict[str, bool] | None = None
+    v1_clips: list[dict[str, Any]] | None = None
+    v2_clips: list[dict[str, Any]] | None = None
+    t1_items: list[dict[str, Any]] | None = None
+    a1_clips: list[dict[str, Any]] | None = None
+    a2_clips: list[dict[str, Any]] | None = None
+    ops: list[dict[str, Any]] | None = None
+
+
+class TimelineAuditRequest(BaseModel):
+    force_extract: bool = True
+
+
+class TimelineSynthesizeBeatsRequest(BaseModel):
+    beat_ids: list[str] | None = None
+    voice_name: str = Field(default="", max_length=128)
+    voice_rate: float | None = Field(default=None, ge=0.5, le=2.0)
+    sync_v1_duration: bool = True
+    sync_t1_subtitle: bool = True
+
+
+class TimelineRenderRequest(BaseModel):
+    quality: str = Field(default="final", max_length=16)
+    force_bypass_continuity: bool = False
+    wait: bool = False
+
+
+class MediaManageRequest(BaseModel):
+    action: str = Field(min_length=1, max_length=32)
+    filename: str = Field(min_length=1, max_length=256)
+    start_sec: float = Field(default=0.0, ge=0.0)
+    end_sec: float | None = Field(default=None, gt=0.0)
+    at_sec: float = Field(default=0.5, ge=0.0)
+    output_name: str = Field(default="", max_length=128)
+    ingredient_id: str = Field(default="", max_length=64)
+    stage_label: str = Field(default="", max_length=60)
+
+
+@router.get("/timelines")
+def get_timelines(project_id: str = Query(default="")) -> dict[str, Any]:
+    """List saved Canvas timelines filtered optionally by project_id."""
+    return {"timelines": timeline_store.list_timelines(project_id=project_id)}
+
+
+@router.post("/timelines")
+def post_timeline(body: TimelineCreateRequest) -> dict[str, Any]:
+    """Create a multi-track timeline sequence."""
+    tl = timeline_store.create_timeline(body.model_dump())
+    return {"timeline": tl}
+
+
+@router.get("/timelines/{timeline_id}")
+def get_timeline(
+    timeline_id: str, audit: bool = Query(default=True)
+) -> dict[str, Any]:
+    """Return full Timeline track state, layout timing, and Continuity audit."""
+    return {"timeline": timeline_store.get_timeline(timeline_id, run_audit=audit)}
+
+
+@router.patch("/timelines/{timeline_id}")
+def patch_timeline(timeline_id: str, body: TimelinePatchRequest) -> dict[str, Any]:
+    """Update Timeline tracks/settings or apply granular editing ops."""
+    updated = timeline_store.update_timeline(
+        timeline_id, body.model_dump(exclude_unset=True)
+    )
+    return {"timeline": updated}
+
+
+@router.delete("/timelines/{timeline_id}")
+def remove_timeline(timeline_id: str) -> dict[str, Any]:
+    """Delete a Timeline sequence and its cached frames."""
+    return timeline_store.delete_timeline(timeline_id)
+
+
+@router.post("/timelines/{timeline_id}/audit")
+def audit_timeline(
+    timeline_id: str, body: TimelineAuditRequest | None = None
+) -> dict[str, Any]:
+    """Extract boundary frames and return the 4-layer seam continuity report."""
+    tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+    report = continuity.audit_timeline_continuity(
+        tl, force_extract=bool(body.force_extract if body else True)
+    )
+    return {"timeline_id": timeline_id, "continuity": report}
+
+
+@router.post("/timelines/{timeline_id}/harmonize")
+def harmonize_timeline_route(timeline_id: str) -> dict[str, Any]:
+    """Apply auto color/exposure matching + smooth xfade across mismatched boundaries."""
+    updated = timeline_store.harmonize_timeline(timeline_id)
+    return {"timeline": updated, "continuity": updated.get("continuity")}
+
+
+@router.post("/timelines/{timeline_id}/beats/synthesize")
+def synthesize_timeline_beats_route(
+    timeline_id: str, body: TimelineSynthesizeBeatsRequest | None = None
+) -> dict[str, Any]:
+    """Synthesize per-beat TTS voiceovers on track A1 and align V1/T1."""
+    req = body or TimelineSynthesizeBeatsRequest()
+    updated = timeline_store.synthesize_timeline_beats(
+        timeline_id,
+        beat_ids=req.beat_ids,
+        voice_name=req.voice_name,
+        voice_rate=req.voice_rate,
+        sync_v1_duration=req.sync_v1_duration,
+        sync_t1_subtitle=req.sync_t1_subtitle,
+    )
+    return {"timeline": updated}
+
+
+@router.post("/timelines/{timeline_id}/render")
+def render_timeline_route(
+    timeline_id: str, body: TimelineRenderRequest | None = None
+) -> dict[str, Any]:
+    """Validate Continuity Gate and compile multi-track Timeline via FFmpeg."""
+    req = body or TimelineRenderRequest()
+    return timeline_renderer.start_timeline_render(
+        timeline_id,
+        quality=req.quality,
+        force_bypass_continuity=req.force_bypass_continuity,
+        wait=req.wait,
+    )
+
+
+@router.get("/timelines/media/{timeline_id}/{bucket}/{filename}")
+def get_timeline_media(timeline_id: str, bucket: str, filename: str) -> FileResponse:
+    """Serve Timeline boundary frames and synthesized/preview media files."""
+    target = continuity.resolve_timeline_media_file(timeline_id, bucket, filename)
+    return FileResponse(target, headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/media/library")
+def get_media_library() -> dict[str, Any]:
+    """List local materials and BGM files with duration/dimensions and stream URLs."""
+    local_dir = Path(utils.storage_dir("local_videos", create=True)).resolve()
+    local_items: list[dict[str, Any]] = []
+    if local_dir.is_dir():
+        for entry in sorted(local_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            if not entry.is_file() or entry.name.startswith("."):
+                continue
+            ext = entry.suffix.lower()
+            if ext not in continuity.IMAGE_EXTENSIONS and ext not in continuity.VIDEO_EXTENSIONS and ext not in continuity.AUDIO_EXTENSIONS:
+                continue
+            try:
+                probed = _cached_probe(entry)
+                size = entry.stat().st_size
+            except Exception:
+                continue
+            local_items.append(
+                {
+                    "name": entry.name,
+                    "file": entry.name,
+                    "size": int(size),
+                    "media_kind": probed["media_kind"],
+                    "is_image": probed["is_image"],
+                    "duration": probed["duration"],
+                    "width": probed["width"],
+                    "height": probed["height"],
+                    "stream_url": f"/api/studio/media/stream/local_material/{quote(entry.name, safe='')}",
+                }
+            )
+
+    bgm_items: list[dict[str, Any]] = []
+    for raw_bgm in bgm_service.list_bgm_files():
+        p = Path(raw_bgm).resolve()
+        if not p.is_file():
+            continue
+        try:
+            probed = _cached_probe(p)
+            size = p.stat().st_size
+        except Exception:
+            probed = {"duration": 30.0}
+            size = p.stat().st_size if p.is_file() else 0
+        bgm_items.append(
+            {
+                "name": p.name,
+                "file": p.name,
+                "size": int(size),
+                "duration": probed.get("duration", 30.0),
+                "stream_url": f"/api/studio/media/stream/bgm/{quote(p.name, safe='')}",
+            }
+        )
+
+    return {"local_materials": local_items, "bgm_files": bgm_items}
+
+
+@router.get("/media/stream/{kind}/{filename}")
+def stream_media_file(kind: str, filename: str) -> FileResponse:
+    """Safely stream local_material or bgm files for Canvas HTML5 preview players."""
+    if kind not in {"local_material", "bgm"}:
+        raise StudioHttpError(404, "Không tìm thấy loại tệp", "MEDIA_NOT_FOUND")
+    target, _ = continuity.resolve_clip_source_path(
+        {"source_type": kind, "filename": filename}
+    )
+    return FileResponse(target, headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.post("/media/manage")
+def manage_local_media(body: MediaManageRequest) -> dict[str, Any]:
+    """Inspect, trim, extract frame, or delete a file in storage/local_videos."""
+    action = body.action.strip().lower()
+    src_path, media_kind = continuity.resolve_clip_source_path(
+        {"source_type": "local_material", "filename": body.filename}
+    )
+    local_dir = Path(utils.storage_dir("local_videos", create=True)).resolve()
+
+    if action == "inspect":
+        probed = _cached_probe(src_path)
+        return {
+            "action": "inspect",
+            "filename": src_path.name,
+            "size": src_path.stat().st_size,
+            "stream_url": f"/api/studio/media/stream/local_material/{quote(src_path.name, safe='')}",
+            **probed,
+        }
+
+    if action == "delete":
+        src_path.unlink(missing_ok=True)
+        return {"action": "delete", "deleted_file": src_path.name}
+
+    ffmpeg_bin = utils.get_ffmpeg_binary()
+    if not ffmpeg_bin:
+        raise StudioHttpError(500, "Thiếu FFmpeg để xử lý media", "FFMPEG_MISSING")
+
+    if action == "trim":
+        if media_kind == "image":
+            raise StudioHttpError(400, "Không thể cắt thời lượng trên tệp ảnh", "INVALID_MEDIA_OP")
+        probed = _cached_probe(src_path)
+        end_sec = float(body.end_sec or probed["duration"])
+        if end_sec <= body.start_sec + 0.15:
+            raise StudioHttpError(400, "Khoảng thời gian cắt quá ngắn", "INVALID_TRIM_RANGE")
+        raw_out = Path(body.output_name.strip() or f"{src_path.stem}_trim_{uuid.uuid4().hex[:6]}.mp4").name
+        if not raw_out.lower().endswith(".mp4"):
+            raw_out = f"{Path(raw_out).stem}.mp4"
+        safe_out = continuity.validate_safe_id(raw_out, "output_name")
+        dest = (local_dir / safe_out).resolve()
+        if not dest.is_relative_to(local_dir):
+            raise StudioHttpError(400, "Tên tệp đích không hợp lệ", "INVALID_FILENAME")
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{body.start_sec:.3f}",
+                "-t",
+                f"{end_sec - body.start_sec:.3f}",
+                "-i",
+                str(src_path),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "20",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+                str(dest),
+            ],
+            timeout=120,
+            **continuity.subprocess_hidden_kwargs(),
+        )
+        if proc.returncode != 0 or not dest.is_file():
+            raise StudioHttpError(500, f"Cắt video thất bại: {(proc.stderr or '')[:240]}", "MEDIA_OP_FAILED")
+        out_probe = continuity.probe_media_file(dest)
+        return {
+            "action": "trim",
+            "stored_file": dest.name,
+            "stream_url": f"/api/studio/media/stream/local_material/{quote(dest.name, safe='')}",
+            **out_probe,
+        }
+
+    if action == "extract_frame":
+        raw_out = Path(body.output_name.strip() or f"{src_path.stem}_frame_{uuid.uuid4().hex[:6]}.jpg").name
+        if Path(raw_out).suffix.lower() not in continuity.IMAGE_EXTENSIONS:
+            raw_out = f"{Path(raw_out).stem}.jpg"
+        safe_out = continuity.validate_safe_id(raw_out, "output_name")
+        dest = (local_dir / safe_out).resolve()
+        if not dest.is_relative_to(local_dir):
+            raise StudioHttpError(400, "Tên tệp đích không hợp lệ", "INVALID_FILENAME")
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{body.at_sec:.3f}",
+                "-i",
+                str(src_path),
+                "-frames:v",
+                "1",
+                str(dest),
+            ],
+            timeout=30,
+            **continuity.subprocess_hidden_kwargs(),
+        )
+        if proc.returncode != 0 or not dest.is_file():
+            raise StudioHttpError(500, f"Trích khung hình thất bại: {(proc.stderr or '')[:240]}", "MEDIA_OP_FAILED")
+
+        ing_result = None
+        if body.ingredient_id.strip():
+            ing_result = project_store.add_ingredient_reference_asset(
+                body.ingredient_id.strip(),
+                dest.name,
+                dest.read_bytes(),
+                stage_label=body.stage_label or f"Frame {body.at_sec:.1f}s",
+                make_primary=False,
+            )
+        return {
+            "action": "extract_frame",
+            "stored_file": dest.name,
+            "stream_url": f"/api/studio/media/stream/local_material/{quote(dest.name, safe='')}",
+            "ingredient": ing_result["ingredient"] if ing_result else None,
+            "asset": ing_result["asset"] if ing_result else None,
+        }
+
+    raise StudioHttpError(400, f"Thao tác không hỗ trợ: {action}", "INVALID_MEDIA_ACTION")

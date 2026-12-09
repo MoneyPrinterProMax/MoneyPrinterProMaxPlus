@@ -1,8 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { BackendConnectDialog } from "./components/layout/BackendConnectDialog";
+import { McpLiveBar } from "./components/layout/McpLiveBar";
 import { StudioShell, type StudioTab } from "./components/layout/StudioShell";
 import { Toaster } from "./components/ui/Toaster";
+import { CanvasEditorPage } from "./features/canvas/CanvasEditorPage";
 import { IngredientsPage } from "./features/ingredients/IngredientsPage";
 import { ProjectDialog } from "./features/projects/ProjectDialog";
 import { buildRemixPayload } from "./features/projects/utils/ingredientMentions";
@@ -15,6 +17,7 @@ import {
   fetchCatalogs,
   fetchIngredients,
   fetchProjects,
+  type McpActivityEvent,
   setActiveProject,
   type TaskProjectLink,
   type TaskStatusRecord,
@@ -38,11 +41,22 @@ function readInitialTheme(): "dark" | "light" {
   }
 }
 
+function readInitialFollowAgent(): boolean {
+  try {
+    return localStorage.getItem("mppm-follow-agent") !== "false";
+  } catch {
+    return true;
+  }
+}
+
 export function App() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<StudioTab>("studio");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("llm");
   const [theme, setTheme] = useState<"dark" | "light">(() => readInitialTheme());
+  const [followAgent, setFollowAgent] = useState<boolean>(() => readInitialFollowAgent());
+  const [requestedTimelineId, setRequestedTimelineId] = useState("");
+  const [highlightIngredientId, setHighlightIngredientId] = useState("");
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [connectionRevision, setConnectionRevision] = useState(0);
   const [connectOpen, setConnectOpen] = useState(false);
@@ -181,6 +195,71 @@ export function App() {
     void queryClient.invalidateQueries({ queryKey: ["studio-catalogs"] });
   }
 
+  function handleToggleFollowAgent(next: boolean) {
+    setFollowAgent(next);
+    try {
+      localStorage.setItem("mppm-follow-agent", next ? "true" : "false");
+    } catch {
+      // Ignore storage error.
+    }
+  }
+
+  function handleMcpEvents(events: McpActivityEvent[]) {
+    const types = new Set(events.map((e) => e.entity_type).filter(Boolean));
+    if (types.has("project")) {
+      void queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+    }
+    if (types.has("ingredient")) {
+      void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+    }
+    if (types.has("timeline")) {
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-timeline"] });
+    }
+    if (types.has("task")) {
+      void queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+    }
+    if (types.has("media")) {
+      void queryClient.invalidateQueries({ queryKey: ["media-library"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-catalogs"] });
+    }
+    if (types.has("settings")) {
+      void queryClient.invalidateQueries({ queryKey: ["studio-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+    }
+
+    if (!followAgent) return;
+    const focused = document.activeElement as HTMLElement | null;
+    if (
+      focused &&
+      (focused.tagName === "INPUT" ||
+        focused.tagName === "TEXTAREA" ||
+        focused.tagName === "SELECT" ||
+        focused.isContentEditable)
+    ) {
+      return;
+    }
+
+    const latest = events[events.length - 1];
+    if (!latest) return;
+    if (latest.entity_type === "timeline") {
+      setActiveTab("canvas");
+      if (latest.entity_id) setRequestedTimelineId(latest.entity_id);
+    } else if (latest.entity_type === "ingredient") {
+      setActiveTab("ingredients");
+      if (latest.entity_id) {
+        setHighlightIngredientId(latest.entity_id);
+        window.setTimeout(() => setHighlightIngredientId(""), 3_000);
+      }
+    } else if (latest.entity_type === "task" && latest.tool_name !== "studio_render_timeline") {
+      setActiveTab("tasks");
+    }
+  }
+
   function handleBackendConnected() {
     promptedRevisionRef.current = -1;
     setConnectionRevision((prev) => prev + 1);
@@ -230,6 +309,16 @@ export function App() {
       onCreateProject={() => setProjectDialogMode("create")}
       onEditProject={() => setProjectDialogMode("edit")}
       onOpenConnection={handleOpenConnection}
+      subHeader={
+        <McpLiveBar
+          key={serverKey}
+          serverKey={serverKey}
+          enabled={canQueryBackend}
+          followAgent={followAgent}
+          onToggleFollow={handleToggleFollowAgent}
+          onEvents={(events) => handleMcpEvents(events)}
+        />
+      }
     >
       {activeTab === "studio" && (
         <StudioPage
@@ -247,12 +336,23 @@ export function App() {
           }}
         />
       )}
+      {activeTab === "canvas" && (
+        <CanvasEditorPage
+          key={serverKey}
+          serverId={serverId}
+          activeProject={activeProject}
+          ingredients={ingredients}
+          catalogs={catalogsQuery.data}
+          requestedTimelineId={requestedTimelineId}
+        />
+      )}
       {activeTab === "ingredients" && (
         <IngredientsPage
           key={serverKey}
           activeProject={activeProject}
           ingredients={ingredients}
           catalogs={catalogsQuery.data}
+          highlightIngredientId={highlightIngredientId}
         />
       )}
       {activeTab === "tasks" && (

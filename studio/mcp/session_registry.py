@@ -12,6 +12,8 @@ STDIO_ACTIVE_TTL_SECONDS = 65.0
 HTTP_ACTIVE_TTL_SECONDS = 300.0
 HTTP_IDLE_TTL_SECONDS = 3600.0
 MAX_TRACKED_SESSIONS = 32
+MAX_ACTIVITY_EVENTS = 200
+_VALID_EVENT_PHASES = frozenset({"started", "progress", "completed", "error"})
 
 _STATE_RANK = {"connected": 0, "idle": 1, "disconnected": 2}
 
@@ -47,10 +49,14 @@ class McpSessionRegistry:
         self._max_sessions = max(1, max_sessions)
         self._lock = threading.RLock()
         self._sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._events: list[dict[str, Any]] = []
+        self._event_seq = 0
 
     def clear(self) -> None:
         with self._lock:
             self._sessions.clear()
+            self._events.clear()
+            self._event_seq = 0
 
     def register_or_touch(
         self,
@@ -176,6 +182,94 @@ class McpSessionRegistry:
             "last_activity_at": last_activity_at,
             "sessions": rows,
         }
+
+    def record_event(
+        self,
+        *,
+        session_id: str,
+        transport: str = "http",
+        client_name: str = "",
+        tool_name: str,
+        phase: str = "started",
+        summary: str = "",
+        entity_type: str = "",
+        entity_id: str = "",
+        project_id: str = "",
+        task_id: str = "",
+        progress_pct: int | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Record one live MCP operation event into the bounded telemetry ring buffer."""
+        ts = time.time() if now is None else float(now)
+        sid = _clean_text(session_id, limit=128) or generate_mcp_session_id(transport or "mcp")
+        norm_phase = phase if phase in _VALID_EVENT_PHASES else "started"
+        clean_tool = _clean_text(tool_name, limit=64) or "tool"
+        clean_summary = _clean_text(summary, limit=180) or clean_tool
+        clean_client = _clean_text(client_name, limit=64)
+
+        with self._lock:
+            touched = self.register_or_touch(
+                session_id=sid,
+                transport=transport,
+                client_name=clean_client,
+                activity=clean_tool,
+                call_delta=0,
+                now=ts,
+            )
+            self._event_seq += 1
+            evt: dict[str, Any] = {
+                "seq": self._event_seq,
+                "ts": ts,
+                "session_id": sid,
+                "transport": touched["transport"],
+                "client_name": touched["client_name"],
+                "tool_name": clean_tool,
+                "phase": norm_phase,
+                "summary": clean_summary,
+                "entity_type": _clean_text(entity_type, limit=32),
+                "entity_id": _clean_text(entity_id, limit=128),
+                "project_id": _clean_text(project_id, limit=64),
+                "task_id": _clean_text(task_id, limit=128),
+                "progress_pct": (
+                    max(0, min(100, int(progress_pct))) if progress_pct is not None else None
+                ),
+            }
+            self._events.append(evt)
+            if len(self._events) > MAX_ACTIVITY_EVENTS:
+                del self._events[:-MAX_ACTIVITY_EVENTS]
+            return dict(evt)
+
+    def events_since(
+        self, after_seq: int = 0, limit: int = 40, *, now: float | None = None
+    ) -> dict[str, Any]:
+        """Return incremental MCP events since after_seq plus current active task indicator."""
+        ts = time.time() if now is None else float(now)
+        bounded_limit = max(1, min(MAX_ACTIVITY_EVENTS, int(limit)))
+        with self._lock:
+            delta = [dict(ev) for ev in self._events if int(ev["seq"]) > after_seq]
+            if len(delta) > bounded_limit:
+                delta = delta[-bounded_limit:]
+
+            closed_keys: set[tuple[str, str]] = set()
+            active_event: dict[str, Any] | None = None
+            for ev in reversed(self._events):
+                key = (str(ev["session_id"]), str(ev["tool_name"]))
+                if ev["phase"] in {"completed", "error"}:
+                    closed_keys.add(key)
+                    continue
+                if key not in closed_keys and (ts - float(ev["ts"])) <= 120.0:
+                    active_event = dict(ev)
+                    break
+
+            latest_event = dict(self._events[-1]) if self._events else None
+            snap = self.snapshot(now=ts)
+            return {
+                "latest_seq": self._event_seq,
+                "active_event": active_event,
+                "latest_event": latest_event,
+                "events": delta,
+                **snap,
+            }
 
 
 mcp_session_registry = McpSessionRegistry()

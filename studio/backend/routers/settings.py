@@ -254,6 +254,34 @@ def patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
     return result
 
 
+@router.patch("/settings/non-secret")
+def patch_non_secret_settings(body: SettingsPatchRequest) -> dict[str, Any]:
+    """Update only non-secret settings; reject any attempt to read/write credential keys."""
+    for section_name, changes in body.sections.items():
+        if section_name not in _EDITABLE_SECTIONS:
+            raise StudioHttpError(
+                status_code=400,
+                message=f"Unknown config section: {section_name}",
+                code="INVALID_CONFIG_SECTION",
+            )
+        if not isinstance(changes, dict):
+            raise StudioHttpError(
+                status_code=400,
+                message=f"Section '{section_name}' must be an object",
+                code="INVALID_CONFIG_VALUE",
+            )
+        for key in changes:
+            if is_secret_key(section_name, key):
+                raise StudioHttpError(
+                    status_code=403,
+                    message=(
+                        f"MCP không được phép truy cập hoặc sửa khóa bảo mật '{section_name}.{key}'"
+                    ),
+                    code="FORBIDDEN_SECRET_MUTATION",
+                )
+    return patch_settings(body)
+
+
 @router.post("/settings/storage")
 def update_storage_directory(body: StorageDirectoryRequest) -> dict[str, Any]:
     """Validate and persist desktop storage location."""

@@ -634,6 +634,32 @@ export interface McpStatusResponse {
 
 export const fetchMcpStatus = () => apiRequest<McpStatusResponse>("/api/studio/mcp/status");
 
+export interface McpActivityEvent {
+  seq: number;
+  ts: number;
+  session_id: string;
+  transport: "http" | "stdio";
+  client_name: string;
+  tool_name: string;
+  phase: "started" | "progress" | "completed" | "error";
+  summary: string;
+  entity_type: string;
+  entity_id: string;
+  project_id: string;
+  task_id: string;
+  progress_pct: number | null;
+}
+
+export interface McpEventsResponse extends McpStatusResponse {
+  latest_seq: number;
+  active_event: McpActivityEvent | null;
+  latest_event: McpActivityEvent | null;
+  events: McpActivityEvent[];
+}
+
+export const fetchMcpEvents = (afterSeq = 0) =>
+  apiRequest<McpEventsResponse>(`/api/studio/mcp/events?after=${Math.max(0, afterSeq)}`);
+
 export const publishTaskVideo = (taskId: string, payload: PublishTaskPayload) =>
   apiRequest<{
     task_id: string;
@@ -693,6 +719,10 @@ export interface IngredientAsset {
   media_url: string;
   thumb_url: string;
   local_path?: string;
+  stage_label?: string;
+  parent_asset_id?: string;
+  is_primary?: boolean;
+  created_at?: number;
 }
 
 export interface StudioIngredient {
@@ -732,11 +762,26 @@ export interface CompilePlanResponse {
   suggested_local_materials: string[];
 }
 
+export interface PublishDraft {
+  platforms: Array<"youtube" | "facebook">;
+  title: string;
+  description: string;
+  tags: string[];
+  youtube_privacy: "private" | "unlisted" | "public";
+  youtube_made_for_kids: boolean | null;
+  facebook_page_id: string;
+  facebook_mode: "auto" | "reels" | "video";
+  video_file: string;
+  staged_by: string;
+  staged_at: number;
+}
+
 export interface TaskProjectLink {
   task_id: string;
   project_id: string;
   ingredient_ids: string[];
   params_snapshot: Partial<TaskVideoPayload>;
+  publish_draft?: PublishDraft | null;
   created_at: number;
 }
 
@@ -865,17 +910,392 @@ export const deleteIngredient = (ingredientId: string) =>
     },
   );
 
-export const uploadIngredientAsset = (ingredientId: string, file: File) => {
+export const uploadIngredientAsset = (
+  ingredientId: string,
+  file: File,
+  opts?: {
+    stage_label?: string;
+    replace_asset_id?: string;
+    make_primary?: boolean;
+    keep_history?: boolean;
+  },
+) => {
   const form = new FormData();
   form.append("file", file);
+  const query = new URLSearchParams();
+  if (opts?.stage_label) query.set("stage_label", opts.stage_label);
+  if (opts?.replace_asset_id) query.set("replace_asset_id", opts.replace_asset_id);
+  if (opts?.make_primary !== undefined) query.set("make_primary", String(opts.make_primary));
+  if (opts?.keep_history !== undefined) query.set("keep_history", String(opts.keep_history));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
   return apiRequest<{ ingredient: StudioIngredient; asset: IngredientAsset }>(
-    `/api/studio/ingredients/${encodeURIComponent(ingredientId)}/assets`,
+    `/api/studio/ingredients/${encodeURIComponent(ingredientId)}/assets${suffix}`,
     {
       method: "POST",
       body: form,
     },
   );
 };
+
+export const patchIngredientAsset = (
+  ingredientId: string,
+  assetId: string,
+  payload: { stage_label?: string; make_primary?: boolean },
+) =>
+  apiRequest<{ ingredient: StudioIngredient }>(
+    `/api/studio/ingredients/${encodeURIComponent(ingredientId)}/assets/${encodeURIComponent(assetId)}`,
+    { method: "PATCH", body: JSON.stringify(payload) },
+  );
+
+export const transformIngredientAsset = (
+  ingredientId: string,
+  assetId: string,
+  payload: {
+    crop_aspect?: "" | "9:16" | "16:9" | "1:1";
+    flip_horizontal?: boolean;
+    resize_max?: number;
+    brightness?: number;
+    contrast?: number;
+    saturation?: number;
+    warmth?: number;
+    match_asset_id?: string;
+    match_ingredient_id?: string;
+    match_strength?: number;
+    stage_label?: string;
+    replace?: boolean;
+    make_primary?: boolean;
+    keep_history?: boolean;
+  },
+) =>
+  apiRequest<{ ingredient: StudioIngredient; asset: IngredientAsset }>(
+    `/api/studio/ingredients/${encodeURIComponent(ingredientId)}/assets/${encodeURIComponent(assetId)}/transform`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+
+export const clearTaskPublishDraft = (taskId: string) =>
+  apiRequest<{ link: TaskProjectLink | null }>(
+    `/api/studio/tasks/${encodeURIComponent(taskId)}/publish-draft`,
+    { method: "DELETE" },
+  );
+
+export type TimelineAspect = "9:16" | "16:9" | "1:1";
+export type TimelineFitMode = "cover" | "contain";
+export type TimelineMotion = "none" | "zoom_in" | "zoom_out" | "pan_up" | "pan_down";
+export type TimelineTransition = "none" | "xfade";
+export type ClipSourceType =
+  | "local_material"
+  | "ingredient"
+  | "task_video"
+  | "timeline_media"
+  | "bgm";
+
+export interface TimelineColorAdjust {
+  brightness: number;
+  contrast: number;
+  red_shift: number;
+  blue_shift: number;
+}
+
+export interface TimelineV1Clip {
+  id: string;
+  label: string;
+  source_type: ClipSourceType;
+  filename: string;
+  ingredient_id: string;
+  asset_id: string;
+  task_id: string;
+  media_kind: "image" | "video" | "audio";
+  is_image: boolean;
+  natural_duration: number;
+  trim_start: number;
+  trim_end: number;
+  speed: number;
+  volume: number;
+  fit_mode: TimelineFitMode;
+  motion: TimelineMotion;
+  transition_in: TimelineTransition;
+  transition_duration: number;
+  anchor_ingredient_id: string;
+  linked_prev_end_frame: boolean;
+  intentional_scene_break: boolean;
+  auto_color_match: boolean;
+  color_adjust: TimelineColorAdjust;
+  prompt: string;
+  beat_text: string;
+  first_frame_url: string;
+  last_frame_url: string;
+}
+
+export interface TimelineV2Clip {
+  id: string;
+  label: string;
+  source_type: ClipSourceType;
+  filename: string;
+  ingredient_id: string;
+  asset_id: string;
+  task_id: string;
+  is_image: boolean;
+  start_sec: number;
+  duration: number;
+  trim_start: number;
+  x_pct: number;
+  y_pct: number;
+  width_pct: number;
+  opacity: number;
+}
+
+export interface TimelineSubtitleItem {
+  id: string;
+  text: string;
+  start_sec: number;
+  end_sec: number;
+  linked_a1_id: string;
+  linked_v1_id: string;
+}
+
+export interface TimelineA1Clip {
+  id: string;
+  label: string;
+  text: string;
+  voice_name: string;
+  voice_rate: number;
+  source_type: ClipSourceType;
+  filename: string;
+  start_sec: number;
+  duration: number;
+  trim_start: number;
+  trim_end: number;
+  volume: number;
+  linked_v1_id: string;
+}
+
+export interface TimelineA2Clip {
+  id: string;
+  label: string;
+  source_type: ClipSourceType;
+  filename: string;
+  start_sec: number;
+  duration: number;
+  trim_start: number;
+  volume: number;
+  fade_in: number;
+  fade_out: number;
+  loop: boolean;
+}
+
+export interface TimelineSubtitleStyle {
+  enabled: boolean;
+  font_name: string;
+  font_size: number;
+  text_color: string;
+  stroke_color: string;
+  stroke_width: number;
+  x_pct: number;
+  y_pct: number;
+  max_width_pct: number;
+}
+
+export interface TimelineV1LayoutSlot {
+  clip_id: string;
+  index: number;
+  start_sec: number;
+  end_sec: number;
+  effective_duration: number;
+  overlap_in_sec: number;
+}
+
+export interface ContinuitySeam {
+  seam_id: string;
+  index: number;
+  from_clip_id: string;
+  to_clip_id: string;
+  from_label: string;
+  to_label: string;
+  from_last_frame_url: string;
+  to_first_frame_url: string;
+  score: number;
+  status: "seamless" | "warning" | "broken" | "scene_break";
+  metrics: {
+    luma_similarity: number;
+    color_similarity: number;
+    structure_similarity: number;
+  };
+  reasons: string[];
+  recommended_fix: string;
+  suggested_color_adjust: TimelineColorAdjust;
+}
+
+export interface ContinuityAuditReport {
+  overall_score: number;
+  seam_count: number;
+  broken_seams_count: number;
+  warning_seams_count: number;
+  strict_gate_passed: boolean;
+  seams: ContinuitySeam[];
+}
+
+export interface TimelineSequence {
+  id: string;
+  project_id: string;
+  name: string;
+  aspect: TimelineAspect;
+  fps: number;
+  strict_continuity: boolean;
+  auto_duck_bgm: boolean;
+  subtitle_style: TimelineSubtitleStyle;
+  track_muted: Record<"v1" | "v2" | "t1" | "a1" | "a2", boolean>;
+  v1_clips: TimelineV1Clip[];
+  v2_clips: TimelineV2Clip[];
+  t1_items: TimelineSubtitleItem[];
+  a1_clips: TimelineA1Clip[];
+  a2_clips: TimelineA2Clip[];
+  v1_layout: TimelineV1LayoutSlot[];
+  total_duration: number;
+  last_task_id: string;
+  preview_filename: string;
+  continuity?: ContinuityAuditReport;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TimelineSummary {
+  id: string;
+  project_id: string;
+  name: string;
+  aspect: TimelineAspect;
+  v1_count: number;
+  a1_count: number;
+  total_duration: number;
+  strict_continuity: boolean;
+  last_task_id: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MediaLibraryItem {
+  name: string;
+  file: string;
+  size: number;
+  media_kind: "image" | "video" | "audio";
+  is_image?: boolean;
+  duration: number;
+  width?: number;
+  height?: number;
+  stream_url: string;
+}
+
+export interface MediaLibraryResponse {
+  local_materials: MediaLibraryItem[];
+  bgm_files: MediaLibraryItem[];
+}
+
+export const fetchTimelines = (projectId = "") =>
+  apiRequest<{ timelines: TimelineSummary[] }>(
+    `/api/studio/timelines${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+  );
+
+export const createTimeline = (payload: {
+  project_id?: string;
+  name?: string;
+  aspect?: TimelineAspect;
+  strict_continuity?: boolean;
+  auto_duck_bgm?: boolean;
+  script?: string;
+  ingredient_ids?: string[];
+  voice_name?: string;
+  voice_rate?: number;
+  beats?: Array<Record<string, unknown>>;
+}) =>
+  apiRequest<{ timeline: TimelineSequence }>("/api/studio/timelines", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const fetchTimeline = (timelineId: string, audit = true) =>
+  apiRequest<{ timeline: TimelineSequence }>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}?audit=${audit ? "true" : "false"}`,
+  );
+
+export const patchTimeline = (
+  timelineId: string,
+  payload: Partial<{
+    name: string;
+    project_id: string;
+    aspect: TimelineAspect;
+    strict_continuity: boolean;
+    auto_duck_bgm: boolean;
+    subtitle_style: Partial<TimelineSubtitleStyle>;
+    track_muted: Partial<Record<"v1" | "v2" | "t1" | "a1" | "a2", boolean>>;
+    v1_clips: Partial<TimelineV1Clip>[];
+    v2_clips: Partial<TimelineV2Clip>[];
+    t1_items: Partial<TimelineSubtitleItem>[];
+    a1_clips: Partial<TimelineA1Clip>[];
+    a2_clips: Partial<TimelineA2Clip>[];
+    ops: Array<Record<string, unknown>>;
+  }>,
+) =>
+  apiRequest<{ timeline: TimelineSequence }>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const deleteTimeline = (timelineId: string) =>
+  apiRequest<{ deleted_id: string }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}`, {
+    method: "DELETE",
+  });
+
+export const auditTimelineContinuity = (timelineId: string) =>
+  apiRequest<{ timeline_id: string; continuity: ContinuityAuditReport }>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}/audit`,
+    { method: "POST", body: JSON.stringify({ force_extract: true }) },
+  );
+
+export const harmonizeTimeline = (timelineId: string) =>
+  apiRequest<{ timeline: TimelineSequence; continuity: ContinuityAuditReport }>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}/harmonize`,
+    { method: "POST" },
+  );
+
+export const synthesizeTimelineBeats = (
+  timelineId: string,
+  payload?: {
+    beat_ids?: string[];
+    voice_name?: string;
+    voice_rate?: number;
+    sync_v1_duration?: boolean;
+    sync_t1_subtitle?: boolean;
+  },
+) =>
+  apiRequest<{ timeline: TimelineSequence }>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}/beats/synthesize`,
+    { method: "POST", body: JSON.stringify(payload ?? {}) },
+  );
+
+export const renderTimeline = (
+  timelineId: string,
+  payload?: {
+    quality?: "preview" | "final";
+    force_bypass_continuity?: boolean;
+    wait?: boolean;
+  },
+) =>
+  apiRequest<{
+    task_id: string;
+    timeline_id: string;
+    quality: string;
+    state: number;
+    progress: number;
+    overall_continuity_score: number;
+  }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/render`, {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+  });
+
+export const fetchMediaLibrary = () =>
+  apiRequest<MediaLibraryResponse>("/api/studio/media/library");
 
 export const deleteIngredientAsset = (ingredientId: string, assetId: string) =>
   apiRequest<{ ingredient: StudioIngredient }>(

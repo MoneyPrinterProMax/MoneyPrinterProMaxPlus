@@ -471,11 +471,11 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "studio_publish_video",
+        "name": "studio_stage_publish_draft",
         "description": (
-            "Upload a completed task video to connected YouTube and/or Facebook Fanpage. "
-            "Only call this tool when the user explicitly requests publishing. "
-            "Defaults youtube_privacy to 'private' unless specified."
+            "Save human-review social publish metadata (title, description, tags, platforms, "
+            "privacy/page defaults) onto a completed task without uploading externally. "
+            "Autonomous publishing is disabled; the human approves and clicks Publish in Studio."
         ),
         "inputSchema": {
             "type": "object",
@@ -502,8 +502,6 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "default": "auto",
                 },
                 "video_file": {"type": "string", "default": ""},
-                "wait": {"type": "boolean", "default": True},
-                "timeout_seconds": {"type": "integer", "minimum": 10, "maximum": 1200, "default": 300},
             },
             "required": ["task_id", "platforms"],
             "additionalProperties": False,
@@ -511,8 +509,8 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         "annotations": {
             "readOnlyHint": False,
             "destructiveHint": False,
-            "idempotentHint": False,
-            "openWorldHint": True,
+            "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
     {
@@ -636,14 +634,268 @@ _BASE_TOOLS: list[dict[str, Any]] = [
             "openWorldHint": False,
         },
     },
+    {
+        "name": "studio_edit_ingredient_asset",
+        "description": (
+            "Edit, crop, color/lighting match, relabel stage, promote to primary, or delete "
+            "an uploaded reference image asset inside an Ingredient while preserving version history."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ingredient_id": {"type": "string", "minLength": 1},
+                "asset_id": {"type": "string", "minLength": 1},
+                "action": {
+                    "type": "string",
+                    "enum": ["transform", "patch", "delete"],
+                    "default": "transform",
+                },
+                "crop_aspect": {"type": "string", "enum": ["", "9:16", "16:9", "1:1"], "default": ""},
+                "flip_horizontal": {"type": "boolean", "default": False},
+                "resize_max": {"type": "integer", "minimum": 256, "maximum": 4096},
+                "brightness": {"type": "number", "minimum": 0.5, "maximum": 1.8},
+                "contrast": {"type": "number", "minimum": 0.5, "maximum": 1.8},
+                "saturation": {"type": "number", "minimum": 0.0, "maximum": 2.0},
+                "warmth": {"type": "number", "minimum": -1.0, "maximum": 1.0},
+                "match_asset_id": {"type": "string", "default": ""},
+                "match_ingredient_id": {"type": "string", "default": ""},
+                "match_strength": {"type": "number", "minimum": 0.1, "maximum": 1.0},
+                "stage_label": {"type": "string"},
+                "make_primary": {"type": "boolean"},
+                "replace": {"type": "boolean", "default": True},
+                "keep_history": {"type": "boolean", "default": True},
+            },
+            "required": ["ingredient_id", "asset_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_get_settings",
+        "description": (
+            "Read non-secret Studio configuration (codecs, threads, subtitle style, TTS defaults, "
+            "whisper settings). Secrets/API keys are replaced with configured booleans only."
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_update_settings",
+        "description": (
+            "Update non-secret Studio configuration sections (app, ui, whisper, azure non-secret "
+            "fields). Requests touching API keys, secrets, tokens, or passwords are rejected (403)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "sections": {"type": "object"},
+            },
+            "required": ["sections"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_manage_media",
+        "description": (
+            "List local materials and BGM files, inspect duration/dimensions, trim video clips, "
+            "extract keyframes (optionally attaching straight to an Ingredient), or delete local media."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "inspect", "trim", "extract_frame", "delete"],
+                    "default": "list",
+                },
+                "filename": {"type": "string", "default": ""},
+                "start_sec": {"type": "number", "minimum": 0.0},
+                "end_sec": {"type": "number", "exclusiveMinimum": 0.0},
+                "at_sec": {"type": "number", "minimum": 0.0},
+                "output_name": {"type": "string", "default": ""},
+                "ingredient_id": {"type": "string", "default": ""},
+                "stage_label": {"type": "string", "default": ""},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_list_timelines",
+        "description": "List saved Canvas multi-track Timeline sequences for a project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "default": ""},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_get_timeline",
+        "description": "Read a Canvas Timeline sequence including tracks V1/V2/T1/A1/A2, layout timings, and seam continuity audit.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeline_id": {"type": "string", "minLength": 1},
+                "audit": {"type": "boolean", "default": True},
+            },
+            "required": ["timeline_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_upsert_timeline",
+        "description": (
+            "Create, update, apply granular NLE track ops (add_clip, update_clip, remove_clip, "
+            "split_clip, reorder_v1, set_subtitle_style, clear_track), or delete a Timeline sequence."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeline_id": {"type": "string", "default": ""},
+                "project_id": {"type": "string", "default": ""},
+                "name": {"type": "string", "default": ""},
+                "aspect": {"type": "string", "enum": ["9:16", "16:9", "1:1"]},
+                "strict_continuity": {"type": "boolean"},
+                "auto_duck_bgm": {"type": "boolean"},
+                "script": {"type": "string"},
+                "ingredient_ids": {"type": "array", "items": {"type": "string"}},
+                "voice_name": {"type": "string"},
+                "voice_rate": {"type": "number", "minimum": 0.5, "maximum": 2.0},
+                "beats": {"type": "array", "items": {"type": "object"}},
+                "subtitle_style": {"type": "object"},
+                "track_muted": {"type": "object"},
+                "v1_clips": {"type": "array", "items": {"type": "object"}},
+                "v2_clips": {"type": "array", "items": {"type": "object"}},
+                "t1_items": {"type": "array", "items": {"type": "object"}},
+                "a1_clips": {"type": "array", "items": {"type": "object"}},
+                "a2_clips": {"type": "array", "items": {"type": "object"}},
+                "ops": {"type": "array", "items": {"type": "object"}},
+                "delete": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_synthesize_timeline_beats",
+        "description": "Synthesize per-beat TTS voiceovers on Track A1 and align V1/T1 durations.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeline_id": {"type": "string", "minLength": 1},
+                "beat_ids": {"type": "array", "items": {"type": "string"}},
+                "voice_name": {"type": "string", "default": ""},
+                "voice_rate": {"type": "number", "minimum": 0.5, "maximum": 2.0},
+                "sync_v1_duration": {"type": "boolean", "default": True},
+                "sync_t1_subtitle": {"type": "boolean", "default": True},
+            },
+            "required": ["timeline_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_audit_timeline_continuity",
+        "description": (
+            "Audit every sub-clip boundary on Track V1 for luminance, color balance, layout "
+            "continuity, and @anchor consistency. Set auto_harmonize=true to auto-apply color "
+            "matching and smooth xfade dissolves."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeline_id": {"type": "string", "minLength": 1},
+                "auto_harmonize": {"type": "boolean", "default": False},
+                "force_extract": {"type": "boolean", "default": True},
+            },
+            "required": ["timeline_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_render_timeline",
+        "description": (
+            "Compile and render a multi-track Canvas Timeline via FFmpeg. Refuses rendering if "
+            "strict_continuity=true and any broken (Red) seam remains unless scene_break is marked."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeline_id": {"type": "string", "minLength": 1},
+                "quality": {"type": "string", "enum": ["preview", "final"], "default": "final"},
+                "force_bypass_continuity": {"type": "boolean", "default": False},
+                "wait": {"type": "boolean", "default": True},
+                "timeout_seconds": {"type": "integer", "minimum": 10, "maximum": 1200, "default": 600},
+            },
+            "required": ["timeline_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+    },
 ]
 
 _LOCAL_FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_upload_local_file",
         "description": (
-            "Upload a video/image clip, BGM audio file, or Ingredient reference image from the "
-            "client machine into Studio storage."
+            "Upload a video/image clip, BGM audio file, or new/edited Ingredient reference image "
+            "from the client machine into Studio storage."
         ),
         "inputSchema": {
             "type": "object",
@@ -659,6 +911,10 @@ _LOCAL_FILE_TOOLS: list[dict[str, Any]] = [
                     "default": "",
                     "description": "Required when kind='ingredient_asset'.",
                 },
+                "stage_label": {"type": "string", "default": ""},
+                "replace_asset_id": {"type": "string", "default": ""},
+                "make_primary": {"type": "boolean", "default": True},
+                "keep_history": {"type": "boolean", "default": True},
             },
             "required": ["file_path"],
             "additionalProperties": False,
@@ -667,6 +923,32 @@ _LOCAL_FILE_TOOLS: list[dict[str, Any]] = [
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_export_ingredient_asset",
+        "description": (
+            "Download an Ingredient's reference image OR a Timeline clip's first/last boundary "
+            "frame onto the client machine so a multimodal agent can inspect or edit it."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "output_dir": {"type": "string", "minLength": 1},
+                "ingredient_id": {"type": "string", "default": ""},
+                "asset_id": {"type": "string", "default": ""},
+                "timeline_id": {"type": "string", "default": ""},
+                "clip_id": {"type": "string", "default": ""},
+                "frame": {"type": "string", "enum": ["first", "last"], "default": "last"},
+            },
+            "required": ["output_dir"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
             "openWorldHint": False,
         },
     },
@@ -1384,8 +1666,8 @@ async def _handle_delete_task(requester: StudioRequester, args: dict[str, Any]) 
     return {"deleted": True, "task_id": task_id}
 
 
-async def _handle_publish_video(
-    requester: StudioRequester, args: dict[str, Any], *, public_base_url: str
+async def _handle_stage_publish_draft(
+    requester: StudioRequester, args: dict[str, Any]
 ) -> dict[str, Any]:
     task_id = _validate_task_id(args.get("task_id"))
     raw_platforms = args.get("platforms")
@@ -1402,27 +1684,281 @@ async def _handle_publish_video(
         "facebook_page_id": str(args.get("facebook_page_id") or ""),
         "facebook_mode": str(args.get("facebook_mode") or "auto").strip().lower(),
         "video_file": str(args.get("video_file") or ""),
+        "staged_by": "mcp",
     }
     if "youtube_made_for_kids" in args and args["youtube_made_for_kids"] is not None:
         body["youtube_made_for_kids"] = bool(args["youtube_made_for_kids"])
 
-    queued = await requester.request_json(
+    res = await requester.request_json(
         "POST",
-        f"/api/studio/tasks/{quote(task_id, safe='')}/publish",
+        f"/api/studio/tasks/{quote(task_id, safe='')}/publish-draft",
         json_body=body,
     )
-    if bool(args.get("wait", True)):
-        timeout = _clamp_int(args.get("timeout_seconds"), 300, 10, 1200)
+    return {
+        "task_id": task_id,
+        "status": "draft_pending_human_approval",
+        "publish_draft": res.get("publish_draft"),
+    }
+
+
+async def _handle_edit_ingredient_asset(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    iid = str(args.get("ingredient_id") or "").strip()
+    aid = str(args.get("asset_id") or "").strip()
+    if not iid or not aid:
+        raise McpToolError("ingredient_id and asset_id are required")
+    action = str(args.get("action") or "transform").strip().lower()
+    if action == "delete":
+        return await requester.request_json(
+            "DELETE",
+            f"/api/studio/ingredients/{quote(iid, safe='')}/assets/{quote(aid, safe='')}",
+        )
+    if action == "patch":
+        patch: dict[str, Any] = {}
+        if "stage_label" in args and args["stage_label"] is not None:
+            patch["stage_label"] = str(args["stage_label"])
+        if "make_primary" in args and args["make_primary"] is not None:
+            patch["make_primary"] = bool(args["make_primary"])
+        return await requester.request_json(
+            "PATCH",
+            f"/api/studio/ingredients/{quote(iid, safe='')}/assets/{quote(aid, safe='')}",
+            json_body=patch,
+        )
+    if action == "transform":
+        body = {
+            k: args[k]
+            for k in (
+                "crop_aspect",
+                "flip_horizontal",
+                "resize_max",
+                "brightness",
+                "contrast",
+                "saturation",
+                "warmth",
+                "match_asset_id",
+                "match_ingredient_id",
+                "match_strength",
+                "stage_label",
+                "replace",
+                "make_primary",
+                "keep_history",
+            )
+            if k in args and args[k] is not None
+        }
+        return await requester.request_json(
+            "POST",
+            f"/api/studio/ingredients/{quote(iid, safe='')}/assets/{quote(aid, safe='')}/transform",
+            json_body=body,
+        )
+    raise McpToolError("action must be 'transform', 'patch', or 'delete'")
+
+
+async def _handle_get_settings(requester: StudioRequester) -> dict[str, Any]:
+    raw = await requester.request_json("GET", "/api/studio/settings")
+    secrets_redacted: dict[str, dict[str, bool]] = {}
+    for sec_name, keys in (raw.get("secrets") or {}).items():
+        if isinstance(keys, dict):
+            secrets_redacted[sec_name] = {
+                key: bool((meta or {}).get("configured"))
+                for key, meta in keys.items()
+            }
+    return {
+        "sections": raw.get("sections") or {},
+        "secrets_configured": secrets_redacted,
+    }
+
+
+async def _handle_update_settings(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    sections = args.get("sections")
+    if not isinstance(sections, dict) or not sections:
+        raise McpToolError("sections must be a non-empty object")
+    updated = await requester.request_json(
+        "PATCH",
+        "/api/studio/settings/non-secret",
+        json_body={"sections": sections},
+    )
+    return {
+        "saved_immediately": bool(updated.get("saved_immediately", True)),
+        "sections": updated.get("sections") or {},
+    }
+
+
+async def _handle_manage_media(
+    requester: StudioRequester, args: dict[str, Any], *, public_base_url: str
+) -> dict[str, Any]:
+    action = str(args.get("action") or "list").strip().lower()
+    if action == "list":
+        data = await requester.request_json("GET", "/api/studio/media/library")
+        for item in data.get("local_materials") or []:
+            item["stream_url"] = _absolute_url(public_base_url, str(item.get("stream_url") or ""))
+        for item in data.get("bgm_files") or []:
+            item["stream_url"] = _absolute_url(public_base_url, str(item.get("stream_url") or ""))
+        return data
+    filename = str(args.get("filename") or "").strip()
+    if not filename:
+        raise McpToolError("filename is required for inspect/trim/extract_frame/delete")
+    body = {
+        k: args[k]
+        for k in (
+            "action",
+            "filename",
+            "start_sec",
+            "end_sec",
+            "at_sec",
+            "output_name",
+            "ingredient_id",
+            "stage_label",
+        )
+        if k in args and args[k] is not None
+    }
+    body["action"] = action
+    res = await requester.request_json("POST", "/api/studio/media/manage", json_body=body)
+    if res.get("stream_url"):
+        res["stream_url"] = _absolute_url(public_base_url, str(res["stream_url"]))
+    return res
+
+
+async def _handle_list_timelines(requester: StudioRequester, args: dict[str, Any]) -> dict[str, Any]:
+    query: dict[str, Any] = {}
+    if str(args.get("project_id") or "").strip():
+        query["project_id"] = str(args["project_id"]).strip()
+    return await requester.request_json("GET", "/api/studio/timelines", query=query)
+
+
+async def _handle_get_timeline(requester: StudioRequester, args: dict[str, Any]) -> dict[str, Any]:
+    tid = str(args.get("timeline_id") or "").strip()
+    if not tid:
+        raise McpToolError("timeline_id is required")
+    return await requester.request_json(
+        "GET",
+        f"/api/studio/timelines/{quote(tid, safe='')}",
+        query={"audit": bool(args.get("audit", True))},
+    )
+
+
+async def _handle_upsert_timeline(requester: StudioRequester, args: dict[str, Any]) -> dict[str, Any]:
+    tid = str(args.get("timeline_id") or "").strip()
+    if bool(args.get("delete", False)):
+        if not tid:
+            raise McpToolError("timeline_id is required when delete=true")
+        return await requester.request_json("DELETE", f"/api/studio/timelines/{quote(tid, safe='')}")
+    if tid:
+        patch = {
+            k: args[k]
+            for k in (
+                "project_id",
+                "name",
+                "aspect",
+                "strict_continuity",
+                "auto_duck_bgm",
+                "subtitle_style",
+                "track_muted",
+                "v1_clips",
+                "v2_clips",
+                "t1_items",
+                "a1_clips",
+                "a2_clips",
+                "ops",
+            )
+            if k in args and args[k] is not None
+        }
+        return await requester.request_json(
+            "PATCH",
+            f"/api/studio/timelines/{quote(tid, safe='')}",
+            json_body=patch,
+        )
+    body = {
+        k: args[k]
+        for k in (
+            "project_id",
+            "name",
+            "aspect",
+            "strict_continuity",
+            "auto_duck_bgm",
+            "script",
+            "ingredient_ids",
+            "voice_name",
+            "voice_rate",
+            "beats",
+            "subtitle_style",
+            "track_muted",
+            "v1_clips",
+            "v2_clips",
+            "t1_items",
+            "a1_clips",
+            "a2_clips",
+        )
+        if k in args and args[k] is not None
+    }
+    return await requester.request_json("POST", "/api/studio/timelines", json_body=body)
+
+
+async def _handle_synthesize_timeline_beats(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    tid = str(args.get("timeline_id") or "").strip()
+    if not tid:
+        raise McpToolError("timeline_id is required")
+    body = {
+        k: args[k]
+        for k in ("beat_ids", "voice_name", "voice_rate", "sync_v1_duration", "sync_t1_subtitle")
+        if k in args and args[k] is not None
+    }
+    return await requester.request_json(
+        "POST",
+        f"/api/studio/timelines/{quote(tid, safe='')}/beats/synthesize",
+        json_body=body,
+    )
+
+
+async def _handle_audit_timeline_continuity(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    tid = str(args.get("timeline_id") or "").strip()
+    if not tid:
+        raise McpToolError("timeline_id is required")
+    if bool(args.get("auto_harmonize", False)):
+        return await requester.request_json(
+            "POST", f"/api/studio/timelines/{quote(tid, safe='')}/harmonize"
+        )
+    return await requester.request_json(
+        "POST",
+        f"/api/studio/timelines/{quote(tid, safe='')}/audit",
+        json_body={"force_extract": bool(args.get("force_extract", True))},
+    )
+
+
+async def _handle_render_timeline(
+    requester: StudioRequester, args: dict[str, Any], *, public_base_url: str
+) -> dict[str, Any]:
+    tid = str(args.get("timeline_id") or "").strip()
+    if not tid:
+        raise McpToolError("timeline_id is required")
+    res = await requester.request_json(
+        "POST",
+        f"/api/studio/timelines/{quote(tid, safe='')}/render",
+        json_body={
+            "quality": str(args.get("quality") or "final").strip().lower(),
+            "force_bypass_continuity": bool(args.get("force_bypass_continuity", False)),
+            "wait": False,
+        },
+    )
+    task_id = str(res.get("task_id") or "").strip()
+    if bool(args.get("wait", True)) and task_id:
+        timeout = _clamp_int(args.get("timeout_seconds"), 600, 10, 1200)
         waited = await _wait_for_task(
             requester,
             task_id,
             public_base_url=public_base_url,
             timeout_seconds=timeout,
             poll_interval_seconds=2.0,
-            wait_for_publish=True,
+            wait_for_publish=False,
         )
-        return {"queued": queued, **waited}
-    return {"queued": queued}
+        return {"timeline_id": tid, "quality": res.get("quality"), **waited}
+    return res
 
 
 async def _handle_list_projects(requester: StudioRequester) -> dict[str, Any]:
@@ -1556,9 +2092,21 @@ async def _handle_upload_local_file(requester: StudioRequester, args: dict[str, 
     mime_type, _ = mimetypes.guess_type(resolved.name)
     data = resolved.read_bytes()
     if kind == "ingredient_asset":
+        query: dict[str, Any] = {}
+        if str(args.get("stage_label") or "").strip():
+            query["stage_label"] = str(args["stage_label"]).strip()
+        if str(args.get("replace_asset_id") or "").strip():
+            query["replace_asset_id"] = str(args["replace_asset_id"]).strip()
+        if "make_primary" in args and args["make_primary"] is not None:
+            query["make_primary"] = bool(args["make_primary"])
+        else:
+            query["make_primary"] = True
+        if "keep_history" in args and args["keep_history"] is not None:
+            query["keep_history"] = bool(args["keep_history"])
         resp = await requester.request_json(
             "POST",
             f"/api/studio/ingredients/{quote(ingredient_id, safe='')}/assets",
+            query=query,
             multipart_file=("file", resolved.name, data, mime_type or "application/octet-stream"),
         )
         return {
@@ -1643,6 +2191,74 @@ async def _handle_download_artifact(
     }
 
 
+async def _handle_export_ingredient_asset(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    raw_dir = str(args.get("output_dir") or "").strip()
+    if not raw_dir:
+        raise McpToolError("output_dir is required")
+    try:
+        out_dir = Path(raw_dir).expanduser().resolve()
+    except OSError as exc:
+        raise McpToolError(f"Invalid output_dir: {exc}") from exc
+
+    iid = str(args.get("ingredient_id") or "").strip()
+    tl_id = str(args.get("timeline_id") or "").strip()
+    media_path = ""
+    filename = ""
+    meta: dict[str, Any] = {}
+
+    if iid:
+        ing_resp = await requester.request_json("GET", "/api/studio/ingredients", query={"include_global": True})
+        ing = next((item for item in (ing_resp.get("ingredients") or []) if item["id"] == iid), None)
+        if ing is None:
+            raise McpToolError(f"Ingredient not found: {iid}")
+        assets = ing.get("reference_assets") or []
+        if not assets:
+            raise McpToolError(f"Ingredient '{ing['name']}' has no reference image")
+        req_aid = str(args.get("asset_id") or "").strip()
+        target = (
+            next((a for a in assets if a.get("id") == req_aid), None)
+            if req_aid
+            else next((a for a in assets if a.get("is_primary")), assets[0])
+        )
+        if target is None:
+            raise McpToolError(f"Asset not found: {req_aid}")
+        media_path = str(target.get("media_url") or "").split("?", 1)[0]
+        filename = str(target.get("filename") or f"{target['id']}.png")
+        meta = {"ingredient_id": iid, "asset_id": target["id"], "stage_label": target.get("stage_label", "")}
+    elif tl_id:
+        clip_id = str(args.get("clip_id") or "").strip()
+        frame = "first" if str(args.get("frame") or "last").strip().lower() == "first" else "last"
+        tl_resp = await requester.request_json("GET", f"/api/studio/timelines/{quote(tl_id, safe='')}", query={"audit": True})
+        tl = tl_resp.get("timeline") or {}
+        v1 = tl.get("v1_clips") or []
+        clip = next((c for c in v1 if c["id"] == clip_id), v1[-1] if v1 else None)
+        if clip is None:
+            raise McpToolError("Timeline has no clips to export frame from")
+        raw_url = str(clip.get("first_frame_url" if frame == "first" else "last_frame_url") or "")
+        if not raw_url:
+            raise McpToolError(f"No {frame} boundary frame available for clip {clip['id']}")
+        media_path = raw_url.split("?", 1)[0]
+        filename = f"{clip['id']}_{frame}.jpg"
+        meta = {"timeline_id": tl_id, "clip_id": clip["id"], "frame": frame}
+    else:
+        raise McpToolError("Provide either ingredient_id or timeline_id")
+
+    safe_name = Path(filename).name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / safe_name
+    part = out_dir / f".{safe_name}.{os.getpid()}.part"
+    try:
+        written = await requester.download_file(media_path, part)
+        part.replace(dest)
+    except Exception:
+        if part.exists():
+            part.unlink(missing_ok=True)
+        raise
+    return {"saved_path": str(dest), "filename": safe_name, "size_bytes": written, **meta}
+
+
 async def call_tool(
     name: str,
     arguments: dict[str, Any],
@@ -1652,6 +2268,11 @@ async def call_tool(
     include_local_file_tools: bool = False,
 ) -> dict[str, Any]:
     """Dispatch a validated MCP tool call onto Studio HTTP APIs."""
+    if name == "studio_publish_video":
+        raise McpToolError(
+            "Autonomous social publishing is disabled for MCP agents. "
+            "Use studio_stage_publish_draft to prepare human-approved metadata."
+        )
     if name not in _known_tool_names(include_local_file_tools=include_local_file_tools):
         raise McpToolError(f"Tool '{name}' is not enabled on this transport")
 
@@ -1673,8 +2294,8 @@ async def call_tool(
         return await _handle_list_tasks(requester, arguments)
     if name == "studio_delete_task":
         return await _handle_delete_task(requester, arguments)
-    if name == "studio_publish_video":
-        return await _handle_publish_video(requester, arguments, public_base_url=public_base_url)
+    if name == "studio_stage_publish_draft":
+        return await _handle_stage_publish_draft(requester, arguments)
     if name == "studio_list_projects":
         return await _handle_list_projects(requester)
     if name == "studio_upsert_project":
@@ -1683,8 +2304,30 @@ async def call_tool(
         return await _handle_list_ingredients(requester, arguments)
     if name == "studio_upsert_ingredient":
         return await _handle_upsert_ingredient(requester, arguments)
+    if name == "studio_edit_ingredient_asset":
+        return await _handle_edit_ingredient_asset(requester, arguments)
+    if name == "studio_get_settings":
+        return await _handle_get_settings(requester)
+    if name == "studio_update_settings":
+        return await _handle_update_settings(requester, arguments)
+    if name == "studio_manage_media":
+        return await _handle_manage_media(requester, arguments, public_base_url=public_base_url)
+    if name == "studio_list_timelines":
+        return await _handle_list_timelines(requester, arguments)
+    if name == "studio_get_timeline":
+        return await _handle_get_timeline(requester, arguments)
+    if name == "studio_upsert_timeline":
+        return await _handle_upsert_timeline(requester, arguments)
+    if name == "studio_synthesize_timeline_beats":
+        return await _handle_synthesize_timeline_beats(requester, arguments)
+    if name == "studio_audit_timeline_continuity":
+        return await _handle_audit_timeline_continuity(requester, arguments)
+    if name == "studio_render_timeline":
+        return await _handle_render_timeline(requester, arguments, public_base_url=public_base_url)
     if name == "studio_upload_local_file":
         return await _handle_upload_local_file(requester, arguments)
     if name == "studio_download_artifact":
         return await _handle_download_artifact(requester, arguments)
+    if name == "studio_export_ingredient_asset":
+        return await _handle_export_ingredient_asset(requester, arguments)
     raise McpToolError(f"Unknown tool: {name}")

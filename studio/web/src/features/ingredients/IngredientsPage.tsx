@@ -35,6 +35,7 @@ interface IngredientsPageProps {
   activeProject: StudioProject | null;
   ingredients: StudioIngredient[];
   catalogs?: CatalogsResponse;
+  highlightIngredientId?: string;
 }
 
 type KindFilter = "all" | IngredientKind;
@@ -48,7 +49,12 @@ function KindPlaceholderIcon({ kind }: { kind: IngredientKind }) {
   return <Film className="size-7 text-muted-foreground" />;
 }
 
-export function IngredientsPage({ activeProject, ingredients, catalogs }: IngredientsPageProps) {
+export function IngredientsPage({
+  activeProject,
+  ingredients,
+  catalogs,
+  highlightIngredientId = "",
+}: IngredientsPageProps) {
   const queryClient = useQueryClient();
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
@@ -200,10 +206,12 @@ export function IngredientsPage({ activeProject, ingredients, catalogs }: Ingred
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {visibleItems.map((ing) => {
-            const firstAsset = ing.reference_assets[0];
+            const firstAsset =
+              ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
             const thumbSrc =
               firstAsset && backendInfo ? resolveMediaSrc(firstAsset.thumb_url, backendInfo) : "";
             const isPinned = pinnedSet.has(ing.id);
+            const isHighlighted = highlightIngredientId === ing.id;
             const summaryParts: string[] = [];
             if (ing.facts.length > 0) summaryParts.push(`${ing.facts.length} ý thật`);
             if (ing.local_material_files.length > 0) {
@@ -213,7 +221,11 @@ export function IngredientsPage({ activeProject, ingredients, catalogs }: Ingred
             if (ing.bgm_file) summaryParts.push(ing.bgm_file);
 
             return (
-              <AppCard key={ing.id} noPadding>
+              <AppCard
+                key={ing.id}
+                noPadding
+                className={isHighlighted ? "ring-2 ring-accent" : undefined}
+              >
                 <div className="relative flex aspect-[16/9] items-center justify-center overflow-hidden rounded-t-[12px] border-b border-border bg-stage">
                   {thumbSrc ? (
                     <img src={thumbSrc} alt={ing.name} className="h-full w-full object-cover" />
@@ -227,6 +239,13 @@ export function IngredientsPage({ activeProject, ingredients, catalogs }: Ingred
                       label={`@${ing.tag}`}
                       className="font-mono"
                     />
+                    {ing.reference_assets.length > 1 && (
+                      <AppBadge
+                        size="sm"
+                        variant="soft"
+                        label={`${ing.reference_assets.length} bước`}
+                      />
+                    )}
                   </div>
                   {ing.quality_warnings.length > 0 && (
                     <span

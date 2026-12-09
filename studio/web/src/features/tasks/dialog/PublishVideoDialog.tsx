@@ -12,6 +12,7 @@ import {
   fetchTaskLive,
   generateSocialMetadata,
   type ProjectSocialDefaults,
+  type PublishDraft,
   publishTaskVideo,
   type TaskStatusRecord,
   type TaskVideoPayload,
@@ -26,6 +27,7 @@ interface PublishVideoDialogProps {
   taskId: string | null;
   task?: TaskStatusRecord | null;
   paramsSnapshot?: Partial<TaskVideoPayload> | null;
+  publishDraft?: PublishDraft | null;
   projectSocialDefaults?: ProjectSocialDefaults | null;
   onClose: () => void;
   onOpenSocialSettings?: () => void;
@@ -56,6 +58,7 @@ export function PublishVideoDialog({
   taskId,
   task,
   paramsSnapshot,
+  publishDraft = null,
   projectSocialDefaults,
   onClose,
   onOpenSocialSettings,
@@ -98,6 +101,10 @@ export function PublishVideoDialog({
   });
 
   const activeTask = liveQuery.data?.task ?? task ?? null;
+  const activeDraft =
+    ((liveQuery.data as { publish_draft?: PublishDraft | null } | undefined)?.publish_draft ??
+      publishDraft) ||
+    null;
   const crossState = activeTask?.cross_post_state;
   const crossResults = activeTask?.cross_post_results ?? [];
   const crossError = activeTask?.cross_post_error;
@@ -120,18 +127,39 @@ export function PublishVideoDialog({
       setSubmittedPoll(false);
       return;
     }
-    const seedKey = `${serverId}:${taskId}`;
+    const seedKey = `${serverId}:${taskId}:${activeDraft ? "draft" : "base"}`;
     if (defaultsSeededRef.current !== seedKey) {
       defaultsSeededRef.current = seedKey;
       const initialSubject = String(
         paramsSnapshot?.video_subject ?? task?.params?.video_subject ?? "",
       ).trim();
-      setTitle(initialSubject.slice(0, 100));
-      setDescription("");
-      setTags(projectSocialDefaults?.default_hashtags ?? []);
-      setVideoFile(videoOptions[0]?.value ?? "");
+      if (activeDraft) {
+        setTitle((activeDraft.title || initialSubject).slice(0, 100));
+        setDescription(activeDraft.description || "");
+        setTags(activeDraft.tags ?? projectSocialDefaults?.default_hashtags ?? []);
+        setUseYoutube(activeDraft.platforms.includes("youtube"));
+        setUseFacebook(activeDraft.platforms.includes("facebook"));
+        setYtPrivacy(activeDraft.youtube_privacy ?? "private");
+        setFbPageId(activeDraft.facebook_page_id ?? "");
+        setFbMode(activeDraft.facebook_mode ?? "auto");
+        setVideoFile(activeDraft.video_file || videoOptions[0]?.value || "");
+      } else {
+        setTitle(initialSubject.slice(0, 100));
+        setDescription("");
+        setTags(projectSocialDefaults?.default_hashtags ?? []);
+        setVideoFile(videoOptions[0]?.value ?? "");
+      }
     }
-  }, [open, serverId, taskId, task, paramsSnapshot, projectSocialDefaults, videoOptions]);
+  }, [
+    open,
+    serverId,
+    taskId,
+    task,
+    paramsSnapshot,
+    activeDraft,
+    projectSocialDefaults,
+    videoOptions,
+  ]);
 
   useEffect(() => {
     if (!open || !socialQuery.data) return;
@@ -261,6 +289,11 @@ export function PublishVideoDialog({
       }
     >
       <div className="flex flex-col gap-4">
+        {activeDraft && !crossState && (
+          <div className="flex items-center justify-between gap-2 rounded-[8px] border border-accent bg-accent-soft px-3 py-2 text-xs font-medium text-accent-fg">
+            <span>Bản nháp do MCP chuẩn bị - kiểm tra trước khi đăng</span>
+          </div>
+        )}
         {neitherConnected && (
           <div className="flex flex-col items-start gap-3 rounded-[10px] border border-border bg-muted p-4">
             <p className="m-0 text-xs text-muted-foreground">
@@ -281,74 +314,76 @@ export function PublishVideoDialog({
           </div>
         )}
 
-        {!neitherConnected && (
+        {(!neitherConnected || Boolean(activeDraft)) && (
           <>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-muted p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[13px] font-semibold text-foreground">
-                    YouTube{" "}
-                    {socialQuery.data?.youtube.channel_title
-                      ? `· ${socialQuery.data.youtube.channel_title}`
-                      : ""}
-                  </span>
-                  <AppToggle
-                    aria-label="YouTube"
-                    disabled={!ytConnected || busyPublish}
-                    checked={useYoutube && ytConnected}
-                    onChange={setUseYoutube}
-                  />
-                </div>
-                {ytConnected ? (
-                  <AppDropdown
-                    label={VI.youtubePrivacyLabel}
-                    searchable={false}
-                    disabled={!useYoutube || busyPublish}
-                    options={PRIVACY_OPTIONS}
-                    value={ytPrivacy}
-                    onChange={(next) => setYtPrivacy(next ?? "private")}
-                  />
-                ) : (
-                  <span className="text-xs text-muted-foreground">Chưa kết nối YouTube</span>
-                )}
-              </div>
-
-              <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-muted p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[13px] font-semibold text-foreground">
-                    Facebook Fanpage
-                  </span>
-                  <AppToggle
-                    aria-label="Facebook Fanpage"
-                    disabled={!fbConnected || busyPublish}
-                    checked={useFacebook && fbConnected}
-                    onChange={setUseFacebook}
-                  />
-                </div>
-                {fbConnected ? (
-                  <div className="flex flex-col gap-2">
-                    <AppDropdown
-                      label={VI.facebookPageLabel}
-                      searchable={false}
-                      disabled={!useFacebook || busyPublish}
-                      options={fbPageOptions}
-                      value={fbPageId}
-                      onChange={(next) => setFbPageId(next ?? "")}
-                    />
-                    <AppDropdown
-                      label={VI.facebookModeLabel}
-                      searchable={false}
-                      disabled={!useFacebook || busyPublish}
-                      options={FACEBOOK_MODE_OPTIONS}
-                      value={fbMode}
-                      onChange={(next) => setFbMode(next ?? "auto")}
+            {!neitherConnected && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-muted p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[13px] font-semibold text-foreground">
+                      YouTube{" "}
+                      {socialQuery.data?.youtube.channel_title
+                        ? `· ${socialQuery.data.youtube.channel_title}`
+                        : ""}
+                    </span>
+                    <AppToggle
+                      aria-label="YouTube"
+                      disabled={!ytConnected || busyPublish}
+                      checked={useYoutube && ytConnected}
+                      onChange={setUseYoutube}
                     />
                   </div>
-                ) : (
-                  <span className="text-xs text-muted-foreground">Chưa kết nối Fanpage</span>
-                )}
+                  {ytConnected ? (
+                    <AppDropdown
+                      label={VI.youtubePrivacyLabel}
+                      searchable={false}
+                      disabled={!useYoutube || busyPublish}
+                      options={PRIVACY_OPTIONS}
+                      value={ytPrivacy}
+                      onChange={(next) => setYtPrivacy(next ?? "private")}
+                    />
+                  ) : (
+                    <span className="text-xs text-muted-foreground">Chưa kết nối YouTube</span>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-muted p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[13px] font-semibold text-foreground">
+                      Facebook Fanpage
+                    </span>
+                    <AppToggle
+                      aria-label="Facebook Fanpage"
+                      disabled={!fbConnected || busyPublish}
+                      checked={useFacebook && fbConnected}
+                      onChange={setUseFacebook}
+                    />
+                  </div>
+                  {fbConnected ? (
+                    <div className="flex flex-col gap-2">
+                      <AppDropdown
+                        label={VI.facebookPageLabel}
+                        searchable={false}
+                        disabled={!useFacebook || busyPublish}
+                        options={fbPageOptions}
+                        value={fbPageId}
+                        onChange={(next) => setFbPageId(next ?? "")}
+                      />
+                      <AppDropdown
+                        label={VI.facebookModeLabel}
+                        searchable={false}
+                        disabled={!useFacebook || busyPublish}
+                        options={FACEBOOK_MODE_OPTIONS}
+                        value={fbMode}
+                        onChange={(next) => setFbMode(next ?? "auto")}
+                      />
+                    </div>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">Chưa kết nối Fanpage</span>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
             {videoOptions.length > 1 && (
               <AppDropdown

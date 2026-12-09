@@ -94,6 +94,41 @@ class TaskLinkRequest(BaseModel):
     params_snapshot: dict[str, Any] = Field(default_factory=dict)
 
 
+class IngredientAssetPatchRequest(BaseModel):
+    stage_label: str | None = Field(default=None, max_length=60)
+    make_primary: bool | None = None
+
+
+class IngredientAssetTransformRequest(BaseModel):
+    crop_aspect: str = Field(default="", max_length=16)
+    flip_horizontal: bool = False
+    resize_max: int | None = Field(default=None, ge=256, le=4096)
+    brightness: float = Field(default=1.0, ge=0.5, le=1.8)
+    contrast: float = Field(default=1.0, ge=0.5, le=1.8)
+    saturation: float = Field(default=1.0, ge=0.0, le=2.0)
+    warmth: float = Field(default=0.0, ge=-1.0, le=1.0)
+    match_asset_id: str = Field(default="", max_length=64)
+    match_ingredient_id: str = Field(default="", max_length=64)
+    match_strength: float = Field(default=0.75, ge=0.1, le=1.0)
+    stage_label: str = Field(default="", max_length=60)
+    replace: bool = True
+    make_primary: bool = True
+    keep_history: bool = True
+
+
+class TaskPublishDraftRequest(BaseModel):
+    platforms: list[str] = Field(min_length=1, max_length=2)
+    title: str = Field(default="", max_length=255)
+    description: str = Field(default="", max_length=5000)
+    tags: list[str] = Field(default_factory=list, max_length=30)
+    youtube_privacy: str = Field(default="private", max_length=32)
+    youtube_made_for_kids: bool | None = None
+    facebook_page_id: str = Field(default="", max_length=128)
+    facebook_mode: str = Field(default="auto", max_length=32)
+    video_file: str = Field(default="", max_length=1024)
+    staged_by: str = Field(default="mcp", max_length=64)
+
+
 @router.get("/projects")
 def get_projects() -> dict[str, Any]:
     """List studio projects, active project ID, templates, and task counts."""
@@ -207,6 +242,10 @@ def remove_ingredient(ingredient_id: str) -> dict[str, Any]:
 async def upload_ingredient_asset(
     ingredient_id: str,
     file: UploadFile = File(...),
+    stage_label: str = Query(default="", max_length=60),
+    replace_asset_id: str = Query(default="", max_length=64),
+    make_primary: bool = Query(default=False),
+    keep_history: bool = Query(default=True),
 ) -> dict[str, Any]:
     """Upload, quality-check, and thumbnail one reference image for an Ingredient."""
     raw = await file.read(project_store.MAX_REF_ASSET_BYTES + 1)
@@ -216,6 +255,34 @@ async def upload_ingredient_asset(
         ingredient_id,
         file.filename or "reference.png",
         raw,
+        stage_label=stage_label,
+        replace_asset_id=replace_asset_id,
+        make_primary=make_primary,
+        keep_history=keep_history,
+    )
+
+
+@router.patch("/ingredients/{ingredient_id}/assets/{asset_id}")
+def update_ingredient_asset(
+    ingredient_id: str, asset_id: str, body: IngredientAssetPatchRequest
+) -> dict[str, Any]:
+    """Update stage label or primary status for an Ingredient reference image."""
+    updated = project_store.update_ingredient_reference_asset(
+        ingredient_id,
+        asset_id,
+        stage_label=body.stage_label,
+        make_primary=body.make_primary,
+    )
+    return {"ingredient": updated}
+
+
+@router.post("/ingredients/{ingredient_id}/assets/{asset_id}/transform")
+def transform_ingredient_asset(
+    ingredient_id: str, asset_id: str, body: IngredientAssetTransformRequest
+) -> dict[str, Any]:
+    """Apply lossless aspect crop, color/lighting match, or flip on an Ingredient image."""
+    return project_store.transform_ingredient_reference_asset(
+        ingredient_id, asset_id, body.model_dump()
     )
 
 
@@ -241,4 +308,18 @@ def link_task(task_id: str, body: TaskLinkRequest) -> dict[str, Any]:
         ingredient_ids=body.ingredient_ids,
         params_snapshot=body.params_snapshot,
     )
+    return {"link": record}
+
+
+@router.post("/tasks/{task_id}/publish-draft")
+def stage_task_publish_draft(task_id: str, body: TaskPublishDraftRequest) -> dict[str, Any]:
+    """Save human-review publish metadata prepared by an MCP agent or UI draft."""
+    record = project_store.save_task_publish_draft(task_id, body.model_dump())
+    return {"link": record, "publish_draft": record.get("publish_draft")}
+
+
+@router.delete("/tasks/{task_id}/publish-draft")
+def delete_task_publish_draft(task_id: str) -> dict[str, Any]:
+    """Clear a pending publish draft on a task link."""
+    record = project_store.clear_task_publish_draft(task_id)
     return {"link": record}
