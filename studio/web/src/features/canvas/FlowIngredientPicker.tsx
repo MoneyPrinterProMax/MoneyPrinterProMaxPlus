@@ -9,6 +9,7 @@ interface FlowIngredientPickerProps {
   projectId?: string;
   backendInfo: BackendInfo | null;
   onChange: (nextIds: string[]) => void;
+  onCreateIngredient?: () => void;
   onOpenIngredients?: () => void;
   compact?: boolean;
 }
@@ -19,6 +20,7 @@ export function FlowIngredientPicker({
   projectId = "",
   backendInfo,
   onChange,
+  onCreateIngredient,
   onOpenIngredients,
   compact = false,
 }: FlowIngredientPickerProps) {
@@ -86,6 +88,8 @@ export function FlowIngredientPicker({
     return resolveMediaSrc(primary.thumb_url || primary.media_url, backendInfo);
   }
 
+  const directCreate = orderedIngredients.length === 0 && Boolean(onCreateIngredient);
+
   return (
     <div ref={rootRef} className="relative flex flex-wrap items-center gap-1">
       {selectedItems.map((ing) => {
@@ -123,9 +127,15 @@ export function FlowIngredientPicker({
 
       <button
         type="button"
-        aria-expanded={open}
+        aria-expanded={directCreate ? undefined : open}
         aria-haspopup="dialog"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (directCreate && onCreateIngredient) {
+            onCreateIngredient();
+            return;
+          }
+          setOpen((v) => !v);
+        }}
         className={[
           "ui-transition inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong bg-muted/60 font-medium text-foreground hover:border-primary hover:bg-secondary",
           compact ? "h-6 px-2 text-[10px]" : "h-7 px-2.5 text-[11px]",
@@ -197,19 +207,34 @@ export function FlowIngredientPicker({
             )}
           </div>
 
-          {onOpenIngredients && (
-            <div className="border-t border-border p-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  onOpenIngredients();
-                }}
-                className="ui-transition flex w-full items-center justify-center gap-1.5 rounded-[7px] px-2 py-1.5 text-xs font-medium text-primary hover:bg-secondary"
-              >
-                <FolderPlus className="size-3.5" />
-                <span>Quản lý nguyên liệu</span>
-              </button>
+          {(onCreateIngredient || onOpenIngredients) && (
+            <div className="flex flex-col gap-0.5 border-t border-border p-1.5">
+              {onCreateIngredient && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onCreateIngredient();
+                  }}
+                  className="ui-transition flex w-full items-center justify-center gap-1.5 rounded-[7px] px-2 py-1.5 text-xs font-medium text-primary hover:bg-secondary"
+                >
+                  <Plus className="size-3.5" />
+                  <span>Thêm nguyên liệu mới</span>
+                </button>
+              )}
+              {onOpenIngredients && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenIngredients();
+                  }}
+                  className="ui-transition flex w-full items-center justify-center gap-1.5 rounded-[7px] px-2 py-1.5 text-xs font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
+                >
+                  <FolderPlus className="size-3.5" />
+                  <span>Quản lý nguyên liệu</span>
+                </button>
+              )}
             </div>
           )}
         </div>

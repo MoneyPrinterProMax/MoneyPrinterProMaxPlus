@@ -82,6 +82,7 @@ interface CanvasEditorPageProps {
   onSelectTimeline?: (timelineId: string) => void;
   onBackToVideos?: () => void;
   onEditProject?: () => void;
+  onCreateIngredient?: (onCreated?: (saved: StudioIngredient) => void) => void;
   onOpenIngredients?: () => void;
   onOpenSocialSettings?: () => void;
 }
@@ -100,6 +101,7 @@ export function CanvasEditorPage({
   onSelectTimeline,
   onBackToVideos,
   onEditProject,
+  onCreateIngredient,
   onOpenIngredients,
   onOpenSocialSettings,
 }: CanvasEditorPageProps) {
@@ -138,6 +140,8 @@ export function CanvasEditorPage({
   const lastRemoteUpdatedAtRef = useRef<number>(0);
   const seededMobilePaneTimelineRef = useRef<string>("");
   const resizeDragRef = useRef<{ startY: number; origH: number } | null>(null);
+  const draftRef = useRef<TimelineSequence | null>(null);
+  draftRef.current = draft;
 
   useEffect(() => {
     void getBackendInfo().then(setBackendInfo);
@@ -760,14 +764,32 @@ export function CanvasEditorPage({
   }
 
   async function handleChangeFlowIngredients(nextIds: string[]) {
-    if (!draft) return;
+    const target = draftRef.current;
+    if (!target) return;
     setDraft((prev) => (prev ? { ...prev, flow_ingredient_ids: nextIds } : prev));
     try {
-      const patched = await patchTimeline(draft.id, { flow_ingredient_ids: nextIds });
-      applyRemoteTimeline(patched.timeline);
+      const patched = await patchTimeline(target.id, { flow_ingredient_ids: nextIds });
+      applyRemoteTimeline({
+        ...patched.timeline,
+        flow_ingredient_ids: patched.timeline.flow_ingredient_ids ?? nextIds,
+      });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể cập nhật nguyên liệu");
     }
+  }
+
+  function handleCreateAndAttachIngredient(extraCb?: (saved: StudioIngredient) => void) {
+    if (!onCreateIngredient) return;
+    onCreateIngredient((saved) => {
+      const curDraft = draftRef.current;
+      if (curDraft) {
+        const curIds = curDraft.flow_ingredient_ids ?? activeProject?.pinned_ingredient_ids ?? [];
+        if (!curIds.includes(saved.id)) {
+          void handleChangeFlowIngredients([...curIds, saved.id]);
+        }
+      }
+      extraCb?.(saved);
+    });
   }
 
   async function handlePatchFlowSlots(nextSlots: TimelineFlowSlot[]) {
@@ -1265,6 +1287,9 @@ export function CanvasEditorPage({
               backendInfo={backendInfo}
               busy={chatBusy}
               onChangeIngredientIds={(ids) => void handleChangeFlowIngredients(ids)}
+              onCreateIngredient={
+                onCreateIngredient ? () => handleCreateAndAttachIngredient() : undefined
+              }
               onOpenIngredients={onOpenIngredients}
               onSendMessage={handleSendFlowChat}
               onSpawnProposedSlots={handleSpawnProposedSlots}
@@ -1294,6 +1319,7 @@ export function CanvasEditorPage({
                 setMobileFlowPane("chat");
               }}
               onChangeIngredientIds={(ids) => void handleChangeFlowIngredients(ids)}
+              onCreateIngredient={onCreateIngredient ? handleCreateAndAttachIngredient : undefined}
               onOpenIngredients={onOpenIngredients}
               onPatchSlots={handlePatchFlowSlots}
               onUploadSlotFile={handleUploadFlowSlotFile}
@@ -1341,6 +1367,9 @@ export function CanvasEditorPage({
                 onAddIngredientToTrack={handleAddIngredientToTrack}
                 onAddMediaToTrack={handleAddMediaToTrack}
                 onAutoBuildFromScript={handleAutoBuildFromScript}
+                onCreateIngredient={
+                  onCreateIngredient ? () => handleCreateAndAttachIngredient() : undefined
+                }
                 onMediaUploaded={() => void mediaQuery.refetch()}
                 autoBuilding={autoBuilding}
               />

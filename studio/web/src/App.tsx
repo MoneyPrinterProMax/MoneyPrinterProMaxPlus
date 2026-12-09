@@ -5,6 +5,7 @@ import { McpLiveBar } from "./components/layout/McpLiveBar";
 import { StudioShell, type StudioTab } from "./components/layout/StudioShell";
 import { Toaster } from "./components/ui/Toaster";
 import { CanvasEditorPage } from "./features/canvas/CanvasEditorPage";
+import { IngredientDialog } from "./features/ingredients/IngredientDialog";
 import { IngredientsPage } from "./features/ingredients/IngredientsPage";
 import { ProjectDialog } from "./features/projects/ProjectDialog";
 import { ProjectHubPage } from "./features/projects/ProjectHubPage";
@@ -20,6 +21,7 @@ import {
   fetchProjects,
   fetchTimelines,
   type McpActivityEvent,
+  type StudioIngredient,
   setActiveProject,
   type TaskProjectLink,
   type TaskStatusRecord,
@@ -94,6 +96,13 @@ export function App() {
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [connectionRevision, setConnectionRevision] = useState(0);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [quickIngredientOpen, setQuickIngredientOpen] = useState(false);
+  const quickIngredientCallbackRef = useRef<((saved: StudioIngredient) => void) | null>(null);
+
+  function handleOpenCreateIngredient(onCreated?: (saved: StudioIngredient) => void) {
+    quickIngredientCallbackRef.current = onCreated ?? null;
+    setQuickIngredientOpen(true);
+  }
   const [projectDialogMode, setProjectDialogMode] = useState<"create" | "edit" | null>(null);
   const promptedRevisionRef = useRef(-1);
 
@@ -487,6 +496,7 @@ export function App() {
               setEditingProjectId(activeProject.id);
               setProjectDialogMode("edit");
             }}
+            onCreateIngredient={handleOpenCreateIngredient}
             onOpenIngredients={() => setActiveTab("ingredients")}
             onOpenSocialSettings={() => {
               setSettingsSection("social");
@@ -508,6 +518,7 @@ export function App() {
               setEditingProjectId(activeProject.id);
               setProjectDialogMode("edit");
             }}
+            onCreateIngredient={handleOpenCreateIngredient}
             onOpenIngredients={() => setActiveTab("ingredients")}
             onOpenSocialSettings={() => {
               setSettingsSection("social");
@@ -587,6 +598,24 @@ export function App() {
             setOpenedProjectId(savedId);
             setActiveTab("projects");
           }
+        }}
+      />
+      <IngredientDialog
+        open={quickIngredientOpen}
+        ingredient={null}
+        activeProjectId={activeProject?.id ?? "default"}
+        catalogs={catalogsQuery.data}
+        onClose={() => {
+          setQuickIngredientOpen(false);
+          quickIngredientCallbackRef.current = null;
+        }}
+        onSaved={(saved) => {
+          void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
+          void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+          void queryClient.invalidateQueries({ queryKey: ["media-library"] });
+          const cb = quickIngredientCallbackRef.current;
+          quickIngredientCallbackRef.current = null;
+          cb?.(saved);
         }}
       />
       <Toaster />

@@ -118,6 +118,7 @@ export function IngredientsPage({
       await deleteIngredient(ing.id);
       await queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
       await queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
+      await queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
       toast.success("Đã xóa nguyên liệu");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể xóa nguyên liệu");

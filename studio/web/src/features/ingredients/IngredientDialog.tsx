@@ -314,15 +314,29 @@ export function IngredientDialog({
             {VI.cancelBtn}
           </AppButton>
           <AppButton size="sm" variant="primary" loading={busy} onClick={handleSave}>
-            {VI.saveSettingsBtn}
+            {VI.saveAsIngredientBtn}
           </AppButton>
         </>
       }
     >
       <div className="flex flex-col gap-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <AppInput label="Tên nguyên liệu" required value={name} onChange={setName} />
-          <AppInput label="Mã @tag" placeholder="koc_linh" value={tag} onChange={setTag} />
+          <AppInput
+            label="Tên nguyên liệu"
+            name="ingredient-name"
+            autoComplete="off"
+            required
+            value={name}
+            onChange={setName}
+          />
+          <AppInput
+            label="Mã @tag"
+            name="ingredient-tag"
+            autoComplete="off"
+            placeholder="koc_linh"
+            value={tag}
+            onChange={setTag}
+          />
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -349,11 +363,13 @@ export function IngredientDialog({
             </label>
             <textarea
               id="mppm-ing-anchor"
+              name="ingredient-anchor"
+              autoComplete="off"
               rows={2}
-              placeholder="25yo creator, oval face, pastel cardigan..."
+              placeholder="25yo creator, oval face, pastel cardigan…"
               value={anchorPrompt}
               onChange={(e) => setAnchorPrompt(e.target.value)}
-              className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus:border-ring focus:outline-none"
+              className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
             />
           </div>
         )}
@@ -365,11 +381,13 @@ export function IngredientDialog({
             </label>
             <textarea
               id="mppm-ing-facts"
+              name="ingredient-facts"
+              autoComplete="off"
               rows={3}
-              placeholder="Vitamin B5 5%..."
+              placeholder="Vitamin B5 5%…"
               value={factsText}
               onChange={(e) => setFactsText(e.target.value)}
-              className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus:border-ring focus:outline-none"
+              className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
             />
           </div>
         )}
@@ -396,7 +414,7 @@ export function IngredientDialog({
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <span className="text-[13px] font-medium text-foreground">Tệp clip gắn kèm</span>
-              <label className="ui-transition inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] border border-border bg-secondary px-2.5 text-xs font-medium text-foreground hover:bg-secondary-hover">
+              <label className="ui-transition inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] border border-border bg-secondary px-2.5 text-xs font-medium text-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30">
                 <Upload className="size-3" />
                 <span>Tải clip mới</span>
                 <input
@@ -404,7 +422,7 @@ export function IngredientDialog({
                   disabled={busy}
                   accept=".mp4,.mov,.mkv,.webm,.jpg,.jpeg,.png"
                   onChange={handleUploadClip}
-                  className="hidden"
+                  className="peer sr-only"
                 />
               </label>
             </div>
@@ -451,7 +469,7 @@ export function IngredientDialog({
                 Ảnh tham chiếu (tối đa 8 trạng thái)
               </span>
               {assets.length + pendingImages.length < 8 && (
-                <label className="ui-transition inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] border border-border bg-secondary px-2.5 text-xs font-medium text-foreground hover:bg-secondary-hover">
+                <label className="ui-transition inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] border border-border bg-secondary px-2.5 text-xs font-medium text-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30">
                   <Upload className="size-3" />
                   <span>Chọn ảnh</span>
                   <input
@@ -460,7 +478,7 @@ export function IngredientDialog({
                     disabled={busy}
                     accept=".jpg,.jpeg,.png,.webp"
                     onChange={handleImagePicked}
-                    className="hidden"
+                    className="peer sr-only"
                   />
                 </label>
               )}
@@ -495,6 +513,9 @@ export function IngredientDialog({
                         <img
                           src={resolveMediaSrc(asset.thumb_url, backendInfo)}
                           alt={asset.stage_label || asset.filename}
+                          width={160}
+                          height={160}
+                          loading="lazy"
                           className="h-full w-full object-cover"
                         />
                       )}
@@ -515,15 +536,17 @@ export function IngredientDialog({
                     <div className="flex flex-col gap-1 border-t border-border bg-card p-1.5">
                       <input
                         type="text"
+                        name={`stage-label-${asset.id}`}
+                        autoComplete="off"
                         defaultValue={asset.stage_label ?? ""}
-                        placeholder="Trạng thái..."
+                        placeholder="Trạng thái…"
                         onBlur={(e) => {
                           const next = e.target.value.trim();
                           if (next !== (asset.stage_label ?? "")) {
                             void handleUpdateStageLabel(asset.id, next);
                           }
                         }}
-                        className="w-full rounded border border-input bg-input-bg px-1.5 py-0.5 text-[11px] text-foreground focus:border-ring focus:outline-none"
+                        className="w-full rounded border border-input bg-input-bg px-1.5 py-0.5 text-[11px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
                       />
                       <div className="flex items-center justify-between gap-1">
                         {!asset.is_primary ? (
@@ -573,6 +596,9 @@ export function IngredientDialog({
                     <img
                       src={item.previewUrl}
                       alt={item.file.name}
+                      width={160}
+                      height={160}
+                      loading="lazy"
                       className="h-full w-full object-cover"
                     />
                     <button

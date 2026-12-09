@@ -20,6 +20,7 @@ interface FlowChatDockProps {
   backendInfo: BackendInfo | null;
   busy: boolean;
   onChangeIngredientIds: (nextIds: string[]) => void;
+  onCreateIngredient?: () => void;
   onOpenIngredients?: () => void;
   onSendMessage: (message: string, autoSpawn: boolean) => Promise<void>;
   onSpawnProposedSlots: (ideaSummary: string, slots: TimelineFlowSlot[]) => Promise<void>;
@@ -34,6 +35,7 @@ export function FlowChatDock({
   backendInfo,
   busy,
   onChangeIngredientIds,
+  onCreateIngredient,
   onOpenIngredients,
   onSendMessage,
   onSpawnProposedSlots,
@@ -90,6 +92,7 @@ export function FlowChatDock({
           projectId={project?.id}
           backendInfo={backendInfo}
           onChange={onChangeIngredientIds}
+          onCreateIngredient={onCreateIngredient}
           onOpenIngredients={onOpenIngredients}
         />
       </div>

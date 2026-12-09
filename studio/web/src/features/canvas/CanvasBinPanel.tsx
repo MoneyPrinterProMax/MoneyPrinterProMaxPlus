@@ -1,4 +1,4 @@
-import { Film, Image as ImageIcon, Layers, Music, Upload, Wand2 } from "lucide-react";
+import { Film, Image as ImageIcon, Layers, Music, Plus, Upload, Wand2 } from "lucide-react";
 import { useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -27,6 +27,7 @@ interface CanvasBinPanelProps {
   onAddIngredientToTrack: (ing: StudioIngredient, track: "v1" | "v2") => void;
   onAddMediaToTrack: (item: MediaLibraryItem, track: "v1" | "v2" | "a2") => void;
   onAutoBuildFromScript: (script: string, voiceName: string) => Promise<void>;
+  onCreateIngredient?: () => void;
   onMediaUploaded: () => void;
   autoBuilding: boolean;
 }
@@ -40,6 +41,7 @@ export function CanvasBinPanel({
   onAddIngredientToTrack,
   onAddMediaToTrack,
   onAutoBuildFromScript,
+  onCreateIngredient,
   onMediaUploaded,
   autoBuilding,
 }: CanvasBinPanelProps) {
@@ -94,6 +96,18 @@ export function CanvasBinPanel({
 
       {subTab === "ingredients" && (
         <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain p-2.5">
+          {onCreateIngredient && (
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={onCreateIngredient}
+                className="ui-transition inline-flex h-7 items-center gap-1 rounded-[7px] border border-border bg-secondary px-2 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
+              >
+                <Plus className="size-3" />
+                <span>Thêm nguyên liệu</span>
+              </button>
+            </div>
+          )}
           {ingredients.filter((i) => i.kind !== "audio").length === 0 ? (
             <p className="m-0 py-8 text-center text-xs text-muted-foreground">
               Chưa có nguyên liệu hình ảnh

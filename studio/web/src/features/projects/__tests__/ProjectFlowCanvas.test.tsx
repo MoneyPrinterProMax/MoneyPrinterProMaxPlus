@@ -323,4 +323,52 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     fireEvent.click(firstDeleteBtn);
     expect(screen.getByRole("button", { name: "Xác nhận xóa" })).toBeInTheDocument();
   });
+
+  it("opens ingredient creation directly when empty and from picker footer when populated", () => {
+    const onCreateEmpty = vi.fn();
+    const { unmount } = render(
+      <FlowChatDock
+        project={SAMPLE_PROJECT}
+        timeline={SAMPLE_TIMELINE}
+        ingredients={[]}
+        selectedIngredientIds={[]}
+        backendInfo={null}
+        busy={false}
+        onChangeIngredientIds={vi.fn()}
+        onCreateIngredient={onCreateEmpty}
+        onOpenIngredients={vi.fn()}
+        onSendMessage={vi.fn(async () => {})}
+        onSpawnProposedSlots={vi.fn(async () => {})}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Nguyên liệu/ }));
+    expect(onCreateEmpty).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Chọn nguyên liệu" })).not.toBeInTheDocument();
+    unmount();
+
+    const onCreatePopulated = vi.fn();
+    render(
+      <FlowChatDock
+        project={SAMPLE_PROJECT}
+        timeline={SAMPLE_TIMELINE}
+        ingredients={[SAMPLE_INGREDIENT]}
+        selectedIngredientIds={[]}
+        backendInfo={null}
+        busy={false}
+        onChangeIngredientIds={vi.fn()}
+        onCreateIngredient={onCreatePopulated}
+        onOpenIngredients={vi.fn()}
+        onSendMessage={vi.fn(async () => {})}
+        onSpawnProposedSlots={vi.fn(async () => {})}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Nguyên liệu/ }));
+    expect(screen.getByRole("option", { name: /@nhahoang/ })).toBeInTheDocument();
+    const addBtn = screen.getByRole("button", { name: /Thêm nguyên liệu mới/ });
+    expect(addBtn).toBeInTheDocument();
+    fireEvent.click(addBtn);
+    expect(onCreatePopulated).toHaveBeenCalledTimes(1);
+  });
 });

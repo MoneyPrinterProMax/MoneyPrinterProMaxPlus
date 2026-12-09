@@ -50,6 +50,7 @@ interface FlowNodeCanvasProps {
   chatDockOpen?: boolean;
   onOpenChatDock?: () => void;
   onChangeIngredientIds: (nextIds: string[]) => void;
+  onCreateIngredient?: (onCreated?: (ing: StudioIngredient) => void) => void;
   onOpenIngredients?: () => void;
   onPatchSlots: (nextSlots: TimelineFlowSlot[]) => Promise<void>;
   onUploadSlotFile: (slotIndex: number, file: File) => Promise<void>;
@@ -130,6 +131,7 @@ export function FlowNodeCanvas({
   chatDockOpen = true,
   onOpenChatDock,
   onChangeIngredientIds,
+  onCreateIngredient,
   onOpenIngredients,
   onPatchSlots,
   onUploadSlotFile,
@@ -955,6 +957,7 @@ export function FlowNodeCanvas({
               projectId={project?.id}
               backendInfo={backendInfo}
               onChange={onChangeIngredientIds}
+              onCreateIngredient={onCreateIngredient ? () => onCreateIngredient() : undefined}
               onOpenIngredients={onOpenIngredients}
             />
             {!chatDockOpen && onOpenChatDock && (
@@ -1172,7 +1175,7 @@ export function FlowNodeCanvas({
               />
             </label>
 
-            {ingredients.length > 0 && (
+            {(ingredients.length > 0 || Boolean(onCreateIngredient)) && (
               <div className="flex flex-col gap-1.5">
                 <span className="font-medium text-foreground">Nguyên liệu</span>
                 <div className="flex flex-wrap gap-1">
@@ -1202,6 +1205,22 @@ export function FlowNodeCanvas({
                       </button>
                     );
                   })}
+                  {onCreateIngredient && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateIngredient((saved) => {
+                          setEditTags((cur) =>
+                            cur.includes(saved.tag) ? cur : [...cur, saved.tag],
+                          );
+                        })
+                      }
+                      className="ui-transition inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-foreground hover:border-primary hover:bg-secondary"
+                    >
+                      <Plus className="size-2.5" />
+                      <span>Thêm</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}

@@ -10,7 +10,7 @@ import {
   Share2,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
@@ -23,6 +23,7 @@ import {
   fetchTaskLinks,
   fetchTasks,
   fetchTimelines,
+  patchProject,
   type StudioIngredient,
   type StudioProject,
   type TaskProjectLink,
@@ -31,6 +32,7 @@ import {
 } from "../../shared/api";
 import { type BackendInfo, openExternalUrl, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
+import { FlowIngredientPicker } from "../canvas/FlowIngredientPicker";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
 
 interface ProjectVideosPageProps {
@@ -41,6 +43,7 @@ interface ProjectVideosPageProps {
   onBackToProjects: () => void;
   onOpenTimeline: (timelineId: string) => void;
   onEditProject: () => void;
+  onCreateIngredient?: (onCreated?: (saved: StudioIngredient) => void) => void;
   onOpenIngredients: () => void;
   onOpenSocialSettings: () => void;
 }
@@ -191,6 +194,7 @@ export function ProjectVideosPage({
   onBackToProjects,
   onOpenTimeline,
   onEditProject,
+  onCreateIngredient,
   onOpenIngredients,
   onOpenSocialSettings,
 }: ProjectVideosPageProps) {
@@ -287,13 +291,17 @@ export function ProjectVideosPage({
     return rows;
   }, [rows, filter]);
 
-  const pinnedIngredients = useMemo(() => {
-    const pinnedSet = new Set(project.pinned_ingredient_ids ?? []);
-    const pinned = ingredients.filter((ing) => pinnedSet.has(ing.id));
-    return pinned.length > 0
-      ? pinned
-      : ingredients.filter((ing) => ing.project_id === project.id).slice(0, 6);
-  }, [ingredients, project.id, project.pinned_ingredient_ids]);
+  const pinnedIdsRef = useRef<string[]>(project.pinned_ingredient_ids ?? []);
+  pinnedIdsRef.current = project.pinned_ingredient_ids ?? [];
+
+  async function handleChangePinnedIngredients(nextIds: string[]) {
+    try {
+      await patchProject(project.id, { pinned_ingredient_ids: nextIds });
+      await queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể cập nhật nguyên liệu");
+    }
+  }
 
   async function handleCreateVideo() {
     if (creating) return;
@@ -363,21 +371,27 @@ export function ProjectVideosPage({
             <AppBadge size="sm" variant="outline" label={aspect} />
             <AppBadge size="sm" variant="outline" label={resolution} />
             <AppBadge size="sm" variant="neutral" label={`~${duration}s`} />
-            {pinnedIngredients.slice(0, 4).map((ing) => (
-              <AppBadge key={ing.id} size="sm" variant="soft" label={`@${ing.tag}`} />
-            ))}
           </div>
 
-          <button
-            type="button"
-            aria-label="Quản lý nguyên liệu"
-            title="Nguyên liệu"
-            onClick={onOpenIngredients}
-            className="ui-transition inline-flex h-7 items-center gap-1 rounded-[7px] border border-border bg-muted px-2 text-xs font-medium text-foreground hover:bg-secondary"
-          >
-            <Plus className="size-3" />
-            <span>Nguyên liệu</span>
-          </button>
+          <FlowIngredientPicker
+            ingredients={ingredients}
+            selectedIds={project.pinned_ingredient_ids ?? []}
+            projectId={project.id}
+            backendInfo={backendInfo}
+            onChange={(nextIds) => void handleChangePinnedIngredients(nextIds)}
+            onCreateIngredient={
+              onCreateIngredient
+                ? () =>
+                    onCreateIngredient((saved) => {
+                      const cur = pinnedIdsRef.current;
+                      if (!cur.includes(saved.id)) {
+                        void handleChangePinnedIngredients([...cur, saved.id]);
+                      }
+                    })
+                : undefined
+            }
+            onOpenIngredients={onOpenIngredients}
+          />
 
           <button
             type="button"
