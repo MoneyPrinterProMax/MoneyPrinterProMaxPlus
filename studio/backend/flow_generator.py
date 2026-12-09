@@ -160,18 +160,7 @@ def _download_url_to_file(url: str, dest_path: Path) -> None:
         tmp_path.unlink(missing_ok=True)
 
 
-def _resolve_slot_start_image(
-    tl: dict[str, Any],
-    slot: dict[str, Any],
-    inbox_dir: Path,
-    execution_mode: str,
-) -> Path | None:
-    sidx = int(slot["slot_index"])
-    if execution_mode == "chained" and sidx > 1 and slot.get("flow_mode") != "scene_break":
-        prev_end = (inbox_dir / "end_frames" / f"S{sidx - 1:02d}_end_frame.png").resolve()
-        if prev_end.is_file() and prev_end.stat().st_size > 0:
-            return prev_end
-
+def _candidate_ingredient_ids(tl: dict[str, Any], slot: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     candidate_ing_ids: list[str] = []
     if slot.get("anchor_ingredient_id"):
         candidate_ing_ids.append(str(slot["anchor_ingredient_id"]))
@@ -189,6 +178,59 @@ def _resolve_slot_start_image(
     for iid in flow_ings:
         if iid and iid not in candidate_ing_ids:
             candidate_ing_ids.append(iid)
+    return all_ing, candidate_ing_ids
+
+
+def _find_asset_path_across_ingredients(
+    all_ing: list[dict[str, Any]],
+    asset_id: str,
+    preferred_ing_ids: list[str] | None = None,
+) -> Path | None:
+    clean_aid = str(asset_id or "").strip()
+    if not clean_aid:
+        return None
+    by_id = {str(ing.get("id") or ""): ing for ing in all_ing}
+    ordered_ids: list[str] = []
+    for iid in preferred_ing_ids or []:
+        if iid and iid not in ordered_ids:
+            ordered_ids.append(iid)
+    for iid in by_id:
+        if iid and iid not in ordered_ids:
+            ordered_ids.append(iid)
+    for iid in ordered_ids:
+        ing = by_id.get(iid)
+        if not ing:
+            continue
+        assets = ing.get("reference_assets") or []
+        if not any(str(a.get("id") or "") == clean_aid for a in assets):
+            continue
+        try:
+            _, _, asset_path = project_store.resolve_ingredient_asset_file(iid, clean_aid)
+            if asset_path.is_file() and asset_path.stat().st_size > 0:
+                return asset_path
+        except Exception:
+            continue
+    return None
+
+
+def _resolve_slot_start_image(
+    tl: dict[str, Any],
+    slot: dict[str, Any],
+    inbox_dir: Path,
+    execution_mode: str,
+) -> Path | None:
+    all_ing, candidate_ing_ids = _candidate_ingredient_ids(tl, slot)
+    explicit_start = _find_asset_path_across_ingredients(
+        all_ing, str(slot.get("start_asset_id") or ""), candidate_ing_ids
+    )
+    if explicit_start:
+        return explicit_start
+
+    sidx = int(slot["slot_index"])
+    if execution_mode == "chained" and sidx > 1 and slot.get("flow_mode") != "scene_break":
+        prev_end = (inbox_dir / "end_frames" / f"S{sidx - 1:02d}_end_frame.png").resolve()
+        if prev_end.is_file() and prev_end.stat().st_size > 0:
+            return prev_end
 
     for iid in candidate_ing_ids:
         ing = next((i for i in all_ing if i["id"] == iid), None)
@@ -198,12 +240,20 @@ def _resolve_slot_start_image(
         primary = next((a for a in assets if a.get("is_primary")), assets[0] if assets else None)
         if primary:
             try:
-                asset_path, _ = project_store.resolve_ingredient_asset_path(iid, primary["id"])
+                _, _, asset_path = project_store.resolve_ingredient_asset_file(iid, primary["id"])
                 if asset_path.is_file():
                     return asset_path
             except Exception:
                 continue
     return None
+
+
+def _resolve_slot_end_image(tl: dict[str, Any], slot: dict[str, Any]) -> Path | None:
+    end_id = str(slot.get("end_asset_id") or "").strip()
+    if not end_id:
+        return None
+    all_ing, candidate_ing_ids = _candidate_ingredient_ids(tl, slot)
+    return _find_asset_path_across_ingredients(all_ing, end_id, candidate_ing_ids)
 
 
 def _run_gemini_veo(
@@ -213,6 +263,7 @@ def _run_gemini_veo(
     aspect: str,
     resolution: str,
     start_image: Path | None,
+    end_image: Path | None = None,
     dest_path: Path,
     cancel_event: threading.Event,
 ) -> None:
@@ -237,6 +288,9 @@ def _run_gemini_veo(
         "aspect_ratio": veo_aspect,
         "duration_seconds": veo_dur,
     }
+    if end_image and end_image.is_file():
+        end_mime = mimetypes.guess_type(str(end_image))[0] or "image/png"
+        cfg_kwargs["last_frame"] = types.Image(image_bytes=end_image.read_bytes(), mime_type=end_mime)
     if resolution in {"720p", "1080p"} and "veo-3" in model_id.lower():
         cfg_kwargs["resolution"] = resolution
 
@@ -324,6 +378,7 @@ def _generate_one_slot_clip(
 
     inbox_dir = flow_bridge.flow_inbox_dir(timeline_id, create=True)
     start_img = _resolve_slot_start_image(tl, slot, inbox_dir, execution_mode)
+    end_img = _resolve_slot_end_image(tl, slot)
     prompt = str(slot.get("veo_prompt_en") or slot.get("title_vi") or f"Scene {slot_index}").strip()
     if start_img and execution_mode == "chained" and "continue seamlessly" not in prompt.lower():
         prompt = f"Continue seamlessly from the reference start frame. {prompt}"
@@ -338,6 +393,7 @@ def _generate_one_slot_clip(
                 aspect=tl["aspect"],
                 resolution=tl["resolution"],
                 start_image=start_img,
+                end_image=end_img,
                 dest_path=dest_path,
                 cancel_event=cancel_event,
             )

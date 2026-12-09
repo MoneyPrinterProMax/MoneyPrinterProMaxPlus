@@ -275,6 +275,59 @@ def _extract_json_array(raw_text: str) -> list[dict[str, Any]] | None:
     return rows or None
 
 
+def _is_silent_voice_project(
+    proj: dict[str, Any],
+    compiled: dict[str, Any] | None = None,
+    explicit_voice: str = "",
+) -> bool:
+    if str(explicit_voice or "").strip():
+        return False
+    meta = fold_vi_ascii(
+        " ".join(
+            [
+                str(proj.get("flow_instructions") or ""),
+                str(proj.get("visual_style_prompt") or ""),
+                str(proj.get("description") or ""),
+                str(proj.get("name") or ""),
+            ]
+        )
+    )
+    if any(
+        kw in meta
+        for kw in (
+            "khong thoai",
+            "khong loi thoai",
+            "khong tieng nguoi",
+            "no speech",
+            "no talking",
+            "no voiceover",
+            "no dialogue",
+            "silent asmr",
+        )
+    ):
+        return True
+    if compiled and str(compiled.get("suggested_voice_name") or "").strip():
+        return False
+    defaults = proj.get("default_params") or {}
+    return "voice_name" in defaults and str(defaults.get("voice_name") or "").strip() == ""
+
+
+def _list_existing_project_episodes(project_id: str, exclude_timeline_id: str = "") -> str:
+    rows: list[str] = []
+    for item in timeline_store.list_timelines(project_id)[:10]:
+        if item.get("id") == exclude_timeline_id:
+            continue
+        idea_hint = ""
+        try:
+            full = timeline_store.get_timeline(str(item["id"]), run_audit=False)
+            idea_hint = str(full.get("flow_idea") or "").strip()[:160]
+        except Exception:
+            pass
+        suffix = f" ({idea_hint})" if idea_hint else ""
+        rows.append(f"- {item.get('name', 'Timeline')}{suffix}")
+    return "\n".join(rows) if rows else "- Chưa có tập nào trước đó"
+
+
 def _compile_llm_flow_slots(
     *,
     idea: str,
@@ -282,6 +335,8 @@ def _compile_llm_flow_slots(
     aspect: str,
     project: dict[str, Any],
     compiled_plan: dict[str, Any],
+    silent_mode: bool = False,
+    existing_episodes: str = "",
 ) -> list[dict[str, Any]] | None:
     if not _has_configured_llm():
         return None
@@ -293,6 +348,19 @@ def _compile_llm_flow_slots(
     style_hint = str(project.get("visual_style_prompt") or "").strip()
     flow_instructions = str(project.get("flow_instructions") or "").strip()
     aspect_desc = "vertical 9:16" if aspect == "9:16" else ("square 1:1" if aspect == "1:1" else "horizontal 16:9")
+    ep_block = (
+        f"Existing Episodes (DO NOT repeat setting, cleaning order, or target clean outcome):\n{existing_episodes}\n"
+        if existing_episodes
+        else ""
+    )
+    voice_rule = (
+        "3. SILENT NO-SPEECH ASMR MODE: voiceover_vi MUST ALWAYS BE \"\" (empty string). No human talking, narration, or dialogue. "
+        "Enforce 3-Act structure: Scene 1 (Act 1 Opening at normal 1.0x speed, static locked tripod, untouched messy/abandoned state, pure wind/birds/ambient SFX), "
+        "Middle Scenes (Act 2 true Hyper-Timelapse on static locked tripod moving continuously from 0% start keyframe to 100% clean keyframe across full 8s clip without cutting short, target_speed 1.5-1.7, recommended_flow_seconds 8, physical tool SFX only), "
+        "Final Scene (Act 3 Clean Reveal at normal 1.0x speed matching opening wide framing, target_speed 1.0, calm ambient nature audio). Choose a fresh setting, shuffled cleaning sequence, and distinct target goal vs Existing Episodes."
+        if silent_mode
+        else "3. voiceover_vi: concise natural spoken Vietnamese (10-18 words per scene, fits cleanly inside 4-8 seconds)."
+    )
 
     prompt = (
         f"You are an expert Vietnamese video director and Google Flow (Veo) prompt engineer.\n"
@@ -301,13 +369,14 @@ def _compile_llm_flow_slots(
         f"Project Template: {project.get('name', '')} | Aspect: {aspect_desc}\n"
         f"Visual Style: {style_hint or 'Photorealistic, natural lighting, cinematic depth'}\n"
         f"Project Instructions: {flow_instructions or 'Use Visual Style & Locked Ingredients'}\n"
+        f"{ep_block}"
         f"Locked Ingredients:\n{anchor_summary or '- None specified'}\n\n"
         f"Rules:\n"
         f"1. Output ONLY a valid JSON array with exactly {scene_count} objects.\n"
-        f"2. Each object must have keys: title_vi, voiceover_vi, flow_mode, camera_motion, veo_prompt_en.\n"
-        f"3. voiceover_vi: concise natural spoken Vietnamese (10-18 words per scene, fits cleanly inside 4-8 seconds).\n"
+        f"2. Each object must have keys: title_vi, voiceover_vi, flow_mode, camera_motion, target_speed, recommended_flow_seconds, veo_prompt_en.\n"
+        f"{voice_rule}\n"
         f"4. flow_mode: 'ingredients' for scene 1 or new location shifts; 'frame_relay' when the next shot seamlessly continues from the previous clip's final frame (Google Flow Frames-to-Video); 'scene_break' only for deliberate chapter jumps.\n"
-        f"5. veo_prompt_en: Assume Google Flow Project Instructions already lock the global visual style and each @tag's identity, and Google Flow Ingredients are named identically to each tag (max 3 @tag refs per scene). Reference active ingredients directly by their exact @<tag> token (e.g. @nha_hoang), focus veo_prompt_en concisely on shot framing, subject action, camera motion, and lighting without repeating full biographies, and end with 'no text, no subtitles, no watermarks'.\n"
+        f"5. veo_prompt_en: Assume Google Flow Project Instructions already lock the global visual style and each @tag's identity, and Google Flow Ingredients are named identically to each tag (max 3 @tag refs per scene). Reference active ingredients directly by their exact @<tag> token (e.g. @nha_hoang), focus veo_prompt_en concisely on shot framing, subject action, camera motion, and lighting without repeating full biographies, specify zero speech / physical SFX only in silent ASMR mode, and end with 'no text, no subtitles, no watermarks'.\n"
     )
     try:
         raw = llm_service._generate_response(prompt=prompt, request_timeout=45.0, max_retries=1)
@@ -363,6 +432,7 @@ def _deterministic_flow_slots(
     aspect: str,
     project: dict[str, Any],
     compiled_plan: dict[str, Any],
+    silent_mode: bool = False,
 ) -> list[dict[str, Any]]:
     clean_idea = str(idea or "").strip() or str(project.get("name") or "Video ngắn mới")
     lines = [
@@ -413,43 +483,74 @@ def _deterministic_flow_slots(
     rows: list[dict[str, Any]] = []
     for i in range(scene_count):
         if len(lines) >= scene_count:
-            vo = lines[i]
-            title_vi = f"Cảnh {i + 1}"
+            action_text = lines[i]
+            title_vi = action_text[:60] if silent_mode else f"Cảnh {i + 1}"
+            vo = "" if silent_mode else action_text
         elif len(lines) > 1 and i < len(lines):
-            vo = lines[i]
+            action_text = lines[i]
             title_vi = arc[min(i, len(arc) - 1)][0]
+            vo = "" if silent_mode else action_text
         else:
-            tmpl_title, tmpl_vo = arc[i % len(arc)]
+            if silent_mode and i == 0:
+                tmpl_title = "Hồi 1: Hiện trạng 1.0x"
+                action_text = f"Góc rộng chân máy tĩnh quay nguyên hiện trạng ban đầu của {lines[0]}, chưa có ai đụng tới, tiếng gió và côn trùng."
+            elif silent_mode and i == scene_count - 1 and scene_count >= 2:
+                tmpl_title = "Hồi 3: Thành quả 1.0x"
+                action_text = f"Khớp đúng góc rộng chân máy tĩnh ở tốc độ thường 1.0x khoe thành quả sạch đẹp của {lines[0]}, nắng ấm và tiếng chim hót."
+            else:
+                tmpl_title, tmpl_action = arc[min(i, len(arc) - 1)]
+                action_text = tmpl_action
             title_vi = tmpl_title if scene_count <= len(arc) else f"{tmpl_title} {i + 1}"
-            vo = tmpl_vo
+            vo = "" if silent_mode else action_text
 
+        is_bookend = silent_mode and (i == 0 or (i == scene_count - 1 and scene_count >= 2))
+        target_speed: float | None = (1.0 if is_bookend else 1.6) if silent_mode else None
+        rec_sec = (5 if i == 0 else 8) if silent_mode else None
         flow_mode = "ingredients" if i == 0 else "frame_relay"
-        motion = _CAMERA_MOTIONS[i % len(_CAMERA_MOTIONS)]
-        continuity_clause = (
-            "Establishing key shot anchoring consistent subject identity and setting geometry."
-            if flow_mode == "ingredients"
-            else "Seamlessly continuing from the previous shot final frame with identical subject identity, lighting, and environment geometry."
+        motion = (
+            "static locked tripod"
+            if is_bookend
+            else ("static locked tripod hyper-timelapse" if silent_mode else _CAMERA_MOTIONS[i % len(_CAMERA_MOTIONS)])
         )
+        if silent_mode:
+            continuity_clause = (
+                "Act 1 Opening on locked static tripod at normal 1.0x real-time speed, untouched scene, pure ambient nature audio, zero talking."
+                if i == 0
+                else (
+                    "Act 3 Final Reveal matching opening locked tripod framing at normal 1.0x speed, spotless clean result, calm ambient bird and breeze sounds, zero talking."
+                    if (i == scene_count - 1 and scene_count >= 2)
+                    else "Act 2 Locked static tripod Hyper-Timelapse moving continuously from start frame (0%) to clean stage completion (100%) across full clip without cuts, fast worker motion blur, physical cleaning tool SFX only, zero talking."
+                )
+            )
+        else:
+            continuity_clause = (
+                "Establishing key shot anchoring consistent subject identity and setting geometry."
+                if flow_mode == "ingredients"
+                else "Seamlessly continuing from the previous shot final frame with identical subject identity, lighting, and environment geometry."
+            )
         veo_parts = [
             f"Shot {i + 1} of {scene_count} ({title_vi}), {aspect_desc}.",
             continuity_clause,
             ref_clause,
-            f"Action beat: {fold_vi_ascii(vo)}.",
+            f"Action beat: {fold_vi_ascii(action_text)}.",
             f"Camera movement: {motion}.",
             "Photorealistic motion, coherent physics, no text, no subtitles, no watermarks.",
         ]
-        rows.append(
-            {
-                "slot_index": i + 1,
-                "title_vi": title_vi,
-                "voiceover_vi": vo,
-                "flow_mode": flow_mode,
-                "camera_motion": motion,
-                "anchor_ingredient_id": anchor_id,
-                "ingredient_tags": tags,
-                "veo_prompt_en": " ".join(part for part in veo_parts if part),
-            }
-        )
+        row: dict[str, Any] = {
+            "slot_index": i + 1,
+            "title_vi": title_vi,
+            "voiceover_vi": vo,
+            "flow_mode": flow_mode,
+            "camera_motion": motion,
+            "anchor_ingredient_id": anchor_id,
+            "ingredient_tags": tags,
+            "veo_prompt_en": " ".join(part for part in veo_parts if part),
+        }
+        if target_speed is not None:
+            row["target_speed"] = target_speed
+        if rec_sec is not None:
+            row["recommended_flow_seconds"] = rec_sec
+        rows.append(row)
     return rows
 
 
@@ -598,22 +699,24 @@ def write_flow_shotlist_markdown(tl: dict[str, Any], inbox_dir: Path) -> Path:
             "- Nhiều bản nháp cùng cảnh: đặt đuôi `_final` hoặc `_chon` cho bản muốn chọn (ví dụ `S02_final.mp4`)",
             "- Nhạc nền riêng cho chuỗi này: `bgm_nhac_nen.mp3`",
             "",
-            "| # | Tên tệp gợi ý | Chế độ Google Flow | Thời lượng Flow | Trạng thái | Lời thoại (VI) | Prompt Veo (EN) |",
+            "| # | Tên tệp gợi ý | Chế độ Google Flow | Thời lượng / Tốc độ | Trạng thái | Lời thoại (VI) | Prompt Veo (EN) |",
             "|---|---|---|---|---|---|---|",
         ]
     )
     for slot in slots:
-        flow_len = (
+        base_len = (
             "8s + Extend"
             if slot.get("extend_needed")
             else f"{int(slot.get('recommended_flow_seconds') or 5)}s"
         )
+        spd = slot.get("target_speed")
+        flow_len = f"{base_len} · {float(spd):.2g}x" if spd is not None else base_len
         mode_lbl = (
             "Ingredients to Video"
             if slot.get("flow_mode") == "ingredients"
             else ("Cắt cảnh mới" if slot.get("flow_mode") == "scene_break" else "Frames to Video (End-Frame)")
         )
-        vo = str(slot.get("voiceover_vi") or "").replace("|", "/").replace("\n", " ")
+        vo = str(slot.get("voiceover_vi") or "").replace("|", "/").replace("\n", " ") or "(Không thoại)"
         prompt = str(slot.get("veo_prompt_en") or "").replace("|", "/").replace("\n", " ")
         lines.append(
             f"| S{int(slot['slot_index']):02d} | `{slot.get('slug_filename', '')}` | {mode_lbl} | {flow_len} | "
@@ -666,11 +769,17 @@ def generate_flow_storyboard(
         amount=count,
     )
 
+    silent_mode = _is_silent_voice_project(proj, compiled, voice_name)
+    existing_episodes = _list_existing_project_episodes(proj["id"], exclude_timeline_id=timeline_id)
     use_voice = (
-        str(voice_name or "").strip()
-        or str(compiled.get("suggested_voice_name") or "").strip()
-        or str(tl.get("flow_voice_name") or "").strip()
-        or str(proj_defaults.get("voice_name") or "vi-VN-HoaiMyNeural-Female")
+        ""
+        if silent_mode
+        else (
+            str(voice_name or "").strip()
+            or str(compiled.get("suggested_voice_name") or "").strip()
+            or str(tl.get("flow_voice_name") or "").strip()
+            or str(proj_defaults.get("voice_name") or "vi-VN-HoaiMyNeural-Female")
+        )
     )
     use_rate = float(
         voice_rate
@@ -688,6 +797,8 @@ def generate_flow_storyboard(
             aspect=tl["aspect"],
             project=proj,
             compiled_plan=compiled,
+            silent_mode=silent_mode,
+            existing_episodes=existing_episodes,
         )
     if raw_rows is None:
         raw_rows = _deterministic_flow_slots(
@@ -696,6 +807,7 @@ def generate_flow_storyboard(
             aspect=tl["aspect"],
             project=proj,
             compiled_plan=compiled,
+            silent_mode=silent_mode,
         )
 
     visual_ing = next(
@@ -744,13 +856,32 @@ def generate_flow_storyboard(
         if slug_hint and continuity._SAFE_ID_RE.match(slug_hint) and slug_hint.lower().endswith(".mp4"):
             slug_filename = slug_hint[:64]
 
-        audio_file, beat_dur, synth_ok = _synthesize_or_estimate_beat(
-            vo, use_voice, use_rate, media_dir, allow_synth=can_synth
-        )
-        if can_synth and vo and not synth_ok:
-            # Trip circuit breaker on first TTS failure so offline environments don't stall on every slot.
-            can_synth = False
-        rec_sec = 5 if beat_dur <= 4.6 else 8
+        if vo:
+            audio_file, beat_dur, synth_ok = _synthesize_or_estimate_beat(
+                vo, use_voice or "vi-VN-HoaiMyNeural-Female", use_rate, media_dir, allow_synth=can_synth
+            )
+            if can_synth and not synth_ok:
+                # Trip circuit breaker on first TTS failure so offline environments don't stall on every slot.
+                can_synth = False
+        else:
+            audio_file, beat_dur = "", 0.0
+
+        raw_speed = raw_row.get("target_speed")
+        try:
+            speed_hint = float(raw_speed) if raw_speed is not None and str(raw_speed).strip() != "" else None
+        except (TypeError, ValueError):
+            speed_hint = None
+
+        raw_rec = raw_row.get("recommended_flow_seconds")
+        try:
+            rec_sec = max(5, min(16, int(raw_rec))) if raw_rec is not None else None
+        except (TypeError, ValueError):
+            rec_sec = None
+        if rec_sec is None:
+            if not vo and speed_hint is not None and speed_hint >= 1.4:
+                rec_sec = 8
+            else:
+                rec_sec = 5 if beat_dur <= 4.6 else 8
         extend_needed = beat_dur > 7.8
 
         prev_x, prev_y = existing_pos_by_idx.get(slot_index, (None, None))
@@ -765,9 +896,12 @@ def generate_flow_storyboard(
                 "flow_mode": flow_mode,
                 "camera_motion": str(raw_row.get("camera_motion") or _CAMERA_MOTIONS[idx % len(_CAMERA_MOTIONS)]),
                 "anchor_ingredient_id": str(raw_row.get("anchor_ingredient_id") or default_anchor_id),
+                "start_asset_id": str(raw_row.get("start_asset_id") or ""),
+                "end_asset_id": str(raw_row.get("end_asset_id") or ""),
                 "ingredient_tags": raw_row.get("ingredient_tags") or default_tags,
                 "tts_duration_sec": round(beat_dur, 2),
                 "recommended_flow_seconds": rec_sec,
+                "target_speed": raw_row.get("target_speed"),
                 "extend_needed": extend_needed,
                 "status": "missing",
                 "node_x": raw_row.get("node_x", prev_x),
@@ -849,12 +983,25 @@ def _compute_part_durations(
     parts_info: list[dict[str, Any]],
     slot_target_eff: float,
     pace_mode: str,
+    target_speed: float | None = None,
 ) -> tuple[list[tuple[float, float, float]], bool]:
     """Compute (trim_start, trim_end, speed) for one or more sub-parts inside a slot."""
     total_raw = sum(max(0.4, float(p["duration"])) for p in parts_info)
     if pace_mode == "keep_raw":
         out = [
             (0.0, round(max(0.4, float(p["duration"])), 3), 1.0)
+            for p in parts_info
+        ]
+        return out, False
+
+    if target_speed is not None:
+        clamped_target = round(max(0.25, min(4.0, float(target_speed))), 2)
+        out = [
+            (
+                (0.0, round(max(0.5, slot_target_eff / max(1, len(parts_info))), 3), 1.0)
+                if p["is_image"]
+                else (0.0, round(max(0.4, float(p["duration"])), 3), clamped_target)
+            )
             for p in parts_info
         ]
         return out, False
@@ -886,7 +1033,7 @@ def sync_flow_inbox(
     *,
     pace_mode: str = "smart_fit",
     auto_harmonize: bool = True,
-    clip_audio_volume: float = 0.0,
+    clip_audio_volume: float | None = None,
     auto_synthesize_tts: bool = True,
 ) -> dict[str, Any]:
     """Scan timelines/<id>/inbox/, match S01..SN files, extract End-Frames, and Smart-Fit assemble V1/A1/T1/A2."""
@@ -1037,23 +1184,37 @@ def sync_flow_inbox(
         slot["extend_needed"] = beat_dur > 7.8
         slot_audio[sidx] = (audio_file, beat_dur, existing_a1)
 
-    # Build Track V1 with Smart Fit overlap compensation.
+    # Build Track V1 preserving full timelapse completion and native ASMR audio when silent.
     new_v1: list[dict[str, Any]] = []
     slot_v1_ids: dict[int, list[str]] = {}
-    clip_vol = max(0.0, min(2.0, float(clip_audio_volume)))
+    has_any_vo = any(str(s.get("voiceover_vi") or "").strip() for s in updated_slots)
+    if clip_audio_volume is None:
+        clip_vol = 0.0 if has_any_vo else 1.0
+    else:
+        clip_vol = max(0.0, min(2.0, float(clip_audio_volume)))
 
     for m_idx, (slot, parts_info) in enumerate(matched_entries):
         sidx = int(slot["slot_index"])
         vo = str(slot.get("voiceover_vi") or "").strip()
         beat_dur = slot_audio[sidx][1] if sidx in slot_audio else float(slot.get("tts_duration_sec") or 0.0)
+        slot_speed = slot.get("target_speed")
         has_next_xfade = (
             m_idx + 1 < len(matched_entries)
             and matched_entries[m_idx + 1][0]["flow_mode"] != "scene_break"
         )
-        slot_target = (beat_dur if beat_dur > 0.2 else sum(p["duration"] for p in parts_info)) + (
-            0.35 if has_next_xfade else 0.0
+        raw_sum = sum(p["duration"] for p in parts_info)
+        if vo and beat_dur > 0.2:
+            slot_target = beat_dur + (0.35 if has_next_xfade else 0.0)
+            eff_speed_override = float(slot_speed) if slot_speed is not None else None
+        else:
+            slot_target = raw_sum
+            eff_speed_override = float(slot_speed) if slot_speed is not None else 1.0
+        part_timings, any_short = _compute_part_durations(
+            parts_info,
+            slot_target,
+            clean_pace,
+            target_speed=eff_speed_override,
         )
-        part_timings, any_short = _compute_part_durations(parts_info, slot_target, clean_pace)
         if any_short:
             slot["status"] = "duration_short"
             slot["status_note"] = (
@@ -1188,6 +1349,9 @@ def sync_flow_inbox(
         if aligned_a1:
             tl["a1_clips"] = aligned_a1
             tl["t1_items"] = aligned_t1
+        elif updated_slots and not has_any_vo:
+            tl["a1_clips"] = []
+            tl["t1_items"] = []
         tl["a2_clips"] = new_a2
         tl["updated_at"] = time.time()
         timeline_store._write_timeline_locked(timeline_id, tl)
@@ -1304,6 +1468,20 @@ def chat_flow_director(
         for s in (tl.get("flow_slots") or [])
     )
 
+    silent_mode = _is_silent_voice_project(proj, compiled, str(tl.get("flow_voice_name") or ""))
+    existing_episodes = _list_existing_project_episodes(proj["id"], exclude_timeline_id=timeline_id)
+    ep_section = (
+        f"Existing Episodes in Project (MUST rotate setting, cleaning order, and target clean outcome):\n{existing_episodes}\n"
+        if existing_episodes
+        else ""
+    )
+    scene_schema_rule = (
+        f"- scenes: JSON array of {scene_count} objects with keys: slot_index (1..N), title_vi, voiceover_vi (MUST ALWAYS BE \"\" empty string - NO human speech/talking/narration; audio is pure ambient wind/birds in Act 1 & Act 3 and pure tool/water physical SFX in Act 2), flow_mode ('ingredients'|'frame_relay'|'scene_break'), camera_motion ('static locked tripod' or macro close-up), target_speed (1.0 for Act 1 Opening & Act 3 Clean Reveal; 1.5-1.7 for Act 2 continuous 0%-100% Hyper-Timelapse), recommended_flow_seconds (5 or 8; use 8 for Act 2 timelapse), veo_prompt_en (3-Act Hyper-Timelapse ASMR using locked start->end frames without cutting work short; reference @<tag> directly; end with 'no text, no subtitles, no watermarks'). "
+        f"Rotate 3 axes across every episode so each video has a FRESH location setting, SHUFFLED cleaning order, and DIFFERENT clean goal from Existing Episodes.\n"
+        if silent_mode
+        else f"- scenes: JSON array of {scene_count} objects with keys: slot_index (1..N), title_vi, voiceover_vi (10-18 natural spoken Vietnamese words), flow_mode ('ingredients'|'frame_relay'|'scene_break'), camera_motion, target_speed, recommended_flow_seconds, veo_prompt_en (Assume Google Flow Project Instructions already lock global visual style and each @tag identity, and Google Flow Ingredients are named identically to each tag (max 3 @tag refs per scene). Reference active ingredients directly by exact @<tag> token (e.g. @nha_hoang), focus veo_prompt_en concisely on shot framing, subject action, camera motion, lighting, and end with 'no text, no subtitles, no watermarks').\n"
+    )
+
     llm_result: dict[str, Any] | None = None
     if _has_configured_llm():
         director_prompt = (
@@ -1313,6 +1491,7 @@ def chat_flow_director(
             f"target_duration=~{target_dur}s.\n"
             f"Visual Style: {proj.get('visual_style_prompt') or 'Photorealistic natural lighting'}\n"
             f"Project Instructions: {proj.get('flow_instructions') or 'Use Visual Style & Locked Ingredients'}\n"
+            f"{ep_section}"
             f"Locked Cast/Props:\n{anchor_summary or '- None specified'}\n"
             f"Current Scenes:\n{current_scenes or '- None yet'}\n"
             f"Recent Chat:\n{history_lines or '- New session'}\n"
@@ -1320,7 +1499,7 @@ def chat_flow_director(
             "Output ONLY valid JSON with keys:\n"
             "- reply_vi: friendly direct Vietnamese response (2-4 short sentences reviewing/refining scenes and suggesting 1 follow-up option if helpful).\n"
             "- idea_summary: concise 1-line Vietnamese episode premise.\n"
-            f"- scenes: JSON array of {scene_count} objects with keys: slot_index (1..N), title_vi, voiceover_vi (10-18 natural spoken Vietnamese words), flow_mode ('ingredients'|'frame_relay'|'scene_break'), camera_motion, veo_prompt_en (Assume Google Flow Project Instructions already lock global visual style and each @tag identity, and Google Flow Ingredients are named identically to each tag (max 3 @tag refs per scene). Reference active ingredients directly by exact @<tag> token (e.g. @nha_hoang), focus veo_prompt_en concisely on shot framing, subject action, camera motion, lighting, and end with 'no text, no subtitles, no watermarks').\n"
+            f"{scene_schema_rule}"
         )
         try:
             raw = llm_service._generate_response(
@@ -1354,10 +1533,13 @@ def chat_flow_director(
             aspect=tl["aspect"],
             project=proj,
             compiled_plan=compiled,
+            silent_mode=silent_mode,
         )
         idea_summary = clean_msg[:1000]
         scene_preview = "\n".join(
-            f"- S{idx + 1:02d}: {row['title_vi']} - {row['voiceover_vi']}"
+            f"- S{idx + 1:02d}: {row['title_vi']} ({row['target_speed']:.1f}x · không thoại)"
+            if silent_mode and row.get("target_speed") is not None
+            else (f"- S{idx + 1:02d}: {row['title_vi']}" + (f" - {row['voiceover_vi']}" if row.get("voiceover_vi") else ""))
             for idx, row in enumerate(raw_scenes[:6])
         )
         extra_note = f"\n(+{len(raw_scenes) - 6} cảnh)" if len(raw_scenes) > 6 else ""
@@ -1372,12 +1554,16 @@ def chat_flow_director(
                 "slot_index": row.get("slot_index") or (idx + 1),
                 "title_vi": row.get("title_vi") or f"Cảnh {idx + 1}",
                 "slug_filename": slugify_vi_filename(idx + 1, str(row.get("title_vi") or f"canh_{idx + 1}")),
-                "voiceover_vi": row.get("voiceover_vi") or "",
+                "voiceover_vi": "" if silent_mode else (row.get("voiceover_vi") or ""),
                 "veo_prompt_en": row.get("veo_prompt_en") or "",
                 "flow_mode": row.get("flow_mode") or ("ingredients" if idx == 0 else "frame_relay"),
                 "camera_motion": row.get("camera_motion") or _CAMERA_MOTIONS[idx % len(_CAMERA_MOTIONS)],
                 "anchor_ingredient_id": row.get("anchor_ingredient_id") or default_anchor_id,
+                "start_asset_id": row.get("start_asset_id") or "",
+                "end_asset_id": row.get("end_asset_id") or "",
                 "ingredient_tags": row.get("ingredient_tags") or default_tags,
+                "target_speed": row.get("target_speed"),
+                "recommended_flow_seconds": row.get("recommended_flow_seconds") or 5,
             },
             idx,
         )

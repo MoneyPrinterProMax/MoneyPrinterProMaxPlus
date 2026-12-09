@@ -569,4 +569,107 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     expect(screen.getAllByText("Đang trích khung & đồng bộ…").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Đang nạp 2/8")).toBeInTheDocument();
   });
+
+  it("displays target_speed badge, keyframe pair downloads, and saves speed/keyframe fields", async () => {
+    const firstSlot = SAMPLE_TIMELINE.flow_slots?.[0];
+    if (!firstSlot) throw new Error("Missing sample slot");
+    const pondIng: StudioIngredient = {
+      ...SAMPLE_INGREDIENT,
+      reference_assets: [
+        {
+          id: "asset_k1",
+          filename: "K1_ban.png",
+          thumb_filename: "K1_ban.png",
+          stage_label: "K1 Hiện trạng",
+          media_url: "/api/studio/ingredients/ing_villa/assets/asset_k1",
+          thumb_url: "/api/studio/ingredients/ing_villa/assets/asset_k1",
+          width: 756,
+          height: 1344,
+          is_primary: true,
+          warnings: [],
+        },
+        {
+          id: "asset_k2",
+          filename: "K2_sach.png",
+          thumb_filename: "K2_sach.png",
+          stage_label: "K2 Sạch bóng",
+          media_url: "/api/studio/ingredients/ing_villa/assets/asset_k2",
+          thumb_url: "/api/studio/ingredients/ing_villa/assets/asset_k2",
+          width: 756,
+          height: 1344,
+          is_primary: false,
+          warnings: [],
+        },
+      ],
+    };
+    const speedTimeline: TimelineSequence = {
+      ...SAMPLE_TIMELINE,
+      flow_slots: [
+        {
+          ...firstSlot,
+          voiceover_vi: "",
+          target_speed: 1.6,
+          start_asset_id: "asset_k1",
+          end_asset_id: "asset_k2",
+        },
+      ],
+    };
+    const onPatchSlots = vi.fn(async () => {});
+
+    render(
+      <FlowNodeCanvas
+        timeline={speedTimeline}
+        project={SAMPLE_PROJECT}
+        ingredients={[pondIng]}
+        selectedIngredientIds={["ing_villa"]}
+        backendInfo={null}
+        generatorId="manual"
+        generatorHasKey={false}
+        executionMode="parallel"
+        rendering={false}
+        onChangeIngredientIds={vi.fn()}
+        onOpenIngredients={vi.fn()}
+        onPatchSlots={onPatchSlots}
+        onUploadSlotFile={vi.fn(async () => {})}
+        onBatchUploadFiles={vi.fn(async () => {})}
+        onGenerateSlot={vi.fn(async () => {})}
+        onCancelGeneration={vi.fn(async () => {})}
+        onSwapTake={vi.fn(async () => {})}
+        onOpenFullPreview={vi.fn()}
+        onExportFinal={vi.fn()}
+        onOpenNle={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText("1.6x").length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByRole("button", { name: "Tải khung đầu 0% S01" }).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByRole("button", { name: "Tải khung cuối 100% S01" }).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    const editBtns = screen.getAllByRole("button", { name: "Chỉnh sửa S01" });
+    const firstEditBtn = editBtns[0];
+    expect(firstEditBtn).toBeDefined();
+    if (firstEditBtn) fireEvent.click(firstEditBtn);
+
+    const speedInput = screen.getByLabelText("Tốc độ phát") as HTMLInputElement;
+    expect(speedInput.value).toBe("1.6");
+    fireEvent.change(speedInput, { target: { value: "1.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu cảnh" }));
+
+    await waitFor(() => {
+      expect(onPatchSlots).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({
+            slot_index: 1,
+            target_speed: 1.5,
+            start_asset_id: "asset_k1",
+            end_asset_id: "asset_k2",
+          }),
+        ]),
+      );
+    });
+  });
 });

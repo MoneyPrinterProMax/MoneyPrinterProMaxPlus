@@ -533,3 +533,128 @@ def test_project_dna_chat_per_slot_upload_and_chained_vs_parallel_generation(
     assert patch_empty.json()["timeline"]["flow_ingredient_ids"] == []
 
 
+def test_silent_timelapse_storyboard_preserves_clip_audio_and_full_clip_speed(
+    flow_env: tuple[TestClient, Path],
+):
+    import io
+
+    from PIL import Image
+
+    from studio.backend import flow_generator
+
+    client, tmp_path = flow_env
+
+    def _png_bytes(color: tuple[int, int, int]) -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", (360, 640), color=color).save(buf, format="PNG")
+        return buf.getvalue()
+
+    proj = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={
+            "name": "Dọn Bể Cá ASMR",
+            "template_id": "timelapse_makeover",
+            "description": "Video dọn dẹp không lời thoại chỉ có tiếng làm việc",
+            "target_duration_sec": 40,
+            "default_params": {
+                "video_aspect": "9:16",
+                "voice_name": "",
+                "bgm_volume": 0.0,
+            },
+            "flow_instructions": "Silent 3-Act no speech Hyper-Timelapse ASMR",
+        },
+    ).json()["project"]
+
+    ing = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={
+            "name": "Hồ cá sân đá",
+            "tag": "ho_ca",
+            "kind": "location",
+            "scope": "project",
+            "project_id": proj["id"],
+            "anchor_prompt": "Stone courtyard koi pond",
+        },
+    ).json()["ingredient"]
+
+    k1 = client.post(
+        f"/api/studio/ingredients/{ing['id']}/assets?stage_label=K1_ban",
+        headers=HEADERS,
+        files={"file": ("K1_ban.png", _png_bytes((30, 50, 30)), "image/png")},
+    ).json()["asset"]
+    k2 = client.post(
+        f"/api/studio/ingredients/{ing['id']}/assets?stage_label=K2_sach",
+        headers=HEADERS,
+        files={"file": ("K2_sach.png", _png_bytes((120, 180, 220)), "image/png")},
+    ).json()["asset"]
+
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": proj["id"], "name": "Tập 1 - Hồ Cá", "aspect": "9:16"},
+    ).json()["timeline"]
+    tid = tl["id"]
+
+    sb = client.post(
+        f"/api/studio/timelines/{tid}/flow/storyboard",
+        headers=HEADERS,
+        json={
+            "idea": "Dọn hồ cá @ho_ca 3 hồi không thoại",
+            "scene_count": 3,
+            "ingredient_ids": [ing["id"]],
+            "auto_synthesize_tts": False,
+        },
+    )
+    assert sb.status_code == 200
+    sb_tl = sb.json()["timeline"]
+    assert sb_tl["a1_clips"] == []
+    assert sb_tl["t1_items"] == []
+    slots = sb_tl["flow_slots"]
+    assert len(slots) == 3
+    assert all(s["voiceover_vi"] == "" for s in slots)
+    assert slots[0]["target_speed"] == 1.0
+    assert slots[1]["target_speed"] >= 1.5
+    assert slots[1]["recommended_flow_seconds"] == 8
+    assert slots[2]["target_speed"] == 1.0
+
+    # Bind keyframe pair K1 -> K2 onto S02 and verify Gemini Veo start/end resolver finds both files.
+    slots[1]["start_asset_id"] = k1["id"]
+    slots[1]["end_asset_id"] = k2["id"]
+    patched = client.patch(
+        f"/api/studio/timelines/{tid}",
+        headers=HEADERS,
+        json={"flow_slots": slots},
+    ).json()["timeline"]
+    inbox_dir = flow_bridge.flow_inbox_dir(tid, create=True)
+    start_path = flow_generator._resolve_slot_start_image(patched, patched["flow_slots"][1], inbox_dir, "parallel")
+    end_path = flow_generator._resolve_slot_end_image(patched, patched["flow_slots"][1])
+    assert start_path is not None and start_path.is_file()
+    assert end_path is not None and end_path.is_file()
+    assert start_path != end_path
+
+    # Upload 8s source clips -> S02 timelapse keeps full 0->8.0s played at 1.6x (5.0s) with volume=1.0.
+    clip_dir = tmp_path / "silent_clips"
+    _make_solid_mp4(clip_dir / "S01_open.mp4", duration=5.0, color="#223322")
+    _make_solid_mp4(clip_dir / "S02_clean.mp4", duration=8.0, color="#446655")
+    _make_solid_mp4(clip_dir / "S03_reveal.mp4", duration=6.0, color="#77aa99")
+    upload_res = client.post(
+        f"/api/studio/timelines/{tid}/flow/inbox/upload?auto_sync=true&auto_synthesize_tts=false",
+        headers=HEADERS,
+        files=[("files", (p.name, p.read_bytes(), "video/mp4")) for p in sorted(clip_dir.iterdir())],
+    )
+    assert upload_res.status_code == 200
+    synced = upload_res.json()["timeline"]
+    assert synced["a1_clips"] == []
+    assert synced["t1_items"] == []
+    assert len(synced["v1_clips"]) == 3
+    assert all(c["volume"] == 1.0 for c in synced["v1_clips"])
+    assert synced["v1_clips"][0]["speed"] == 1.0
+    assert synced["v1_clips"][1]["trim_start"] == 0.0
+    assert synced["v1_clips"][1]["trim_end"] == 8.0
+    assert synced["v1_clips"][1]["speed"] == 1.6
+    assert synced["v1_clips"][2]["speed"] == 1.0
+    assert abs(synced["v1_layout"][1]["effective_duration"] - 5.0) < 0.05
+
+

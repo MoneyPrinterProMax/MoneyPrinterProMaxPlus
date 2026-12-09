@@ -29,6 +29,7 @@ import {
   type FlowExecutionMode,
   type FlowGeneratorId,
   type FlowMode,
+  type IngredientAsset,
   patchProject,
   type StudioIngredient,
   type StudioProject,
@@ -180,6 +181,9 @@ export function FlowNodeCanvas({
   const [editPrompt, setEditPrompt] = useState("");
   const [editFlowMode, setEditFlowMode] = useState<FlowMode>("frame_relay");
   const [editCamera, setEditCamera] = useState("");
+  const [editTargetSpeed, setEditTargetSpeed] = useState("");
+  const [editStartAssetId, setEditStartAssetId] = useState("");
+  const [editEndAssetId, setEditEndAssetId] = useState("");
   const [editTags, setEditTags] = useState<string[]>([]);
   const [savingInspector, setSavingInspector] = useState(false);
   const [confirmDeleteSlot, setConfirmDeleteSlot] = useState(false);
@@ -204,6 +208,28 @@ export function FlowNodeCanvas({
     [slots, selectedSlotIdx],
   );
 
+  const assetLookup = useMemo(() => {
+    const map = new Map<string, { ing: StudioIngredient; asset: IngredientAsset }>();
+    for (const ing of ingredients) {
+      for (const asset of ing.reference_assets ?? []) {
+        map.set(asset.id, { ing, asset });
+      }
+    }
+    return map;
+  }, [ingredients]);
+
+  const visualAssetOptions = useMemo(() => {
+    const out: Array<{ id: string; label: string }> = [];
+    for (const ing of ingredients) {
+      if (ing.kind === "audio") continue;
+      for (const asset of ing.reference_assets ?? []) {
+        const assetName = asset.stage_label?.trim() || asset.filename || asset.id;
+        out.push({ id: asset.id, label: `@${ing.tag || ing.name} · ${assetName}` });
+      }
+    }
+    return out;
+  }, [ingredients]);
+
   useEffect(() => {
     if (!confirmDeleteSlot) return;
     const timer = window.setTimeout(() => setConfirmDeleteSlot(false), 4_000);
@@ -216,6 +242,13 @@ export function FlowNodeCanvas({
     setEditPrompt(selectedSlot.veo_prompt_en);
     setEditFlowMode(selectedSlot.flow_mode);
     setEditCamera(selectedSlot.camera_motion);
+    setEditTargetSpeed(
+      selectedSlot.target_speed != null && selectedSlot.target_speed > 0
+        ? String(selectedSlot.target_speed)
+        : "",
+    );
+    setEditStartAssetId(selectedSlot.start_asset_id ?? "");
+    setEditEndAssetId(selectedSlot.end_asset_id ?? "");
     setEditTags(selectedSlot.ingredient_tags ?? []);
   }, [
     selectedSlot,
@@ -225,6 +258,9 @@ export function FlowNodeCanvas({
     selectedSlot?.veo_prompt_en,
     selectedSlot?.flow_mode,
     selectedSlot?.camera_motion,
+    selectedSlot?.target_speed,
+    selectedSlot?.start_asset_id,
+    selectedSlot?.end_asset_id,
     selectedSlot?.ingredient_tags,
   ]);
 
@@ -384,9 +420,12 @@ export function FlowNodeCanvas({
       flow_mode: nextIdx === 1 ? "ingredients" : "frame_relay",
       camera_motion: "smooth tracking shot",
       anchor_ingredient_id: selectedIngredientIds[0] ?? project?.pinned_ingredient_ids?.[0] ?? "",
+      start_asset_id: "",
+      end_asset_id: "",
       ingredient_tags: activeTags,
-      tts_duration_sec: 5,
+      tts_duration_sec: 0,
       recommended_flow_seconds: 5,
+      target_speed: null,
       extend_needed: false,
       status: "missing",
       status_note: "",
@@ -429,6 +468,12 @@ export function FlowNodeCanvas({
     setSavingInspector(true);
     try {
       const firstTaggedIng = ingredients.find((ing) => editTags.includes(ing.tag));
+      const trimmedSpeed = editTargetSpeed.trim();
+      const parsedSpeed = trimmedSpeed ? Number(trimmedSpeed) : Number.NaN;
+      const nextTargetSpeed =
+        Number.isFinite(parsedSpeed) && parsedSpeed > 0
+          ? Math.max(0.25, Math.min(4, Math.round(parsedSpeed * 100) / 100))
+          : null;
       await onPatchSlots(
         slots.map((s) =>
           s.slot_index === selectedSlot.slot_index
@@ -439,6 +484,9 @@ export function FlowNodeCanvas({
                 veo_prompt_en: editPrompt.trim(),
                 flow_mode: editFlowMode,
                 camera_motion: editCamera.trim() || s.camera_motion,
+                target_speed: nextTargetSpeed,
+                start_asset_id: editStartAssetId,
+                end_asset_id: editEndAssetId,
                 ingredient_tags: editTags,
                 anchor_ingredient_id: firstTaggedIng?.id ?? s.anchor_ingredient_id,
               }
@@ -473,10 +521,19 @@ export function FlowNodeCanvas({
   const matchedCount = slots.filter(
     (s) => s.status === "matched" || s.status === "duration_short",
   ).length;
-  const totalSec = slots.reduce(
-    (sum, s) => sum + (s.matched_duration_sec > 0 ? s.matched_duration_sec : s.tts_duration_sec),
-    0,
-  );
+  const totalSec =
+    timeline.v1_clips.length > 0 && timeline.total_duration > 0
+      ? timeline.total_duration
+      : slots.reduce((sum, s) => {
+          const spd = s.target_speed && s.target_speed > 0 ? s.target_speed : 1;
+          const dur =
+            s.matched_duration_sec > 0
+              ? s.matched_duration_sec / spd
+              : s.tts_duration_sec > 0
+                ? s.tts_duration_sec
+                : s.recommended_flow_seconds;
+          return sum + dur;
+        }, 0);
   const rootSummaryText = timeline.flow_idea || project?.description || "";
 
   function renderSlotCard(slot: TimelineFlowSlot, positioned: boolean) {
@@ -484,6 +541,9 @@ export function FlowNodeCanvas({
     const uploadPct = slotUploadProgress?.[slot.slot_index];
     const isUploading = uploadPct !== undefined;
     const selected = selectedSlotIdx === slot.slot_index;
+    const startEntry = slot.start_asset_id ? assetLookup.get(slot.start_asset_id) : undefined;
+    const endEntry = slot.end_asset_id ? assetLookup.get(slot.end_asset_id) : undefined;
+    const slotSpeed = slot.target_speed != null && slot.target_speed > 0 ? slot.target_speed : 1;
     const videoSrc =
       slot.video_url && backendInfo ? resolveMediaSrc(slot.video_url, backendInfo) : "";
     const prevFrameSrc =
@@ -605,6 +665,11 @@ export function FlowNodeCanvas({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {slot.target_speed != null && (
+              <span className="rounded-[5px] bg-secondary px-1.5 py-0.5 text-[10px] font-semibold text-foreground tabular-nums">
+                {slot.target_speed.toFixed(1)}x
+              </span>
+            )}
             <AppBadge
               size="sm"
               variant={isUploading ? "default" : meta.variant}
@@ -653,8 +718,15 @@ export function FlowNodeCanvas({
                 src={videoSrc}
                 autoPlay={playingPreviewIdx === slot.slot_index}
                 loop={playingPreviewIdx === slot.slot_index}
-                muted
+                muted={Boolean(slot.audio_url)}
                 playsInline
+                onLoadedMetadata={(e) => {
+                  e.currentTarget.playbackRate = slotSpeed;
+                }}
+                onPlay={(e) => {
+                  e.currentTarget.muted = Boolean(slot.audio_url);
+                  e.currentTarget.playbackRate = slotSpeed;
+                }}
                 className="h-full w-full object-cover"
               >
                 <track kind="captions" />
@@ -758,6 +830,85 @@ export function FlowNodeCanvas({
                   Tải
                 </button>
               </div>
+            )}
+          </div>
+        )}
+
+        {/* Keyframe Start/End download strip for Google Flow Frames to Video */}
+        {(startEntry || endEntry) && (
+          <div className="flex items-center justify-between gap-1.5 rounded-[6px] border border-border bg-muted/40 px-2 py-1 text-[10px]">
+            {startEntry && (
+              <button
+                type="button"
+                title="Tải khung đầu 0%"
+                aria-label={`Tải khung đầu 0% S${String(slot.slot_index).padStart(2, "0")}`}
+                onClick={() => {
+                  const dlUrl = ingredientDownloadUrl(startEntry.asset.media_url, backendInfo);
+                  if (dlUrl) {
+                    void handleDownloadAsset(
+                      dlUrl,
+                      ingredientDownloadFilename(startEntry.ing, startEntry.asset),
+                    );
+                  }
+                }}
+                className="inline-flex min-w-0 items-center gap-1 font-medium text-foreground hover:text-primary"
+              >
+                <img
+                  src={
+                    backendInfo
+                      ? resolveMediaSrc(
+                          startEntry.asset.thumb_url || startEntry.asset.media_url,
+                          backendInfo,
+                        )
+                      : startEntry.asset.thumb_url || startEntry.asset.media_url
+                  }
+                  alt="Đầu 0%"
+                  width={20}
+                  height={20}
+                  loading="lazy"
+                  className="size-5 shrink-0 rounded-[4px] object-cover"
+                />
+                <span className="truncate">Đầu 0%</span>
+                <Download className="size-2.5 shrink-0 text-primary" />
+              </button>
+            )}
+            {startEntry && endEntry && (
+              <span className="shrink-0 text-muted-foreground">-&gt;</span>
+            )}
+            {endEntry && (
+              <button
+                type="button"
+                title="Tải khung cuối 100%"
+                aria-label={`Tải khung cuối 100% S${String(slot.slot_index).padStart(2, "0")}`}
+                onClick={() => {
+                  const dlUrl = ingredientDownloadUrl(endEntry.asset.media_url, backendInfo);
+                  if (dlUrl) {
+                    void handleDownloadAsset(
+                      dlUrl,
+                      ingredientDownloadFilename(endEntry.ing, endEntry.asset),
+                    );
+                  }
+                }}
+                className="inline-flex min-w-0 items-center gap-1 font-medium text-foreground hover:text-primary"
+              >
+                <img
+                  src={
+                    backendInfo
+                      ? resolveMediaSrc(
+                          endEntry.asset.thumb_url || endEntry.asset.media_url,
+                          backendInfo,
+                        )
+                      : endEntry.asset.thumb_url || endEntry.asset.media_url
+                  }
+                  alt="Cuối 100%"
+                  width={20}
+                  height={20}
+                  loading="lazy"
+                  className="size-5 shrink-0 rounded-[4px] object-cover"
+                />
+                <span className="truncate">Cuối 100%</span>
+                <Download className="size-2.5 shrink-0 text-primary" />
+              </button>
             )}
           </div>
         )}
@@ -1518,6 +1669,55 @@ export function FlowNodeCanvas({
                 onChange={(e) => setEditCamera(e.target.value)}
                 className="h-8 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
               />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-medium text-foreground">Tốc độ phát</span>
+              <input
+                type="number"
+                name="slot-target-speed"
+                step="0.1"
+                min="0.25"
+                max="4"
+                placeholder="Tự động"
+                value={editTargetSpeed}
+                onChange={(e) => setEditTargetSpeed(e.target.value)}
+                className="h-8 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-medium text-foreground">Khung đầu (0%)</span>
+              <select
+                name="slot-start-asset"
+                value={editStartAssetId}
+                onChange={(e) => setEditStartAssetId(e.target.value)}
+                className="h-8 rounded-[8px] border border-input bg-input-bg px-2 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+              >
+                <option value="">Tự động</option>
+                {visualAssetOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-medium text-foreground">Khung cuối (100%)</span>
+              <select
+                name="slot-end-asset"
+                value={editEndAssetId}
+                onChange={(e) => setEditEndAssetId(e.target.value)}
+                className="h-8 rounded-[8px] border border-input bg-input-bg px-2 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+              >
+                <option value="">Không dùng</option>
+                {visualAssetOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
             </label>
 
             <div className="flex items-center justify-between gap-2 border-t border-border pt-3">

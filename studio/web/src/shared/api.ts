@@ -1074,9 +1074,12 @@ export interface TimelineFlowSlot {
   flow_mode: FlowMode;
   camera_motion: string;
   anchor_ingredient_id: string;
+  start_asset_id?: string;
+  end_asset_id?: string;
   ingredient_tags: string[];
   tts_duration_sec: number;
   recommended_flow_seconds: number;
+  target_speed?: number | null;
   extend_needed: boolean;
   status: FlowSlotStatus;
   status_note: string;
@@ -1531,6 +1534,7 @@ export const syncFlowInbox = (
     pace_mode?: "smart_fit" | "keep_raw";
     auto_harmonize?: boolean;
     clip_audio_volume?: number;
+    auto_synthesize_tts?: boolean;
   },
 ) =>
   apiRequest<FlowSyncResponse>(

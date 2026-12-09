@@ -49,14 +49,22 @@ export function FlowFullPreviewDialog({
     setPlaying(true);
   }, [open]);
 
+  const activeSpeed = Math.max(0.25, Math.min(4, Number(activeSlot?.target_speed ?? 1) || 1));
+
   useEffect(() => {
     if (!open || !activeSlot) return;
     const vid = videoRef.current;
     const aud = audioRef.current;
 
+    if (vid && !isImageClip) {
+      vid.muted = Boolean(audioSrc);
+      vid.playbackRate = activeSpeed;
+    }
+
     if (playing) {
       if (vid && !isImageClip) {
         vid.currentTime = 0;
+        vid.playbackRate = activeSpeed;
         void vid.play().catch(() => {});
       }
       if (aud && audioSrc) {
@@ -67,7 +75,7 @@ export function FlowFullPreviewDialog({
       vid?.pause();
       aud?.pause();
     }
-  }, [open, playing, audioSrc, activeSlot, isImageClip]);
+  }, [open, playing, audioSrc, activeSlot, isImageClip, activeSpeed]);
 
   // Fallback timer when slot has image or missing video (no <video onEnded>).
   useEffect(() => {
@@ -153,8 +161,12 @@ export function FlowFullPreviewDialog({
                 <video
                   ref={videoRef}
                   src={videoSrc}
-                  muted
+                  muted={Boolean(audioSrc)}
                   playsInline
+                  onLoadedMetadata={(e) => {
+                    e.currentTarget.muted = Boolean(audioSrc);
+                    e.currentTarget.playbackRate = activeSpeed;
+                  }}
                   onEnded={advanceNext}
                   className="h-full w-full object-contain"
                 >
@@ -207,6 +219,7 @@ export function FlowFullPreviewDialog({
             </div>
             <span className="text-xs font-medium text-muted-foreground tabular-nums">
               Đang phát S{String(activeSlot.slot_index).padStart(2, "0")} · {activeSlot.title_vi}
+              {activeSpeed !== 1 ? ` · ${activeSpeed.toFixed(1)}x` : ""}
             </span>
           </div>
 

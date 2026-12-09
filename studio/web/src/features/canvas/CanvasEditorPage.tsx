@@ -809,14 +809,16 @@ export function CanvasEditorPage({
     if (!draft) return;
     setChatBusy(true);
     try {
+      const hasAnyVo = slots.some((s) => s.voiceover_vi.trim().length > 0);
       const res = await generateFlowStoryboard(draft.id, {
         idea: ideaSummary,
         scene_count: slots.length,
-        voice_name:
-          String(activeProject?.default_params?.voice_name || "") || "vi-VN-HoaiMyNeural-Female",
+        voice_name: hasAnyVo
+          ? String(activeProject?.default_params?.voice_name || "vi-VN-HoaiMyNeural-Female")
+          : "",
         ingredient_ids: draft.flow_ingredient_ids ?? activeProject?.pinned_ingredient_ids ?? [],
         slots,
-        auto_synthesize_tts: true,
+        auto_synthesize_tts: hasAnyVo,
       });
       applyRemoteTimeline(res.timeline);
       toast.success(`Đã sinh ${slots.length} cảnh`);
@@ -859,13 +861,22 @@ export function CanvasEditorPage({
 
   async function handlePatchFlowSlots(nextSlots: TimelineFlowSlot[]) {
     if (!draft) return;
-    const prevVo = new Map((draft.flow_slots ?? []).map((s) => [s.slot_index, s.voiceover_vi]));
-    const voChanged = nextSlots.some((s) => (prevVo.get(s.slot_index) ?? "") !== s.voiceover_vi);
+    const prevByIdx = new Map((draft.flow_slots ?? []).map((s) => [s.slot_index, s]));
+    const needsSync = nextSlots.some((s) => {
+      const prev = prevByIdx.get(s.slot_index);
+      return (
+        (prev?.voiceover_vi ?? "") !== s.voiceover_vi ||
+        (prev?.target_speed ?? null) !== (s.target_speed ?? null) ||
+        prev?.flow_mode !== s.flow_mode
+      );
+    });
     const patched = await patchTimeline(draft.id, { flow_slots: nextSlots });
-    if (voChanged) {
+    if (needsSync) {
+      const hasAnyVo = nextSlots.some((s) => s.voiceover_vi.trim().length > 0);
       const synced = await syncFlowInbox(draft.id, {
         pace_mode: "smart_fit",
         auto_harmonize: true,
+        auto_synthesize_tts: hasAnyVo,
       });
       applyRemoteTimeline(synced.timeline);
     } else {

@@ -307,6 +307,14 @@ def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         if str(f or "").strip()
     ][:16]
 
+    raw_target_speed = raw.get("target_speed")
+    target_speed = (
+        round(_clamp_num(raw_target_speed, 1.0, 0.25, 4.0), 2)
+        if raw_target_speed is not None and str(raw_target_speed).strip() != ""
+        else None
+    )
+    default_tts = 4.2 if str(raw.get("voiceover_vi") or "").strip() else 0.0
+
     return {
         "id": str(raw.get("id") or f"flow_s{slot_index:02d}").strip()[:64],
         "slot_index": slot_index,
@@ -317,9 +325,12 @@ def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         "flow_mode": flow_mode,
         "camera_motion": str(raw.get("camera_motion") or "smooth tracking shot").strip()[:120],
         "anchor_ingredient_id": str(raw.get("anchor_ingredient_id") or "").strip()[:64],
+        "start_asset_id": str(raw.get("start_asset_id") or "").strip()[:64],
+        "end_asset_id": str(raw.get("end_asset_id") or "").strip()[:64],
         "ingredient_tags": tags,
-        "tts_duration_sec": round(_clamp_num(raw.get("tts_duration_sec"), 4.2, 0.0, 120.0), 2),
+        "tts_duration_sec": round(_clamp_num(raw.get("tts_duration_sec"), default_tts, 0.0, 120.0), 2),
         "recommended_flow_seconds": rec_sec,
+        "target_speed": target_speed,
         "extend_needed": bool(raw.get("extend_needed", False)),
         "status": status,
         "status_note": str(raw.get("status_note") or "").strip()[:240],

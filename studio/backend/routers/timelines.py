@@ -118,7 +118,7 @@ class FlowStoryboardRequest(BaseModel):
 class FlowSyncRequest(BaseModel):
     pace_mode: str = Field(default="smart_fit", max_length=16)
     auto_harmonize: bool = True
-    clip_audio_volume: float = Field(default=0.0, ge=0.0, le=2.0)
+    clip_audio_volume: float | None = Field(default=None, ge=0.0, le=2.0)
     auto_synthesize_tts: bool = True
 
 
