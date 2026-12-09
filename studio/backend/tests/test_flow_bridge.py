@@ -472,3 +472,45 @@ def test_project_dna_chat_per_slot_upload_and_chained_vs_parallel_generation(
     assert gen_parallel.status_code == 200
     assert sorted(execution_order) == [1, 2]
 
+    # 6. Per-video flow_ingredient_ids attachment overrides project pins and flows into chat/generation.
+    ing_res = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={
+            "name": "Biệt thự cổ",
+            "tag": "bietthu",
+            "kind": "location",
+            "scope": "project",
+            "project_id": project["id"],
+            "anchor_prompt": "French colonial stone villa overgrown with ivy",
+        },
+    )
+    assert ing_res.status_code == 200
+    ing_id = ing_res.json()["ingredient"]["id"]
+
+    patch_ing = client.patch(
+        f"/api/studio/timelines/{tid}",
+        headers=HEADERS,
+        json={"flow_ingredient_ids": [ing_id]},
+    )
+    assert patch_ing.status_code == 200
+    assert patch_ing.json()["timeline"]["flow_ingredient_ids"] == [ing_id]
+
+    chat_with_ing = client.post(
+        f"/api/studio/timelines/{tid}/flow/chat",
+        headers=HEADERS,
+        json={"message": "Lên 2 cảnh quay mặt tiền", "auto_spawn": True, "auto_synthesize_tts": False},
+    )
+    assert chat_with_ing.status_code == 200
+    slots_with_ing = chat_with_ing.json()["timeline"]["flow_slots"]
+    assert "bietthu" in slots_with_ing[0]["ingredient_tags"]
+
+    patch_empty = client.patch(
+        f"/api/studio/timelines/{tid}",
+        headers=HEADERS,
+        json={"flow_ingredient_ids": []},
+    )
+    assert patch_empty.status_code == 200
+    assert patch_empty.json()["timeline"]["flow_ingredient_ids"] == []
+
+

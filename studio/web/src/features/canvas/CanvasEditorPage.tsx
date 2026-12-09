@@ -79,8 +79,10 @@ interface CanvasEditorPageProps {
   catalogs?: CatalogsResponse;
   generators?: FlowGeneratorInfo[];
   requestedTimelineId?: string;
-  onBackToProjects?: () => void;
+  onSelectTimeline?: (timelineId: string) => void;
+  onBackToVideos?: () => void;
   onEditProject?: () => void;
+  onOpenIngredients?: () => void;
   onOpenSocialSettings?: () => void;
 }
 
@@ -95,8 +97,10 @@ export function CanvasEditorPage({
   catalogs,
   generators = [],
   requestedTimelineId = "",
-  onBackToProjects,
+  onSelectTimeline,
+  onBackToVideos,
   onEditProject,
+  onOpenIngredients,
   onOpenSocialSettings,
 }: CanvasEditorPageProps) {
   const queryClient = useQueryClient();
@@ -131,7 +135,6 @@ export function CanvasEditorPage({
 
   const saveTimerRef = useRef<number | null>(null);
   const lastRemoteUpdatedAtRef = useRef<number>(0);
-  const autoCreatedProjectRef = useRef<string>("");
   const resizeDragRef = useRef<{ startY: number; origH: number } | null>(null);
 
   useEffect(() => {
@@ -181,33 +184,6 @@ export function CanvasEditorPage({
     }
   }, [timelineQuery.data, draft?.id]);
 
-  // Auto-create starter Flow sequence when opening an empty project.
-  useEffect(() => {
-    if (!activeProject || !timelinesQuery.isSuccess || requestedTimelineId) return;
-    if (timelines.length > 0) return;
-    if (autoCreatedProjectRef.current === activeProject.id) return;
-    autoCreatedProjectRef.current = activeProject.id;
-    void createTimeline({
-      project_id: activeProject.id,
-      name: `${activeProject.name} · Tập 1`,
-    })
-      .then((res) => {
-        lastRemoteUpdatedAtRef.current = res.timeline.updated_at;
-        setActiveTimelineId(res.timeline.id);
-        setDraft(res.timeline);
-        void timelinesQuery.refetch();
-        void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
-      })
-      .catch(() => {});
-  }, [
-    activeProject,
-    timelinesQuery.isSuccess,
-    timelines.length,
-    requestedTimelineId,
-    queryClient,
-    timelinesQuery,
-  ]);
-
   // Playback loop
   useEffect(() => {
     if (!isPlaying || !draft) return;
@@ -239,6 +215,9 @@ export function CanvasEditorPage({
         void patchTimeline(nextSeq.id, {
           name: nextSeq.name,
           aspect: nextSeq.aspect,
+          flow_generator: nextSeq.flow_generator,
+          flow_execution_mode: nextSeq.flow_execution_mode,
+          flow_ingredient_ids: nextSeq.flow_ingredient_ids ?? undefined,
           strict_continuity: nextSeq.strict_continuity,
           auto_duck_bgm: nextSeq.auto_duck_bgm,
           subtitle_style: nextSeq.subtitle_style,
@@ -410,24 +389,32 @@ export function CanvasEditorPage({
       void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
       setActiveTimelineId(res.timeline.id);
       setDraft(res.timeline);
-      toast.success("Đã tạo Sequence mới");
+      onSelectTimeline?.(res.timeline.id);
+      toast.success("Đã tạo video mới");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Không thể tạo Sequence");
+      toast.error(err instanceof Error ? err.message : "Không thể tạo video");
     }
   }
 
   async function handleDeleteTimeline(id: string) {
     try {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      const remaining = timelines.filter((t) => t.id !== id);
       setDraft(null);
       setActiveTimelineId("");
       queryClient.removeQueries({ queryKey: ["studio-timeline", serverId, id] });
       await deleteTimeline(id);
       await timelinesQuery.refetch();
       void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
-      toast.success("Đã xóa Sequence");
+      toast.success("Đã xóa video");
+      if (remaining.length === 0) {
+        onBackToVideos?.();
+      } else if (remaining[0]) {
+        setActiveTimelineId(remaining[0].id);
+        onSelectTimeline?.(remaining[0].id);
+      }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Không thể xóa Sequence");
+      toast.error(err instanceof Error ? err.message : "Không thể xóa video");
     }
   }
 
@@ -732,17 +719,28 @@ export function CanvasEditorPage({
         scene_count: slots.length,
         voice_name:
           String(activeProject?.default_params?.voice_name || "") || "vi-VN-HoaiMyNeural-Female",
-        ingredient_ids: activeProject?.pinned_ingredient_ids ?? [],
+        ingredient_ids: draft.flow_ingredient_ids ?? activeProject?.pinned_ingredient_ids ?? [],
         slots,
         auto_synthesize_tts: true,
       });
       applyRemoteTimeline(res.timeline);
-      toast.success(`Đã sinh ${slots.length} Scene Node lên Canvas`);
+      toast.success(`Đã sinh ${slots.length} cảnh`);
       setMobileFlowPane("nodes");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Không thể sinh Scene Node");
+      toast.error(err instanceof Error ? err.message : "Không thể sinh cảnh");
     } finally {
       setChatBusy(false);
+    }
+  }
+
+  async function handleChangeFlowIngredients(nextIds: string[]) {
+    if (!draft) return;
+    setDraft((prev) => (prev ? { ...prev, flow_ingredient_ids: nextIds } : prev));
+    try {
+      const patched = await patchTimeline(draft.id, { flow_ingredient_ids: nextIds });
+      applyRemoteTimeline(patched.timeline);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể cập nhật nguyên liệu");
     }
   }
 
@@ -855,6 +853,8 @@ export function CanvasEditorPage({
   const defaultVoice =
     String(activeProject?.default_params?.voice_name || "") || "vi-VN-HoaiMyNeural-Female";
   const flowSlots = draft.flow_slots ?? [];
+  const selectedFlowIngredientIds =
+    draft.flow_ingredient_ids ?? activeProject?.pinned_ingredient_ids ?? [];
   const activeGeneratorId: FlowGeneratorId =
     draft.flow_generator ?? activeProject?.default_video_generator ?? "manual";
   const activeExecutionMode: FlowExecutionMode =
@@ -871,14 +871,14 @@ export function CanvasEditorPage({
       {/* Unified Command Bar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-sidebar px-2.5 py-1.5 sm:px-3">
         <div className="flex flex-wrap items-center gap-1.5">
-          {onBackToProjects && (
+          {onBackToVideos && (
             <AppButton
               size="sm"
               variant="ghost"
               iconLeft={<ArrowLeft className="size-3.5" />}
-              onClick={onBackToProjects}
+              onClick={onBackToVideos}
             >
-              Dự án
+              Video
             </AppButton>
           )}
 
@@ -921,8 +921,8 @@ export function CanvasEditorPage({
             <button
               type="button"
               aria-pressed={chatDockOpen}
-              aria-label="Ẩn/hiện chat Đạo diễn AI"
-              title="Chat Đạo diễn AI"
+              aria-label="Ẩn/hiện khung ý tưởng"
+              title="Ý tưởng"
               onClick={() => setChatDockOpen((v) => !v)}
               className={[
                 "ui-transition hidden size-7 items-center justify-center rounded-[7px] border lg:inline-flex",
@@ -937,10 +937,11 @@ export function CanvasEditorPage({
 
           <div className="flex items-center gap-1">
             <select
-              aria-label="Chọn Tập / Flow"
+              aria-label="Chọn video"
               value={draft.id}
               onChange={(e) => {
                 setActiveTimelineId(e.target.value);
+                onSelectTimeline?.(e.target.value);
                 setSelection(null);
               }}
               className="h-7 max-w-[170px] truncate rounded-[7px] border border-input bg-input-bg px-2 text-xs font-medium text-foreground"
@@ -953,24 +954,22 @@ export function CanvasEditorPage({
             </select>
             <button
               type="button"
-              aria-label="Tạo Flow mới"
-              title="Tạo Flow mới"
+              aria-label="Tạo video mới"
+              title="Tạo video mới"
               onClick={() => void handleCreateNewTimeline()}
               className="ui-transition inline-flex size-7 items-center justify-center rounded-[7px] border border-border bg-secondary text-foreground hover:bg-secondary-hover"
             >
               <Plus className="size-3.5" />
             </button>
-            {timelines.length > 1 && (
-              <button
-                type="button"
-                aria-label="Xóa Flow"
-                title="Xóa Flow"
-                onClick={() => void handleDeleteTimeline(draft.id)}
-                className="ui-transition inline-flex size-7 items-center justify-center rounded-[7px] border border-border bg-secondary text-destructive-fg hover:bg-destructive-soft"
-              >
-                <Trash2 className="size-3.5" />
-              </button>
-            )}
+            <button
+              type="button"
+              aria-label="Xóa video"
+              title="Xóa video"
+              onClick={() => void handleDeleteTimeline(draft.id)}
+              className="ui-transition inline-flex size-7 items-center justify-center rounded-[7px] border border-border bg-secondary text-destructive-fg hover:bg-destructive-soft"
+            >
+              <Trash2 className="size-3.5" />
+            </button>
           </div>
 
           <span aria-hidden="true" className="hidden h-4 w-px bg-border-strong sm:block" />
@@ -1192,7 +1191,7 @@ export function CanvasEditorPage({
               onChange={setMobileFlowPane}
               items={[
                 { key: "nodes", label: flowTabLabel },
-                { key: "chat", label: "Đạo diễn AI" },
+                { key: "chat", label: "Ý tưởng" },
               ]}
             />
           </div>
@@ -1208,7 +1207,11 @@ export function CanvasEditorPage({
               project={activeProject}
               timeline={draft}
               ingredients={ingredients}
+              selectedIngredientIds={selectedFlowIngredientIds}
+              backendInfo={backendInfo}
               busy={chatBusy}
+              onChangeIngredientIds={(ids) => void handleChangeFlowIngredients(ids)}
+              onOpenIngredients={onOpenIngredients}
               onSendMessage={handleSendFlowChat}
               onSpawnProposedSlots={handleSpawnProposedSlots}
               onCollapse={() => setChatDockOpen(false)}
@@ -1225,11 +1228,14 @@ export function CanvasEditorPage({
               timeline={draft}
               project={activeProject}
               ingredients={ingredients}
+              selectedIngredientIds={selectedFlowIngredientIds}
               backendInfo={backendInfo}
               generatorId={activeGeneratorId}
               generatorHasKey={generatorHasKey}
               executionMode={activeExecutionMode}
               rendering={rendering}
+              onChangeIngredientIds={(ids) => void handleChangeFlowIngredients(ids)}
+              onOpenIngredients={onOpenIngredients}
               onPatchSlots={handlePatchFlowSlots}
               onUploadSlotFile={handleUploadFlowSlotFile}
               onGenerateSlot={(idx) => handleRunFlowGeneration([idx])}

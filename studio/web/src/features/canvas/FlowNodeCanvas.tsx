@@ -35,15 +35,20 @@ import type {
 import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 
+import { FlowIngredientPicker } from "./FlowIngredientPicker";
+
 interface FlowNodeCanvasProps {
   timeline: TimelineSequence;
   project: StudioProject | null;
   ingredients: StudioIngredient[];
+  selectedIngredientIds: string[];
   backendInfo: BackendInfo | null;
   generatorId: FlowGeneratorId;
   generatorHasKey: boolean;
   executionMode: FlowExecutionMode;
   rendering: boolean;
+  onChangeIngredientIds: (nextIds: string[]) => void;
+  onOpenIngredients?: () => void;
   onPatchSlots: (nextSlots: TimelineFlowSlot[]) => Promise<void>;
   onUploadSlotFile: (slotIndex: number, file: File) => Promise<void>;
   onGenerateSlot: (slotIndex: number) => Promise<void>;
@@ -55,22 +60,42 @@ interface FlowNodeCanvasProps {
 }
 
 const NODE_W = 284;
-const ROOT_W = 252;
+const ROOT_W = 256;
 const OUT_W = 256;
+const PORT_Y = 24;
 
 function defaultNodePos(slotIndex: number): { x: number; y: number } {
   const zero = Math.max(0, slotIndex - 1);
   const col = zero % 3;
   const row = Math.floor(zero / 3);
   return {
-    x: 344 + col * 340,
-    y: 44 + row * 308,
+    x: 348 + col * 344,
+    y: 44 + row * 316,
   };
 }
 
-function cubicWire(x1: number, y1: number, x2: number, y2: number): string {
-  const dx = Math.max(56, Math.abs(x2 - x1) * 0.48);
-  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+function buildWireGeometry(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): { d: string; midX: number; midY: number } {
+  if (x2 >= x1 - 12) {
+    const dx = Math.max(48, Math.abs(x2 - x1) * 0.45);
+    return {
+      d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`,
+      midX: (x1 + x2) / 2,
+      midY: (y1 + y2) / 2,
+    };
+  }
+  const outX = x1 + 28;
+  const inX = x2 - 28;
+  const gutterY = y2 > y1 ? Math.round(y2 - 36) : Math.round((y1 + y2) / 2);
+  return {
+    d: `M ${x1} ${y1} C ${outX + 16} ${y1}, ${outX + 16} ${gutterY}, ${outX} ${gutterY} L ${inX} ${gutterY} C ${inX - 16} ${gutterY}, ${inX - 16} ${y2}, ${x2} ${y2}`,
+    midX: (outX + inX) / 2,
+    midY: gutterY,
+  };
 }
 
 function slotStatusMeta(status: TimelineFlowSlot["status"]) {
@@ -90,11 +115,14 @@ export function FlowNodeCanvas({
   timeline,
   project,
   ingredients,
+  selectedIngredientIds,
   backendInfo,
   generatorId,
   generatorHasKey,
   executionMode,
   rendering,
+  onChangeIngredientIds,
+  onOpenIngredients,
   onPatchSlots,
   onUploadSlotFile,
   onGenerateSlot,
@@ -121,6 +149,7 @@ export function FlowNodeCanvas({
   const [editPrompt, setEditPrompt] = useState("");
   const [editFlowMode, setEditFlowMode] = useState<FlowMode>("frame_relay");
   const [editCamera, setEditCamera] = useState("");
+  const [editTags, setEditTags] = useState<string[]>([]);
   const [savingInspector, setSavingInspector] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -150,6 +179,7 @@ export function FlowNodeCanvas({
     setEditPrompt(selectedSlot.veo_prompt_en);
     setEditFlowMode(selectedSlot.flow_mode);
     setEditCamera(selectedSlot.camera_motion);
+    setEditTags(selectedSlot.ingredient_tags ?? []);
   }, [
     selectedSlot,
     selectedSlot?.slot_index,
@@ -158,6 +188,7 @@ export function FlowNodeCanvas({
     selectedSlot?.veo_prompt_en,
     selectedSlot?.flow_mode,
     selectedSlot?.camera_motion,
+    selectedSlot?.ingredient_tags,
   ]);
 
   function getPos(slot: TimelineFlowSlot): { x: number; y: number } {
@@ -230,8 +261,10 @@ export function FlowNodeCanvas({
         : `Scene ${nextIdx} continuation shot, no text, no watermarks`,
       flow_mode: nextIdx === 1 ? "ingredients" : "frame_relay",
       camera_motion: "smooth tracking shot",
-      anchor_ingredient_id: project?.pinned_ingredient_ids?.[0] ?? "",
-      ingredient_tags: [],
+      anchor_ingredient_id: selectedIngredientIds[0] ?? project?.pinned_ingredient_ids?.[0] ?? "",
+      ingredient_tags: ingredients
+        .filter((ing) => selectedIngredientIds.includes(ing.id))
+        .map((ing) => ing.tag),
       tts_duration_sec: 5,
       recommended_flow_seconds: 5,
       extend_needed: false,
@@ -275,6 +308,7 @@ export function FlowNodeCanvas({
     if (!selectedSlot) return;
     setSavingInspector(true);
     try {
+      const firstTaggedIng = ingredients.find((ing) => editTags.includes(ing.tag));
       await onPatchSlots(
         slots.map((s) =>
           s.slot_index === selectedSlot.slot_index
@@ -285,6 +319,8 @@ export function FlowNodeCanvas({
                 veo_prompt_en: editPrompt.trim(),
                 flow_mode: editFlowMode,
                 camera_motion: editCamera.trim() || s.camera_motion,
+                ingredient_tags: editTags,
+                anchor_ingredient_id: firstTaggedIng?.id ?? s.anchor_ingredient_id,
               }
             : s,
         ),
@@ -321,9 +357,7 @@ export function FlowNodeCanvas({
     (sum, s) => sum + (s.matched_duration_sec > 0 ? s.matched_duration_sec : s.tts_duration_sec),
     0,
   );
-  const pinnedTags = ingredients
-    .filter((ing) => (project?.pinned_ingredient_ids ?? []).includes(ing.id))
-    .map((ing) => `@${ing.tag}`);
+  const rootSummaryText = timeline.flow_idea || project?.description || "";
 
   function renderSlotCard(slot: TimelineFlowSlot, positioned: boolean) {
     const meta = slotStatusMeta(slot.status);
@@ -361,16 +395,16 @@ export function FlowNodeCanvas({
             : "border-border hover:border-border-strong",
         ].join(" ")}
       >
-        {/* Port handles (desktop graph visual cues) */}
+        {/* Fixed top-offset port handles aligned with PORT_Y = 24 */}
         {positioned && (
           <>
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 -left-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-border-strong"
+              className="pointer-events-none absolute top-6 -left-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-border-strong"
             />
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 -right-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-primary"
+              className="pointer-events-none absolute top-6 -right-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-primary"
             />
           </>
         )}
@@ -434,7 +468,7 @@ export function FlowNodeCanvas({
               : undefined
           }
           className={[
-            "flex items-center justify-between gap-2",
+            "flex min-h-6 items-center justify-between gap-2",
             positioned ? "cursor-grab active:cursor-grabbing" : "",
           ].join(" ")}
         >
@@ -466,7 +500,7 @@ export function FlowNodeCanvas({
           <div className="flex h-28 flex-col items-center justify-center gap-2 rounded-[8px] border border-primary/30 bg-accent-soft/50 px-3 text-center">
             <Loader2 className="size-5 animate-spin text-primary" />
             <span className="text-xs font-medium text-foreground">
-              {slot.status_note || "Đang sinh cảnh bằng AI..."}
+              {slot.status_note || "Đang tạo..."}
             </span>
             <AppButton size="sm" variant="outline" onClick={() => void onCancelGeneration()}>
               Hủy
@@ -512,8 +546,20 @@ export function FlowNodeCanvas({
         ) : (
           <div className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-muted/50 p-2">
             <p className="m-0 line-clamp-3 font-mono text-[11px] leading-snug text-foreground">
-              {slot.veo_prompt_en || "Chưa có prompt sinh video."}
+              {slot.veo_prompt_en || "Chưa có prompt"}
             </p>
+            {slot.ingredient_tags.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {slot.ingredient_tags.slice(0, 4).map((tag) => (
+                  <span
+                    key={tag}
+                    className="rounded-full bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+                  >
+                    @{tag}
+                  </span>
+                ))}
+              </div>
+            )}
             {slot.status === "failed" && slot.status_note && (
               <p className="m-0 text-[11px] font-medium text-destructive">{slot.status_note}</p>
             )}
@@ -705,17 +751,20 @@ export function FlowNodeCanvas({
           {/* SVG Wires Layer */}
           <svg
             aria-hidden="true"
+            data-testid="flow-wires-svg"
             className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
           >
             {slots.length > 0 ? (
               <>
                 <path
-                  d={cubicWire(
-                    rootPos.x + ROOT_W,
-                    rootPos.y + 84,
-                    getPos(slots[0] as TimelineFlowSlot).x,
-                    getPos(slots[0] as TimelineFlowSlot).y + 92,
-                  )}
+                  d={
+                    buildWireGeometry(
+                      rootPos.x + ROOT_W,
+                      rootPos.y + PORT_Y,
+                      getPos(slots[0] as TimelineFlowSlot).x,
+                      getPos(slots[0] as TimelineFlowSlot).y + PORT_Y,
+                    ).d
+                  }
                   fill="none"
                   stroke="var(--primary)"
                   strokeWidth={2}
@@ -726,10 +775,11 @@ export function FlowNodeCanvas({
                   const p1 = getPos(fromSlot);
                   const p2 = getPos(toSlot);
                   const isBreak = toSlot.flow_mode === "scene_break";
+                  const geom = buildWireGeometry(p1.x + NODE_W, p1.y + PORT_Y, p2.x, p2.y + PORT_Y);
                   return (
                     <path
                       key={`wire-${fromSlot.id}-${toSlot.id}`}
-                      d={cubicWire(p1.x + NODE_W, p1.y + 96, p2.x, p2.y + 96)}
+                      d={geom.d}
                       fill="none"
                       stroke={isBreak ? "var(--border-strong)" : "var(--primary)"}
                       strokeWidth={2}
@@ -739,12 +789,14 @@ export function FlowNodeCanvas({
                   );
                 })}
                 <path
-                  d={cubicWire(
-                    lastSlotPos.x + NODE_W,
-                    lastSlotPos.y + 96,
-                    outputPos.x,
-                    outputPos.y + 84,
-                  )}
+                  d={
+                    buildWireGeometry(
+                      lastSlotPos.x + NODE_W,
+                      lastSlotPos.y + PORT_Y,
+                      outputPos.x,
+                      outputPos.y + PORT_Y,
+                    ).d
+                  }
                   fill="none"
                   stroke="var(--primary)"
                   strokeWidth={2}
@@ -753,7 +805,14 @@ export function FlowNodeCanvas({
               </>
             ) : (
               <path
-                d={cubicWire(rootPos.x + ROOT_W, rootPos.y + 84, outputPos.x, outputPos.y + 84)}
+                d={
+                  buildWireGeometry(
+                    rootPos.x + ROOT_W,
+                    rootPos.y + PORT_Y,
+                    outputPos.x,
+                    outputPos.y + PORT_Y,
+                  ).d
+                }
                 fill="none"
                 stroke="var(--border-strong)"
                 strokeWidth={2}
@@ -767,8 +826,12 @@ export function FlowNodeCanvas({
             const toSlot = slots[idx + 1] as TimelineFlowSlot;
             const p1 = getPos(fromSlot);
             const p2 = getPos(toSlot);
-            const midX = (p1.x + NODE_W + p2.x) / 2;
-            const midY = (p1.y + 96 + p2.y + 96) / 2;
+            const { midX, midY } = buildWireGeometry(
+              p1.x + NODE_W,
+              p1.y + PORT_Y,
+              p2.x,
+              p2.y + PORT_Y,
+            );
             const isBreak = toSlot.flow_mode === "scene_break";
             return (
               <button
@@ -776,8 +839,8 @@ export function FlowNodeCanvas({
                 type="button"
                 title={
                   isBreak
-                    ? "Đang cắt cảnh mới - Bấm để nối End-Frame"
-                    : "Đang nối End-Frame - Bấm để cắt cảnh độc lập"
+                    ? "Đang cắt cảnh - Bấm để nối End-Frame"
+                    : "Đang nối End-Frame - Bấm để cắt cảnh"
                 }
                 onClick={() => void handleToggleEdgeMode(toSlot)}
                 style={{ left: midX, top: midY }}
@@ -797,37 +860,34 @@ export function FlowNodeCanvas({
           {/* Root DNA Node */}
           <article
             style={{ position: "absolute", left: rootPos.x, top: rootPos.y, width: ROOT_W }}
-            className="flex flex-col gap-2.5 rounded-[12px] border border-primary/50 bg-card p-3.5 shadow-sm"
+            className="flex flex-col gap-2 rounded-[12px] border border-primary/50 bg-card p-3 shadow-sm"
           >
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 -right-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-primary"
+              className="pointer-events-none absolute top-6 -right-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-primary"
             />
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-foreground">Đầu vào Dự án</span>
+            <div className="flex min-h-6 items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-foreground">Đầu vào</span>
               <AppBadge
                 size="sm"
                 variant="outline"
                 label={`${timeline.aspect} · ${(timeline.resolution ?? "1080p").toUpperCase()}`}
               />
             </div>
-            <p className="m-0 line-clamp-3 text-xs leading-relaxed text-muted-foreground">
-              {timeline.flow_idea ||
-                project?.description ||
-                "Nhập ý tưởng ở khung chat Đạo diễn AI bên trái để sinh các Scene Node."}
-            </p>
-            {pinnedTags.length > 0 && (
-              <div className="flex flex-wrap gap-1">
-                {pinnedTags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-foreground"
-                  >
-                    {tag}
-                  </span>
-                ))}
-              </div>
+            {rootSummaryText && (
+              <p className="m-0 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                {rootSummaryText}
+              </p>
             )}
+            <FlowIngredientPicker
+              compact
+              ingredients={ingredients}
+              selectedIds={selectedIngredientIds}
+              projectId={project?.id}
+              backendInfo={backendInfo}
+              onChange={onChangeIngredientIds}
+              onOpenIngredients={onOpenIngredients}
+            />
           </article>
 
           {/* Scene Nodes */}
@@ -836,14 +896,14 @@ export function FlowNodeCanvas({
           {/* Output Stitcher Node */}
           <article
             style={{ position: "absolute", left: outputPos.x, top: outputPos.y, width: OUT_W }}
-            className="flex flex-col gap-2.5 rounded-[12px] border border-border-strong bg-card p-3.5 shadow-sm"
+            className="flex flex-col gap-2 rounded-[12px] border border-border-strong bg-card p-3 shadow-sm"
           >
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 -left-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-border-strong"
+              className="pointer-events-none absolute top-6 -left-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-border-strong"
             />
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-foreground">Tổng hợp & Xuất</span>
+            <div className="flex min-h-6 items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-foreground">Xuất bản</span>
               <AppBadge
                 size="sm"
                 variant={slots.length > 0 && matchedCount === slots.length ? "success" : "neutral"}
@@ -952,7 +1012,7 @@ export function FlowNodeCanvas({
 
         {slots.length === 0 && (
           <div className="rounded-[12px] border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-            Chuyển sang tab Chat AI để lên ý tưởng và sinh các Scene Node.
+            Chưa có cảnh nào
           </div>
         )}
       </div>
@@ -962,11 +1022,11 @@ export function FlowNodeCanvas({
         <aside className="absolute top-0 right-0 bottom-0 z-30 flex w-80 max-w-full flex-col border-l border-border bg-card shadow-lg lg:static lg:shadow-none">
           <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3">
             <span className="text-xs font-semibold text-foreground">
-              Chi tiết Scene S{String(selectedSlot.slot_index).padStart(2, "0")}
+              Cảnh S{String(selectedSlot.slot_index).padStart(2, "0")}
             </span>
             <button
               type="button"
-              aria-label="Đóng chi tiết Scene"
+              aria-label="Đóng chi tiết cảnh"
               onClick={() => setSelectedSlotIdx(null)}
               className="inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
@@ -976,7 +1036,7 @@ export function FlowNodeCanvas({
 
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 text-xs">
             <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Tiêu đề cảnh</span>
+              <span className="font-medium text-foreground">Tiêu đề</span>
               <input
                 type="text"
                 value={editTitle}
@@ -986,7 +1046,7 @@ export function FlowNodeCanvas({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Lời đọc AI (Tiếng Việt)</span>
+              <span className="font-medium text-foreground">Lời thoại</span>
               <textarea
                 rows={3}
                 value={editVo}
@@ -996,7 +1056,7 @@ export function FlowNodeCanvas({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Prompt sinh Video (Veo/AI)</span>
+              <span className="font-medium text-foreground">Prompt video</span>
               <textarea
                 rows={5}
                 value={editPrompt}
@@ -1005,21 +1065,55 @@ export function FlowNodeCanvas({
               />
             </label>
 
+            {ingredients.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <span className="font-medium text-foreground">Nguyên liệu</span>
+                <div className="flex flex-wrap gap-1">
+                  {ingredients.map((ing) => {
+                    const active = editTags.includes(ing.tag);
+                    return (
+                      <button
+                        key={ing.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          setEditTags((cur) =>
+                            cur.includes(ing.tag)
+                              ? cur.filter((t) => t !== ing.tag)
+                              : [...cur, ing.tag],
+                          )
+                        }
+                        className={[
+                          "ui-transition inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]",
+                          active
+                            ? "border-primary bg-accent-soft font-semibold text-accent-fg"
+                            : "border-border bg-muted text-muted-foreground hover:text-foreground",
+                        ].join(" ")}
+                      >
+                        {active && <Check className="size-2.5" />}
+                        <span>@{ing.tag}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Liên kết từ cảnh trước</span>
+              <span className="font-medium text-foreground">Nối cảnh</span>
               <select
                 value={editFlowMode}
                 onChange={(e) => setEditFlowMode(e.target.value as FlowMode)}
                 className="h-8 rounded-[8px] border border-input bg-input-bg px-2 text-xs text-foreground focus:outline-none"
               >
-                <option value="ingredients">Chốt khung theo @Nguyên liệu</option>
-                <option value="frame_relay">Nối End-Frame cảnh trước</option>
-                <option value="scene_break">Cắt cảnh độc lập</option>
+                <option value="ingredients">Theo nguyên liệu</option>
+                <option value="frame_relay">Nối End-Frame</option>
+                <option value="scene_break">Cắt cảnh</option>
               </select>
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Chuyển động máy quay</span>
+              <span className="font-medium text-foreground">Góc máy</span>
               <input
                 type="text"
                 value={editCamera}

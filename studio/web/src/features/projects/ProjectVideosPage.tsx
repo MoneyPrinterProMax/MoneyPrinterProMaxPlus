@@ -1,0 +1,594 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowLeft,
+  ExternalLink,
+  Eye,
+  Film,
+  FolderOpen,
+  Plus,
+  Settings,
+  Share2,
+  Trash2,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
+import { AppButton } from "../../components/ui/AppButton";
+import { AppCard } from "../../components/ui/AppCard";
+import { AppDialog } from "../../components/ui/AppDialog";
+import { AppTabs } from "../../components/ui/AppTabs";
+import {
+  createTimeline,
+  deleteTask,
+  deleteTimeline,
+  fetchTaskLinks,
+  fetchTasks,
+  fetchTimelines,
+  type StudioIngredient,
+  type StudioProject,
+  type TaskProjectLink,
+  type TaskStatusRecord,
+  type TimelineSummary,
+} from "../../shared/api";
+import { type BackendInfo, openExternalUrl, resolveMediaSrc } from "../../shared/tauri";
+import { toast } from "../../shared/toastStore";
+import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
+
+interface ProjectVideosPageProps {
+  serverId: string;
+  project: StudioProject;
+  ingredients: StudioIngredient[];
+  backendInfo: BackendInfo | null;
+  onBackToProjects: () => void;
+  onOpenTimeline: (timelineId: string) => void;
+  onEditProject: () => void;
+  onOpenIngredients: () => void;
+  onOpenSocialSettings: () => void;
+}
+
+type VideoFilter = "all" | "active" | "done" | "published";
+
+interface ProjectVideoRow {
+  key: string;
+  timeline: TimelineSummary | null;
+  task: TaskStatusRecord | null;
+  link: TaskProjectLink | null;
+  title: string;
+  subtitle: string;
+  scenesText: string;
+  statusLabel: string;
+  statusVariant: AppBadgeVariant;
+  progress: number;
+  isDone: boolean;
+  isPublished: boolean;
+  publishLabel: string;
+  publishVariant: AppBadgeVariant;
+  publishLinks: Array<{ platform: string; url: string }>;
+  videoSrc: string;
+  updatedAt: number;
+}
+
+function buildVideoRow(
+  tl: TimelineSummary | null,
+  task: TaskStatusRecord | null,
+  link: TaskProjectLink | null,
+  backendInfo: BackendInfo | null,
+): ProjectVideoRow {
+  const slotsCount = tl?.flow_slots_count ?? 0;
+  const matchedCount = tl?.flow_matched_count ?? 0;
+  const v1Count = tl?.v1_count ?? 0;
+
+  let statusLabel = "Nháp";
+  let statusVariant: AppBadgeVariant = "neutral";
+  let progress = 0;
+  let isDone = false;
+
+  if (task) {
+    if (task.state === 1) {
+      statusLabel = "Hoàn tất";
+      statusVariant = "success";
+      progress = 100;
+      isDone = true;
+    } else if (task.state === -1) {
+      statusLabel = "Lỗi xuất";
+      statusVariant = "danger";
+      progress = Math.max(0, Math.min(99, Number(task.progress) || 0));
+    } else {
+      statusLabel = "Đang xuất";
+      statusVariant = "warning";
+      progress = Math.max(10, Math.min(99, Number(task.progress) || 0));
+    }
+  } else if (slotsCount > 0) {
+    if (matchedCount >= slotsCount) {
+      statusLabel = "Đủ cảnh";
+      statusVariant = "default";
+      progress = 90;
+    } else if (matchedCount > 0) {
+      statusLabel = "Đang dựng";
+      statusVariant = "soft";
+      progress = Math.min(85, Math.round(15 + (matchedCount / slotsCount) * 70));
+    } else {
+      statusLabel = "Đang dựng";
+      statusVariant = "soft";
+      progress = 10;
+    }
+  } else if (v1Count > 0) {
+    statusLabel = "Đang dựng";
+    statusVariant = "soft";
+    progress = 50;
+  }
+
+  const successLinks = (task?.cross_post_results ?? [])
+    .filter((entry) => entry.success && Boolean(entry.url))
+    .map((entry) => ({ platform: entry.platform, url: String(entry.url ?? "") }));
+
+  let isPublished = false;
+  let publishLabel = "Chưa đăng";
+  let publishVariant: AppBadgeVariant = "neutral";
+
+  if (task?.cross_post_state === "complete" || successLinks.length > 0) {
+    isPublished = true;
+    publishLabel = "Đã đăng";
+    publishVariant = "success";
+  } else if (task?.cross_post_state === "processing" || task?.cross_post_state === "pending") {
+    publishLabel = "Đang đăng";
+    publishVariant = "warning";
+  } else if (task?.cross_post_state === "failed") {
+    publishLabel = "Lỗi đăng";
+    publishVariant = "danger";
+  } else if (link?.publish_draft) {
+    publishLabel = "Chờ duyệt";
+    publishVariant = "default";
+  }
+
+  const rawVideo = task?.videos?.[0] ?? task?.combined_videos?.[0];
+  const videoSrc = rawVideo && backendInfo ? resolveMediaSrc(rawVideo, backendInfo) : "";
+
+  const duration = Math.round(tl?.total_duration || tl?.target_duration_sec || 0);
+  const aspect = tl?.aspect || String(task?.params?.video_aspect || "9:16");
+  const resolution = (tl?.resolution || "1080p").toUpperCase();
+
+  const fallbackSubject =
+    String(link?.params_snapshot?.video_subject || task?.params?.video_subject || "").trim() ||
+    (task ? `Video ${task.task_id.slice(0, 8)}` : "Video mới");
+
+  return {
+    key: tl ? `tl:${tl.id}` : `task:${task?.task_id ?? "unknown"}`,
+    timeline: tl,
+    task,
+    link,
+    title: tl?.name || fallbackSubject,
+    subtitle: `${aspect} · ${resolution}${duration > 0 ? ` · ~${duration}s` : ""}`,
+    scenesText:
+      slotsCount > 0 ? `${matchedCount}/${slotsCount}` : v1Count > 0 ? `${v1Count} clip` : "-",
+    statusLabel,
+    statusVariant,
+    progress,
+    isDone,
+    isPublished,
+    publishLabel,
+    publishVariant,
+    publishLinks: successLinks,
+    videoSrc,
+    updatedAt: tl?.updated_at ?? 0,
+  };
+}
+
+export function ProjectVideosPage({
+  serverId,
+  project,
+  ingredients,
+  backendInfo,
+  onBackToProjects,
+  onOpenTimeline,
+  onEditProject,
+  onOpenIngredients,
+  onOpenSocialSettings,
+}: ProjectVideosPageProps) {
+  const queryClient = useQueryClient();
+  const [filter, setFilter] = useState<VideoFilter>("all");
+  const [creating, setCreating] = useState(false);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [deleteBusyKey, setDeleteBusyKey] = useState<string | null>(null);
+  const [previewRow, setPreviewRow] = useState<{ title: string; src: string } | null>(null);
+  const [publishTarget, setPublishTarget] = useState<ProjectVideoRow | null>(null);
+
+  const timelinesQuery = useQuery({
+    queryKey: ["studio-timelines", serverId, project.id],
+    queryFn: () => fetchTimelines(project.id),
+    refetchInterval: 5_000,
+  });
+
+  const tasksQuery = useQuery({
+    queryKey: ["tasks-list", serverId],
+    queryFn: () => fetchTasks(1, 100),
+    refetchInterval: (query) => {
+      const list = query.state.data?.tasks ?? [];
+      return list.some((t) => t.state !== 1 && t.state !== -1) ? 3_000 : false;
+    },
+  });
+
+  const linksQuery = useQuery({
+    queryKey: ["studio-task-links", serverId],
+    queryFn: fetchTaskLinks,
+  });
+
+  const timelines = timelinesQuery.data?.timelines ?? [];
+  const tasks = tasksQuery.data?.tasks ?? [];
+  const taskLinks = linksQuery.data?.links ?? {};
+
+  const rows = useMemo(() => {
+    const tasksById = new Map(tasks.map((t) => [t.task_id, t]));
+    const claimedTaskIds = new Set<string>();
+    const list: ProjectVideoRow[] = [];
+
+    for (const tl of timelines) {
+      const task = tl.last_task_id ? (tasksById.get(tl.last_task_id) ?? null) : null;
+      if (task) claimedTaskIds.add(task.task_id);
+      const link = tl.last_task_id ? (taskLinks[tl.last_task_id] ?? null) : null;
+      list.push(buildVideoRow(tl, task, link, backendInfo));
+    }
+
+    for (const task of tasks) {
+      if (claimedTaskIds.has(task.task_id)) continue;
+      const link = taskLinks[task.task_id];
+      if (!link || link.project_id !== project.id) continue;
+      list.push(buildVideoRow(null, task, link, backendInfo));
+    }
+
+    list.sort((a, b) => b.updatedAt - a.updatedAt);
+    return list;
+  }, [timelines, tasks, taskLinks, project.id, backendInfo]);
+
+  const filteredRows = useMemo(() => {
+    if (filter === "active") return rows.filter((r) => !r.isDone);
+    if (filter === "done") return rows.filter((r) => r.isDone);
+    if (filter === "published") return rows.filter((r) => r.isPublished);
+    return rows;
+  }, [rows, filter]);
+
+  const pinnedIngredients = useMemo(() => {
+    const pinnedSet = new Set(project.pinned_ingredient_ids ?? []);
+    const pinned = ingredients.filter((ing) => pinnedSet.has(ing.id));
+    return pinned.length > 0
+      ? pinned
+      : ingredients.filter((ing) => ing.project_id === project.id).slice(0, 6);
+  }, [ingredients, project.id, project.pinned_ingredient_ids]);
+
+  async function handleCreateVideo() {
+    if (creating) return;
+    setCreating(true);
+    try {
+      const nextNum = timelines.length + 1;
+      const created = await createTimeline({
+        project_id: project.id,
+        name: `Video ${nextNum}`,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+      await queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
+      onOpenTimeline(created.timeline.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tạo video mới");
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function handleDeleteRow(row: ProjectVideoRow) {
+    if (confirmDeleteKey !== row.key) {
+      setConfirmDeleteKey(row.key);
+      return;
+    }
+    setDeleteBusyKey(row.key);
+    try {
+      if (row.timeline) {
+        await deleteTimeline(row.timeline.id);
+        await queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+        await queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
+      } else if (row.task) {
+        await deleteTask(row.task.task_id);
+        await queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
+      }
+      setConfirmDeleteKey(null);
+      toast.success("Đã xóa video");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể xóa video");
+    } finally {
+      setDeleteBusyKey(null);
+    }
+  }
+
+  const aspect = String(project.default_params?.video_aspect ?? "9:16");
+  const resolution = String(project.resolution ?? "1080p").toUpperCase();
+  const duration = project.target_duration_sec ?? 60;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-background">
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-4 py-2.5 sm:px-6">
+        <div className="flex flex-wrap items-center gap-2">
+          <AppButton
+            size="sm"
+            variant="ghost"
+            iconLeft={<ArrowLeft className="size-3.5" />}
+            onClick={onBackToProjects}
+          >
+            Dự án
+          </AppButton>
+
+          <h1 className="m-0 max-w-64 truncate text-base font-semibold tracking-[-0.01em] text-foreground">
+            {project.name}
+          </h1>
+
+          <div className="flex flex-wrap items-center gap-1">
+            <AppBadge size="sm" variant="outline" label={aspect} />
+            <AppBadge size="sm" variant="outline" label={resolution} />
+            <AppBadge size="sm" variant="neutral" label={`~${duration}s`} />
+            {pinnedIngredients.slice(0, 4).map((ing) => (
+              <AppBadge key={ing.id} size="sm" variant="soft" label={`@${ing.tag}`} />
+            ))}
+          </div>
+
+          <button
+            type="button"
+            aria-label="Quản lý nguyên liệu"
+            title="Nguyên liệu"
+            onClick={onOpenIngredients}
+            className="ui-transition inline-flex h-7 items-center gap-1 rounded-[7px] border border-border bg-muted px-2 text-xs font-medium text-foreground hover:bg-secondary"
+          >
+            <Plus className="size-3" />
+            <span>Nguyên liệu</span>
+          </button>
+
+          <button
+            type="button"
+            aria-label="Cấu hình dự án"
+            title="Cấu hình dự án"
+            onClick={onEditProject}
+            className="ui-transition inline-flex size-7 items-center justify-center rounded-[7px] border border-border bg-muted text-muted-foreground hover:bg-secondary hover:text-foreground"
+          >
+            <Settings className="size-3.5" />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <AppTabs
+            size="sm"
+            value={filter}
+            onChange={setFilter}
+            items={[
+              { key: "all", label: `Tất cả (${rows.length})` },
+              { key: "active", label: "Đang làm" },
+              { key: "done", label: "Hoàn tất" },
+              { key: "published", label: "Đã đăng" },
+            ]}
+          />
+          <AppButton
+            size="md"
+            variant="primary"
+            loading={creating}
+            iconLeft={<Plus className="size-4" />}
+            onClick={() => void handleCreateVideo()}
+          >
+            Tạo video mới
+          </AppButton>
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+        <AppCard noPadding>
+          {filteredRows.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+              <div className="flex size-11 items-center justify-center rounded-full bg-secondary text-muted-foreground">
+                <Film className="size-5" />
+              </div>
+              <p className="m-0 text-sm font-medium text-foreground">Chưa có video nào</p>
+              <AppButton
+                size="sm"
+                variant="primary"
+                loading={creating}
+                iconLeft={<Plus className="size-3.5" />}
+                onClick={() => void handleCreateVideo()}
+              >
+                Tạo video mới
+              </AppButton>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-[13px] tabular-nums">
+                <thead>
+                  <tr className="border-b border-border bg-muted text-left text-xs font-medium text-muted-foreground">
+                    <th scope="col" className="px-4 py-3">
+                      Video
+                    </th>
+                    <th scope="col" className="px-4 py-3">
+                      Cảnh
+                    </th>
+                    <th scope="col" className="px-4 py-3">
+                      Trạng thái
+                    </th>
+                    <th scope="col" className="px-4 py-3">
+                      Tiến độ
+                    </th>
+                    <th scope="col" className="px-4 py-3">
+                      Đăng kênh
+                    </th>
+                    <th scope="col" className="px-4 py-3 text-right">
+                      Thao tác
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {filteredRows.map((row) => {
+                    const confirmDel = confirmDeleteKey === row.key;
+                    const busyDel = deleteBusyKey === row.key;
+                    const timelineRow = row.timeline;
+                    return (
+                      <tr key={row.key} className="ui-transition hover:bg-muted/60">
+                        <td className="px-4 py-3">
+                          {timelineRow ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenTimeline(timelineRow.id)}
+                              className="group text-left"
+                            >
+                              <div className="font-semibold text-foreground group-hover:text-primary">
+                                {row.title}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground">
+                                {row.subtitle}
+                              </div>
+                            </button>
+                          ) : (
+                            <div>
+                              <div className="font-semibold text-foreground">{row.title}</div>
+                              <div className="text-[11px] text-muted-foreground">
+                                {row.subtitle}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3 font-medium text-foreground">{row.scenesText}</td>
+
+                        <td className="px-4 py-3">
+                          <AppBadge size="sm" variant={row.statusVariant} label={row.statusLabel} />
+                        </td>
+
+                        <td className="px-4 py-3">
+                          <div className="flex w-32 items-center gap-2">
+                            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary">
+                              <div
+                                style={{ width: `${row.progress}%` }}
+                                className={[
+                                  "h-full rounded-full transition-all",
+                                  row.statusVariant === "danger"
+                                    ? "bg-destructive"
+                                    : row.isDone
+                                      ? "bg-emerald-500"
+                                      : "bg-primary",
+                                ].join(" ")}
+                              />
+                            </div>
+                            <span className="w-9 text-right text-xs font-medium text-foreground">
+                              {row.progress}%
+                            </span>
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3">
+                          <div className="inline-flex flex-wrap items-center gap-1.5">
+                            <AppBadge
+                              size="sm"
+                              variant={row.publishVariant}
+                              label={row.publishLabel}
+                            />
+                            {row.publishLinks.map((entry) => (
+                              <AppButton
+                                key={entry.platform}
+                                size="sm"
+                                variant="ghost"
+                                iconRight={<ExternalLink className="size-3" />}
+                                onClick={() => void openExternalUrl(entry.url)}
+                              >
+                                {entry.platform === "youtube" ? "YT" : "FB"}
+                              </AppButton>
+                            ))}
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {timelineRow && (
+                              <AppButton
+                                size="sm"
+                                variant="primary"
+                                iconLeft={<FolderOpen className="size-3.5" />}
+                                onClick={() => onOpenTimeline(timelineRow.id)}
+                              >
+                                Mở Canvas
+                              </AppButton>
+                            )}
+                            {row.videoSrc && (
+                              <AppButton
+                                size="sm"
+                                variant="outline"
+                                iconLeft={<Eye className="size-3.5" />}
+                                onClick={() =>
+                                  setPreviewRow({ title: row.title, src: row.videoSrc })
+                                }
+                              >
+                                Xem
+                              </AppButton>
+                            )}
+                            {row.task && row.task.state === 1 && row.videoSrc && (
+                              <AppButton
+                                size="sm"
+                                variant="outline"
+                                iconLeft={<Share2 className="size-3.5" />}
+                                onClick={() => setPublishTarget(row)}
+                              >
+                                Đăng
+                              </AppButton>
+                            )}
+                            <AppButton
+                              size="sm"
+                              variant={confirmDel ? "danger" : "ghost"}
+                              loading={busyDel}
+                              aria-label={confirmDel ? "Xác nhận xóa" : `Xóa ${row.title}`}
+                              iconLeft={<Trash2 className="size-3.5" />}
+                              onClick={() => void handleDeleteRow(row)}
+                            >
+                              {confirmDel ? "Xác nhận" : ""}
+                            </AppButton>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </AppCard>
+      </div>
+
+      <AppDialog
+        open={Boolean(previewRow)}
+        onClose={() => setPreviewRow(null)}
+        size="md"
+        title={previewRow?.title ?? ""}
+        footer={
+          <AppButton size="sm" variant="secondary" onClick={() => setPreviewRow(null)}>
+            Đóng
+          </AppButton>
+        }
+      >
+        {previewRow && (
+          <video
+            controls
+            autoPlay
+            src={previewRow.src}
+            className="max-h-[68vh] w-full rounded-[8px] bg-black"
+          >
+            <track kind="captions" />
+          </video>
+        )}
+      </AppDialog>
+
+      <PublishVideoDialog
+        open={Boolean(publishTarget?.task)}
+        serverId={serverId}
+        taskId={publishTarget?.task?.task_id ?? null}
+        task={publishTarget?.task}
+        paramsSnapshot={publishTarget?.link?.params_snapshot}
+        publishDraft={publishTarget?.link?.publish_draft}
+        projectSocialDefaults={project.social_defaults}
+        onClose={() => setPublishTarget(null)}
+        onOpenSocialSettings={onOpenSocialSettings}
+        onPublished={() => {
+          void queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
+          void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
+        }}
+      />
+    </div>
+  );
+}

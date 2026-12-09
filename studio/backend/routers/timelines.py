@@ -48,6 +48,7 @@ class TimelineCreateRequest(BaseModel):
     target_duration_sec: int | None = Field(default=None, ge=10, le=600)
     flow_generator: str = Field(default="", max_length=32)
     flow_execution_mode: str = Field(default="", max_length=16)
+    flow_ingredient_ids: list[str] | None = Field(default=None, max_length=32)
     strict_continuity: bool = True
     auto_duck_bgm: bool = True
     script: str = Field(default="", max_length=20000)
@@ -83,6 +84,7 @@ class TimelinePatchRequest(BaseModel):
     flow_voice_name: str | None = Field(default=None, max_length=128)
     flow_generator: str | None = Field(default=None, max_length=32)
     flow_execution_mode: str | None = Field(default=None, max_length=16)
+    flow_ingredient_ids: list[str] | None = Field(default=None, max_length=32)
     flow_chat_messages: list[dict[str, Any]] | None = None
     flow_slots: list[dict[str, Any]] | None = None
     ops: list[dict[str, Any]] | None = None

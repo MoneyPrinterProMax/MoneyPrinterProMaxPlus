@@ -8,6 +8,7 @@ import { CanvasEditorPage } from "./features/canvas/CanvasEditorPage";
 import { IngredientsPage } from "./features/ingredients/IngredientsPage";
 import { ProjectDialog } from "./features/projects/ProjectDialog";
 import { ProjectHubPage } from "./features/projects/ProjectHubPage";
+import { ProjectVideosPage } from "./features/projects/ProjectVideosPage";
 import { SettingsPage, type SettingsSection } from "./features/settings/SettingsPage";
 import { TasksPage } from "./features/tasks/TasksPage";
 import {
@@ -53,11 +54,11 @@ export function App() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<StudioTab>("projects");
   const [openedProjectId, setOpenedProjectId] = useState<string | null>(null);
+  const [openedTimelineId, setOpenedTimelineId] = useState<string | null>(null);
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("llm");
   const [theme, setTheme] = useState<"dark" | "light">(() => readInitialTheme());
   const [followAgent, setFollowAgent] = useState<boolean>(() => readInitialFollowAgent());
-  const [requestedTimelineId, setRequestedTimelineId] = useState("");
   const [highlightIngredientId, setHighlightIngredientId] = useState("");
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [connectionRevision, setConnectionRevision] = useState(0);
@@ -181,9 +182,18 @@ export function App() {
     }
   }
 
-  async function handleOpenProjectCanvas(projectId: string) {
-    setRequestedTimelineId("");
+  async function handleOpenProject(projectId: string) {
+    setOpenedTimelineId(null);
     setOpenedProjectId(projectId);
+    setActiveTab("projects");
+    if (projectId !== projectsQuery.data?.active_project_id) {
+      await handleSelectProject(projectId);
+    }
+  }
+
+  async function handleOpenProjectTimeline(projectId: string, timelineId?: string) {
+    setOpenedProjectId(projectId);
+    setOpenedTimelineId(timelineId ?? null);
     setActiveTab("projects");
     if (projectId !== projectsQuery.data?.active_project_id) {
       await handleSelectProject(projectId);
@@ -194,7 +204,7 @@ export function App() {
     const targetProject =
       (link?.project_id ? projects.find((p) => p.id === link.project_id) : null) ?? activeProject;
     if (targetProject) {
-      await handleOpenProjectCanvas(targetProject.id);
+      await handleOpenProject(targetProject.id);
       toast.success(`Đã mở lại dự án ${targetProject.name}`);
     }
   }
@@ -270,7 +280,7 @@ export function App() {
       setActiveTab("projects");
       if (latest.project_id) setOpenedProjectId(latest.project_id);
       else if (activeProject) setOpenedProjectId(activeProject.id);
-      if (latest.entity_id) setRequestedTimelineId(latest.entity_id);
+      if (latest.entity_id) setOpenedTimelineId(latest.entity_id);
     } else if (latest.entity_type === "ingredient") {
       setActiveTab("ingredients");
       if (latest.entity_id) {
@@ -284,6 +294,7 @@ export function App() {
 
   function handleTabChange(nextTab: StudioTab) {
     if (nextTab === "projects" && activeTab === "projects") {
+      setOpenedTimelineId(null);
       setOpenedProjectId(null);
     }
     setActiveTab(nextTab);
@@ -339,7 +350,7 @@ export function App() {
       projects={projects}
       activeProject={activeProject}
       projectTaskCounts={projectTaskCounts}
-      onSelectProject={(pid) => void handleOpenProjectCanvas(pid)}
+      onSelectProject={(pid) => void handleOpenProject(pid)}
       onCreateProject={() => {
         setEditingProjectId(null);
         setProjectDialogMode("create");
@@ -361,7 +372,7 @@ export function App() {
       }
     >
       {isProjectsWorkspace &&
-        (openedProjectId === null ? (
+        (openedProjectId === null || !activeProject ? (
           <ProjectHubPage
             projects={projects}
             activeProjectId={activeProject?.id ?? "default"}
@@ -370,7 +381,7 @@ export function App() {
             ingredients={ingredients}
             generators={generators}
             backendInfo={backendInfo}
-            onOpenProject={(pid) => void handleOpenProjectCanvas(pid)}
+            onOpenProject={(pid) => void handleOpenProject(pid)}
             onCreateProject={() => {
               setEditingProjectId(null);
               setProjectDialogMode("create");
@@ -380,20 +391,44 @@ export function App() {
               setProjectDialogMode("edit");
             }}
           />
+        ) : openedTimelineId === null ? (
+          <ProjectVideosPage
+            key={`${serverKey}:videos:${activeProject.id}`}
+            serverId={serverId}
+            project={activeProject}
+            ingredients={ingredients}
+            backendInfo={backendInfo}
+            onBackToProjects={() => {
+              setOpenedTimelineId(null);
+              setOpenedProjectId(null);
+            }}
+            onOpenTimeline={(tid) => void handleOpenProjectTimeline(activeProject.id, tid)}
+            onEditProject={() => {
+              setEditingProjectId(activeProject.id);
+              setProjectDialogMode("edit");
+            }}
+            onOpenIngredients={() => setActiveTab("ingredients")}
+            onOpenSocialSettings={() => {
+              setSettingsSection("social");
+              setActiveTab("settings");
+            }}
+          />
         ) : (
           <CanvasEditorPage
-            key={`${serverKey}:${activeProject?.id ?? ""}`}
+            key={`${serverKey}:${activeProject.id}`}
             serverId={serverId}
             activeProject={activeProject}
             ingredients={ingredients}
             catalogs={catalogsQuery.data}
             generators={generators}
-            requestedTimelineId={requestedTimelineId}
-            onBackToProjects={() => setOpenedProjectId(null)}
+            requestedTimelineId={openedTimelineId}
+            onSelectTimeline={(tid) => setOpenedTimelineId(tid)}
+            onBackToVideos={() => setOpenedTimelineId(null)}
             onEditProject={() => {
-              setEditingProjectId(activeProject?.id ?? null);
+              setEditingProjectId(activeProject.id);
               setProjectDialogMode("edit");
             }}
+            onOpenIngredients={() => setActiveTab("ingredients")}
             onOpenSocialSettings={() => {
               setSettingsSection("social");
               setActiveTab("settings");
@@ -418,6 +453,7 @@ export function App() {
           activeProject={activeProject}
           onRemixTask={(task, link) => void handleRemixTask(task, link)}
           onCreateNew={() => {
+            setOpenedTimelineId(null);
             setOpenedProjectId(activeProject?.id ?? projects[0]?.id ?? null);
             setActiveTab("projects");
           }}
@@ -456,6 +492,10 @@ export function App() {
         ingredients={ingredients}
         generators={generators}
         canDelete={projects.length > 1}
+        onOpenIngredients={() => {
+          setProjectDialogMode(null);
+          setActiveTab("ingredients");
+        }}
         onClose={() => setProjectDialogMode(null)}
         onSaved={(savedId) => {
           void queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
@@ -463,6 +503,7 @@ export function App() {
           void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
           void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
           if (projectDialogMode === "create" && savedId) {
+            setOpenedTimelineId(null);
             setOpenedProjectId(savedId);
             setActiveTab("projects");
           }

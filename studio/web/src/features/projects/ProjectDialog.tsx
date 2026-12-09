@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Check, Trash2 } from "lucide-react";
+import { Check, FolderPlus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
@@ -31,6 +31,7 @@ interface ProjectDialogProps {
   ingredients?: StudioIngredient[];
   generators?: FlowGeneratorInfo[];
   canDelete: boolean;
+  onOpenIngredients?: () => void;
   onClose: () => void;
   onSaved: (activeProjectId?: string) => void;
 }
@@ -79,6 +80,7 @@ export function ProjectDialog({
   ingredients = [],
   generators = [],
   canDelete,
+  onOpenIngredients,
   onClose,
   onSaved,
 }: ProjectDialogProps) {
@@ -324,8 +326,8 @@ export function ProjectDialog({
 
         {mode === "create" && templates.length > 0 && (
           <div className="flex flex-col gap-1.5">
-            <span className="text-[13px] font-medium text-foreground">Mẫu thiết lập sẵn</span>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <span className="text-[13px] font-medium text-foreground">Mẫu dự án</span>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {templates.map((tpl) => {
                 const selected = templateId === tpl.template_id;
                 return (
@@ -335,14 +337,13 @@ export function ProjectDialog({
                     aria-pressed={selected}
                     onClick={() => handleSelectTemplate(tpl.template_id)}
                     className={[
-                      "ui-transition flex flex-col gap-1 rounded-[10px] border p-2.5 text-left",
+                      "ui-transition flex items-center justify-between gap-2 rounded-[8px] border px-2.5 py-2 text-left text-xs font-medium",
                       selected
-                        ? "border-primary bg-accent-soft"
-                        : "border-border bg-muted hover:border-input-hover",
+                        ? "border-primary bg-accent-soft text-accent-fg"
+                        : "border-border bg-muted text-foreground hover:border-input-hover",
                     ].join(" ")}
                   >
-                    <span className="text-[13px] font-semibold text-foreground">{tpl.name}</span>
-                    <span className="text-xs text-muted-foreground">{tpl.description}</span>
+                    <span className="truncate">{tpl.name}</span>
                   </button>
                 );
               })}
@@ -368,7 +369,7 @@ export function ProjectDialog({
           <div className="flex flex-col gap-1.5">
             <AppInput
               type="number"
-              label="Thời lượng mục tiêu (giây)"
+              label="Thời lượng (giây)"
               min={10}
               max={600}
               value={targetDurationSec}
@@ -403,12 +404,12 @@ export function ProjectDialog({
             onChange={(next) => setDefaultGenerator((next as FlowGeneratorId) ?? "manual")}
           />
           <div className="flex flex-col gap-1.5">
-            <span className="text-[13px] font-medium text-foreground">Kiểu sinh các cảnh</span>
+            <span className="text-[13px] font-medium text-foreground">Kiểu chạy</span>
             <div className="grid grid-cols-2 gap-1 rounded-[8px] border border-border bg-muted p-1">
               {(
                 [
-                  { value: "parallel", label: "Sinh đồng loạt" },
-                  { value: "chained", label: "Nối tiếp End-Frame" },
+                  { value: "parallel", label: "Đồng loạt" },
+                  { value: "chained", label: "Nối End-Frame" },
                 ] as const
               ).map((opt) => {
                 const active = defaultExecMode === opt.value;
@@ -440,18 +441,30 @@ export function ProjectDialog({
           <textarea
             id="mppm-proj-visual"
             rows={2}
-            placeholder="Photorealistic, natural lighting, locked camera geometry, zero text..."
+            placeholder="Photorealistic, natural lighting..."
             value={visualStylePrompt}
             onChange={(e) => setVisualStylePrompt(e.target.value)}
             className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus:border-ring focus:outline-none"
           />
         </div>
 
-        {ingredients.length > 0 && (
-          <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium text-foreground">
-              Bộ nhân vật & Props gắn cứng ({pinnedIds.length})
+              Nguyên liệu mặc định ({pinnedIds.length})
             </span>
+            {onOpenIngredients && (
+              <button
+                type="button"
+                onClick={onOpenIngredients}
+                className="ui-transition inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              >
+                <FolderPlus className="size-3.5" />
+                <span>{ingredients.length > 0 ? "Quản lý" : "Tạo nguyên liệu"}</span>
+              </button>
+            )}
+          </div>
+          {ingredients.length > 0 ? (
             <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto rounded-[8px] border border-border bg-muted/40 p-2">
               {ingredients.map((ing) => {
                 const active = pinnedIds.includes(ing.id);
@@ -474,15 +487,19 @@ export function ProjectDialog({
                 );
               })}
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="rounded-[8px] border border-dashed border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+              Chưa có nguyên liệu
+            </div>
+          )}
+        </div>
 
         {mode === "edit" && (
           <>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="mppm-proj-sys" className="text-[13px] font-medium text-foreground">
-                  Vai trò AI viết lời
+                  Vai trò AI
                 </label>
                 <textarea
                   id="mppm-proj-sys"
@@ -494,7 +511,7 @@ export function ProjectDialog({
               </div>
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="mppm-proj-scr" className="text-[13px] font-medium text-foreground">
-                  Khuôn kịch bản mặc định
+                  Khuôn kịch bản
                 </label>
                 <textarea
                   id="mppm-proj-scr"
@@ -535,8 +552,8 @@ export function ProjectDialog({
             </div>
 
             <AppInput
-              label="Thẻ gắn mặc định"
-              placeholder="koc, review, skincare"
+              label="Hashtag mặc định"
+              placeholder="koc, review"
               value={hashtagsText}
               onChange={setHashtagsText}
             />

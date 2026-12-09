@@ -1,0 +1,194 @@
+import { Check, FolderPlus, Plus, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { StudioIngredient } from "../../shared/api";
+import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
+
+interface FlowIngredientPickerProps {
+  ingredients: StudioIngredient[];
+  selectedIds: string[];
+  projectId?: string;
+  backendInfo: BackendInfo | null;
+  onChange: (nextIds: string[]) => void;
+  onOpenIngredients?: () => void;
+  compact?: boolean;
+}
+
+export function FlowIngredientPicker({
+  ingredients,
+  selectedIds,
+  projectId = "",
+  backendInfo,
+  onChange,
+  onOpenIngredients,
+  compact = false,
+}: FlowIngredientPickerProps) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedItems = useMemo(
+    () => ingredients.filter((ing) => selectedSet.has(ing.id)),
+    [ingredients, selectedSet],
+  );
+  const orderedIngredients = useMemo(() => {
+    const inProject = ingredients.filter((ing) => projectId && ing.project_id === projectId);
+    const others = ingredients.filter((ing) => !projectId || ing.project_id !== projectId);
+    return [...inProject, ...others];
+  }, [ingredients, projectId]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onDocPointerDown(e: PointerEvent) {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function onDocKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("pointerdown", onDocPointerDown);
+    document.addEventListener("keydown", onDocKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onDocPointerDown);
+      document.removeEventListener("keydown", onDocKeyDown);
+    };
+  }, [open]);
+
+  function toggleIngredient(id: string) {
+    if (selectedSet.has(id)) {
+      onChange(selectedIds.filter((x) => x !== id));
+    } else {
+      onChange([...selectedIds, id]);
+    }
+  }
+
+  function thumbFor(ing: StudioIngredient): string {
+    if (!backendInfo) return "";
+    const primary = ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
+    if (!primary) return "";
+    return resolveMediaSrc(primary.thumb_url || primary.media_url, backendInfo);
+  }
+
+  return (
+    <div ref={rootRef} className="relative flex flex-wrap items-center gap-1">
+      {selectedItems.map((ing) => {
+        const thumb = thumbFor(ing);
+        return (
+          <span
+            key={ing.id}
+            className={[
+              "inline-flex items-center gap-1 rounded-full border border-border bg-card text-foreground",
+              compact ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px] font-medium",
+            ].join(" ")}
+          >
+            {thumb && (
+              <img
+                src={thumb}
+                alt={ing.name}
+                className="size-3.5 shrink-0 rounded-full object-cover"
+              />
+            )}
+            <span>@{ing.tag}</span>
+            <button
+              type="button"
+              aria-label={`Bỏ @${ing.tag}`}
+              onClick={() => toggleIngredient(ing.id)}
+              className="ui-transition inline-flex size-3.5 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              <X className="size-2.5" />
+            </button>
+          </span>
+        );
+      })}
+
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        onClick={() => setOpen((v) => !v)}
+        className={[
+          "ui-transition inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong bg-muted/60 font-medium text-foreground hover:border-primary hover:bg-secondary",
+          compact ? "h-6 px-2 text-[10px]" : "h-7 px-2.5 text-[11px]",
+        ].join(" ")}
+      >
+        <Plus className="size-3" />
+        <span>Nguyên liệu</span>
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Chọn nguyên liệu"
+          className="absolute top-full left-0 z-40 mt-1.5 flex w-64 flex-col rounded-[10px] border border-border bg-card shadow-lg"
+        >
+          <div className="max-h-56 overflow-y-auto p-1.5">
+            {orderedIngredients.length === 0 ? (
+              <p className="m-0 px-2.5 py-3 text-center text-xs text-muted-foreground">
+                Chưa có nguyên liệu
+              </p>
+            ) : (
+              <div className="flex flex-col gap-0.5" role="listbox" aria-multiselectable="true">
+                {orderedIngredients.map((ing) => {
+                  const checked = selectedSet.has(ing.id);
+                  const thumb = thumbFor(ing);
+                  return (
+                    <button
+                      key={ing.id}
+                      type="button"
+                      role="option"
+                      aria-selected={checked}
+                      onClick={() => toggleIngredient(ing.id)}
+                      className={[
+                        "ui-transition flex items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-xs",
+                        checked
+                          ? "bg-accent-soft font-medium text-accent-fg"
+                          : "text-foreground hover:bg-secondary",
+                      ].join(" ")}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        {thumb ? (
+                          <img
+                            src={thumb}
+                            alt={ing.name}
+                            className="size-5 shrink-0 rounded-[4px] object-cover"
+                          />
+                        ) : (
+                          <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-[4px] bg-muted text-[10px] font-semibold text-muted-foreground">
+                            @
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">@{ing.tag}</div>
+                          <div className="truncate text-[10px] text-muted-foreground">
+                            {ing.name}
+                          </div>
+                        </div>
+                      </div>
+                      {checked && <Check className="size-3.5 shrink-0 text-primary" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {onOpenIngredients && (
+            <div className="border-t border-border p-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenIngredients();
+                }}
+                className="ui-transition flex w-full items-center justify-center gap-1.5 rounded-[7px] px-2 py-1.5 text-xs font-medium text-primary hover:bg-secondary"
+              >
+                <FolderPlus className="size-3.5" />
+                <span>Quản lý nguyên liệu</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -180,6 +180,15 @@ def _resolve_slot_start_image(
         matched = next((i["id"] for i in all_ing if i.get("tag", "").lower() == str(tag).lower()), "")
         if matched and matched not in candidate_ing_ids:
             candidate_ing_ids.append(matched)
+    if isinstance(tl.get("flow_ingredient_ids"), list):
+        flow_ings = tl["flow_ingredient_ids"]
+    else:
+        proj_list = project_store.list_projects_payload().get("projects") or []
+        proj = next((p for p in proj_list if p.get("id") == tl.get("project_id")), {})
+        flow_ings = proj.get("pinned_ingredient_ids") or []
+    for iid in flow_ings:
+        if iid and iid not in candidate_ing_ids:
+            candidate_ing_ids.append(iid)
 
     for iid in candidate_ing_ids:
         ing = next((i for i in all_ing if i["id"] == iid), None)

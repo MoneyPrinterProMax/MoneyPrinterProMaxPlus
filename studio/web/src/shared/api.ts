@@ -1242,6 +1242,7 @@ export interface TimelineSequence {
   flow_voice_name?: string;
   flow_generator?: FlowGeneratorId;
   flow_execution_mode?: FlowExecutionMode;
+  flow_ingredient_ids?: string[] | null;
   flow_chat_messages?: TimelineFlowChatMessage[];
   flow_slots?: TimelineFlowSlot[];
   v1_layout: TimelineV1LayoutSlot[];
@@ -1262,6 +1263,7 @@ export interface TimelineSummary {
   target_duration_sec?: number;
   flow_generator?: FlowGeneratorId;
   flow_execution_mode?: FlowExecutionMode;
+  flow_ingredient_ids?: string[] | null;
   v1_count: number;
   a1_count: number;
   flow_slots_count?: number;
@@ -1303,6 +1305,7 @@ export const createTimeline = (payload: {
   target_duration_sec?: number;
   flow_generator?: FlowGeneratorId;
   flow_execution_mode?: FlowExecutionMode;
+  flow_ingredient_ids?: string[] | null;
   strict_continuity?: boolean;
   auto_duck_bgm?: boolean;
   script?: string;
@@ -1342,6 +1345,7 @@ export const patchTimeline = (
     flow_voice_name: string;
     flow_generator: FlowGeneratorId;
     flow_execution_mode: FlowExecutionMode;
+    flow_ingredient_ids: string[] | null;
     flow_chat_messages: TimelineFlowChatMessage[];
     flow_slots: Partial<TimelineFlowSlot>[];
     ops: Array<Record<string, unknown>>;

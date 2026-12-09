@@ -222,6 +222,20 @@ def _normalize_a2_clip(raw: dict[str, Any], idx: int) -> dict[str, Any]:
     }
 
 
+def _sanitize_id_list(raw: Any) -> list[str]:
+    """Normalize a list of safe entity IDs preserving insertion order."""
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw[:32]:
+        clean = str(item or "").strip()[:64]
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
 def _optional_num(value: Any) -> float | None:
     if value is None or value == "":
         return None
@@ -405,6 +419,9 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         if isinstance(msg, dict)
     ]
 
+    raw_flow_ings = raw.get("flow_ingredient_ids")
+    flow_ingredient_ids = _sanitize_id_list(raw_flow_ings) if isinstance(raw_flow_ings, list) else None
+
     return {
         "id": tl_id,
         "project_id": str(raw.get("project_id") or "default").strip()[:64] or "default",
@@ -428,6 +445,7 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         "flow_voice_name": str(raw.get("flow_voice_name") or "").strip()[:128],
         "flow_generator": project_store._sanitize_flow_generator(raw.get("flow_generator")),
         "flow_execution_mode": project_store._sanitize_execution_mode(raw.get("flow_execution_mode")),
+        "flow_ingredient_ids": flow_ingredient_ids,
         "flow_chat_messages": chat_messages,
         "flow_slots": flow_slots,
         "v1_layout": v1_layout,
@@ -497,6 +515,7 @@ def list_timelines(project_id: str = "") -> list[dict[str, Any]]:
                 "target_duration_sec": tl["target_duration_sec"],
                 "flow_generator": tl["flow_generator"],
                 "flow_execution_mode": tl["flow_execution_mode"],
+                "flow_ingredient_ids": tl["flow_ingredient_ids"],
                 "v1_count": len(tl["v1_clips"]),
                 "a1_count": len(tl["a1_clips"]),
                 "flow_slots_count": len(tl["flow_slots"]),
@@ -760,6 +779,13 @@ def create_timeline(payload: dict[str, Any]) -> dict[str, Any]:
                 )
             cursor += est_dur
 
+    if isinstance(payload.get("flow_ingredient_ids"), list):
+        initial_flow_ings: list[str] | None = _sanitize_id_list(payload.get("flow_ingredient_ids"))
+    elif isinstance(payload.get("ingredient_ids"), list) and payload.get("ingredient_ids"):
+        initial_flow_ings = _sanitize_id_list(payload.get("ingredient_ids"))
+    else:
+        initial_flow_ings = list(project.get("pinned_ingredient_ids") or [])
+
     now = time.time()
     draft = {
         "id": tl_id,
@@ -770,6 +796,7 @@ def create_timeline(payload: dict[str, Any]) -> dict[str, Any]:
         "target_duration_sec": payload.get("target_duration_sec") or project.get("target_duration_sec") or 60,
         "flow_generator": str(payload.get("flow_generator") or project.get("default_video_generator") or "manual"),
         "flow_execution_mode": str(payload.get("flow_execution_mode") or project.get("default_execution_mode") or "parallel"),
+        "flow_ingredient_ids": initial_flow_ings,
         "strict_continuity": payload.get("strict_continuity", True),
         "auto_duck_bgm": payload.get("auto_duck_bgm", True),
         "subtitle_style": payload.get("subtitle_style"),
@@ -805,6 +832,9 @@ def update_timeline(timeline_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         ):
             if field in patch and patch[field] is not None:
                 tl[field] = patch[field]
+        if "flow_ingredient_ids" in patch:
+            raw_ings = patch["flow_ingredient_ids"]
+            tl["flow_ingredient_ids"] = _sanitize_id_list(raw_ings) if isinstance(raw_ings, list) else None
         if isinstance(patch.get("flow_chat_messages"), list):
             tl["flow_chat_messages"] = [
                 copy.deepcopy(m) for m in patch["flow_chat_messages"] if isinstance(m, dict)

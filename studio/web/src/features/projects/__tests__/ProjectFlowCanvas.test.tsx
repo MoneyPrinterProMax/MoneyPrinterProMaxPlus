@@ -1,8 +1,18 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { StudioProject, TimelineSequence } from "../../../shared/api";
+import type {
+  StudioIngredient,
+  StudioProject,
+  TaskStatusRecord,
+  TimelineSequence,
+  TimelineSummary,
+} from "../../../shared/api";
+import * as api from "../../../shared/api";
+import { FlowChatDock } from "../../canvas/FlowChatDock";
 import { FlowNodeCanvas } from "../../canvas/FlowNodeCanvas";
 import { ProjectHubPage } from "../ProjectHubPage";
+import { ProjectVideosPage } from "../ProjectVideosPage";
 
 const SAMPLE_PROJECT: StudioProject = {
   id: "proj_house",
@@ -26,10 +36,30 @@ const SAMPLE_PROJECT: StudioProject = {
   updated_at: 2,
 };
 
+const SAMPLE_INGREDIENT: StudioIngredient = {
+  id: "ing_villa",
+  tag: "nhahoang",
+  name: "Biệt thự rêu phong",
+  kind: "location",
+  scope: "project",
+  project_id: "proj_house",
+  anchor_prompt: "Overgrown stone gate",
+  facts: [],
+  voice_name: "",
+  voice_rate: null,
+  bgm_file: "",
+  bgm_volume: null,
+  local_material_files: [],
+  reference_assets: [],
+  quality_warnings: [],
+  created_at: 1,
+  updated_at: 2,
+};
+
 const SAMPLE_TIMELINE: TimelineSequence = {
   id: "tl_flow_1",
   project_id: "proj_house",
-  name: "Tập 1",
+  name: "Video 1",
   aspect: "9:16",
   resolution: "1080p",
   target_duration_sec: 60,
@@ -56,6 +86,7 @@ const SAMPLE_TIMELINE: TimelineSequence = {
   flow_idea: "Dọn dẹp ngôi nhà bỏ hoang rêu phong",
   flow_generator: "manual",
   flow_execution_mode: "chained",
+  flow_ingredient_ids: ["ing_villa"],
   flow_slots: [
     {
       id: "flow_s01",
@@ -66,8 +97,8 @@ const SAMPLE_TIMELINE: TimelineSequence = {
       veo_prompt_en: "Wide shot of overgrown abandoned villa gate, 9:16, no text",
       flow_mode: "ingredients",
       camera_motion: "slow dolly in",
-      anchor_ingredient_id: "",
-      ingredient_tags: [],
+      anchor_ingredient_id: "ing_villa",
+      ingredient_tags: ["nhahoang"],
       tts_duration_sec: 4.5,
       recommended_flow_seconds: 5,
       extend_needed: false,
@@ -89,8 +120,8 @@ const SAMPLE_TIMELINE: TimelineSequence = {
   updated_at: 2,
 };
 
-describe("ProjectHubPage & FlowNodeCanvas workflow", () => {
-  it("lists projects with DNA metadata badges and opens Canvas on click", () => {
+describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
+  it("lists projects and opens Level 2 video list via Mở dự án", () => {
     const onOpenProject = vi.fn();
     render(
       <ProjectHubPage
@@ -112,36 +143,170 @@ describe("ProjectHubPage & FlowNodeCanvas workflow", () => {
     expect(screen.getByText("~60s")).toBeInTheDocument();
     expect(screen.getByText("Nối End-Frame")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Mở Canvas/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Mở dự án/ }));
     expect(onOpenProject).toHaveBeenCalledWith("proj_house");
   });
 
-  it("shows Copy Prompt + Upload file in manual/no-key mode, and Gen cảnh when API key is configured", () => {
-    const commonProps = {
-      timeline: SAMPLE_TIMELINE,
-      project: SAMPLE_PROJECT,
-      ingredients: [],
-      backendInfo: null,
-      executionMode: "chained" as const,
-      rendering: false,
-      onPatchSlots: vi.fn(async () => {}),
-      onUploadSlotFile: vi.fn(async () => {}),
-      onGenerateSlot: vi.fn(async () => {}),
-      onCancelGeneration: vi.fn(async () => {}),
-      onSwapTake: vi.fn(async () => {}),
-      onOpenFullPreview: vi.fn(),
-      onExportFinal: vi.fn(),
-      onOpenNle: vi.fn(),
-    };
+  it("renders ProjectVideosPage with status, progress, publish state, and Tạo video mới", async () => {
+    const tlSummaries: TimelineSummary[] = [
+      {
+        id: "tl_done_1",
+        project_id: "proj_house",
+        name: "Video đã xuất",
+        aspect: "9:16",
+        resolution: "1080p",
+        target_duration_sec: 60,
+        v1_count: 4,
+        a1_count: 4,
+        flow_slots_count: 4,
+        flow_matched_count: 4,
+        total_duration: 32,
+        strict_continuity: true,
+        last_task_id: "task_done_1",
+        created_at: 10,
+        updated_at: 20,
+      },
+      {
+        id: "tl_draft_2",
+        project_id: "proj_house",
+        name: "Video đang dựng",
+        aspect: "9:16",
+        resolution: "1080p",
+        target_duration_sec: 60,
+        v1_count: 0,
+        a1_count: 0,
+        flow_slots_count: 4,
+        flow_matched_count: 2,
+        total_duration: 18,
+        strict_continuity: true,
+        last_task_id: "",
+        created_at: 11,
+        updated_at: 15,
+      },
+    ];
+    const tasks: TaskStatusRecord[] = [
+      {
+        task_id: "task_done_1",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_done_1/final-1.mp4"],
+        cross_post_state: "complete",
+        cross_post_results: [
+          { platform: "youtube", success: true, url: "https://youtube.com/watch?v=abc" },
+        ],
+      },
+    ];
 
-    const { rerender } = render(
-      <FlowNodeCanvas {...commonProps} generatorId="manual" generatorHasKey={false} />,
+    vi.spyOn(api, "fetchTimelines").mockResolvedValue({ timelines: tlSummaries });
+    vi.spyOn(api, "fetchTasks").mockResolvedValue({
+      tasks,
+      total: 1,
+      page: 1,
+      page_size: 100,
+    });
+    vi.spyOn(api, "fetchTaskLinks").mockResolvedValue({ links: {} });
+    const createSpy = vi
+      .spyOn(api, "createTimeline")
+      .mockResolvedValue({ timeline: { ...SAMPLE_TIMELINE, id: "tl_new_3", name: "Video 3" } });
+
+    const onOpenTimeline = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={client}>
+        <ProjectVideosPage
+          serverId="local"
+          project={SAMPLE_PROJECT}
+          ingredients={[SAMPLE_INGREDIENT]}
+          backendInfo={null}
+          onBackToProjects={vi.fn()}
+          onOpenTimeline={onOpenTimeline}
+          onEditProject={vi.fn()}
+          onOpenIngredients={vi.fn()}
+          onOpenSocialSettings={vi.fn()}
+        />
+      </QueryClientProvider>,
     );
+
+    await waitFor(() => {
+      expect(screen.getByText("Video đã xuất")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Video đang dựng")).toBeInTheDocument();
+    expect(screen.getByText("100%")).toBeInTheDocument();
+    expect(screen.getAllByText("Đã đăng").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("Chưa đăng")).toBeInTheDocument();
+
+    const createButtons = screen.getAllByRole("button", { name: /Tạo video mới/ });
+    const firstCreateBtn = createButtons[0];
+    expect(firstCreateBtn).toBeDefined();
+    if (firstCreateBtn) fireEvent.click(firstCreateBtn);
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith({
+        project_id: "proj_house",
+        name: "Video 3",
+      });
+    });
+    expect(onOpenTimeline).toHaveBeenCalledWith("tl_new_3");
+
+    vi.restoreAllMocks();
+  });
+
+  it("removes Đạo diễn AI label, shows ingredient attachment picker, and fixes SVG port Y coordinates", () => {
+    const onChangeIngredients = vi.fn();
+    const { container } = render(
+      <div>
+        <FlowChatDock
+          project={SAMPLE_PROJECT}
+          timeline={SAMPLE_TIMELINE}
+          ingredients={[SAMPLE_INGREDIENT]}
+          selectedIngredientIds={[]}
+          backendInfo={null}
+          busy={false}
+          onChangeIngredientIds={onChangeIngredients}
+          onOpenIngredients={vi.fn()}
+          onSendMessage={vi.fn(async () => {})}
+          onSpawnProposedSlots={vi.fn(async () => {})}
+        />
+        <FlowNodeCanvas
+          timeline={SAMPLE_TIMELINE}
+          project={SAMPLE_PROJECT}
+          ingredients={[SAMPLE_INGREDIENT]}
+          selectedIngredientIds={["ing_villa"]}
+          backendInfo={null}
+          generatorId="manual"
+          generatorHasKey={false}
+          executionMode="chained"
+          rendering={false}
+          onChangeIngredientIds={onChangeIngredients}
+          onOpenIngredients={vi.fn()}
+          onPatchSlots={vi.fn(async () => {})}
+          onUploadSlotFile={vi.fn(async () => {})}
+          onGenerateSlot={vi.fn(async () => {})}
+          onCancelGeneration={vi.fn(async () => {})}
+          onSwapTake={vi.fn(async () => {})}
+          onOpenFullPreview={vi.fn()}
+          onExportFinal={vi.fn()}
+          onOpenNle={vi.fn()}
+        />
+      </div>,
+    );
+
+    expect(screen.queryByText(/Đạo diễn AI/i)).not.toBeInTheDocument();
+
+    // Open "+ Nguyên liệu" picker in FlowChatDock and toggle @nhahoang
+    const pickerBtns = screen.getAllByRole("button", { name: /Nguyên liệu/ });
+    const firstPicker = pickerBtns[0];
+    expect(firstPicker).toBeDefined();
+    if (firstPicker) fireEvent.click(firstPicker);
+    fireEvent.click(screen.getByRole("option", { name: /@nhahoang/ }));
+    expect(onChangeIngredients).toHaveBeenCalledWith(["ing_villa"]);
+
+    // Verify wire y coordinates start/end at rootPos.y (44) + PORT_Y (24) = 68
+    const wirePaths = Array.from(container.querySelectorAll('[data-testid="flow-wires-svg"] path'));
+    expect(wirePaths.length).toBeGreaterThanOrEqual(2);
+    expect(wirePaths[0]?.getAttribute("d")).toMatch(/^M 292 68 C .* 348 68$/);
+
     expect(screen.getAllByRole("button", { name: /Copy Prompt/ }).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Upload file/).length).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: /Gen cảnh/ })).not.toBeInTheDocument();
-
-    rerender(<FlowNodeCanvas {...commonProps} generatorId="gemini_veo" generatorHasKey={true} />);
-    expect(screen.getAllByRole("button", { name: /Gen cảnh/ }).length).toBeGreaterThan(0);
   });
 });

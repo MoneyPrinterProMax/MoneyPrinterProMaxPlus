@@ -516,6 +516,16 @@ def write_flow_shotlist_markdown(tl: dict[str, Any], inbox_dir: Path) -> Path:
     return dest
 
 
+def _resolve_flow_ingredient_ids(
+    tl: dict[str, Any], proj: dict[str, Any], explicit_ids: list[str] | None = None
+) -> list[str]:
+    if explicit_ids:
+        return timeline_store._sanitize_id_list(explicit_ids)
+    if isinstance(tl.get("flow_ingredient_ids"), list):
+        return list(tl["flow_ingredient_ids"])
+    return list(proj.get("pinned_ingredient_ids") or [])
+
+
 def generate_flow_storyboard(
     timeline_id: str,
     *,
@@ -539,11 +549,12 @@ def generate_flow_storyboard(
 
     count = max(1, min(20, int(scene_count or 6)))
     clean_idea = str(idea or tl.get("flow_idea") or "").strip()
+    resolved_ing_ids = _resolve_flow_ingredient_ids(tl, proj, ingredient_ids)
     compiled = project_store.compile_project_plan(
         proj["id"],
         video_subject=clean_idea or tl.get("name") or proj["name"],
         video_script=clean_idea,
-        ingredient_ids=ingredient_ids or [],
+        ingredient_ids=resolved_ing_ids,
         amount=count,
     )
 
@@ -1159,11 +1170,12 @@ def chat_flow_director(
     else:
         scene_count = max(2, min(14, round(target_dur / 6.5)))
 
+    resolved_ing_ids = _resolve_flow_ingredient_ids(tl, proj)
     compiled = project_store.compile_project_plan(
         proj["id"],
         video_subject=clean_msg,
         video_script=clean_msg,
-        ingredient_ids=list(proj.get("pinned_ingredient_ids") or []),
+        ingredient_ids=resolved_ing_ids,
         amount=scene_count,
     )
 
@@ -1235,11 +1247,10 @@ def chat_flow_director(
             f"- S{idx + 1:02d}: {row['title_vi']} - {row['voiceover_vi']}"
             for idx, row in enumerate(raw_scenes[:6])
         )
-        extra_note = f"\n(và {len(raw_scenes) - 6} cảnh tiếp theo)" if len(raw_scenes) > 6 else ""
+        extra_note = f"\n(+{len(raw_scenes) - 6} cảnh)" if len(raw_scenes) > 6 else ""
         reply_vi = (
-            f"Đã phác thảo {len(raw_scenes)} cảnh cho tập này (~{target_dur}s, {tl['aspect']} {tl['resolution']}):\n"
-            f"{scene_preview}{extra_note}\n"
-            "Bấm Sinh Scene Node bên dưới nếu đã ưng, hoặc nhắn tiếp để tôi chỉnh lại từng cảnh."
+            f"Đã phác thảo {len(raw_scenes)} cảnh (~{target_dur}s · {tl['aspect']}):\n"
+            f"{scene_preview}{extra_note}"
         )
 
     proposed_slots = [

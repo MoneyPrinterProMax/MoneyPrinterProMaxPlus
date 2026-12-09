@@ -123,14 +123,22 @@ export function ProjectHubPage({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <h2 className="m-0 truncate text-[15px] font-semibold tracking-[-0.01em] text-foreground">
-                          {proj.name}
-                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => onOpenProject(proj.id)}
+                          className="min-w-0 text-left"
+                        >
+                          <h2 className="m-0 truncate text-[15px] font-semibold tracking-[-0.01em] text-foreground hover:text-primary">
+                            {proj.name}
+                          </h2>
+                        </button>
                         {isCurrent && <AppBadge size="sm" variant="default" label="Đang chọn" />}
                       </div>
-                      <p className="m-0 mt-1 line-clamp-2 min-h-[34px] text-xs leading-relaxed text-muted-foreground">
-                        {proj.description || "Chưa mô tả chủ đề cố định cho dự án này."}
-                      </p>
+                      {proj.description && (
+                        <p className="m-0 mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                          {proj.description}
+                        </p>
+                      )}
                     </div>
 
                     <button
@@ -193,7 +201,7 @@ export function ProjectHubPage({
                   <div className="flex items-center gap-3 text-xs text-muted-foreground tabular-nums">
                     <span className="inline-flex items-center gap-1">
                       <Film className="size-3.5" />
-                      {flowCount} flow
+                      {flowCount} video
                     </span>
                     <span>{renderCount} đã xuất</span>
                   </div>
@@ -203,7 +211,7 @@ export function ProjectHubPage({
                     iconLeft={<FolderOpen className="size-3.5" />}
                     onClick={() => onOpenProject(proj.id)}
                   >
-                    Mở Canvas
+                    Mở dự án
                   </AppButton>
                 </div>
               </article>
@@ -213,15 +221,12 @@ export function ProjectHubPage({
           <button
             type="button"
             onClick={onCreateProject}
-            className="ui-transition flex min-h-[220px] flex-col items-center justify-center gap-2 rounded-[12px] border border-dashed border-border-strong bg-card/40 p-6 text-center hover:border-primary hover:bg-card"
+            className="ui-transition flex min-h-[190px] flex-col items-center justify-center gap-2 rounded-[12px] border border-dashed border-border-strong bg-card/40 p-6 text-center hover:border-primary hover:bg-card"
           >
             <span className="inline-flex size-10 items-center justify-center rounded-full bg-secondary text-foreground">
               <Plus className="size-5" />
             </span>
             <span className="text-sm font-semibold text-foreground">Tạo dự án mới</span>
-            <span className="max-w-52 text-xs text-muted-foreground">
-              Khóa chủ đề, bộ nhân vật, khổ hình, độ phân giải và nguồn gen mặc định
-            </span>
           </button>
         </div>
       </div>
