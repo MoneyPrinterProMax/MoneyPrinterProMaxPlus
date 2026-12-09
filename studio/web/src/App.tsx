@@ -3,10 +3,23 @@ import { useEffect, useRef, useState } from "react";
 import { BackendConnectDialog } from "./components/layout/BackendConnectDialog";
 import { StudioShell, type StudioTab } from "./components/layout/StudioShell";
 import { Toaster } from "./components/ui/Toaster";
+import { IngredientsPage } from "./features/ingredients/IngredientsPage";
+import { ProjectDialog } from "./features/projects/ProjectDialog";
+import { buildRemixPayload } from "./features/projects/utils/ingredientMentions";
 import { SettingsPage, type SettingsSection } from "./features/settings/SettingsPage";
 import { StudioPage } from "./features/studio/StudioPage";
 import { TasksPage } from "./features/tasks/TasksPage";
-import { ApiError, fetchBootstrap, fetchCatalogs } from "./shared/api";
+import {
+  ApiError,
+  fetchBootstrap,
+  fetchCatalogs,
+  fetchIngredients,
+  fetchProjects,
+  setActiveProject,
+  type TaskProjectLink,
+  type TaskStatusRecord,
+  type TaskVideoPayload,
+} from "./shared/api";
 import {
   type BackendInfo,
   clearRemoteBackend,
@@ -15,6 +28,7 @@ import {
   LOCAL_SERVER_ID,
   resetBackendInfoCache,
 } from "./shared/tauri";
+import { toast } from "./shared/toastStore";
 
 function readInitialTheme(): "dark" | "light" {
   try {
@@ -32,6 +46,13 @@ export function App() {
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [connectionRevision, setConnectionRevision] = useState(0);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [projectDialogMode, setProjectDialogMode] = useState<"create" | "edit" | null>(null);
+  const [remixSeed, setRemixSeed] = useState<{
+    seq: number;
+    params: TaskVideoPayload;
+    ingredientIds: string[];
+  } | null>(null);
+  const remixSeqRef = useRef(0);
   const promptedRevisionRef = useRef(-1);
 
   useEffect(() => {
@@ -100,6 +121,53 @@ export function App() {
     staleTime: 60_000,
   });
 
+  const projectsQuery = useQuery({
+    queryKey: ["studio-projects", serverKey],
+    queryFn: fetchProjects,
+    enabled: canQueryBackend,
+    staleTime: 30_000,
+  });
+
+  const ingredientsQuery = useQuery({
+    queryKey: ["studio-ingredients", serverKey],
+    queryFn: () => fetchIngredients({ include_global: true }),
+    enabled: canQueryBackend,
+    staleTime: 30_000,
+  });
+
+  const projects = projectsQuery.data?.projects ?? [];
+  const activeProject =
+    projects.find((p) => p.id === projectsQuery.data?.active_project_id) ?? projects[0] ?? null;
+  const projectTemplates = projectsQuery.data?.templates ?? [];
+  const projectTaskCounts = projectsQuery.data?.task_counts ?? {};
+  const ingredients = ingredientsQuery.data?.ingredients ?? [];
+
+  async function handleSelectProject(projectId: string) {
+    try {
+      await setActiveProject(projectId);
+      await queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
+      await queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể chuyển dự án");
+    }
+  }
+
+  async function handleRemixTask(task: TaskStatusRecord, link?: TaskProjectLink | null) {
+    const targetProject =
+      (link?.project_id ? projects.find((p) => p.id === link.project_id) : null) ?? activeProject;
+    if (targetProject && targetProject.id !== activeProject?.id) {
+      await handleSelectProject(targetProject.id);
+    }
+    remixSeqRef.current += 1;
+    setRemixSeed({
+      seq: remixSeqRef.current,
+      params: buildRemixPayload(targetProject?.default_params ?? {}, task, link),
+      ingredientIds: link?.ingredient_ids ?? targetProject?.pinned_ingredient_ids ?? [],
+    });
+    setActiveTab("studio");
+    toast.success("Đã nạp lại cấu hình vào Studio");
+  }
+
   useEffect(() => {
     if (!bootstrapQuery.error) return;
     if (promptedRevisionRef.current !== connectionRevision) {
@@ -155,6 +223,12 @@ export function App() {
       backendStarting={backendStarting}
       backendError={hasBackendError}
       isRemote={isRemote}
+      projects={projects}
+      activeProject={activeProject}
+      projectTaskCounts={projectTaskCounts}
+      onSelectProject={(pid) => void handleSelectProject(pid)}
+      onCreateProject={() => setProjectDialogMode("create")}
+      onEditProject={() => setProjectDialogMode("edit")}
       onOpenConnection={handleOpenConnection}
     >
       {activeTab === "studio" && (
@@ -164,16 +238,30 @@ export function App() {
           catalogs={catalogsQuery.data}
           bootstrap={bootstrapQuery.data}
           isRemote={isRemote}
+          activeProject={activeProject}
+          ingredients={ingredients}
+          remixSeed={remixSeed}
           onOpenSocialSettings={() => {
             setSettingsSection("social");
             setActiveTab("settings");
           }}
         />
       )}
+      {activeTab === "ingredients" && (
+        <IngredientsPage
+          key={serverKey}
+          activeProject={activeProject}
+          ingredients={ingredients}
+          catalogs={catalogsQuery.data}
+        />
+      )}
       {activeTab === "tasks" && (
         <TasksPage
           key={serverKey}
           serverId={serverId}
+          projects={projects}
+          activeProject={activeProject}
+          onRemixTask={(task, link) => void handleRemixTask(task, link)}
           onCreateNew={() => setActiveTab("studio")}
           onOpenSocialSettings={() => {
             setSettingsSection("social");
@@ -201,6 +289,20 @@ export function App() {
         open={connectOpen}
         onClose={() => setConnectOpen(false)}
         onConnected={handleBackendConnected}
+      />
+      <ProjectDialog
+        open={projectDialogMode !== null}
+        mode={projectDialogMode ?? "create"}
+        project={activeProject}
+        templates={projectTemplates}
+        canDelete={projects.length > 1}
+        onClose={() => setProjectDialogMode(null)}
+        onSaved={() => {
+          void queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
+          void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
+          void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
+          void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+        }}
       />
       <Toaster />
     </StudioShell>

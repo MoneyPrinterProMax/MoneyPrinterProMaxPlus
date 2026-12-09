@@ -72,7 +72,7 @@ export function AppTabs<K extends string = string>({
       role="tablist"
       aria-label={ariaLabel}
       className={[
-        "inline-flex items-center gap-1 overflow-x-auto overflow-y-hidden",
+        "inline-flex max-w-full items-center gap-1 overflow-x-auto overflow-y-hidden",
         variant === "segmented"
           ? "rounded-[8px] border border-border bg-muted p-1"
           : variant === "underline"

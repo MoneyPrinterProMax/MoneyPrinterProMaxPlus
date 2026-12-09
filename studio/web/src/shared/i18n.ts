@@ -4,8 +4,21 @@ export const VI = {
   brandName: "MPPMP",
   appTitle: "Tạo video",
   tabStudio: "Tạo",
+  tabIngredients: "Nguyên liệu",
   tabTasks: "Lịch sử",
   tabSettings: "Cài đặt",
+  projectLabel: "Dự án",
+  newProjectBtn: "Dự án mới",
+  editProjectBtn: "Sửa dự án",
+  saveProjectBtn: "Lưu dự án",
+  addIngredientBtn: "Thêm nguyên liệu",
+  pinBtn: "Ghim",
+  pinnedBtn: "Đã ghim",
+  compileScenesBtn: "Biên dịch cảnh AI",
+  reloadToStudioBtn: "Nạp lại",
+  saveAsIngredientBtn: "Lưu nguyên liệu",
+  allProjectsFilter: "Mọi dự án",
+  currentProjectFilter: "Dự án này",
   themeLabel: "Giao diện",
   themeLight: "Chế độ sáng",
   themeDark: "Chế độ tối",
@@ -146,3 +159,16 @@ export const CROSS_POST_STATE_VI: Record<string, string> = {
   complete: "Đã đăng",
   failed: "Thất bại",
 };
+
+export const INGREDIENT_KIND_VI = {
+  character: "Nhân vật",
+  location: "Bối cảnh",
+  product: "Sản phẩm",
+  footage: "Tư liệu",
+  audio: "Nhạc nền",
+} as const;
+
+export const INGREDIENT_SCOPE_VI = {
+  project: "Dự án này",
+  global: "Dùng chung",
+} as const;

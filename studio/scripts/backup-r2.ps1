@@ -126,6 +126,15 @@ try {
         Invoke-RcloneStep -Arguments $bgmArgs
     }
 
+    $studioSrc = Join-Path $storageDir "studio"
+    if (Test-Path -LiteralPath $studioSrc -PathType Container) {
+        $studioArgs = @($modeName, $studioSrc, "$baseDest/studio", "--exclude", "*.lock", "--exclude", "*.tmp", "--exclude", ".*")
+        if ($Sync) {
+            $studioArgs += @("--backup-dir", "$baseDest/archive/$stamp/studio")
+        }
+        Invoke-RcloneStep -Arguments $studioArgs
+    }
+
     $configPath = Join-Path $resolvedHome "config.toml"
     if ($RedisDataDir -and (Test-Path -LiteralPath $configPath -PathType Leaf)) {
         $rdbSrc = Join-Path $RedisDataDir "dump.rdb"

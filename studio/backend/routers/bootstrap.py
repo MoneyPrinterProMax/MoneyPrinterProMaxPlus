@@ -16,7 +16,7 @@ from app.config import config
 from app.services import state as sm
 from app.services import video as video_service
 from app.utils import utils
-from studio.backend import hw_codec, whisper_http
+from studio.backend import hw_codec, project_store, whisper_http
 
 router = APIRouter()
 
@@ -88,6 +88,7 @@ def get_bootstrap() -> dict[str, object]:
         "model_size": str(whisper_snapshot.get("model_size") or "large-v3"),
         "device": str(whisper_snapshot.get("device") or "cpu"),
     }
+    store_counts = project_store.get_store_counts()
 
     return {
         "app_name": "MoneyPrinterProMaxPlus",
@@ -102,6 +103,9 @@ def get_bootstrap() -> dict[str, object]:
         "redis_enabled": bool(app_snapshot.get("enable_redis", False)),
         "active_task_count": active_count,
         "total_task_count": len(task_ids),
+        "active_project_id": store_counts["active_project_id"],
+        "project_count": store_counts["project_count"],
+        "ingredient_count": store_counts["ingredient_count"],
         "active_llm_provider": str(app_snapshot.get("llm_provider") or "moonshot"),
         "active_voice_name": str(ui_snapshot.get("voice_name") or ""),
         "video_codec_configured": codec_configured,

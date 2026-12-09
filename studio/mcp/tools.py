@@ -251,6 +251,9 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "video_language": {"type": "string", "default": ""},
                 "paragraph_number": {"type": "integer", "minimum": 1, "maximum": 10, "default": 1},
                 "video_script_prompt": {"type": "string", "default": ""},
+                "project_id": {"type": "string", "default": ""},
+                "ingredient_ids": {"type": "array", "items": {"type": "string"}, "default": []},
+                "compile_scenes": {"type": "boolean", "default": True},
                 "include_terms": {"type": "boolean", "default": True},
                 "terms_amount": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
             },
@@ -308,6 +311,9 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "enum": ["video", "audio_only", "subtitle_only"],
                     "default": "video",
                 },
+                "project_id": {"type": "string", "default": ""},
+                "ingredient_ids": {"type": "array", "items": {"type": "string"}, "default": []},
+                "compile_scenes": {"type": "boolean", "default": True},
                 "video_subject": {"type": "string", "default": ""},
                 "video_script": {"type": "string", "default": ""},
                 "video_terms": {
@@ -509,14 +515,135 @@ _BASE_TOOLS: list[dict[str, Any]] = [
             "openWorldHint": True,
         },
     },
+    {
+        "name": "studio_list_projects",
+        "description": "List Studio projects, active project ID, archetype templates, and task counts.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_upsert_project",
+        "description": (
+            "Create, update, switch active, or delete a Studio project (channel/format profile). "
+            "Omit project_id to create from template_id; pass project_id + delete=true to delete."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "default": ""},
+                "name": {"type": "string", "default": ""},
+                "template_id": {
+                    "type": "string",
+                    "enum": ["koc_review", "timelapse_makeover", "story_horizontal", "blank"],
+                    "default": "blank",
+                },
+                "description": {"type": "string", "default": ""},
+                "visual_style_prompt": {"type": "string"},
+                "default_params": {"type": "object"},
+                "pinned_ingredient_ids": {"type": "array", "items": {"type": "string"}},
+                "social_defaults": {"type": "object"},
+                "set_active": {"type": "boolean", "default": True},
+                "delete": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_list_ingredients",
+        "description": "List named Google-Flow-style Ingredients (characters, locations, products, footage, audio).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "default": ""},
+                "include_global": {"type": "boolean", "default": True},
+                "kind": {
+                    "type": "string",
+                    "enum": ["", "character", "location", "product", "footage", "audio"],
+                    "default": "",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_upsert_ingredient",
+        "description": (
+            "Create, update, delete, or promote from local/task material into an Ingredient "
+            "with locked identity prompts, facts, voice, or clip bindings."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ingredient_id": {"type": "string", "default": ""},
+                "name": {"type": "string", "default": ""},
+                "tag": {"type": "string", "default": ""},
+                "kind": {
+                    "type": "string",
+                    "enum": ["character", "location", "product", "footage", "audio"],
+                },
+                "scope": {"type": "string", "enum": ["global", "project"]},
+                "project_id": {"type": "string", "default": ""},
+                "anchor_prompt": {"type": "string"},
+                "facts": {
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}},
+                    ]
+                },
+                "voice_name": {"type": "string"},
+                "voice_rate": {"type": "number", "minimum": 0.5, "maximum": 2.0},
+                "bgm_file": {"type": "string"},
+                "bgm_volume": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                "local_material_files": {"type": "array", "items": {"type": "string"}},
+                "from_material": {
+                    "type": "object",
+                    "properties": {
+                        "source_type": {"type": "string", "enum": ["local_material", "task_video"]},
+                        "filename": {"type": "string"},
+                        "task_id": {"type": "string"},
+                    },
+                    "required": ["source_type", "filename"],
+                },
+                "delete": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
 ]
 
 _LOCAL_FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_upload_local_file",
         "description": (
-            "Upload a video/image clip or BGM audio file from the client machine into Studio "
-            "storage and return its stored filename."
+            "Upload a video/image clip, BGM audio file, or Ingredient reference image from the "
+            "client machine into Studio storage."
         ),
         "inputSchema": {
             "type": "object",
@@ -524,8 +651,13 @@ _LOCAL_FILE_TOOLS: list[dict[str, Any]] = [
                 "file_path": {"type": "string", "minLength": 1},
                 "kind": {
                     "type": "string",
-                    "enum": ["video_material", "bgm"],
+                    "enum": ["video_material", "bgm", "ingredient_asset"],
                     "default": "video_material",
+                },
+                "ingredient_id": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Required when kind='ingredient_asset'.",
                 },
             },
             "required": ["file_path"],
@@ -807,12 +939,46 @@ async def _handle_list_catalogs(requester: StudioRequester, args: dict[str, Any]
 
 
 async def _handle_generate_script(requester: StudioRequester, args: dict[str, Any]) -> dict[str, Any]:
-    subject = str(args.get("video_subject") or "").strip()
-    if not subject:
+    raw_subject = str(args.get("video_subject") or "").strip()
+    if not raw_subject:
         raise McpToolError("video_subject is required")
     language = str(args.get("video_language") or "").strip()
     paragraph_number = _clamp_int(args.get("paragraph_number"), 1, 1, 10)
     script_prompt = str(args.get("video_script_prompt") or "")
+    explicit_pid = str(args.get("project_id") or "").strip()
+    raw_ings = args.get("ingredient_ids")
+    explicit_ings = (
+        [str(i).strip() for i in raw_ings if str(i).strip()]
+        if isinstance(raw_ings, list)
+        else []
+    )
+    compile_scenes = bool(args.get("compile_scenes", True))
+    terms_amount = _clamp_int(args.get("terms_amount"), 5, 1, 20)
+
+    subject = raw_subject
+    custom_system_prompt = ""
+    pid = explicit_pid
+    use_project_compile = bool(explicit_pid or explicit_ings or "@" in raw_subject)
+    if use_project_compile:
+        if not pid:
+            boot = await requester.request_json("GET", "/api/studio/bootstrap")
+            pid = str(boot.get("active_project_id") or "default")
+        compiled = await requester.request_json(
+            "POST",
+            f"/api/studio/projects/{quote(pid, safe='')}/compile",
+            json_body={
+                "video_subject": raw_subject,
+                "ingredient_ids": explicit_ings,
+                "amount": terms_amount,
+                "video_script_prompt": script_prompt,
+            },
+        )
+        subject = str(compiled.get("clean_subject") or raw_subject)
+        script_prompt = str(compiled.get("video_script_prompt") or script_prompt)
+        custom_system_prompt = str(compiled.get("custom_system_prompt") or "")
+        if not language:
+            proj_defaults = (compiled.get("project") or {}).get("default_params") or {}
+            language = str(proj_defaults.get("video_language") or "")
 
     script_resp = _unwrap_upstream(
         await requester.request_json(
@@ -823,30 +989,46 @@ async def _handle_generate_script(requester: StudioRequester, args: dict[str, An
                 "video_language": language,
                 "paragraph_number": paragraph_number,
                 "video_script_prompt": script_prompt,
+                "custom_system_prompt": custom_system_prompt,
             },
         )
     )
     video_script = str((script_resp or {}).get("video_script") or "")
     terms: list[str] = []
     if args.get("include_terms", True):
-        amount = _clamp_int(args.get("terms_amount"), 5, 1, 20)
-        terms_resp = _unwrap_upstream(
-            await requester.request_json(
+        if use_project_compile and compile_scenes:
+            compiled_after = await requester.request_json(
                 "POST",
-                "/api/v1/terms",
+                f"/api/studio/projects/{quote(pid or 'default', safe='')}/compile",
                 json_body={
                     "video_subject": subject,
                     "video_script": video_script,
-                    "amount": amount,
+                    "ingredient_ids": explicit_ings,
+                    "amount": terms_amount,
                 },
             )
-        )
-        terms = list((terms_resp or {}).get("video_terms") or [])
-    return {
+            terms = list(compiled_after.get("video_terms") or [])
+        else:
+            terms_resp = _unwrap_upstream(
+                await requester.request_json(
+                    "POST",
+                    "/api/v1/terms",
+                    json_body={
+                        "video_subject": subject,
+                        "video_script": video_script,
+                        "amount": terms_amount,
+                    },
+                )
+            )
+            terms = list((terms_resp or {}).get("video_terms") or [])
+    result: dict[str, Any] = {
         "video_subject": subject,
         "video_script": video_script,
         "video_terms": terms,
     }
+    if pid:
+        result["project_id"] = pid
+    return result
 
 
 async def _handle_generate_social_metadata(requester: StudioRequester, args: dict[str, Any]) -> dict[str, Any]:
@@ -886,9 +1068,50 @@ async def _handle_create_video(
 
     bootstrap = await requester.request_json("GET", "/api/studio/bootstrap")
     machine = bootstrap.get("machine") or {}
-    defaults = machine.get("defaults") or {}
+    defaults = dict(machine.get("defaults") or {})
 
-    voice_name = str(args.get("voice_name") or "").strip() or str(defaults.get("voice_name") or "").strip()
+    explicit_pid = str(args.get("project_id") or "").strip()
+    active_pid = str(bootstrap.get("active_project_id") or "").strip()
+    resolved_pid = explicit_pid or active_pid
+    raw_ings = args.get("ingredient_ids")
+    explicit_ings = (
+        [str(i).strip() for i in raw_ings if str(i).strip()]
+        if isinstance(raw_ings, list)
+        else []
+    )
+    compiled: dict[str, Any] = {}
+    has_project_signals = bool(
+        explicit_pid
+        or explicit_ings
+        or "@" in subject
+        or "@" in script
+        or (active_pid and active_pid != "default")
+        or (active_pid and int(bootstrap.get("ingredient_count") or 0) > 0)
+    )
+    if resolved_pid and has_project_signals:
+        compiled = await requester.request_json(
+            "POST",
+            f"/api/studio/projects/{quote(resolved_pid, safe='')}/compile",
+            json_body={
+                "video_subject": subject,
+                "video_script": script,
+                "ingredient_ids": explicit_ings,
+            },
+        )
+        subject = str(compiled.get("clean_subject") or subject)
+        script = str(compiled.get("clean_script") or script)
+        proj_defaults = (compiled.get("project") or {}).get("default_params") or {}
+        defaults.update({k: v for k, v in proj_defaults.items() if v is not None})
+        explicit_ings = list(compiled.get("resolved_ingredient_ids") or explicit_ings)
+
+    if not language:
+        language = str(defaults.get("video_language") or "").strip()
+
+    voice_name = (
+        str(args.get("voice_name") or "").strip()
+        or str(compiled.get("suggested_voice_name") or "").strip()
+        or str(defaults.get("voice_name") or "").strip()
+    )
     if not voice_name and language.lower().startswith("vi"):
         voice_name = "vi-VN-HoaiMyNeural-Female"
 
@@ -897,6 +1120,9 @@ async def _handle_create_video(
         font_name = "BeVietnamPro-Bold.ttf"
 
     local_files = _clean_material_filenames(args.get("local_files"))
+    if not local_files and compiled.get("suggested_local_materials"):
+        local_files = _clean_material_filenames(compiled.get("suggested_local_materials"))
+
     video_source = str(args.get("video_source") or "").strip()
     if not video_source:
         video_source = "local" if local_files else str(defaults.get("video_source") or "pexels")
@@ -907,10 +1133,25 @@ async def _handle_create_video(
             f"video_source='{video_source}' creates paid charges. Ask the user to confirm before setting confirm_paid_source=true."
         )
 
-    bgm_file = str(args.get("bgm_file") or "").strip()
+    bgm_file = (
+        str(args.get("bgm_file") or "").strip()
+        or str(compiled.get("suggested_bgm_file") or "").strip()
+        or str(defaults.get("bgm_file") or "").strip()
+    )
     bgm_type = str(args.get("bgm_type") or defaults.get("bgm_type") or "random").strip()
     if bgm_file and bgm_type == "random":
         bgm_type = "custom"
+
+    default_voice_rate = (
+        compiled["suggested_voice_rate"]
+        if compiled.get("suggested_voice_rate") is not None
+        else float(defaults.get("voice_rate") or 1.0)
+    )
+    default_bgm_vol = (
+        compiled["suggested_bgm_volume"]
+        if compiled.get("suggested_bgm_volume") is not None
+        else float(defaults.get("bgm_volume") or 0.2)
+    )
 
     if mode == "audio_only":
         endpoint = "/api/v1/audio"
@@ -918,10 +1159,10 @@ async def _handle_create_video(
             "video_script": script,
             "video_language": language,
             "voice_volume": _clamp_float(args.get("voice_volume"), 1.0, 0.0, 2.0),
-            "voice_rate": _clamp_float(args.get("voice_rate"), 1.0, 0.5, 2.0),
+            "voice_rate": _clamp_float(args.get("voice_rate"), float(default_voice_rate), 0.5, 2.0),
             "bgm_type": bgm_type,
             "bgm_file": bgm_file,
-            "bgm_volume": _clamp_float(args.get("bgm_volume"), float(defaults.get("bgm_volume") or 0.2), 0.0, 1.0),
+            "bgm_volume": _clamp_float(args.get("bgm_volume"), float(default_bgm_vol), 0.0, 1.0),
             "video_source": video_source,
         }
         if voice_name:
@@ -932,11 +1173,11 @@ async def _handle_create_video(
             "video_script": script,
             "video_language": language,
             "voice_volume": _clamp_float(args.get("voice_volume"), 1.0, 0.0, 2.0),
-            "voice_rate": _clamp_float(args.get("voice_rate"), 1.0, 0.5, 2.0),
+            "voice_rate": _clamp_float(args.get("voice_rate"), float(default_voice_rate), 0.5, 2.0),
             "bgm_type": bgm_type,
             "bgm_file": bgm_file,
-            "bgm_volume": _clamp_float(args.get("bgm_volume"), float(defaults.get("bgm_volume") or 0.2), 0.0, 1.0),
-            "subtitle_enabled": bool(args.get("subtitle_enabled", True)),
+            "bgm_volume": _clamp_float(args.get("bgm_volume"), float(default_bgm_vol), 0.0, 1.0),
+            "subtitle_enabled": bool(args.get("subtitle_enabled", defaults.get("subtitle_enabled", True))),
             "subtitle_position": str(args.get("subtitle_position") or defaults.get("subtitle_position") or "bottom"),
             "subtitle_display_mode": str(
                 args.get("subtitle_display_mode") or defaults.get("subtitle_display_mode") or "sentence"
@@ -944,7 +1185,7 @@ async def _handle_create_video(
             "subtitle_animation": str(
                 args.get("subtitle_animation") or defaults.get("subtitle_animation") or "none"
             ),
-            "font_size": _clamp_int(args.get("font_size"), 60, 12, 200),
+            "font_size": _clamp_int(args.get("font_size"), int(defaults.get("font_size") or 60), 12, 200),
             "video_source": video_source,
         }
         if voice_name:
@@ -954,34 +1195,59 @@ async def _handle_create_video(
     else:
         endpoint = "/api/v1/videos"
         recommended_threads = machine.get("recommended_n_threads") or 2
+        compiled_terms = list(compiled.get("video_terms") or [])
+        should_use_compiled_terms = (
+            args.get("video_terms") is None
+            and bool(args.get("compile_scenes", True))
+            and video_source != "local"
+            and bool(compiled.get("resolved_ingredient_ids") or (compiled.get("project") or {}).get("visual_style_prompt"))
+            and bool(compiled_terms)
+        )
         concat_mode = str(args.get("video_concat_mode") or "").strip().lower()
         if concat_mode not in {"random", "sequential"}:
-            concat_mode = "sequential" if len(local_files) >= 2 else "random"
-        raw_transition = str(args.get("video_transition_mode") or "None").strip().lower()
+            default_concat = str(defaults.get("video_concat_mode") or "").strip().lower()
+            if len(local_files) >= 2 or should_use_compiled_terms:
+                concat_mode = "sequential"
+            elif default_concat in {"random", "sequential"}:
+                concat_mode = default_concat
+            else:
+                concat_mode = "random"
+        raw_transition = str(
+            args.get("video_transition_mode")
+            if args.get("video_transition_mode") is not None
+            else (defaults.get("video_transition_mode") or "None")
+        ).strip().lower()
         transition_map = {
             m.lower(): m for m in ("None", "Shuffle", "FadeIn", "FadeOut", "SlideIn", "SlideOut", "ZoomIn", "ZoomOut")
         }
         transition_mode = transition_map.get(raw_transition, "None")
-        image_motion = str(args.get("image_motion") or "zoom").strip().lower()
+        image_motion = str(args.get("image_motion") or defaults.get("image_motion") or "zoom").strip().lower()
         if image_motion not in {"static", "zoom"}:
             image_motion = "zoom"
         body = {
             "video_subject": subject,
             "video_script": script,
-            "video_aspect": str(args.get("video_aspect") or "9:16"),
+            "video_aspect": str(args.get("video_aspect") or defaults.get("video_aspect") or "9:16"),
             "video_source": video_source,
             "video_language": language,
-            "video_clip_duration": _clamp_int(args.get("video_clip_duration"), 5, 1, 15),
+            "video_clip_duration": _clamp_int(
+                args.get("video_clip_duration"), int(defaults.get("video_clip_duration") or 5), 1, 15
+            ),
             "video_count": _clamp_int(args.get("video_count"), 1, 1, 5),
-            "paragraph_number": _clamp_int(args.get("paragraph_number"), 1, 1, 10),
+            "paragraph_number": _clamp_int(
+                args.get("paragraph_number"), int(defaults.get("paragraph_number") or 1), 1, 10
+            ),
             "video_concat_mode": concat_mode,
             "video_transition_mode": transition_mode,
             "image_motion": image_motion,
+            "match_materials_to_script": bool(
+                should_use_compiled_terms or defaults.get("match_materials_to_script", False)
+            ),
             "voice_volume": _clamp_float(args.get("voice_volume"), 1.0, 0.0, 2.0),
-            "voice_rate": _clamp_float(args.get("voice_rate"), 1.0, 0.5, 2.0),
+            "voice_rate": _clamp_float(args.get("voice_rate"), float(default_voice_rate), 0.5, 2.0),
             "bgm_type": bgm_type,
             "bgm_file": bgm_file,
-            "bgm_volume": _clamp_float(args.get("bgm_volume"), float(defaults.get("bgm_volume") or 0.2), 0.0, 1.0),
+            "bgm_volume": _clamp_float(args.get("bgm_volume"), float(default_bgm_vol), 0.0, 1.0),
             "subtitle_enabled": bool(args.get("subtitle_enabled", defaults.get("subtitle_enabled", True))),
             "subtitle_position": str(args.get("subtitle_position") or defaults.get("subtitle_position") or "bottom"),
             "subtitle_display_mode": str(
@@ -990,15 +1256,21 @@ async def _handle_create_video(
             "subtitle_animation": str(
                 args.get("subtitle_animation") or defaults.get("subtitle_animation") or "none"
             ),
-            "font_size": _clamp_int(args.get("font_size"), 60, 12, 200),
+            "font_size": _clamp_int(args.get("font_size"), int(defaults.get("font_size") or 60), 12, 200),
             "n_threads": _clamp_int(args.get("n_threads"), int(recommended_threads), 1, 16),
         }
         if voice_name:
             body["voice_name"] = voice_name
         if font_name:
             body["font_name"] = font_name
+        if compiled.get("custom_system_prompt"):
+            body["custom_system_prompt"] = str(compiled["custom_system_prompt"])
+        if compiled.get("video_script_prompt"):
+            body["video_script_prompt"] = str(compiled["video_script_prompt"])
         if args.get("video_terms") is not None:
             body["video_terms"] = args["video_terms"]
+        elif should_use_compiled_terms:
+            body["video_terms"] = compiled_terms
         if local_files:
             body["video_materials"] = [
                 {"provider": "local", "url": filename, "duration": 0}
@@ -1014,6 +1286,17 @@ async def _handle_create_video(
     if not task_id:
         raise McpToolError("Backend did not return a task_id")
 
+    if resolved_pid:
+        await requester.request_json(
+            "POST",
+            f"/api/studio/tasks/{quote(task_id, safe='')}/link",
+            json_body={
+                "project_id": resolved_pid,
+                "ingredient_ids": explicit_ings,
+                "params_snapshot": body,
+            },
+        )
+
     if bool(args.get("wait", False)):
         timeout = _clamp_int(args.get("timeout_seconds"), 600, 10, 1200)
         waited = await _wait_for_task(
@@ -1024,9 +1307,9 @@ async def _handle_create_video(
             poll_interval_seconds=2.5,
             wait_for_publish=False,
         )
-        return {"queued": True, "mode": mode, **waited}
+        return {"queued": True, "mode": mode, "project_id": resolved_pid, **waited}
 
-    return {"queued": True, "mode": mode, "task_id": task_id}
+    return {"queued": True, "mode": mode, "project_id": resolved_pid, "task_id": task_id}
 
 
 async def _handle_get_task(
@@ -1142,13 +1425,120 @@ async def _handle_publish_video(
     return {"queued": queued}
 
 
+async def _handle_list_projects(requester: StudioRequester) -> dict[str, Any]:
+    return await requester.request_json("GET", "/api/studio/projects")
+
+
+async def _handle_upsert_project(requester: StudioRequester, args: dict[str, Any]) -> dict[str, Any]:
+    pid = str(args.get("project_id") or "").strip()
+    if bool(args.get("delete", False)):
+        if not pid:
+            raise McpToolError("project_id is required when delete=true")
+        return await requester.request_json("DELETE", f"/api/studio/projects/{quote(pid, safe='')}")
+
+    if pid:
+        patch: dict[str, Any] = {}
+        for field in (
+            "name",
+            "description",
+            "visual_style_prompt",
+            "default_params",
+            "pinned_ingredient_ids",
+            "social_defaults",
+        ):
+            if field in args and args[field] is not None:
+                patch[field] = args[field]
+        result = (
+            await requester.request_json("PATCH", f"/api/studio/projects/{quote(pid, safe='')}", json_body=patch)
+            if patch
+            else {}
+        )
+        if args.get("set_active") is True:
+            result = await requester.request_json("PUT", "/api/studio/projects/active", json_body={"project_id": pid})
+        return result
+
+    name = str(args.get("name") or "").strip()
+    if not name:
+        raise McpToolError("name is required when creating a project")
+    body: dict[str, Any] = {
+        "name": name,
+        "template_id": str(args.get("template_id") or "blank"),
+        "description": str(args.get("description") or ""),
+        "set_active": bool(args.get("set_active", True)),
+    }
+    for field in ("visual_style_prompt", "default_params", "social_defaults"):
+        if args.get(field) is not None:
+            body[field] = args[field]
+    return await requester.request_json("POST", "/api/studio/projects", json_body=body)
+
+
+async def _handle_list_ingredients(requester: StudioRequester, args: dict[str, Any]) -> dict[str, Any]:
+    query: dict[str, Any] = {"include_global": bool(args.get("include_global", True))}
+    if str(args.get("project_id") or "").strip():
+        query["project_id"] = str(args["project_id"]).strip()
+    if str(args.get("kind") or "").strip():
+        query["kind"] = str(args["kind"]).strip().lower()
+    return await requester.request_json("GET", "/api/studio/ingredients", query=query)
+
+
+async def _handle_upsert_ingredient(requester: StudioRequester, args: dict[str, Any]) -> dict[str, Any]:
+    iid = str(args.get("ingredient_id") or "").strip()
+    if bool(args.get("delete", False)):
+        if not iid:
+            raise McpToolError("ingredient_id is required when delete=true")
+        return await requester.request_json("DELETE", f"/api/studio/ingredients/{quote(iid, safe='')}")
+
+    from_mat = args.get("from_material")
+    if isinstance(from_mat, dict):
+        body = {
+            "source_type": str(from_mat.get("source_type") or ""),
+            "filename": str(from_mat.get("filename") or ""),
+            "task_id": str(from_mat.get("task_id") or ""),
+            "name": str(args.get("name") or ""),
+            "tag": str(args.get("tag") or ""),
+            "kind": str(args.get("kind") or ""),
+            "scope": str(args.get("scope") or "project"),
+            "project_id": str(args.get("project_id") or ""),
+            "anchor_prompt": str(args.get("anchor_prompt") or ""),
+        }
+        return await requester.request_json("POST", "/api/studio/ingredients/from-material", json_body=body)
+
+    payload: dict[str, Any] = {}
+    for field in (
+        "name",
+        "tag",
+        "kind",
+        "scope",
+        "project_id",
+        "anchor_prompt",
+        "facts",
+        "voice_name",
+        "voice_rate",
+        "bgm_file",
+        "bgm_volume",
+        "local_material_files",
+    ):
+        if field in args and args[field] is not None:
+            payload[field] = args[field]
+
+    if iid:
+        return await requester.request_json("PATCH", f"/api/studio/ingredients/{quote(iid, safe='')}", json_body=payload)
+
+    if not str(payload.get("name") or "").strip():
+        raise McpToolError("name is required when creating an ingredient")
+    return await requester.request_json("POST", "/api/studio/ingredients", json_body=payload)
+
+
 async def _handle_upload_local_file(requester: StudioRequester, args: dict[str, Any]) -> dict[str, Any]:
     raw_path = str(args.get("file_path") or "").strip()
     if not raw_path:
         raise McpToolError("file_path is required")
     kind = str(args.get("kind") or "video_material").strip().lower()
-    if kind not in {"video_material", "bgm"}:
-        raise McpToolError("kind must be 'video_material' or 'bgm'")
+    if kind not in {"video_material", "bgm", "ingredient_asset"}:
+        raise McpToolError("kind must be 'video_material', 'bgm', or 'ingredient_asset'")
+    ingredient_id = str(args.get("ingredient_id") or "").strip()
+    if kind == "ingredient_asset" and not ingredient_id:
+        raise McpToolError("ingredient_id is required when kind='ingredient_asset'")
 
     try:
         resolved = Path(raw_path).expanduser().resolve()
@@ -1165,6 +1555,21 @@ async def _handle_upload_local_file(requester: StudioRequester, args: dict[str, 
 
     mime_type, _ = mimetypes.guess_type(resolved.name)
     data = resolved.read_bytes()
+    if kind == "ingredient_asset":
+        resp = await requester.request_json(
+            "POST",
+            f"/api/studio/ingredients/{quote(ingredient_id, safe='')}/assets",
+            multipart_file=("file", resolved.name, data, mime_type or "application/octet-stream"),
+        )
+        return {
+            "kind": kind,
+            "ingredient_id": ingredient_id,
+            "source_name": resolved.name,
+            "asset": resp.get("asset"),
+            "warnings": (resp.get("asset") or {}).get("warnings", []),
+            "size_bytes": size_bytes,
+        }
+
     endpoint = "/api/v1/video_materials" if kind == "video_material" else "/api/v1/musics"
     resp = _unwrap_upstream(
         await requester.request_json(
@@ -1270,6 +1675,14 @@ async def call_tool(
         return await _handle_delete_task(requester, arguments)
     if name == "studio_publish_video":
         return await _handle_publish_video(requester, arguments, public_base_url=public_base_url)
+    if name == "studio_list_projects":
+        return await _handle_list_projects(requester)
+    if name == "studio_upsert_project":
+        return await _handle_upsert_project(requester, arguments)
+    if name == "studio_list_ingredients":
+        return await _handle_list_ingredients(requester, arguments)
+    if name == "studio_upsert_ingredient":
+        return await _handle_upsert_ingredient(requester, arguments)
     if name == "studio_upload_local_file":
         return await _handle_upload_local_file(requester, arguments)
     if name == "studio_download_artifact":

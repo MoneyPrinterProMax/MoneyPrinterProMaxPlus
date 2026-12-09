@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Upload } from "lucide-react";
+import { BookmarkPlus, Upload } from "lucide-react";
 import { useState } from "react";
 import { AppButton } from "../../../components/ui/AppButton";
 import { AppDialog } from "../../../components/ui/AppDialog";
@@ -7,6 +7,7 @@ import { AppTabs } from "../../../components/ui/AppTabs";
 import {
   fetchCatalogs,
   fetchLocalMaterials,
+  promoteMaterialToIngredient,
   uploadBgmFile,
   uploadMaterialFile,
 } from "../../../shared/api";
@@ -15,14 +16,21 @@ import { toast } from "../../../shared/toastStore";
 
 interface MaterialUploadDialogProps {
   open: boolean;
+  activeProjectId?: string;
   onClose: () => void;
   onUploaded: (kind: "material" | "bgm", file: string) => void;
 }
 
-export function MaterialUploadDialog({ open, onClose, onUploaded }: MaterialUploadDialogProps) {
+export function MaterialUploadDialog({
+  open,
+  activeProjectId = "default",
+  onClose,
+  onUploaded,
+}: MaterialUploadDialogProps) {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<"material" | "bgm">("material");
   const [busy, setBusy] = useState(false);
+  const [promotingFile, setPromotingFile] = useState<string | null>(null);
 
   const materialsQuery = useQuery({
     queryKey: ["local-materials"],
@@ -51,6 +59,25 @@ export function MaterialUploadDialog({ open, onClose, onUploaded }: MaterialUplo
     } finally {
       setBusy(false);
       event.target.value = "";
+    }
+  }
+
+  async function handlePromoteMaterial(file: string, displayName: string) {
+    setPromotingFile(file);
+    try {
+      await promoteMaterialToIngredient({
+        source_type: "local_material",
+        filename: file,
+        name: displayName.replace(/\.[^.]+$/, ""),
+        project_id: activeProjectId,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
+      await queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+      toast.success("Đã lưu thành nguyên liệu");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể lưu nguyên liệu");
+    } finally {
+      setPromotingFile(null);
     }
   }
 
@@ -100,12 +127,23 @@ export function MaterialUploadDialog({ open, onClose, onUploaded }: MaterialUplo
                 {(materialsQuery.data?.files ?? []).map((item) => (
                   <li
                     key={item.file}
-                    className="flex items-center justify-between px-3 py-2 tabular-nums"
+                    className="flex items-center justify-between gap-2 px-3 py-2 tabular-nums"
                   >
                     <span className="truncate font-medium text-foreground">{item.name}</span>
-                    <span className="shrink-0 text-muted-foreground">
-                      {(item.size / (1024 * 1024)).toFixed(2)} MB
-                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="text-muted-foreground">
+                        {(item.size / (1024 * 1024)).toFixed(2)} MB
+                      </span>
+                      <AppButton
+                        size="sm"
+                        variant="ghost"
+                        title={VI.saveAsIngredientBtn}
+                        aria-label={`${VI.saveAsIngredientBtn} ${item.name}`}
+                        loading={promotingFile === item.file}
+                        iconLeft={<BookmarkPlus className="size-3.5" />}
+                        onClick={() => void handlePromoteMaterial(item.file, item.name)}
+                      />
+                    </div>
                   </li>
                 ))}
               </ul>

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Download, Film, FolderOpen, Mic, Play, Share2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
@@ -7,6 +7,9 @@ import { AppCard } from "../../components/ui/AppCard";
 import {
   type BootstrapInfo,
   fetchTaskLive,
+  linkTaskToProject,
+  type StudioIngredient,
+  type StudioProject,
   submitAudioTask,
   submitVideoTask,
   type TaskVideoPayload,
@@ -20,6 +23,10 @@ import {
   resolveMediaSrc,
 } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
+import {
+  replaceTagMentions,
+  resolveMentionedIngredientIds,
+} from "../projects/utils/ingredientMentions";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
 
 interface RenderMonitorPanelProps {
@@ -28,6 +35,9 @@ interface RenderMonitorPanelProps {
   activeTaskId: string | null;
   bootstrap?: BootstrapInfo;
   isRemote?: boolean;
+  activeProject?: StudioProject | null;
+  ingredients?: StudioIngredient[];
+  selectedIngredientIds?: string[];
   onChange: (patch: Partial<TaskVideoPayload>) => void;
   onTaskSubmitted: (taskId: string) => void;
   onOpenSocialSettings?: () => void;
@@ -51,10 +61,14 @@ export function RenderMonitorPanel({
   activeTaskId,
   bootstrap,
   isRemote = false,
+  activeProject = null,
+  ingredients = [],
+  selectedIngredientIds = [],
   onChange,
   onTaskSubmitted,
   onOpenSocialSettings,
 }: RenderMonitorPanelProps) {
+  const queryClient = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [logsOpen, setLogsOpen] = useState(false);
@@ -120,14 +134,40 @@ export function RenderMonitorPanel({
         ? "items-center"
         : "items-end pb-3";
 
+  async function recordTaskLink(taskId: string, snapshot: Partial<TaskVideoPayload>) {
+    if (!activeProject) return;
+    const mentioned = resolveMentionedIngredientIds(
+      `${params.video_subject}\n${params.video_script}`,
+      ingredients,
+    );
+    const resolvedIds = Array.from(new Set([...selectedIngredientIds, ...mentioned]));
+    try {
+      await linkTaskToProject(taskId, {
+        project_id: activeProject.id,
+        ingredient_ids: resolvedIds,
+        params_snapshot: snapshot,
+      });
+      void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
+    } catch {
+      // Linking failure must not block a queued task.
+    }
+  }
+
   async function handleSubmitVideo() {
     if (!params.video_subject.trim() && !params.video_script.trim()) {
       toast.error("Vui lòng nhập chủ đề hoặc kịch bản");
       return;
     }
+    const cleanPayload: TaskVideoPayload = {
+      ...params,
+      video_subject: replaceTagMentions(params.video_subject, ingredients),
+      video_script: replaceTagMentions(params.video_script, ingredients),
+    };
     setSubmitting(true);
     try {
-      const res = await submitVideoTask(params);
+      const res = await submitVideoTask(cleanPayload);
+      await recordTaskLink(res.task_id, cleanPayload);
       onTaskSubmitted(res.task_id);
       setLogsOpen(true);
       toast.success("Đã đưa tác vụ vào hàng đợi");
@@ -143,18 +183,25 @@ export function RenderMonitorPanel({
       toast.error("Vui lòng nhập kịch bản lời đọc");
       return;
     }
+    const cleanScript = replaceTagMentions(params.video_script, ingredients);
+    const audioPayload = {
+      video_script: cleanScript,
+      video_language: params.video_language,
+      voice_name: params.voice_name,
+      voice_volume: params.voice_volume,
+      voice_rate: params.voice_rate,
+      bgm_type: params.bgm_type,
+      bgm_file: params.bgm_file,
+      bgm_volume: params.bgm_volume,
+      video_source: params.video_source,
+    };
     setSubmitting(true);
     try {
-      const res = await submitAudioTask({
-        video_script: params.video_script,
-        video_language: params.video_language,
-        voice_name: params.voice_name,
-        voice_volume: params.voice_volume,
-        voice_rate: params.voice_rate,
-        bgm_type: params.bgm_type,
-        bgm_file: params.bgm_file,
-        bgm_volume: params.bgm_volume,
-        video_source: params.video_source,
+      const res = await submitAudioTask(audioPayload);
+      await recordTaskLink(res.task_id, {
+        ...params,
+        video_subject: replaceTagMentions(params.video_subject, ingredients),
+        video_script: cleanScript,
       });
       onTaskSubmitted(res.task_id);
       setLogsOpen(true);
@@ -367,6 +414,8 @@ export function RenderMonitorPanel({
         serverId={serverId}
         taskId={activeTaskId}
         task={task}
+        paramsSnapshot={params}
+        projectSocialDefaults={activeProject?.social_defaults}
         onClose={() => setPublishOpen(false)}
         onOpenSocialSettings={onOpenSocialSettings}
         onPublished={() => void liveQuery.refetch()}

@@ -170,10 +170,14 @@ def test_http_mcp_tools_list_and_calls(mcp_client: TestClient):
     list_res = mcp_client.post("/mcp", headers=_auth_headers(), json=_rpc("tools/list"))
     assert list_res.status_code == 200
     tool_names = [t["name"] for t in list_res.json()["result"]["tools"]]
-    assert len(tool_names) == 10
+    assert len(tool_names) == 14
     assert "studio_get_status" in tool_names
     assert "studio_create_video" in tool_names
     assert "studio_publish_video" in tool_names
+    assert "studio_list_projects" in tool_names
+    assert "studio_upsert_project" in tool_names
+    assert "studio_list_ingredients" in tool_names
+    assert "studio_upsert_ingredient" in tool_names
     assert "studio_upload_local_file" not in tool_names
     assert "studio_download_artifact" not in tool_names
 
@@ -278,7 +282,7 @@ def test_stdio_mcp_subprocess_and_local_file_tools(tmp_path: Path):
     assert lines[0]["result"]["serverInfo"]["name"] == "moneyprinter-studio"
 
     stdio_tools = [t["name"] for t in lines[1]["result"]["tools"]]
-    assert len(stdio_tools) == 12
+    assert len(stdio_tools) == 16
     assert "studio_upload_local_file" in stdio_tools
     assert "studio_download_artifact" in stdio_tools
 
@@ -521,3 +525,101 @@ def test_create_video_forwards_concat_transition_and_image_motion():
     assert second["video_concat_mode"] == "random"
     assert second["video_transition_mode"] == "None"
     assert second["image_motion"] == "zoom"
+
+
+def test_mcp_project_and_ingredient_compilation_and_linking(mcp_client: TestClient, monkeypatch):
+    headers = _auth_headers()
+
+    proj_res = mcp_client.post(
+        "/mcp",
+        headers=headers,
+        json=_rpc(
+            "tools/call",
+            {
+                "name": "studio_upsert_project",
+                "arguments": {"name": "KOC Linh Channel", "template_id": "koc_review"},
+            },
+            req_id=10,
+        ),
+    )
+    assert proj_res.status_code == 200
+    proj_data = json.loads(proj_res.json()["result"]["content"][0]["text"])
+    project_id = proj_data["project"]["id"]
+
+    ing_res = mcp_client.post(
+        "/mcp",
+        headers=headers,
+        json=_rpc(
+            "tools/call",
+            {
+                "name": "studio_upsert_ingredient",
+                "arguments": {
+                    "name": "Linh KOC",
+                    "tag": "koc_linh",
+                    "kind": "character",
+                    "project_id": project_id,
+                    "anchor_prompt": "25yo Vietnamese creator, oval face, pastel cardigan",
+                    "voice_name": "vi-VN-HoaiMyNeural-Female",
+                },
+            },
+            req_id=11,
+        ),
+    )
+    assert ing_res.status_code == 200
+    ing_data = json.loads(ing_res.json()["result"]["content"][0]["text"])
+    ing_id = ing_data["ingredient"]["id"]
+
+    from app.controllers.v1 import video as v1_video
+
+    captured: list[dict[str, Any]] = []
+
+    def _fake_add_task(func: Any, *, task_id: str, params: Any, stop_at: str = "video"):
+        captured.append({"task_id": task_id, **params.model_dump()})
+
+    monkeypatch.setattr(v1_video.task_manager, "add_task", _fake_add_task)
+
+    # Call tool handler against FastAPI TestClient via small local adapter.
+    class _ClientRequester:
+        async def request_json(
+            self,
+            method: str,
+            path: str,
+            *,
+            query: dict[str, Any] | None = None,
+            json_body: Any = None,
+            multipart_file: tuple[str, str, bytes, str] | None = None,
+        ) -> Any:
+            resp = mcp_client.request(method, path, headers=headers, params=query, json=json_body)
+            assert resp.status_code == 200, resp.text
+            return resp.json()
+
+        async def download_file(self, path: str, destination: Path) -> int:
+            raise AssertionError("Unexpected download")
+
+    res = asyncio.run(
+        call_tool(
+            "studio_create_video",
+            {
+                "project_id": project_id,
+                "ingredient_ids": [ing_id],
+                "video_subject": "Review cùng @koc_linh",
+                "video_script": "Chào mọi người, @koc_linh đã dùng 2 tuần. Da sáng rõ rệt.",
+            },
+            _ClientRequester(),
+        )
+    )
+    task_id = res["task_id"]
+    assert task_id
+    assert res["project_id"] == project_id
+    assert len(captured) == 1
+    body = captured[0]
+    assert "@koc_linh" not in body["video_script"]
+    assert "Linh KOC đã dùng 2 tuần" in body["video_script"]
+    assert body["video_concat_mode"] == "sequential"
+    assert body["match_materials_to_script"] is True
+    assert any("25yo Vietnamese creator" in t for t in body["video_terms"])
+
+    links = mcp_client.get("/api/studio/tasks/links", headers=headers).json()["links"]
+    assert links[task_id]["project_id"] == project_id
+    assert links[task_id]["ingredient_ids"] == [ing_id]
+    assert links[task_id]["params_snapshot"]["video_subject"] == "Review cùng Linh KOC"

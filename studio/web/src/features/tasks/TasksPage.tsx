@@ -1,12 +1,30 @@
-import { useQuery } from "@tanstack/react-query";
-import { Download, ExternalLink, Eye, Film, RefreshCw, Share2, Trash2 } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  BookmarkPlus,
+  Download,
+  ExternalLink,
+  Eye,
+  Film,
+  RefreshCw,
+  RotateCcw,
+  Share2,
+  Trash2,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
 import { AppDialog } from "../../components/ui/AppDialog";
 import { AppTabs } from "../../components/ui/AppTabs";
-import { deleteTask, fetchTasks, type TaskStatusRecord } from "../../shared/api";
+import {
+  deleteTask,
+  fetchTaskLinks,
+  fetchTasks,
+  promoteMaterialToIngredient,
+  type StudioProject,
+  type TaskProjectLink,
+  type TaskStatusRecord,
+} from "../../shared/api";
 import { CROSS_POST_STATE_VI, VI } from "../../shared/i18n";
 import {
   type BackendInfo,
@@ -22,24 +40,41 @@ import { getTaskStateBadge } from "./utils/taskStatus";
 
 interface TasksPageProps {
   serverId?: string;
+  projects?: StudioProject[];
+  activeProject?: StudioProject | null;
+  onRemixTask?: (task: TaskStatusRecord, link?: TaskProjectLink | null) => void;
   onCreateNew?: () => void;
   onOpenSocialSettings?: () => void;
 }
 
 type FilterKey = "all" | "processing" | "done" | "failed";
+type ProjectScopeKey = "all" | "current";
+
+function extractVideoBasename(raw: string): string {
+  const withoutQuery = raw.split("?")[0] ?? raw;
+  const parts = withoutQuery.split(/[/\\]/);
+  return parts[parts.length - 1] || withoutQuery;
+}
 
 export function TasksPage({
   serverId = "local",
+  projects = [],
+  activeProject = null,
+  onRemixTask,
   onCreateNew,
   onOpenSocialSettings,
 }: TasksPageProps) {
+  const queryClient = useQueryClient();
   const [filter, setFilter] = useState<FilterKey>("all");
+  const [projectScope, setProjectScope] = useState<ProjectScopeKey>("all");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [promotingId, setPromotingId] = useState<string | null>(null);
   const [publishTask, setPublishTask] = useState<TaskStatusRecord | null>(null);
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [previewTask, setPreviewTask] = useState<{
     task: TaskStatusRecord;
+    subject: string;
     src: string;
     downloadUrl: string;
   } | null>(null);
@@ -70,24 +105,62 @@ export function TasksPage({
     },
   });
 
+  const linksQuery = useQuery({
+    queryKey: ["studio-task-links", serverId],
+    queryFn: fetchTaskLinks,
+  });
+
+  const taskLinks = linksQuery.data?.links ?? {};
+  const projectMap = new Map(projects.map((p) => [p.id, p]));
   const tasks = tasksQuery.data?.tasks ?? [];
   const filteredTasks = useMemo(() => {
-    if (filter === "all") return tasks;
-    if (filter === "done") return tasks.filter((item) => item.state === 1);
-    if (filter === "failed") return tasks.filter((item) => item.state === -1);
-    return tasks.filter((item) => item.state !== 1 && item.state !== -1);
-  }, [tasks, filter]);
+    const scoped =
+      projectScope === "current" && activeProject
+        ? tasks.filter((item) => taskLinks[item.task_id]?.project_id === activeProject.id)
+        : tasks;
+    if (filter === "all") return scoped;
+    if (filter === "done") return scoped.filter((item) => item.state === 1);
+    if (filter === "failed") return scoped.filter((item) => item.state === -1);
+    return scoped.filter((item) => item.state !== 1 && item.state !== -1);
+  }, [tasks, filter, projectScope, activeProject, taskLinks]);
 
-  async function handleOpenPreview(task: TaskStatusRecord) {
+  async function handleOpenPreview(task: TaskStatusRecord, subject: string) {
     const raw = task.videos?.[0] ?? task.combined_videos?.[0];
     if (!raw) return;
     const info = await getBackendInfo();
     setBackendInfo(info);
     setPreviewTask({
       task,
+      subject,
       src: resolveMediaSrc(raw, info),
       downloadUrl: resolveDownloadUrl(raw, info),
     });
+  }
+
+  async function handlePromoteTaskVideo(
+    task: TaskStatusRecord,
+    rawVideo: string,
+    subject: string,
+    link?: TaskProjectLink,
+  ) {
+    setPromotingId(task.task_id);
+    try {
+      await promoteMaterialToIngredient({
+        source_type: "task_video",
+        task_id: task.task_id,
+        filename: extractVideoBasename(rawVideo),
+        name: subject && subject !== "-" ? subject.slice(0, 60) : task.task_id.slice(0, 8),
+        kind: "footage",
+        project_id: link?.project_id ?? activeProject?.id,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
+      await queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+      toast.success("Đã lưu thành nguyên liệu");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể lưu nguyên liệu");
+    } finally {
+      setPromotingId(null);
+    }
   }
 
   async function handleConfirmDelete(taskId: string) {
@@ -111,6 +184,17 @@ export function TasksPage({
           {VI.tabTasks}
         </h1>
         <div className="flex flex-wrap items-center gap-2">
+          {activeProject && (
+            <AppTabs
+              size="sm"
+              value={projectScope}
+              onChange={setProjectScope}
+              items={[
+                { key: "all", label: VI.allProjectsFilter },
+                { key: "current", label: VI.currentProjectFilter },
+              ]}
+            />
+          )}
           <AppTabs
             size="sm"
             value={filter}
@@ -127,7 +211,10 @@ export function TasksPage({
             variant="outline"
             iconLeft={<RefreshCw className="size-3.5" />}
             loading={tasksQuery.isFetching}
-            onClick={() => tasksQuery.refetch()}
+            onClick={() => {
+              void tasksQuery.refetch();
+              void linksQuery.refetch();
+            }}
           >
             {VI.refreshBtn}
           </AppButton>
@@ -159,6 +246,9 @@ export function TasksPage({
                     {VI.subjectLabel}
                   </th>
                   <th scope="col" className="px-4 py-3">
+                    {VI.projectLabel}
+                  </th>
+                  <th scope="col" className="px-4 py-3">
                     {VI.statusLabel}
                   </th>
                   <th scope="col" className="px-4 py-3">
@@ -175,7 +265,19 @@ export function TasksPage({
               <tbody className="divide-y divide-border">
                 {filteredTasks.map((task) => {
                   const badge = getTaskStateBadge(task.state);
-                  const subject = String(task.params?.video_subject ?? "-");
+                  const link = taskLinks[task.task_id];
+                  const linkedProject = link?.project_id
+                    ? projectMap.get(link.project_id)
+                    : undefined;
+                  const fallbackScript =
+                    typeof task.script === "string" && task.script.trim()
+                      ? task.script.trim().slice(0, 64)
+                      : "-";
+                  const subject = String(
+                    link?.params_snapshot?.video_subject ||
+                      task.params?.video_subject ||
+                      fallbackScript,
+                  );
                   const rawVideo = task.videos?.[0] ?? task.combined_videos?.[0];
                   const hasVideo = Boolean(rawVideo);
                   const downloadHref =
@@ -194,6 +296,13 @@ export function TasksPage({
                       </td>
                       <td className="max-w-xs truncate px-4 py-3 font-medium text-foreground">
                         {subject}
+                      </td>
+                      <td className="px-4 py-3">
+                        {linkedProject ? (
+                          <AppBadge size="sm" variant="outline" label={linkedProject.name} />
+                        ) : (
+                          <span className="text-muted-foreground">-</span>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <AppBadge size="sm" variant={badge.variant} label={badge.label} />
@@ -236,10 +345,33 @@ export function TasksPage({
                               size="sm"
                               variant="outline"
                               iconLeft={<Eye className="size-3.5" />}
-                              onClick={() => handleOpenPreview(task)}
+                              onClick={() => void handleOpenPreview(task, subject)}
                             >
                               Xem
                             </AppButton>
+                          )}
+                          {onRemixTask && (
+                            <AppButton
+                              size="sm"
+                              variant="outline"
+                              iconLeft={<RotateCcw className="size-3.5" />}
+                              onClick={() => onRemixTask(task, link ?? null)}
+                            >
+                              {VI.reloadToStudioBtn}
+                            </AppButton>
+                          )}
+                          {task.state === 1 && rawVideo && (
+                            <AppButton
+                              size="sm"
+                              variant="outline"
+                              title={VI.saveAsIngredientBtn}
+                              aria-label={`${VI.saveAsIngredientBtn} ${subject}`}
+                              loading={promotingId === task.task_id}
+                              iconLeft={<BookmarkPlus className="size-3.5" />}
+                              onClick={() =>
+                                void handlePromoteTaskVideo(task, rawVideo, subject, link)
+                              }
+                            />
                           )}
                           {task.state === 1 && hasVideo && (
                             <AppButton
@@ -293,6 +425,12 @@ export function TasksPage({
         serverId={serverId}
         taskId={publishTask?.task_id ?? null}
         task={publishTask}
+        paramsSnapshot={publishTask ? taskLinks[publishTask.task_id]?.params_snapshot : null}
+        projectSocialDefaults={
+          (publishTask
+            ? projectMap.get(taskLinks[publishTask.task_id]?.project_id ?? "")?.social_defaults
+            : null) ?? activeProject?.social_defaults
+        }
         onClose={() => setPublishTask(null)}
         onOpenSocialSettings={onOpenSocialSettings}
         onPublished={() => void tasksQuery.refetch()}
@@ -302,7 +440,7 @@ export function TasksPage({
         open={Boolean(previewTask)}
         onClose={() => setPreviewTask(null)}
         size="md"
-        title={String(previewTask?.task.params?.video_subject || previewTask?.task.task_id || "")}
+        title={previewTask?.subject || previewTask?.task.task_id || ""}
         footer={
           <>
             {previewTask?.downloadUrl && (

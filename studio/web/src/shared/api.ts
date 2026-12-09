@@ -25,6 +25,9 @@ export interface BootstrapInfo {
   redis_enabled: boolean;
   active_task_count: number;
   total_task_count: number;
+  active_project_id?: string;
+  project_count?: number;
+  ingredient_count?: number;
   active_llm_provider: string;
   active_voice_name: string;
   video_codec_configured?: string;
@@ -638,6 +641,276 @@ export const publishTaskVideo = (taskId: string, payload: PublishTaskPayload) =>
     video_file: string;
     cross_post_state: string;
   }>(`/api/studio/tasks/${encodeURIComponent(taskId)}/publish`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export type IngredientKind = "character" | "location" | "product" | "footage" | "audio";
+export type IngredientScope = "project" | "global";
+
+export interface ProjectSocialDefaults {
+  youtube_privacy: "private" | "unlisted" | "public";
+  facebook_page_id: string;
+  facebook_mode: "auto" | "reels" | "video";
+  default_hashtags: string[];
+}
+
+export interface ProjectTemplate {
+  template_id: string;
+  name: string;
+  description: string;
+  visual_style_prompt: string;
+  default_params: Partial<TaskVideoPayload>;
+}
+
+export interface StudioProject {
+  id: string;
+  name: string;
+  template_id: string;
+  description: string;
+  visual_style_prompt: string;
+  default_params: Partial<TaskVideoPayload>;
+  pinned_ingredient_ids: string[];
+  social_defaults: ProjectSocialDefaults;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ProjectsListResponse {
+  active_project_id: string;
+  projects: StudioProject[];
+  templates: ProjectTemplate[];
+  task_counts: Record<string, number>;
+}
+
+export interface IngredientAsset {
+  id: string;
+  filename: string;
+  thumb_filename: string;
+  width: number;
+  height: number;
+  warnings: string[];
+  media_url: string;
+  thumb_url: string;
+  local_path?: string;
+}
+
+export interface StudioIngredient {
+  id: string;
+  tag: string;
+  name: string;
+  kind: IngredientKind;
+  scope: IngredientScope;
+  project_id: string;
+  anchor_prompt: string;
+  facts: string[];
+  voice_name: string;
+  voice_rate: number | null;
+  bgm_file: string;
+  bgm_volume: number | null;
+  local_material_files: string[];
+  reference_assets: IngredientAsset[];
+  quality_warnings: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CompilePlanResponse {
+  project: StudioProject;
+  resolved_ingredient_ids: string[];
+  ingredients: StudioIngredient[];
+  clean_subject: string;
+  clean_script: string;
+  custom_system_prompt: string;
+  video_script_prompt: string;
+  scenes: Array<{ index: number; beat: string; prompt: string }>;
+  video_terms: string[];
+  suggested_voice_name: string;
+  suggested_voice_rate: number | null;
+  suggested_bgm_file: string;
+  suggested_bgm_volume: number | null;
+  suggested_local_materials: string[];
+}
+
+export interface TaskProjectLink {
+  task_id: string;
+  project_id: string;
+  ingredient_ids: string[];
+  params_snapshot: Partial<TaskVideoPayload>;
+  created_at: number;
+}
+
+export const fetchProjects = () => apiRequest<ProjectsListResponse>("/api/studio/projects");
+
+export const createProject = (payload: {
+  name: string;
+  template_id?: string;
+  description?: string;
+  visual_style_prompt?: string;
+  default_params?: Partial<TaskVideoPayload>;
+  social_defaults?: Partial<ProjectSocialDefaults>;
+  set_active?: boolean;
+}) =>
+  apiRequest<{ project: StudioProject } & ProjectsListResponse>("/api/studio/projects", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const setActiveProject = (project_id: string) =>
+  apiRequest<{ active_project_id: string; project: StudioProject }>("/api/studio/projects/active", {
+    method: "PUT",
+    body: JSON.stringify({ project_id }),
+  });
+
+export const patchProject = (
+  projectId: string,
+  payload: {
+    name?: string;
+    description?: string;
+    visual_style_prompt?: string;
+    default_params?: Partial<TaskVideoPayload>;
+    pinned_ingredient_ids?: string[];
+    social_defaults?: Partial<ProjectSocialDefaults>;
+  },
+) =>
+  apiRequest<{ project: StudioProject }>(`/api/studio/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+
+export const deleteProject = (projectId: string) =>
+  apiRequest<{ deleted_id: string; active_project_id: string }>(
+    `/api/studio/projects/${encodeURIComponent(projectId)}`,
+    { method: "DELETE" },
+  );
+
+export const compileProjectPlan = (
+  projectId: string,
+  payload: {
+    video_subject?: string;
+    video_script?: string;
+    ingredient_ids?: string[];
+    amount?: number;
+    custom_system_prompt?: string;
+    video_script_prompt?: string;
+  },
+) =>
+  apiRequest<CompilePlanResponse>(`/api/studio/projects/${encodeURIComponent(projectId)}/compile`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const fetchIngredients = (params?: {
+  project_id?: string;
+  include_global?: boolean;
+  kind?: string;
+}) => {
+  const query = new URLSearchParams();
+  if (params?.project_id) query.set("project_id", params.project_id);
+  if (params?.include_global === false) query.set("include_global", "false");
+  if (params?.kind) query.set("kind", params.kind);
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return apiRequest<{ ingredients: StudioIngredient[] }>(`/api/studio/ingredients${suffix}`);
+};
+
+export const createIngredient = (payload: {
+  name: string;
+  tag?: string;
+  kind: IngredientKind;
+  scope: IngredientScope;
+  project_id?: string;
+  anchor_prompt?: string;
+  facts?: string[];
+  voice_name?: string;
+  voice_rate?: number | null;
+  bgm_file?: string;
+  bgm_volume?: number | null;
+  local_material_files?: string[];
+}) =>
+  apiRequest<{ ingredient: StudioIngredient }>("/api/studio/ingredients", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const patchIngredient = (
+  ingredientId: string,
+  payload: Partial<{
+    name: string;
+    tag: string;
+    kind: IngredientKind;
+    scope: IngredientScope;
+    project_id: string;
+    anchor_prompt: string;
+    facts: string[];
+    voice_name: string;
+    voice_rate: number | null;
+    bgm_file: string;
+    bgm_volume: number | null;
+    local_material_files: string[];
+  }>,
+) =>
+  apiRequest<{ ingredient: StudioIngredient }>(
+    `/api/studio/ingredients/${encodeURIComponent(ingredientId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const deleteIngredient = (ingredientId: string) =>
+  apiRequest<{ deleted_id: string }>(
+    `/api/studio/ingredients/${encodeURIComponent(ingredientId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+
+export const uploadIngredientAsset = (ingredientId: string, file: File) => {
+  const form = new FormData();
+  form.append("file", file);
+  return apiRequest<{ ingredient: StudioIngredient; asset: IngredientAsset }>(
+    `/api/studio/ingredients/${encodeURIComponent(ingredientId)}/assets`,
+    {
+      method: "POST",
+      body: form,
+    },
+  );
+};
+
+export const deleteIngredientAsset = (ingredientId: string, assetId: string) =>
+  apiRequest<{ ingredient: StudioIngredient }>(
+    `/api/studio/ingredients/${encodeURIComponent(ingredientId)}/assets/${encodeURIComponent(assetId)}`,
+    { method: "DELETE" },
+  );
+
+export const promoteMaterialToIngredient = (payload: {
+  source_type: "local_material" | "task_video";
+  filename: string;
+  task_id?: string;
+  name?: string;
+  tag?: string;
+  kind?: IngredientKind;
+  scope?: IngredientScope;
+  project_id?: string;
+  anchor_prompt?: string;
+}) =>
+  apiRequest<{ ingredient: StudioIngredient }>("/api/studio/ingredients/from-material", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const fetchTaskLinks = () =>
+  apiRequest<{ links: Record<string, TaskProjectLink> }>("/api/studio/tasks/links");
+
+export const linkTaskToProject = (
+  taskId: string,
+  payload: {
+    project_id?: string;
+    ingredient_ids?: string[];
+    params_snapshot?: Partial<TaskVideoPayload>;
+  },
+) =>
+  apiRequest<{ link: TaskProjectLink }>(`/api/studio/tasks/${encodeURIComponent(taskId)}/link`, {
     method: "POST",
     body: JSON.stringify(payload),
   });

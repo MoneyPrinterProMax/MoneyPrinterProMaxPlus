@@ -1,12 +1,13 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Minus, Server, Square, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { BootstrapInfo } from "../../shared/api";
+import { ProjectSwitcher } from "../../features/projects/ProjectSwitcher";
+import type { BootstrapInfo, StudioProject } from "../../shared/api";
 import { VI } from "../../shared/i18n";
 import { isTauriRuntime, startWindowDrag } from "../../shared/tauri";
 import { AppLogo } from "../ui/AppLogo";
 
-export type StudioTab = "studio" | "tasks" | "settings";
+export type StudioTab = "studio" | "ingredients" | "tasks" | "settings";
 
 interface StudioShellProps {
   activeTab: StudioTab;
@@ -16,6 +17,12 @@ interface StudioShellProps {
   backendStarting?: boolean;
   backendError?: boolean;
   isRemote?: boolean;
+  projects?: StudioProject[];
+  activeProject?: StudioProject | null;
+  projectTaskCounts?: Record<string, number>;
+  onSelectProject?: (projectId: string) => void;
+  onCreateProject?: () => void;
+  onEditProject?: () => void;
   onOpenConnection?: () => void;
   children: ReactNode;
 }
@@ -27,6 +34,12 @@ export function StudioShell({
   serverName,
   backendStarting = false,
   backendError = false,
+  projects = [],
+  activeProject = null,
+  projectTaskCounts = {},
+  onSelectProject,
+  onCreateProject,
+  onEditProject,
   onOpenConnection,
   children,
 }: StudioShellProps) {
@@ -105,6 +118,7 @@ export function StudioShell({
 
   const navItems: Array<{ key: StudioTab; label: string; count?: number }> = [
     { key: "studio", label: VI.tabStudio },
+    { key: "ingredients", label: VI.tabIngredients, count: bootstrap?.ingredient_count },
     { key: "tasks", label: VI.tabTasks, count: bootstrap?.total_task_count },
     { key: "settings", label: VI.tabSettings },
   ];
@@ -120,10 +134,26 @@ export function StudioShell({
         ref={headerRef}
         className="z-40 flex h-11 w-full shrink-0 items-center border-b border-border bg-sidebar select-none"
       >
-        <div className="flex min-w-0 items-center gap-1.5 pl-3 sm:gap-2 sm:pl-4">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 pl-2.5 sm:gap-2 sm:pl-4">
           <AppLogo appName={VI.brandName} size="sm" onClick={() => onTabChange("studio")} />
-          <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-border-strong" />
-          <nav aria-label="Điều hướng chính" className="flex items-center gap-0.5 sm:gap-1">
+          {onSelectProject && onCreateProject && onEditProject && (
+            <ProjectSwitcher
+              projects={projects}
+              activeProject={activeProject}
+              taskCounts={projectTaskCounts}
+              onSelectProject={onSelectProject}
+              onCreateProject={onCreateProject}
+              onEditActiveProject={onEditProject}
+            />
+          )}
+          <span
+            aria-hidden="true"
+            className="mx-0.5 hidden h-4 w-px shrink-0 bg-border-strong sm:block"
+          />
+          <nav
+            aria-label="Điều hướng chính"
+            className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto sm:gap-1"
+          >
             {navItems.map((item) => {
               const active = activeTab === item.key;
               return (
@@ -133,7 +163,7 @@ export function StudioShell({
                   aria-current={active ? "page" : undefined}
                   onClick={() => onTabChange(item.key)}
                   className={[
-                    "ui-transition inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 text-[13px] whitespace-nowrap sm:h-8 sm:px-3",
+                    "ui-transition inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-xs whitespace-nowrap sm:h-8 sm:px-3 sm:text-[13px]",
                     active
                       ? "bg-accent-soft font-semibold text-accent-fg"
                       : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -151,18 +181,16 @@ export function StudioShell({
           </nav>
         </div>
 
-        <div className="h-full min-w-2 flex-1" />
-
         <div className="flex h-full shrink-0 items-center">
           {(backendStarting ||
             backendError ||
             Boolean(onOpenConnection) ||
             (bootstrap && !bootstrap.ffmpeg_ready)) && (
-            <div className="flex items-center gap-2 px-3">
+            <div className="flex items-center gap-1.5 px-2 sm:gap-2 sm:px-3">
               {backendStarting && !backendError && (
                 <span
                   role="status"
-                  className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                  className="hidden rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline-flex"
                 >
                   {VI.engineStarting}
                 </span>
@@ -175,11 +203,13 @@ export function StudioShell({
               {onOpenConnection && !backendError && (
                 <button
                   type="button"
+                  title={serverPillText}
+                  aria-label={serverPillText}
                   onClick={onOpenConnection}
-                  className="ui-transition inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
+                  className="ui-transition inline-flex h-7 items-center gap-1 rounded-full border border-border bg-secondary px-2 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
                 >
-                  <Server className="size-3" />
-                  <span className="max-w-44 truncate">{serverPillText}</span>
+                  <Server className="size-3 shrink-0" />
+                  <span className="hidden max-w-44 truncate md:inline">{serverPillText}</span>
                 </button>
               )}
               {backendError &&
@@ -187,11 +217,13 @@ export function StudioShell({
                   <span role="status" className="inline-flex">
                     <button
                       type="button"
+                      title={`${activeServerLabel} · ${VI.engineOffline}`}
+                      aria-label={`${activeServerLabel} · ${VI.engineOffline}`}
                       onClick={onOpenConnection}
-                      className="ui-transition inline-flex items-center gap-1 rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-medium text-destructive-fg hover:opacity-90"
+                      className="ui-transition inline-flex h-7 items-center gap-1 rounded-full bg-destructive-soft px-2 text-[11px] font-medium text-destructive-fg hover:opacity-90"
                     >
-                      <Server className="size-3" />
-                      <span className="max-w-44 truncate">
+                      <Server className="size-3 shrink-0" />
+                      <span className="hidden max-w-44 truncate md:inline">
                         {activeServerLabel} · {VI.engineOffline}
                       </span>
                     </button>
@@ -199,7 +231,7 @@ export function StudioShell({
                 ) : (
                   <span
                     role="status"
-                    className="rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-medium text-destructive-fg"
+                    className="hidden rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-medium text-destructive-fg sm:inline-flex"
                   >
                     {VI.engineOffline}
                   </span>

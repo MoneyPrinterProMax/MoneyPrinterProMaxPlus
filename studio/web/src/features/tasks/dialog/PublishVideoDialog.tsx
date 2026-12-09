@@ -11,8 +11,10 @@ import {
   fetchSocialAccounts,
   fetchTaskLive,
   generateSocialMetadata,
+  type ProjectSocialDefaults,
   publishTaskVideo,
   type TaskStatusRecord,
+  type TaskVideoPayload,
 } from "../../../shared/api";
 import { CROSS_POST_STATE_VI, VI } from "../../../shared/i18n";
 import { openExternalUrl } from "../../../shared/tauri";
@@ -23,6 +25,8 @@ interface PublishVideoDialogProps {
   serverId: string;
   taskId: string | null;
   task?: TaskStatusRecord | null;
+  paramsSnapshot?: Partial<TaskVideoPayload> | null;
+  projectSocialDefaults?: ProjectSocialDefaults | null;
   onClose: () => void;
   onOpenSocialSettings?: () => void;
   onPublished?: () => void;
@@ -51,6 +55,8 @@ export function PublishVideoDialog({
   serverId,
   taskId,
   task,
+  paramsSnapshot,
+  projectSocialDefaults,
   onClose,
   onOpenSocialSettings,
   onPublished,
@@ -117,13 +123,15 @@ export function PublishVideoDialog({
     const seedKey = `${serverId}:${taskId}`;
     if (defaultsSeededRef.current !== seedKey) {
       defaultsSeededRef.current = seedKey;
-      const initialSubject = String(task?.params?.video_subject ?? "").trim();
+      const initialSubject = String(
+        paramsSnapshot?.video_subject ?? task?.params?.video_subject ?? "",
+      ).trim();
       setTitle(initialSubject.slice(0, 100));
       setDescription("");
-      setTags([]);
+      setTags(projectSocialDefaults?.default_hashtags ?? []);
       setVideoFile(videoOptions[0]?.value ?? "");
     }
-  }, [open, serverId, taskId, task, videoOptions]);
+  }, [open, serverId, taskId, task, paramsSnapshot, projectSocialDefaults, videoOptions]);
 
   useEffect(() => {
     if (!open || !socialQuery.data) return;
@@ -131,10 +139,10 @@ export function PublishVideoDialog({
     const fb = socialQuery.data.facebook;
     setUseYoutube((prev) => prev || yt.connected);
     setUseFacebook((prev) => prev || fb.connected);
-    setYtPrivacy(yt.default_privacy);
-    setFbPageId((prev) => prev || fb.default_page_id);
-    setFbMode(fb.default_mode);
-  }, [open, socialQuery.data]);
+    setYtPrivacy(projectSocialDefaults?.youtube_privacy ?? yt.default_privacy);
+    setFbPageId((prev) => prev || projectSocialDefaults?.facebook_page_id || fb.default_page_id);
+    setFbMode(projectSocialDefaults?.facebook_mode ?? fb.default_mode);
+  }, [open, socialQuery.data, projectSocialDefaults]);
 
   useEffect(() => {
     if (!open || !taskId) return;
@@ -156,9 +164,15 @@ export function PublishVideoDialog({
     submitting || submittedPoll || crossState === "pending" || crossState === "processing";
 
   async function handleGenerateAiCopy() {
-    const subject = String(activeTask?.params?.video_subject ?? title).trim() || "Video ngắn";
-    const script = String(activeTask?.params?.video_script ?? "").trim();
-    const language = String(activeTask?.params?.video_language ?? "").trim() || "auto";
+    const subject =
+      String(activeTask?.params?.video_subject ?? paramsSnapshot?.video_subject ?? title).trim() ||
+      "Video ngắn";
+    const script = String(
+      activeTask?.params?.video_script ?? paramsSnapshot?.video_script ?? activeTask?.script ?? "",
+    ).trim();
+    const language =
+      String(activeTask?.params?.video_language ?? paramsSnapshot?.video_language ?? "").trim() ||
+      "auto";
     const platform = useFacebook && !useYoutube ? "facebook_reels" : "youtube_shorts";
 
     setAiBusy(true);

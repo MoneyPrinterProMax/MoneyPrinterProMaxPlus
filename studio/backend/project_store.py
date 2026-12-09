@@ -1,0 +1,1297 @@
+"""Persistent store for Projects, Google-Flow-style Ingredients, quality checks, and scene compiler."""
+
+from __future__ import annotations
+
+import copy
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import unicodedata
+import uuid
+from pathlib import Path
+from typing import Any
+
+from filelock import FileLock
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+from app import paths
+from app.utils import utils
+from studio.backend.errors import StudioHttpError
+
+VALID_INGREDIENT_KINDS = frozenset({"character", "location", "product", "footage", "audio"})
+VALID_SCOPES = frozenset({"global", "project"})
+VALID_YOUTUBE_PRIVACY = frozenset({"private", "unlisted", "public"})
+VALID_FACEBOOK_MODES = frozenset({"auto", "reels", "video"})
+
+SUPPORTED_REF_EXTENSIONS: dict[str, str] = {
+    ".jpg": "JPEG",
+    ".jpeg": "JPEG",
+    ".png": "PNG",
+    ".webp": "WEBP",
+}
+SUPPORTED_VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".avi", ".flv", ".mkv", ".webm"})
+MAX_REF_ASSET_BYTES = 20 * 1024 * 1024
+MAX_REF_ASSETS_PER_INGREDIENT = 4
+MAX_FACTS_PER_INGREDIENT = 12
+MAX_FACT_LENGTH = 240
+MAX_TASK_LINKS = 1000
+MAX_SCRIPT_PROMPT_LEN = 2000
+
+_TAG_RE = re.compile(r"@([a-z0-9_]{2,32})", re.IGNORECASE)
+_SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+PROJECT_TEMPLATES: dict[str, dict[str, Any]] = {
+    "koc_review": {
+        "template_id": "koc_review",
+        "name": "KOC Review 9:16",
+        "description": "Review sản phẩm dọc, mở đầu nhanh, bám sát USP và giữ đồng nhất nhân vật.",
+        "visual_style_prompt": (
+            "Photorealistic creator review, natural indoor daylight, authentic skin texture, "
+            "vertical 9:16, zero text overlay"
+        ),
+        "default_params": {
+            "video_aspect": "9:16",
+            "video_fit_mode": "cover",
+            "image_motion": "zoom",
+            "video_concat_mode": "sequential",
+            "video_transition_mode": None,
+            "video_clip_duration": 5,
+            "video_clip_speed": 1.0,
+            "match_materials_to_script": True,
+            "video_source": "pexels",
+            "video_language": "vi",
+            "voice_name": "vi-VN-HoaiMyNeural-Female",
+            "voice_volume": 1.0,
+            "voice_rate": 1.05,
+            "bgm_type": "random",
+            "bgm_volume": 0.15,
+            "subtitle_enabled": True,
+            "subtitle_position": "bottom",
+            "subtitle_display_mode": "word_by_word",
+            "subtitle_animation": "pop_spring",
+            "font_name": "BeVietnamPro-Bold.ttf",
+            "font_size": 64,
+            "paragraph_number": 1,
+            "video_script_prompt": (
+                "Viết lời thoại review ngắn gọn cho KOC: câu đầu giữ chân 3 giây, nêu vấn đề thực tế, "
+                "trải nghiệm chân thực đúng tính năng sản phẩm và lời kêu gọi nhẹ nhàng cuối video."
+            ),
+            "custom_system_prompt": (
+                "Bạn là biên kịch video ngắn KOC Việt Nam. Viết câu ngắn tự nhiên như văn nói, "
+                "không dùng emoji hay ký hiệu thừa, không bịa công dụng ngoài thông tin được cung cấp."
+            ),
+        },
+    },
+    "timelapse_makeover": {
+        "template_id": "timelapse_makeover",
+        "name": "Timelapse Cải tạo 9:16",
+        "description": "Biến đổi trước-sau theo trình tự thời gian, nối tuần tự không chớp đen.",
+        "visual_style_prompt": (
+            "Photorealistic architectural timelapse, locked tripod camera angle, consistent geometry "
+            "across stages, natural daylight to warm dusk, vertical 9:16, zero text, zero watermarks"
+        ),
+        "default_params": {
+            "video_aspect": "9:16",
+            "video_fit_mode": "cover",
+            "image_motion": "zoom",
+            "video_concat_mode": "sequential",
+            "video_transition_mode": None,
+            "video_clip_duration": 5,
+            "video_clip_speed": 1.0,
+            "match_materials_to_script": True,
+            "video_source": "local",
+            "video_language": "vi",
+            "voice_name": "vi-VN-NamMinhNeural-Male",
+            "voice_volume": 1.0,
+            "voice_rate": 1.08,
+            "bgm_type": "random",
+            "bgm_volume": 0.18,
+            "subtitle_enabled": True,
+            "subtitle_position": "bottom",
+            "subtitle_display_mode": "word_by_word",
+            "subtitle_animation": "pop_spring",
+            "font_name": "BeVietnamPro-Bold.ttf",
+            "font_size": 60,
+            "paragraph_number": 1,
+            "video_script_prompt": (
+                "Viết kịch bản trần thuật tua nhanh từ lúc bừa bộn/bỏ hoang đến khi hoàn thiện sạch đẹp, "
+                "mỗi câu ứng với một bước thi công theo đúng trình tự thời gian."
+            ),
+            "custom_system_prompt": (
+                "Bạn viết lời bình phim tài liệu cải tạo ngắn. Đi thẳng vào diễn biến từng bước, "
+                "câu mạch lạc súc tích, không lời chào thừa."
+            ),
+        },
+    },
+    "story_horizontal": {
+        "template_id": "story_horizontal",
+        "name": "Kiến thức 16:9",
+        "description": "Video ngang kiểu YouTube kể chuyện, phụ đề theo câu dễ đọc.",
+        "visual_style_prompt": (
+            "Cinematic 16:9 documentary photography, balanced composition, clean natural lighting, "
+            "zero text, zero watermarks"
+        ),
+        "default_params": {
+            "video_aspect": "16:9",
+            "video_fit_mode": "cover",
+            "image_motion": "zoom",
+            "video_concat_mode": "sequential",
+            "video_transition_mode": None,
+            "video_clip_duration": 6,
+            "video_clip_speed": 1.0,
+            "match_materials_to_script": True,
+            "video_source": "pexels",
+            "video_language": "vi",
+            "voice_name": "vi-VN-NamMinhNeural-Male",
+            "voice_volume": 1.0,
+            "voice_rate": 1.0,
+            "bgm_type": "random",
+            "bgm_volume": 0.12,
+            "subtitle_enabled": True,
+            "subtitle_position": "bottom",
+            "subtitle_display_mode": "sentence",
+            "subtitle_animation": "none",
+            "font_name": "BeVietnamPro-Bold.ttf",
+            "font_size": 52,
+            "paragraph_number": 3,
+            "video_script_prompt": "Triển khai rõ ràng theo bố cục mở bài đặt vấn đề, 3 luận điểm chính và kết luận.",
+            "custom_system_prompt": (
+                "Bạn là biên kịch kênh chia sẻ kiến thức YouTube. Giọng điệu điềm đạm, logic, "
+                "dễ nghe liên tục nhiều phút."
+            ),
+        },
+    },
+    "blank": {
+        "template_id": "blank",
+        "name": "Tùy chỉnh",
+        "description": "Mẫu cơ bản để bạn tự thiết lập toàn bộ thông số từ đầu.",
+        "visual_style_prompt": "",
+        "default_params": {
+            "video_aspect": "9:16",
+            "video_fit_mode": "cover",
+            "image_motion": "zoom",
+            "video_concat_mode": "random",
+            "video_transition_mode": None,
+            "video_clip_duration": 5,
+            "video_clip_speed": 1.0,
+            "match_materials_to_script": False,
+            "video_source": "pexels",
+            "video_language": "",
+            "voice_name": "vi-VN-HoaiMyNeural-Female",
+            "voice_volume": 1.0,
+            "voice_rate": 1.0,
+            "bgm_type": "random",
+            "bgm_volume": 0.2,
+            "subtitle_enabled": True,
+            "subtitle_position": "bottom",
+            "subtitle_display_mode": "sentence",
+            "subtitle_animation": "none",
+            "font_name": "BeVietnamPro-Bold.ttf",
+            "font_size": 60,
+            "paragraph_number": 1,
+            "video_script_prompt": "",
+            "custom_system_prompt": "",
+        },
+    },
+}
+
+
+def _studio_dir() -> Path:
+    return (paths.storage_root() / "studio").resolve()
+
+
+def _db_path() -> Path:
+    return _studio_dir() / "projects_db.json"
+
+
+def _db_lock(db_path: Path) -> FileLock:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    return FileLock(str(db_path.with_suffix(".lock")), timeout=5.0)
+
+
+def _ingredients_media_root() -> Path:
+    return _studio_dir() / "ingredients"
+
+
+def _default_social_defaults() -> dict[str, Any]:
+    return {
+        "youtube_privacy": "private",
+        "facebook_page_id": "",
+        "facebook_mode": "auto",
+        "default_hashtags": [],
+    }
+
+
+def _sanitize_social_defaults(raw: Any) -> dict[str, Any]:
+    base = _default_social_defaults()
+    if not isinstance(raw, dict):
+        return base
+    privacy = str(raw.get("youtube_privacy") or "private").strip().lower()
+    base["youtube_privacy"] = privacy if privacy in VALID_YOUTUBE_PRIVACY else "private"
+    base["facebook_page_id"] = str(raw.get("facebook_page_id") or "").strip()[:128]
+    fb_mode = str(raw.get("facebook_mode") or "auto").strip().lower()
+    base["facebook_mode"] = fb_mode if fb_mode in VALID_FACEBOOK_MODES else "auto"
+    tags: list[str] = []
+    seen: set[str] = set()
+    for item in raw.get("default_hashtags") or []:
+        text = str(item or "").strip().lstrip("#").replace(" ", "")[:48]
+        if text and text.lower() not in seen:
+            seen.add(text.lower())
+            tags.append(text)
+        if len(tags) >= 15:
+            break
+    base["default_hashtags"] = tags
+    return base
+
+
+def _seed_default_project(now: float | None = None) -> dict[str, Any]:
+    ts = now if now is not None else time.time()
+    tpl = PROJECT_TEMPLATES["blank"]
+    return {
+        "id": "default",
+        "name": "Mặc định",
+        "template_id": "blank",
+        "description": "Dự án khởi tạo mặc định.",
+        "visual_style_prompt": "",
+        "default_params": copy.deepcopy(tpl["default_params"]),
+        "pinned_ingredient_ids": [],
+        "social_defaults": _default_social_defaults(),
+        "created_at": ts,
+        "updated_at": ts,
+    }
+
+
+def _default_db() -> dict[str, Any]:
+    default_proj = _seed_default_project()
+    return {
+        "version": 1,
+        "active_project_id": default_proj["id"],
+        "projects": {default_proj["id"]: default_proj},
+        "ingredients": {},
+        "task_links": {},
+    }
+
+
+def _normalize_store(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return _default_db()
+    projects: dict[str, dict[str, Any]] = {}
+    raw_projects = raw.get("projects")
+    if isinstance(raw_projects, dict):
+        for pid, proj in raw_projects.items():
+            if not isinstance(proj, dict):
+                continue
+            key = str(proj.get("id") or pid).strip()
+            if not key:
+                continue
+            tpl_id = str(proj.get("template_id") or "blank")
+            if tpl_id not in PROJECT_TEMPLATES:
+                tpl_id = "blank"
+            defaults = copy.deepcopy(PROJECT_TEMPLATES[tpl_id]["default_params"])
+            if isinstance(proj.get("default_params"), dict):
+                defaults.update(proj["default_params"])
+            projects[key] = {
+                "id": key,
+                "name": str(proj.get("name") or "Dự án").strip()[:80] or "Dự án",
+                "template_id": tpl_id,
+                "description": str(proj.get("description") or "").strip()[:240],
+                "visual_style_prompt": str(proj.get("visual_style_prompt") or "").strip()[:1000],
+                "default_params": defaults,
+                "pinned_ingredient_ids": [
+                    str(item).strip()
+                    for item in (proj.get("pinned_ingredient_ids") or [])
+                    if str(item).strip()
+                ],
+                "social_defaults": _sanitize_social_defaults(proj.get("social_defaults")),
+                "created_at": float(proj.get("created_at") or time.time()),
+                "updated_at": float(proj.get("updated_at") or time.time()),
+            }
+    if not projects:
+        default_proj = _seed_default_project()
+        projects[default_proj["id"]] = default_proj
+
+    active_id = str(raw.get("active_project_id") or "").strip()
+    if active_id not in projects:
+        active_id = "default" if "default" in projects else next(iter(projects))
+
+    ingredients: dict[str, dict[str, Any]] = {}
+    raw_ingredients = raw.get("ingredients")
+    if isinstance(raw_ingredients, dict):
+        for iid, item in raw_ingredients.items():
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("id") or iid).strip()
+            if not key:
+                continue
+            kind = str(item.get("kind") or "character").strip().lower()
+            if kind not in VALID_INGREDIENT_KINDS:
+                kind = "character"
+            scope = str(item.get("scope") or "project").strip().lower()
+            if scope not in VALID_SCOPES:
+                scope = "project"
+            proj_id = str(item.get("project_id") or "").strip()
+            if scope == "global":
+                proj_id = ""
+            elif proj_id not in projects:
+                proj_id = active_id
+
+            assets = [a for a in (item.get("reference_assets") or []) if isinstance(a, dict)]
+            ingredients[key] = {
+                "id": key,
+                "tag": str(item.get("tag") or "asset").strip()[:32],
+                "name": str(item.get("name") or "Nguyên liệu").strip()[:80] or "Nguyên liệu",
+                "kind": kind,
+                "scope": scope,
+                "project_id": proj_id,
+                "anchor_prompt": str(item.get("anchor_prompt") or "").strip()[:1500],
+                "facts": _normalize_facts(item.get("facts")),
+                "voice_name": str(item.get("voice_name") or "").strip()[:128],
+                "voice_rate": _optional_float(item.get("voice_rate"), 0.5, 2.0),
+                "bgm_file": str(item.get("bgm_file") or "").strip()[:256],
+                "bgm_volume": _optional_float(item.get("bgm_volume"), 0.0, 1.0),
+                "local_material_files": _normalize_str_list(item.get("local_material_files"), 24),
+                "reference_assets": assets[:MAX_REF_ASSETS_PER_INGREDIENT],
+                "quality_warnings": _collect_asset_warnings(assets[:MAX_REF_ASSETS_PER_INGREDIENT]),
+                "created_at": float(item.get("created_at") or time.time()),
+                "updated_at": float(item.get("updated_at") or time.time()),
+            }
+
+    for proj in projects.values():
+        proj["pinned_ingredient_ids"] = [
+            iid for iid in proj["pinned_ingredient_ids"] if iid in ingredients
+        ]
+
+    task_links: dict[str, dict[str, Any]] = {}
+    raw_links = raw.get("task_links")
+    if isinstance(raw_links, dict):
+        for tid, entry in raw_links.items():
+            if not isinstance(entry, dict):
+                continue
+            task_key = str(entry.get("task_id") or tid).strip()
+            if not task_key:
+                continue
+            pid = str(entry.get("project_id") or "").strip()
+            if pid not in projects:
+                pid = active_id
+            task_links[task_key] = {
+                "task_id": task_key,
+                "project_id": pid,
+                "ingredient_ids": [
+                    str(i).strip()
+                    for i in (entry.get("ingredient_ids") or [])
+                    if str(i).strip() in ingredients
+                ],
+                "params_snapshot": (
+                    copy.deepcopy(entry.get("params_snapshot"))
+                    if isinstance(entry.get("params_snapshot"), dict)
+                    else {}
+                ),
+                "created_at": float(entry.get("created_at") or time.time()),
+            }
+
+    return {
+        "version": 1,
+        "active_project_id": active_id,
+        "projects": projects,
+        "ingredients": ingredients,
+        "task_links": task_links,
+    }
+
+
+def _optional_float(value: Any, min_val: float, max_val: float) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return max(min_val, min(max_val, num))
+
+
+def _normalize_facts(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        items = raw.splitlines()
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return []
+    out: list[str] = []
+    for entry in items:
+        text = str(entry or "").strip()[:MAX_FACT_LENGTH]
+        if text:
+            out.append(text)
+        if len(out) >= MAX_FACTS_PER_INGREDIENT:
+            break
+    return out
+
+
+def _normalize_str_list(raw: Any, limit: int) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for entry in raw:
+        text = str(entry or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _collect_asset_warnings(assets: list[dict[str, Any]]) -> list[str]:
+    warnings: list[str] = []
+    seen: set[str] = set()
+    for asset in assets:
+        for msg in asset.get("warnings") or []:
+            text = str(msg or "").strip()
+            if text and text not in seen:
+                seen.add(text)
+                warnings.append(text)
+    return warnings
+
+
+def _read_locked(db_path: Path) -> dict[str, Any]:
+    if not db_path.is_file():
+        return _default_db()
+    try:
+        raw = json.loads(db_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return _default_db()
+    return _normalize_store(raw)
+
+
+def _write_locked(db_path: Path, data: dict[str, Any]) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".projects-", suffix=".tmp", dir=str(db_path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, db_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _normalize_tag_slug(raw: str, existing_tags: set[str]) -> str:
+    decomposed = unicodedata.normalize("NFD", str(raw or "").strip())
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    ascii_base = stripped.replace("đ", "d").replace("Đ", "d").lower()
+    slug = re.sub(r"[^a-z0-9]+", "_", ascii_base).strip("_")
+    if len(slug) < 2:
+        slug = "asset"
+    base = slug[:28].rstrip("_") or "asset"
+    candidate = base
+    suffix = 2
+    while candidate in existing_tags:
+        tail = f"_{suffix}"
+        candidate = f"{base[: 32 - len(tail)]}{tail}"
+        suffix += 1
+    return candidate
+
+
+def get_store_counts() -> dict[str, Any]:
+    """Return active project ID plus project and ingredient totals for bootstrap."""
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        return {
+            "active_project_id": store["active_project_id"],
+            "project_count": len(store["projects"]),
+            "ingredient_count": len(store["ingredients"]),
+        }
+
+
+def list_projects_payload() -> dict[str, Any]:
+    """Return all projects, templates, active ID, and task counts per project."""
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        if not path.is_file():
+            _write_locked(path, store)
+        task_counts: dict[str, int] = {pid: 0 for pid in store["projects"]}
+        for link in store["task_links"].values():
+            pid = link.get("project_id", "")
+            if pid in task_counts:
+                task_counts[pid] += 1
+        ordered = sorted(
+            store["projects"].values(),
+            key=lambda p: (0 if p["id"] == "default" else 1, -p["updated_at"]),
+        )
+        return {
+            "active_project_id": store["active_project_id"],
+            "projects": copy.deepcopy(ordered),
+            "templates": [copy.deepcopy(t) for t in PROJECT_TEMPLATES.values()],
+            "task_counts": task_counts,
+        }
+
+
+def create_project(
+    *,
+    name: str,
+    template_id: str = "blank",
+    description: str = "",
+    visual_style_prompt: str | None = None,
+    default_params: dict[str, Any] | None = None,
+    social_defaults: dict[str, Any] | None = None,
+    set_active: bool = True,
+) -> dict[str, Any]:
+    """Create a project initialized from an archetype template."""
+    clean_name = name.strip()[:80]
+    if not clean_name:
+        raise StudioHttpError(400, "Tên dự án không được để trống", "INVALID_PROJECT_NAME")
+    tpl_key = template_id if template_id in PROJECT_TEMPLATES else "blank"
+    tpl = PROJECT_TEMPLATES[tpl_key]
+
+    now = time.time()
+    proj_id = f"proj_{uuid.uuid4().hex[:8]}"
+    params = copy.deepcopy(tpl["default_params"])
+    if isinstance(default_params, dict):
+        params.update(default_params)
+
+    project = {
+        "id": proj_id,
+        "name": clean_name,
+        "template_id": tpl_key,
+        "description": description.strip()[:240],
+        "visual_style_prompt": (
+            visual_style_prompt.strip()[:1000]
+            if isinstance(visual_style_prompt, str)
+            else tpl["visual_style_prompt"]
+        ),
+        "default_params": params,
+        "pinned_ingredient_ids": [],
+        "social_defaults": _sanitize_social_defaults(social_defaults),
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        store["projects"][proj_id] = project
+        if set_active:
+            store["active_project_id"] = proj_id
+        _write_locked(path, store)
+    return copy.deepcopy(project)
+
+
+def set_active_project(project_id: str) -> dict[str, Any]:
+    """Switch the active studio project ID."""
+    pid = project_id.strip()
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        if pid not in store["projects"]:
+            raise StudioHttpError(404, "Không tìm thấy dự án", "PROJECT_NOT_FOUND")
+        store["active_project_id"] = pid
+        _write_locked(path, store)
+        return copy.deepcopy(store["projects"][pid])
+
+
+def update_project(project_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    """Partially update project metadata, defaults, pinned ingredients, or social defaults."""
+    pid = project_id.strip()
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        proj = store["projects"].get(pid)
+        if proj is None:
+            raise StudioHttpError(404, "Không tìm thấy dự án", "PROJECT_NOT_FOUND")
+
+        if "name" in patch and patch["name"] is not None:
+            next_name = str(patch["name"]).strip()[:80]
+            if not next_name:
+                raise StudioHttpError(400, "Tên dự án không được để trống", "INVALID_PROJECT_NAME")
+            proj["name"] = next_name
+        if "description" in patch and patch["description"] is not None:
+            proj["description"] = str(patch["description"]).strip()[:240]
+        if "visual_style_prompt" in patch and patch["visual_style_prompt"] is not None:
+            proj["visual_style_prompt"] = str(patch["visual_style_prompt"]).strip()[:1000]
+        if isinstance(patch.get("default_params"), dict):
+            proj["default_params"] = {**proj["default_params"], **patch["default_params"]}
+        if isinstance(patch.get("pinned_ingredient_ids"), list):
+            proj["pinned_ingredient_ids"] = [
+                str(iid).strip()
+                for iid in patch["pinned_ingredient_ids"]
+                if str(iid).strip() in store["ingredients"]
+            ]
+        if isinstance(patch.get("social_defaults"), dict):
+            merged_social = {**proj["social_defaults"], **patch["social_defaults"]}
+            proj["social_defaults"] = _sanitize_social_defaults(merged_social)
+
+        proj["updated_at"] = time.time()
+        _write_locked(path, store)
+        return copy.deepcopy(proj)
+
+
+def delete_project(project_id: str) -> dict[str, Any]:
+    """Delete a non-last project, reassigning task links to fallback and pruning local ingredients."""
+    pid = project_id.strip()
+    path = _db_path()
+    dirs_to_remove: list[Path] = []
+    with _db_lock(path):
+        store = _read_locked(path)
+        if pid not in store["projects"]:
+            raise StudioHttpError(404, "Không tìm thấy dự án", "PROJECT_NOT_FOUND")
+        if len(store["projects"]) <= 1:
+            raise StudioHttpError(400, "Phải giữ lại ít nhất một dự án", "LAST_PROJECT")
+
+        del store["projects"][pid]
+        fallback_id = "default" if "default" in store["projects"] else next(iter(store["projects"]))
+        if store["active_project_id"] == pid:
+            store["active_project_id"] = fallback_id
+
+        for link in store["task_links"].values():
+            if link.get("project_id") == pid:
+                link["project_id"] = fallback_id
+
+        removed_ing_ids = [
+            iid
+            for iid, ing in store["ingredients"].items()
+            if ing.get("scope") == "project" and ing.get("project_id") == pid
+        ]
+        for iid in removed_ing_ids:
+            del store["ingredients"][iid]
+            dirs_to_remove.append(_ingredients_media_root() / iid)
+
+        for link in store["task_links"].values():
+            link["ingredient_ids"] = [
+                iid for iid in link.get("ingredient_ids") or [] if iid in store["ingredients"]
+            ]
+
+        _write_locked(path, store)
+        active_id = store["active_project_id"]
+
+    for target_dir in dirs_to_remove:
+        shutil.rmtree(target_dir, ignore_errors=True)
+    return {"deleted_id": pid, "active_project_id": active_id}
+
+
+def list_ingredients(
+    *, project_id: str = "", include_global: bool = True, kind: str = ""
+) -> list[dict[str, Any]]:
+    """List ingredients optionally filtered by project scope and kind."""
+    clean_pid = project_id.strip()
+    clean_kind = kind.strip().lower()
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        items: list[dict[str, Any]] = []
+        for ing in store["ingredients"].values():
+            if clean_kind and ing["kind"] != clean_kind:
+                continue
+            if clean_pid:
+                in_project = ing["scope"] == "project" and ing["project_id"] == clean_pid
+                is_global = ing["scope"] == "global" and include_global
+                if not (in_project or is_global):
+                    continue
+            items.append(copy.deepcopy(ing))
+        items.sort(key=lambda x: -x["updated_at"])
+        return items
+
+
+def create_ingredient(payload: dict[str, Any]) -> dict[str, Any]:
+    """Create a named Ingredient with an auto-deduplicated @tag slug."""
+    name = str(payload.get("name") or "").strip()[:80]
+    if not name:
+        raise StudioHttpError(400, "Tên nguyên liệu không được để trống", "INVALID_INGREDIENT_NAME")
+    kind = str(payload.get("kind") or "character").strip().lower()
+    if kind not in VALID_INGREDIENT_KINDS:
+        raise StudioHttpError(400, "Loại nguyên liệu không hợp lệ", "INVALID_INGREDIENT_KIND")
+    scope = str(payload.get("scope") or "project").strip().lower()
+    if scope not in VALID_SCOPES:
+        scope = "project"
+
+    now = time.time()
+    ing_id = f"ing_{uuid.uuid4().hex[:8]}"
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        req_pid = str(payload.get("project_id") or "").strip()
+        if scope == "global":
+            proj_id = ""
+        else:
+            proj_id = req_pid or store["active_project_id"]
+            if proj_id not in store["projects"]:
+                raise StudioHttpError(404, "Không tìm thấy dự án đích", "PROJECT_NOT_FOUND")
+
+        existing_tags = {ing["tag"] for ing in store["ingredients"].values()}
+        raw_tag = str(payload.get("tag") or "").strip() or name
+        tag = _normalize_tag_slug(raw_tag, existing_tags)
+
+        ing = {
+            "id": ing_id,
+            "tag": tag,
+            "name": name,
+            "kind": kind,
+            "scope": scope,
+            "project_id": proj_id,
+            "anchor_prompt": str(payload.get("anchor_prompt") or "").strip()[:1500],
+            "facts": _normalize_facts(payload.get("facts")),
+            "voice_name": str(payload.get("voice_name") or "").strip()[:128],
+            "voice_rate": _optional_float(payload.get("voice_rate"), 0.5, 2.0),
+            "bgm_file": str(payload.get("bgm_file") or "").strip()[:256],
+            "bgm_volume": _optional_float(payload.get("bgm_volume"), 0.0, 1.0),
+            "local_material_files": _normalize_str_list(payload.get("local_material_files"), 24),
+            "reference_assets": [],
+            "quality_warnings": [],
+            "created_at": now,
+            "updated_at": now,
+        }
+        store["ingredients"][ing_id] = ing
+        _write_locked(path, store)
+        return copy.deepcopy(ing)
+
+
+def update_ingredient(ingredient_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    """Update Ingredient metadata, facts, bindings, or @tag."""
+    iid = ingredient_id.strip()
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        ing = store["ingredients"].get(iid)
+        if ing is None:
+            raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
+
+        if "name" in patch and patch["name"] is not None:
+            next_name = str(patch["name"]).strip()[:80]
+            if not next_name:
+                raise StudioHttpError(
+                    400, "Tên nguyên liệu không được để trống", "INVALID_INGREDIENT_NAME"
+                )
+            ing["name"] = next_name
+        if "tag" in patch and patch["tag"] is not None:
+            existing_tags = {
+                other["tag"] for oid, other in store["ingredients"].items() if oid != iid
+            }
+            ing["tag"] = _normalize_tag_slug(str(patch["tag"]), existing_tags)
+        if "kind" in patch and patch["kind"] is not None:
+            next_kind = str(patch["kind"]).strip().lower()
+            if next_kind not in VALID_INGREDIENT_KINDS:
+                raise StudioHttpError(400, "Loại nguyên liệu không hợp lệ", "INVALID_INGREDIENT_KIND")
+            ing["kind"] = next_kind
+        if "scope" in patch and patch["scope"] is not None:
+            next_scope = str(patch["scope"]).strip().lower()
+            if next_scope in VALID_SCOPES:
+                ing["scope"] = next_scope
+        if ing["scope"] == "global":
+            ing["project_id"] = ""
+        else:
+            req_pid = str(patch.get("project_id") or ing["project_id"] or store["active_project_id"])
+            if req_pid not in store["projects"]:
+                raise StudioHttpError(404, "Không tìm thấy dự án đích", "PROJECT_NOT_FOUND")
+            ing["project_id"] = req_pid
+
+        if "anchor_prompt" in patch and patch["anchor_prompt"] is not None:
+            ing["anchor_prompt"] = str(patch["anchor_prompt"]).strip()[:1500]
+        if "facts" in patch and patch["facts"] is not None:
+            ing["facts"] = _normalize_facts(patch["facts"])
+        if "voice_name" in patch and patch["voice_name"] is not None:
+            ing["voice_name"] = str(patch["voice_name"]).strip()[:128]
+        if "voice_rate" in patch:
+            ing["voice_rate"] = _optional_float(patch.get("voice_rate"), 0.5, 2.0)
+        if "bgm_file" in patch and patch["bgm_file"] is not None:
+            ing["bgm_file"] = str(patch["bgm_file"]).strip()[:256]
+        if "bgm_volume" in patch:
+            ing["bgm_volume"] = _optional_float(patch.get("bgm_volume"), 0.0, 1.0)
+        if "local_material_files" in patch and patch["local_material_files"] is not None:
+            ing["local_material_files"] = _normalize_str_list(patch["local_material_files"], 24)
+
+        ing["updated_at"] = time.time()
+        _write_locked(path, store)
+        return copy.deepcopy(ing)
+
+
+def delete_ingredient(ingredient_id: str) -> dict[str, Any]:
+    """Delete an Ingredient, unpin it from projects/links, and clean up its media directory."""
+    iid = ingredient_id.strip()
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        if iid not in store["ingredients"]:
+            raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
+        del store["ingredients"][iid]
+        for proj in store["projects"].values():
+            proj["pinned_ingredient_ids"] = [p for p in proj["pinned_ingredient_ids"] if p != iid]
+        for link in store["task_links"].values():
+            link["ingredient_ids"] = [p for p in link.get("ingredient_ids") or [] if p != iid]
+        _write_locked(path, store)
+
+    shutil.rmtree(_ingredients_media_root() / iid, ignore_errors=True)
+    return {"deleted_id": iid}
+
+
+def _evaluate_image_warnings(width: int, height: int) -> list[str]:
+    warnings: list[str] = []
+    if min(width, height) < 512:
+        warnings.append("Ảnh độ phân giải thấp (<512px), dễ lệch chi tiết")
+    ratio = max(width / max(1, height), height / max(1, width))
+    if ratio > 2.4:
+        warnings.append("Tỷ lệ ảnh quá dẹt, tránh dùng ảnh ghép nhiều ô nhỏ")
+    return warnings
+
+
+def _save_image_asset_files(ingredient_id: str, original_ext: str, raw_bytes: bytes) -> dict[str, Any]:
+    if len(raw_bytes) > MAX_REF_ASSET_BYTES:
+        raise StudioHttpError(400, "Ảnh vượt quá giới hạn 20 MB", "ASSET_TOO_LARGE")
+    ext = original_ext.lower()
+    if ext not in SUPPORTED_REF_EXTENSIONS:
+        raise StudioHttpError(
+            400, "Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP", "UNSUPPORTED_ASSET_FORMAT"
+        )
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as opened:
+            opened.load()
+            img = ImageOps.exif_transpose(opened)
+            width, height = img.size
+            thumb_img = img.copy()
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise StudioHttpError(400, "Tệp ảnh không hợp lệ hoặc bị hỏng", "CORRUPT_IMAGE") from exc
+
+    if thumb_img.mode in {"RGBA", "LA", "P"}:
+        rgba = thumb_img.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (243, 244, 246))
+        bg.paste(rgba, mask=rgba.split()[3])
+        thumb_img = bg
+    elif thumb_img.mode != "RGB":
+        thumb_img = thumb_img.convert("RGB")
+    thumb_img.thumbnail((360, 360), Image.Resampling.LANCZOS)
+
+    asset_hex = uuid.uuid4().hex[:8]
+    filename = f"ref_{asset_hex}{ext}"
+    thumb_name = f"thumb_{asset_hex}.jpg"
+    asset_dir = (_ingredients_media_root() / ingredient_id).resolve()
+    asset_dir.mkdir(parents=True, exist_ok=True)
+    raw_path = asset_dir / filename
+    thumb_path = asset_dir / thumb_name
+
+    raw_path.write_bytes(raw_bytes)
+    thumb_img.save(thumb_path, format="JPEG", quality=82, optimize=True)
+
+    return {
+        "id": f"asset_{asset_hex}",
+        "filename": filename,
+        "thumb_filename": thumb_name,
+        "width": int(width),
+        "height": int(height),
+        "warnings": _evaluate_image_warnings(int(width), int(height)),
+        "media_url": f"/api/studio/ingredients/media/{ingredient_id}/{filename}",
+        "thumb_url": f"/api/studio/ingredients/media/{ingredient_id}/{thumb_name}",
+        "local_path": str(raw_path),
+    }
+
+
+def add_ingredient_reference_asset(
+    ingredient_id: str, original_filename: str, raw_bytes: bytes
+) -> dict[str, Any]:
+    """Validate and save one reference image + thumbnail onto an Ingredient."""
+    iid = ingredient_id.strip()
+    ext = Path(original_filename or "image.png").suffix.lower() or ".png"
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        ing = store["ingredients"].get(iid)
+        if ing is None:
+            raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
+        if len(ing["reference_assets"]) >= MAX_REF_ASSETS_PER_INGREDIENT:
+            raise StudioHttpError(
+                400, "Tối đa 4 ảnh tham chiếu mỗi nguyên liệu", "MAX_ASSETS_REACHED"
+            )
+
+    asset = _save_image_asset_files(iid, ext, raw_bytes)
+
+    with _db_lock(path):
+        store = _read_locked(path)
+        ing = store["ingredients"].get(iid)
+        if ing is None:
+            shutil.rmtree(_ingredients_media_root() / iid, ignore_errors=True)
+            raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
+        if len(ing["reference_assets"]) >= MAX_REF_ASSETS_PER_INGREDIENT:
+            raise StudioHttpError(
+                400, "Tối đa 4 ảnh tham chiếu mỗi nguyên liệu", "MAX_ASSETS_REACHED"
+            )
+        ing["reference_assets"].append(asset)
+        ing["quality_warnings"] = _collect_asset_warnings(ing["reference_assets"])
+        ing["updated_at"] = time.time()
+        _write_locked(path, store)
+        return {"ingredient": copy.deepcopy(ing), "asset": asset}
+
+
+def delete_ingredient_reference_asset(ingredient_id: str, asset_id: str) -> dict[str, Any]:
+    """Remove a reference image asset and update quality warnings."""
+    iid = ingredient_id.strip()
+    aid = asset_id.strip()
+    files_to_delete: list[Path] = []
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        ing = store["ingredients"].get(iid)
+        if ing is None:
+            raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
+        remaining: list[dict[str, Any]] = []
+        removed = False
+        base_dir = (_ingredients_media_root() / iid).resolve()
+        for entry in ing["reference_assets"]:
+            if entry.get("id") == aid:
+                removed = True
+                for key in ("filename", "thumb_filename"):
+                    fname = str(entry.get(key) or "").strip()
+                    if fname and _SAFE_FILENAME_RE.match(fname):
+                        candidate = (base_dir / fname).resolve()
+                        if candidate.is_relative_to(base_dir):
+                            files_to_delete.append(candidate)
+            else:
+                remaining.append(entry)
+        if not removed:
+            raise StudioHttpError(404, "Không tìm thấy ảnh tham chiếu", "ASSET_NOT_FOUND")
+        ing["reference_assets"] = remaining
+        ing["quality_warnings"] = _collect_asset_warnings(remaining)
+        ing["updated_at"] = time.time()
+        _write_locked(path, store)
+        result = copy.deepcopy(ing)
+
+    for target in files_to_delete:
+        target.unlink(missing_ok=True)
+    return result
+
+
+def resolve_ingredient_media_file(ingredient_id: str, filename: str) -> Path:
+    """Resolve an uploaded ingredient image safely inside its asset directory."""
+    if not _SAFE_FILENAME_RE.match(ingredient_id or "") or not _SAFE_FILENAME_RE.match(filename or ""):
+        raise StudioHttpError(404, "Không tìm thấy tệp", "ASSET_NOT_FOUND")
+    base_dir = (_ingredients_media_root() / ingredient_id).resolve()
+    candidate = (base_dir / filename).resolve()
+    if not candidate.is_relative_to(base_dir) or not candidate.is_file():
+        raise StudioHttpError(404, "Không tìm thấy tệp", "ASSET_NOT_FOUND")
+    return candidate
+
+
+def _extract_video_poster(video_path: Path, ingredient_id: str) -> dict[str, Any] | None:
+    ffmpeg_bin = utils.get_ffmpeg_binary()
+    if not ffmpeg_bin or (ffmpeg_bin != "ffmpeg" and not os.path.isfile(ffmpeg_bin)):
+        return None
+    asset_hex = uuid.uuid4().hex[:8]
+    thumb_name = f"thumb_{asset_hex}.jpg"
+    asset_dir = (_ingredients_media_root() / ingredient_id).resolve()
+    asset_dir.mkdir(parents=True, exist_ok=True)
+    thumb_path = asset_dir / thumb_name
+
+    for seek_sec in ("0.5", "0"):
+        try:
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    seek_sec,
+                    "-i",
+                    str(video_path),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=360:-2",
+                    str(thumb_path),
+                ],
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode == 0 and thumb_path.is_file() and thumb_path.stat().st_size > 0:
+                with Image.open(thumb_path) as img:
+                    w, h = img.size
+                return {
+                    "id": f"asset_{asset_hex}",
+                    "filename": thumb_name,
+                    "thumb_filename": thumb_name,
+                    "width": int(w),
+                    "height": int(h),
+                    "warnings": [],
+                    "media_url": f"/api/studio/ingredients/media/{ingredient_id}/{thumb_name}",
+                    "thumb_url": f"/api/studio/ingredients/media/{ingredient_id}/{thumb_name}",
+                    "local_path": str(thumb_path),
+                }
+        except (OSError, subprocess.TimeoutExpired, UnidentifiedImageError):
+            thumb_path.unlink(missing_ok=True)
+    return None
+
+
+def create_ingredient_from_material(payload: dict[str, Any]) -> dict[str, Any]:
+    """Promote an existing local material or rendered task video into an Ingredient."""
+    source_type = str(payload.get("source_type") or "").strip().lower()
+    raw_filename = Path(str(payload.get("filename") or "").strip()).name
+    if not raw_filename or raw_filename in {".", ".."}:
+        raise StudioHttpError(400, "Tên tệp không hợp lệ", "INVALID_FILENAME")
+
+    local_videos_dir = Path(utils.storage_dir("local_videos", create=True)).resolve()
+    if source_type == "local_material":
+        source_path = (local_videos_dir / raw_filename).resolve()
+        if not source_path.is_relative_to(local_videos_dir) or not source_path.is_file():
+            raise StudioHttpError(404, "Không tìm thấy tệp trong kho máy chủ", "MATERIAL_NOT_FOUND")
+        stored_material_name = raw_filename
+    elif source_type == "task_video":
+        task_id = str(payload.get("task_id") or "").strip()
+        if not _SAFE_FILENAME_RE.match(task_id):
+            raise StudioHttpError(400, "Mã tác vụ không hợp lệ", "INVALID_TASK_ID")
+        task_base = Path(utils.task_dir(task_id)).resolve()
+        source_path = (task_base / raw_filename).resolve()
+        if not source_path.is_relative_to(task_base) or not source_path.is_file():
+            raise StudioHttpError(404, "Không tìm thấy video của tác vụ", "TASK_MEDIA_NOT_FOUND")
+        stored_material_name = ""
+    else:
+        raise StudioHttpError(400, "Loại nguồn không hợp lệ", "INVALID_SOURCE_TYPE")
+
+    ext = source_path.suffix.lower()
+    if ext not in SUPPORTED_REF_EXTENSIONS and ext not in SUPPORTED_VIDEO_EXTENSIONS:
+        raise StudioHttpError(400, "Định dạng tệp không được hỗ trợ", "UNSUPPORTED_FORMAT")
+
+    default_name = str(payload.get("name") or source_path.stem).strip()[:80] or "Tư liệu"
+    default_kind = str(payload.get("kind") or ("footage" if ext in SUPPORTED_VIDEO_EXTENSIONS else "location")).strip().lower()
+    ing = create_ingredient(
+        {
+            "name": default_name,
+            "tag": str(payload.get("tag") or default_name),
+            "kind": default_kind if default_kind in VALID_INGREDIENT_KINDS else "footage",
+            "scope": str(payload.get("scope") or "project"),
+            "project_id": str(payload.get("project_id") or ""),
+            "anchor_prompt": str(payload.get("anchor_prompt") or ""),
+        }
+    )
+
+    try:
+        if ext in SUPPORTED_REF_EXTENSIONS:
+            raw_bytes = source_path.read_bytes()
+            res = add_ingredient_reference_asset(ing["id"], source_path.name, raw_bytes)
+            ing = res["ingredient"]
+            if source_type == "local_material":
+                ing = update_ingredient(ing["id"], {"local_material_files": [raw_filename]})
+        else:
+            if not stored_material_name:
+                stored_material_name = f"{uuid.uuid4().hex}{ext}"
+                dest_path = local_videos_dir / stored_material_name
+                tmp_dest = local_videos_dir / f".promote-{uuid.uuid4().hex}.tmp"
+                shutil.copy2(source_path, tmp_dest)
+                os.replace(tmp_dest, dest_path)
+            poster = _extract_video_poster(source_path, ing["id"])
+            path = _db_path()
+            with _db_lock(path):
+                store = _read_locked(path)
+                target = store["ingredients"][ing["id"]]
+                target["local_material_files"] = [stored_material_name]
+                if poster is not None:
+                    target["reference_assets"] = [poster]
+                target["updated_at"] = time.time()
+                _write_locked(path, store)
+                ing = copy.deepcopy(target)
+    except Exception:
+        delete_ingredient(ing["id"])
+        raise
+
+    return ing
+
+
+def compile_project_plan(
+    project_id: str,
+    *,
+    video_subject: str = "",
+    video_script: str = "",
+    ingredient_ids: list[str] | None = None,
+    amount: int = 5,
+    custom_system_prompt: str = "",
+    video_script_prompt: str = "",
+) -> dict[str, Any]:
+    """Compile @tags, pinned ingredients, facts, and project style into generation prompts."""
+    pid = project_id.strip()
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        proj = store["projects"].get(pid) or store["projects"].get(store["active_project_id"])
+        if proj is None:
+            raise StudioHttpError(404, "Không tìm thấy dự án", "PROJECT_NOT_FOUND")
+
+        visible_ingredients = {
+            iid: ing
+            for iid, ing in store["ingredients"].items()
+            if ing["scope"] == "global" or ing["project_id"] == proj["id"]
+        }
+        tag_lookup = {ing["tag"].lower(): iid for iid, ing in visible_ingredients.items()}
+
+        ordered_ids: list[str] = []
+        seen_ids: set[str] = set()
+
+        def _add_id(candidate: str) -> None:
+            cid = candidate.strip()
+            if cid in visible_ingredients and cid not in seen_ids:
+                seen_ids.add(cid)
+                ordered_ids.append(cid)
+
+        for cid in ingredient_ids or []:
+            _add_id(cid)
+        for cid in proj.get("pinned_ingredient_ids") or []:
+            _add_id(cid)
+        combined_text = f"{video_subject}\n{video_script}"
+        for match in _TAG_RE.finditer(combined_text):
+            matched_id = tag_lookup.get(match.group(1).lower())
+            if matched_id:
+                _add_id(matched_id)
+
+        active_ingredients = [copy.deepcopy(visible_ingredients[iid]) for iid in ordered_ids]
+
+    def _replace_tags(text: str) -> str:
+        if not text:
+            return ""
+        by_lower_tag = {ing["tag"].lower(): ing["name"] for ing in active_ingredients}
+        return _TAG_RE.sub(
+            lambda m: by_lower_tag.get(m.group(1).lower(), m.group(0)),
+            text,
+        ).strip()
+
+    clean_subject = _replace_tags(video_subject)
+    clean_script = _replace_tags(video_script)
+
+    default_params = proj.get("default_params") or {}
+    merged_system_prompt = custom_system_prompt.strip() or str(
+        default_params.get("custom_system_prompt") or ""
+    ).strip()
+
+    base_script_prompt = video_script_prompt.strip() or str(
+        default_params.get("video_script_prompt") or ""
+    ).strip()
+
+    fact_lines: list[str] = []
+    anchor_blocks: list[str] = []
+    suggested_voice_name = ""
+    suggested_voice_rate: float | None = None
+    suggested_bgm_file = ""
+    suggested_bgm_volume: float | None = None
+    suggested_local_materials: list[str] = []
+    seen_materials: set[str] = set()
+
+    for ing in active_ingredients:
+        if ing["anchor_prompt"] and ing["kind"] in {"character", "location", "product"}:
+            anchor_blocks.append(ing["anchor_prompt"])
+        if ing["facts"] or (ing["kind"] == "character" and ing["anchor_prompt"]):
+            fact_text = "; ".join(ing["facts"]) if ing["facts"] else ing["anchor_prompt"]
+            fact_lines.append(f"- {ing['name']} (@{ing['tag']}): {fact_text}")
+        if ing["kind"] == "character" and ing["voice_name"] and not suggested_voice_name:
+            suggested_voice_name = ing["voice_name"]
+            suggested_voice_rate = ing.get("voice_rate")
+        if ing["kind"] == "audio" and ing["bgm_file"] and not suggested_bgm_file:
+            suggested_bgm_file = ing["bgm_file"]
+            suggested_bgm_volume = ing.get("bgm_volume")
+        for fname in ing.get("local_material_files") or []:
+            if fname not in seen_materials:
+                seen_materials.add(fname)
+                suggested_local_materials.append(fname)
+
+    prompt_sections = [p for p in (base_script_prompt,) if p]
+    if fact_lines:
+        prompt_sections.append(
+            "Thông tin nguyên liệu cần bám sát (không bịa thêm):\n" + "\n".join(fact_lines)
+        )
+    merged_script_prompt = "\n\n".join(prompt_sections)[:MAX_SCRIPT_PROMPT_LEN]
+
+    sentences = [
+        s.strip()
+        for s in re.split(r"(?<=[.!?\n])\s+", clean_script)
+        if s.strip()
+    ]
+    beat_count = max(1, min(16, int(amount or 5)))
+    if not sentences:
+        base_topic = clean_subject or proj["name"]
+        sentences = (
+            [base_topic]
+            if beat_count == 1
+            else [f"{base_topic} - part {idx}" for idx in range(1, beat_count + 1)]
+        )
+
+    identity_prefix = ", ".join(anchor_blocks)
+    visual_style = str(proj.get("visual_style_prompt") or "").strip()
+    scenes: list[dict[str, Any]] = []
+    video_terms: list[str] = []
+    for idx, beat in enumerate(sentences[:20], start=1):
+        parts = [p for p in (identity_prefix, f"Scene {idx}: {beat}", visual_style) if p]
+        compiled_prompt = " | ".join(parts)
+        scenes.append({"index": idx, "beat": beat, "prompt": compiled_prompt})
+        video_terms.append(compiled_prompt)
+
+    return {
+        "project": copy.deepcopy(proj),
+        "resolved_ingredient_ids": ordered_ids,
+        "ingredients": active_ingredients,
+        "clean_subject": clean_subject,
+        "clean_script": clean_script,
+        "custom_system_prompt": merged_system_prompt,
+        "video_script_prompt": merged_script_prompt,
+        "scenes": scenes,
+        "video_terms": video_terms,
+        "suggested_voice_name": suggested_voice_name,
+        "suggested_voice_rate": suggested_voice_rate,
+        "suggested_bgm_file": suggested_bgm_file,
+        "suggested_bgm_volume": suggested_bgm_volume,
+        "suggested_local_materials": suggested_local_materials,
+    }
+
+
+def list_task_links() -> dict[str, dict[str, Any]]:
+    """Return all saved task-to-project mappings and parameter snapshots."""
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        return copy.deepcopy(store["task_links"])
+
+
+def link_task_to_project(
+    *,
+    task_id: str,
+    project_id: str = "",
+    ingredient_ids: list[str] | None = None,
+    params_snapshot: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Attach a queued task ID to its project, ingredients, and parameter snapshot."""
+    tid = task_id.strip()
+    if not tid:
+        raise StudioHttpError(400, "Mã tác vụ không được để trống", "INVALID_TASK_ID")
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        pid = project_id.strip() or store["active_project_id"]
+        if pid not in store["projects"]:
+            pid = store["active_project_id"]
+        valid_ings = [
+            iid.strip()
+            for iid in (ingredient_ids or [])
+            if iid.strip() in store["ingredients"]
+        ]
+        record = {
+            "task_id": tid,
+            "project_id": pid,
+            "ingredient_ids": valid_ings,
+            "params_snapshot": (
+                copy.deepcopy(params_snapshot) if isinstance(params_snapshot, dict) else {}
+            ),
+            "created_at": time.time(),
+        }
+        store["task_links"][tid] = record
+        if len(store["task_links"]) > MAX_TASK_LINKS:
+            ordered = sorted(
+                store["task_links"].items(),
+                key=lambda item: float(item[1].get("created_at") or 0.0),
+                reverse=True,
+            )[:MAX_TASK_LINKS]
+            store["task_links"] = dict(ordered)
+        _write_locked(path, store)
+        return copy.deepcopy(record)

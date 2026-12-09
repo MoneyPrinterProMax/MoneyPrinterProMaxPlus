@@ -34,7 +34,12 @@ _ALLOWED_ORIGINS = [
     "http://localhost:23261",
     "http://127.0.0.1:23261",
 ]
-_MEDIA_QUERY_AUTH_PREFIXES = ("/api/v1/stream/", "/api/v1/download/", "/tasks/")
+_MEDIA_QUERY_AUTH_PREFIXES = (
+    "/api/v1/stream/",
+    "/api/v1/download/",
+    "/tasks/",
+    "/api/studio/ingredients/media/",
+)
 
 
 def _is_loopback_host(host: str) -> bool:

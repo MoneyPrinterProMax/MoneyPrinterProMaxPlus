@@ -1,0 +1,244 @@
+"""Routes for Projects, Google-Flow-style Ingredients, scene compilation, and task links."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, File, Query, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from studio.backend import project_store
+from studio.backend.errors import StudioHttpError
+
+router = APIRouter()
+
+
+class ProjectCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    template_id: str = Field(default="blank", max_length=40)
+    description: str = Field(default="", max_length=240)
+    visual_style_prompt: str | None = Field(default=None, max_length=1000)
+    default_params: dict[str, Any] | None = None
+    social_defaults: dict[str, Any] | None = None
+    set_active: bool = True
+
+
+class ProjectActiveRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=64)
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    description: str | None = Field(default=None, max_length=240)
+    visual_style_prompt: str | None = Field(default=None, max_length=1000)
+    default_params: dict[str, Any] | None = None
+    pinned_ingredient_ids: list[str] | None = None
+    social_defaults: dict[str, Any] | None = None
+
+
+class CompilePlanRequest(BaseModel):
+    video_subject: str = Field(default="", max_length=500)
+    video_script: str = Field(default="", max_length=20000)
+    ingredient_ids: list[str] = Field(default_factory=list, max_length=32)
+    amount: int = Field(default=5, ge=1, le=20)
+    custom_system_prompt: str = Field(default="", max_length=8000)
+    video_script_prompt: str = Field(default="", max_length=2000)
+
+
+class IngredientCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    tag: str = Field(default="", max_length=32)
+    kind: str = Field(default="character", max_length=32)
+    scope: str = Field(default="project", max_length=16)
+    project_id: str = Field(default="", max_length=64)
+    anchor_prompt: str = Field(default="", max_length=1500)
+    facts: list[str] | str = Field(default_factory=list)
+    voice_name: str = Field(default="", max_length=128)
+    voice_rate: float | None = Field(default=None, ge=0.5, le=2.0)
+    bgm_file: str = Field(default="", max_length=256)
+    bgm_volume: float | None = Field(default=None, ge=0.0, le=1.0)
+    local_material_files: list[str] = Field(default_factory=list, max_length=24)
+
+
+class IngredientUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    tag: str | None = Field(default=None, max_length=32)
+    kind: str | None = Field(default=None, max_length=32)
+    scope: str | None = Field(default=None, max_length=16)
+    project_id: str | None = Field(default=None, max_length=64)
+    anchor_prompt: str | None = Field(default=None, max_length=1500)
+    facts: list[str] | str | None = None
+    voice_name: str | None = Field(default=None, max_length=128)
+    voice_rate: float | None = Field(default=None, ge=0.5, le=2.0)
+    bgm_file: str | None = Field(default=None, max_length=256)
+    bgm_volume: float | None = Field(default=None, ge=0.0, le=1.0)
+    local_material_files: list[str] | None = None
+
+
+class PromoteMaterialRequest(BaseModel):
+    source_type: str = Field(min_length=1, max_length=32)
+    filename: str = Field(min_length=1, max_length=256)
+    task_id: str = Field(default="", max_length=128)
+    name: str = Field(default="", max_length=80)
+    tag: str = Field(default="", max_length=32)
+    kind: str = Field(default="", max_length=32)
+    scope: str = Field(default="project", max_length=16)
+    project_id: str = Field(default="", max_length=64)
+    anchor_prompt: str = Field(default="", max_length=1500)
+
+
+class TaskLinkRequest(BaseModel):
+    project_id: str = Field(default="", max_length=64)
+    ingredient_ids: list[str] = Field(default_factory=list, max_length=32)
+    params_snapshot: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/projects")
+def get_projects() -> dict[str, Any]:
+    """List studio projects, active project ID, templates, and task counts."""
+    return project_store.list_projects_payload()
+
+
+@router.post("/projects")
+def create_project(body: ProjectCreateRequest) -> dict[str, Any]:
+    """Create a new project from a template and optionally activate it."""
+    created = project_store.create_project(
+        name=body.name,
+        template_id=body.template_id,
+        description=body.description,
+        visual_style_prompt=body.visual_style_prompt,
+        default_params=body.default_params,
+        social_defaults=body.social_defaults,
+        set_active=body.set_active,
+    )
+    payload = project_store.list_projects_payload()
+    return {"project": created, **payload}
+
+
+@router.put("/projects/active")
+def set_active_project(body: ProjectActiveRequest) -> dict[str, Any]:
+    """Set the active project ID."""
+    active = project_store.set_active_project(body.project_id)
+    return {"active_project_id": active["id"], "project": active}
+
+
+@router.patch("/projects/{project_id}")
+def update_project(project_id: str, body: ProjectUpdateRequest) -> dict[str, Any]:
+    """Partially update an existing project."""
+    patch = body.model_dump(exclude_unset=True)
+    updated = project_store.update_project(project_id, patch)
+    return {"project": updated}
+
+
+@router.delete("/projects/{project_id}")
+def remove_project(project_id: str) -> dict[str, Any]:
+    """Delete a non-last project and return fallback active project ID."""
+    return project_store.delete_project(project_id)
+
+
+@router.post("/projects/{project_id}/compile")
+def compile_project(project_id: str, body: CompilePlanRequest) -> dict[str, Any]:
+    """Compile active project defaults, @tag ingredients, and scene prompts."""
+    return project_store.compile_project_plan(
+        project_id,
+        video_subject=body.video_subject,
+        video_script=body.video_script,
+        ingredient_ids=body.ingredient_ids,
+        amount=body.amount,
+        custom_system_prompt=body.custom_system_prompt,
+        video_script_prompt=body.video_script_prompt,
+    )
+
+
+@router.get("/ingredients")
+def get_ingredients(
+    project_id: str = Query(default=""),
+    include_global: bool = Query(default=True),
+    kind: str = Query(default=""),
+) -> dict[str, Any]:
+    """List Ingredients filtered by project scope and kind."""
+    items = project_store.list_ingredients(
+        project_id=project_id,
+        include_global=include_global,
+        kind=kind,
+    )
+    return {"ingredients": items}
+
+
+@router.post("/ingredients")
+def create_ingredient(body: IngredientCreateRequest) -> dict[str, Any]:
+    """Create a named Ingredient."""
+    created = project_store.create_ingredient(body.model_dump())
+    return {"ingredient": created}
+
+
+@router.post("/ingredients/from-material")
+def promote_material(body: PromoteMaterialRequest) -> dict[str, Any]:
+    """Promote an uploaded local material or task video into a reusable Ingredient."""
+    created = project_store.create_ingredient_from_material(body.model_dump())
+    return {"ingredient": created}
+
+
+@router.get("/ingredients/media/{ingredient_id}/{filename}")
+def get_ingredient_media(ingredient_id: str, filename: str) -> FileResponse:
+    """Serve stored reference image or generated video poster inside ingredient storage."""
+    target = project_store.resolve_ingredient_media_file(ingredient_id, filename)
+    return FileResponse(target, headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.patch("/ingredients/{ingredient_id}")
+def update_ingredient(ingredient_id: str, body: IngredientUpdateRequest) -> dict[str, Any]:
+    """Update Ingredient metadata or bindings."""
+    updated = project_store.update_ingredient(
+        ingredient_id,
+        body.model_dump(exclude_unset=True),
+    )
+    return {"ingredient": updated}
+
+
+@router.delete("/ingredients/{ingredient_id}")
+def remove_ingredient(ingredient_id: str) -> dict[str, Any]:
+    """Delete an Ingredient and its uploaded reference media."""
+    return project_store.delete_ingredient(ingredient_id)
+
+
+@router.post("/ingredients/{ingredient_id}/assets")
+async def upload_ingredient_asset(
+    ingredient_id: str,
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    """Upload, quality-check, and thumbnail one reference image for an Ingredient."""
+    raw = await file.read(project_store.MAX_REF_ASSET_BYTES + 1)
+    if len(raw) > project_store.MAX_REF_ASSET_BYTES:
+        raise StudioHttpError(400, "Ảnh vượt quá giới hạn 20 MB", "ASSET_TOO_LARGE")
+    return project_store.add_ingredient_reference_asset(
+        ingredient_id,
+        file.filename or "reference.png",
+        raw,
+    )
+
+
+@router.delete("/ingredients/{ingredient_id}/assets/{asset_id}")
+def remove_ingredient_asset(ingredient_id: str, asset_id: str) -> dict[str, Any]:
+    """Delete one reference image from an Ingredient."""
+    updated = project_store.delete_ingredient_reference_asset(ingredient_id, asset_id)
+    return {"ingredient": updated}
+
+
+@router.get("/tasks/links")
+def get_task_links() -> dict[str, Any]:
+    """Return all task-to-project links and parameter snapshots."""
+    return {"links": project_store.list_task_links()}
+
+
+@router.post("/tasks/{task_id}/link")
+def link_task(task_id: str, body: TaskLinkRequest) -> dict[str, Any]:
+    """Associate a task ID with its project, ingredients, and parameter snapshot."""
+    record = project_store.link_task_to_project(
+        task_id=task_id,
+        project_id=body.project_id,
+        ingredient_ids=body.ingredient_ids,
+        params_snapshot=body.params_snapshot,
+    )
+    return {"link": record}
