@@ -292,6 +292,7 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     );
 
     expect(screen.queryByText(/Đạo diễn AI/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Sinh sơ đồ cảnh/ })).toBeInTheDocument();
 
     // Open "+ Nguyên liệu" picker in FlowChatDock and toggle @nhahoang
     const pickerBtns = screen.getAllByRole("button", { name: /Nguyên liệu/ });

@@ -365,6 +365,7 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(windows)]
                 windows::install_dpi_icons(&window);
+                let _ = window.maximize();
             }
 
             if let Ok(external_url) = std::env::var("STUDIO_EXTERNAL_BACKEND_URL") {

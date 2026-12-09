@@ -243,9 +243,9 @@ export function TtsProviderForm({ settings, onSaved }: TtsProviderFormProps) {
 
         <section
           aria-label="Cấu hình engine giọng đọc"
-          className="grid grid-cols-1 overflow-hidden rounded-[12px] border border-border bg-card lg:grid-cols-[260px_minmax(0,1fr)]"
+          className="grid grid-cols-1 overflow-hidden rounded-[12px] border border-border bg-card md:grid-cols-[224px_minmax(0,1fr)] lg:grid-cols-[260px_minmax(0,1fr)]"
         >
-          <aside className="flex flex-col gap-1 border-b border-border bg-muted/30 p-2.5 lg:border-r lg:border-b-0">
+          <aside className="flex flex-col gap-1 border-b border-border bg-muted/30 p-2.5 md:border-r md:border-b-0">
             <h3 className="m-0 px-2 py-1 text-xs font-semibold text-foreground">
               Engine giọng đọc
             </h3>

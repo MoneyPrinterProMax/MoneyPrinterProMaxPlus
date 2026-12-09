@@ -244,9 +244,9 @@ export function SettingsPage({
   );
 
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col lg:flex-row">
+    <div className="flex min-h-0 w-full flex-1 flex-col md:flex-row">
       {/* Mobile Header + Horizontal Section Tabs */}
-      <div className="flex shrink-0 flex-col gap-2 border-b border-border bg-card px-4 pt-3 lg:hidden">
+      <div className="flex shrink-0 flex-col gap-2 border-b border-border bg-card px-4 pt-3 md:hidden">
         <div className="flex items-center justify-between gap-3">
           <h1 className="m-0 text-base font-semibold tracking-[-0.01em] text-foreground">
             {VI.tabSettings}
@@ -262,7 +262,7 @@ export function SettingsPage({
       </div>
 
       {/* Desktop Left Docked Rail */}
-      <aside className="hidden w-[240px] shrink-0 flex-col justify-between border-r border-border bg-card lg:flex">
+      <aside className="hidden w-[216px] shrink-0 flex-col justify-between border-r border-border bg-card md:flex lg:w-[240px]">
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex h-11 shrink-0 items-center border-b border-border px-4">
             <h1 className="m-0 text-[13px] font-semibold tracking-[-0.01em] text-foreground">

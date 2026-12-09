@@ -47,6 +47,8 @@ interface FlowNodeCanvasProps {
   generatorHasKey: boolean;
   executionMode: FlowExecutionMode;
   rendering: boolean;
+  chatDockOpen?: boolean;
+  onOpenChatDock?: () => void;
   onChangeIngredientIds: (nextIds: string[]) => void;
   onOpenIngredients?: () => void;
   onPatchSlots: (nextSlots: TimelineFlowSlot[]) => Promise<void>;
@@ -121,6 +123,8 @@ export function FlowNodeCanvas({
   generatorHasKey,
   executionMode,
   rendering,
+  chatDockOpen = true,
+  onOpenChatDock,
   onChangeIngredientIds,
   onOpenIngredients,
   onPatchSlots,
@@ -739,8 +743,20 @@ export function FlowNodeCanvas({
           backgroundSize: "20px 20px",
           backgroundPosition: `${pan.x}px ${pan.y}px`,
         }}
-        className="relative hidden min-h-0 flex-1 cursor-grab overflow-hidden bg-background active:cursor-grabbing lg:block"
+        className="relative hidden min-h-0 flex-1 cursor-grab overflow-hidden bg-background active:cursor-grabbing md:block"
       >
+        {!chatDockOpen && onOpenChatDock && (
+          <div className="absolute top-3 left-3 z-20">
+            <AppButton
+              size="sm"
+              variant="primary"
+              iconLeft={<Sparkles className="size-3.5" />}
+              onClick={onOpenChatDock}
+            >
+              Ý tưởng · Sinh cảnh
+            </AppButton>
+          </div>
+        )}
         <div
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
@@ -888,6 +904,16 @@ export function FlowNodeCanvas({
               onChange={onChangeIngredientIds}
               onOpenIngredients={onOpenIngredients}
             />
+            {!chatDockOpen && onOpenChatDock && (
+              <AppButton
+                size="sm"
+                variant="outline"
+                iconLeft={<Sparkles className="size-3" />}
+                onClick={onOpenChatDock}
+              >
+                Nhập ý tưởng
+              </AppButton>
+            )}
           </article>
 
           {/* Scene Nodes */}
@@ -939,6 +965,11 @@ export function FlowNodeCanvas({
                 Xuất MP4
               </AppButton>
             </div>
+            {slots.length === 0 && timeline.v1_clips.length > 0 && (
+              <AppButton size="sm" variant="secondary" fullWidth onClick={onOpenNle}>
+                Bàn cắt NLE ({timeline.v1_clips.length} clip)
+              </AppButton>
+            )}
           </article>
         </div>
 
@@ -988,7 +1019,7 @@ export function FlowNodeCanvas({
       </div>
 
       {/* Mobile Stacked Vertical Node Pipeline */}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 lg:hidden">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 md:hidden">
         <div className="flex items-center justify-between gap-2 rounded-[10px] border border-border bg-card p-3">
           <div className="min-w-0">
             <div className="text-xs font-semibold text-foreground">
@@ -1011,15 +1042,32 @@ export function FlowNodeCanvas({
         {slots.map((slot) => renderSlotCard(slot, false))}
 
         {slots.length === 0 && (
-          <div className="rounded-[12px] border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-            Chưa có cảnh nào
+          <div className="flex flex-col items-center gap-2.5 rounded-[12px] border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+            <span>Chưa có cảnh nào</span>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {onOpenChatDock && (
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  iconLeft={<Sparkles className="size-3.5" />}
+                  onClick={onOpenChatDock}
+                >
+                  Nhập ý tưởng
+                </AppButton>
+              )}
+              {timeline.v1_clips.length > 0 && (
+                <AppButton size="sm" variant="outline" onClick={onOpenNle}>
+                  Bàn cắt NLE ({timeline.v1_clips.length} clip)
+                </AppButton>
+              )}
+            </div>
           </div>
         )}
       </div>
 
       {/* Right Scene Node Inspector Drawer */}
       {selectedSlot && (
-        <aside className="absolute top-0 right-0 bottom-0 z-30 flex w-80 max-w-full flex-col border-l border-border bg-card shadow-lg lg:static lg:shadow-none">
+        <aside className="absolute top-0 right-0 bottom-0 z-30 flex w-80 max-w-full flex-col border-l border-border bg-card shadow-lg xl:static xl:shadow-none">
           <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3">
             <span className="text-xs font-semibold text-foreground">
               Cảnh S{String(selectedSlot.slot_index).padStart(2, "0")}

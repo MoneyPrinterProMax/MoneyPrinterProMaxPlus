@@ -221,7 +221,7 @@ export function StudioShell({
                   className="ui-transition inline-flex h-7 items-center gap-1 rounded-full border border-border bg-secondary px-2 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
                 >
                   <Server className="size-3 shrink-0" />
-                  <span className="hidden max-w-40 truncate lg:inline">{serverPillText}</span>
+                  <span className="hidden max-w-40 truncate md:inline">{serverPillText}</span>
                 </button>
               )}
               {backendError &&
@@ -235,7 +235,7 @@ export function StudioShell({
                       className="ui-transition inline-flex h-7 items-center gap-1 rounded-full bg-destructive-soft px-2 text-[11px] font-medium text-destructive-fg hover:opacity-90"
                     >
                       <Server className="size-3 shrink-0" />
-                      <span className="hidden max-w-40 truncate lg:inline">
+                      <span className="hidden max-w-40 truncate md:inline">
                         {activeServerLabel} · {VI.engineOffline}
                       </span>
                     </button>
@@ -295,7 +295,7 @@ export function StudioShell({
         className={[
           "min-h-0 min-w-0 flex-1",
           isEdgeLayout
-            ? "flex flex-col overflow-y-auto p-0 lg:overflow-hidden"
+            ? "flex flex-col overflow-y-auto p-0 md:overflow-hidden"
             : "overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 [scrollbar-gutter:stable]",
         ].join(" ")}
       >

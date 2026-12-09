@@ -135,6 +135,7 @@ export function CanvasEditorPage({
 
   const saveTimerRef = useRef<number | null>(null);
   const lastRemoteUpdatedAtRef = useRef<number>(0);
+  const seededMobilePaneTimelineRef = useRef<string>("");
   const resizeDragRef = useRef<{ startY: number; origH: number } | null>(null);
 
   useEffect(() => {
@@ -181,6 +182,12 @@ export function CanvasEditorPage({
       setDraft(remote);
       setHistory([remote]);
       setHistoryIndex(0);
+      if (seededMobilePaneTimelineRef.current !== remote.id) {
+        seededMobilePaneTimelineRef.current = remote.id;
+        if ((remote.flow_slots?.length ?? 0) === 0 && remote.v1_clips.length === 0) {
+          setMobileFlowPane("chat");
+        }
+      }
     }
   }, [timelineQuery.data, draft?.id]);
 
@@ -400,19 +407,19 @@ export function CanvasEditorPage({
     try {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       const remaining = timelines.filter((t) => t.id !== id);
+      const nextId = remaining[0]?.id ?? "";
+      if (nextId) {
+        onSelectTimeline?.(nextId);
+      } else {
+        onBackToVideos?.();
+      }
       setDraft(null);
-      setActiveTimelineId("");
+      setActiveTimelineId(nextId);
       queryClient.removeQueries({ queryKey: ["studio-timeline", serverId, id] });
       await deleteTimeline(id);
       await timelinesQuery.refetch();
       void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
       toast.success("Đã xóa video");
-      if (remaining.length === 0) {
-        onBackToVideos?.();
-      } else if (remaining[0]) {
-        setActiveTimelineId(remaining[0].id);
-        onSelectTimeline?.(remaining[0].id);
-      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể xóa video");
     }
@@ -835,17 +842,27 @@ export function CanvasEditorPage({
   if (!draft) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-background p-8 text-center">
-        <p className="m-0 text-sm font-medium text-foreground">
-          Dự án chưa có Sequence dựng phim nào
-        </p>
-        <AppButton
-          variant="primary"
-          size="sm"
-          iconLeft={<Plus className="size-3.5" />}
-          onClick={() => void handleCreateNewTimeline()}
-        >
-          Tạo Sequence mới
-        </AppButton>
+        <p className="m-0 text-sm font-medium text-foreground">Chưa mở video nào</p>
+        <div className="flex items-center gap-2">
+          {onBackToVideos && (
+            <AppButton
+              variant="outline"
+              size="sm"
+              iconLeft={<ArrowLeft className="size-3.5" />}
+              onClick={onBackToVideos}
+            >
+              Danh sách Video
+            </AppButton>
+          )}
+          <AppButton
+            variant="primary"
+            size="sm"
+            iconLeft={<Plus className="size-3.5" />}
+            onClick={() => void handleCreateNewTimeline()}
+          >
+            Tạo video mới
+          </AppButton>
+        </div>
       </div>
     );
   }
@@ -863,14 +880,16 @@ export function CanvasEditorPage({
   const generatorHasKey = activeGeneratorId !== "manual" && Boolean(generatorInfo?.configured);
   const isGeneratingAny = flowSlots.some((s) => s.status === "generating");
   const flowTabLabel = flowSlots.length > 0 ? `Sơ đồ Node (${flowSlots.length})` : "Sơ đồ Node";
+  const nleTabLabel =
+    draft.v1_clips.length > 0 ? `Bàn cắt NLE (${draft.v1_clips.length})` : "Bàn cắt NLE";
   const audit = draft.continuity;
   const strictBlocked = Boolean(draft.strict_continuity && audit && !audit.strict_gate_passed);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       {/* Unified Command Bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-sidebar px-2.5 py-1.5 sm:px-3">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex shrink-0 items-center justify-between gap-1.5 overflow-x-auto border-b border-border bg-sidebar px-2 py-1.5 whitespace-nowrap sm:px-3 xl:gap-2">
+        <div className="flex shrink-0 items-center gap-1 xl:gap-1.5">
           {onBackToVideos && (
             <AppButton
               size="sm"
@@ -883,8 +902,8 @@ export function CanvasEditorPage({
           )}
 
           {activeProject && (
-            <div className="flex items-center gap-1 rounded-[7px] border border-border bg-card px-2 py-1 text-xs">
-              <span className="max-w-36 truncate font-semibold text-foreground">
+            <div className="flex items-center gap-1 rounded-[7px] border border-border bg-card px-1.5 py-1 text-xs xl:px-2">
+              <span className="max-w-20 truncate font-semibold text-foreground xl:max-w-36">
                 {activeProject.name}
               </span>
               {onEditProject && (
@@ -909,7 +928,7 @@ export function CanvasEditorPage({
               title="Kho tư liệu"
               onClick={() => setLeftDockOpen((v) => !v)}
               className={[
-                "ui-transition hidden size-7 items-center justify-center rounded-[7px] border lg:inline-flex",
+                "ui-transition hidden size-7 items-center justify-center rounded-[7px] border md:inline-flex",
                 leftDockOpen
                   ? "border-border bg-secondary text-foreground hover:bg-secondary-hover"
                   : "border-transparent bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -925,7 +944,7 @@ export function CanvasEditorPage({
               title="Ý tưởng"
               onClick={() => setChatDockOpen((v) => !v)}
               className={[
-                "ui-transition hidden size-7 items-center justify-center rounded-[7px] border lg:inline-flex",
+                "ui-transition hidden size-7 items-center justify-center rounded-[7px] border md:inline-flex",
                 chatDockOpen
                   ? "border-border bg-secondary text-foreground hover:bg-secondary-hover"
                   : "border-transparent bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -944,7 +963,7 @@ export function CanvasEditorPage({
                 onSelectTimeline?.(e.target.value);
                 setSelection(null);
               }}
-              className="h-7 max-w-[170px] truncate rounded-[7px] border border-input bg-input-bg px-2 text-xs font-medium text-foreground"
+              className="h-7 max-w-[110px] truncate rounded-[7px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground xl:max-w-[170px] xl:px-2"
             >
               {timelines.map((tl) => (
                 <option key={tl.id} value={tl.id}>
@@ -972,7 +991,7 @@ export function CanvasEditorPage({
             </button>
           </div>
 
-          <span aria-hidden="true" className="hidden h-4 w-px bg-border-strong sm:block" />
+          <span aria-hidden="true" className="hidden h-4 w-px bg-border-strong xl:block" />
 
           <AppTabs
             size="sm"
@@ -981,12 +1000,12 @@ export function CanvasEditorPage({
             aria-label="Chế độ dựng phim"
             items={[
               { key: "flow", label: flowTabLabel },
-              { key: "nle", label: "Bàn cắt NLE" },
+              { key: "nle", label: nleTabLabel },
             ]}
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 xl:gap-1.5">
           {workspaceMode === "flow" && (
             <>
               <select
@@ -996,7 +1015,7 @@ export function CanvasEditorPage({
                   const nextGen = e.target.value as FlowGeneratorId;
                   commitDraft((prev) => ({ ...prev, flow_generator: nextGen }));
                 }}
-                className="h-7 max-w-[180px] rounded-[7px] border border-input bg-input-bg px-2 text-xs font-medium text-foreground"
+                className="h-7 max-w-[125px] rounded-[7px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground xl:max-w-[185px] xl:px-2"
               >
                 {(generators.length > 0
                   ? generators
@@ -1169,7 +1188,7 @@ export function CanvasEditorPage({
               title="Bảng thuộc tính"
               onClick={() => setRightDockOpen((v) => !v)}
               className={[
-                "ui-transition hidden size-7 items-center justify-center rounded-[7px] border lg:inline-flex",
+                "ui-transition hidden size-7 items-center justify-center rounded-[7px] border md:inline-flex",
                 rightDockOpen
                   ? "border-border bg-secondary text-foreground hover:bg-secondary-hover"
                   : "border-transparent bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -1182,8 +1201,8 @@ export function CanvasEditorPage({
       </div>
 
       {workspaceMode === "flow" ? (
-        <div className="flex min-h-0 flex-1 flex-col lg:flex-row lg:overflow-hidden">
-          <div className="shrink-0 border-b border-border bg-card px-2.5 py-1.5 lg:hidden">
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row md:overflow-hidden">
+          <div className="shrink-0 border-b border-border bg-card px-2.5 py-1.5 md:hidden">
             <AppTabs
               size="sm"
               fullWidth
@@ -1198,9 +1217,9 @@ export function CanvasEditorPage({
 
           <aside
             className={[
-              "min-h-0 shrink-0 flex-col border-border bg-card lg:w-[340px] lg:border-r",
-              mobileFlowPane === "chat" ? "flex flex-1" : "hidden",
-              chatDockOpen ? "lg:flex" : "lg:hidden",
+              "min-h-0 shrink-0 flex-col border-border bg-card md:w-[288px] md:border-r xl:w-[336px]",
+              mobileFlowPane === "chat" ? "flex flex-1 md:flex-none" : "hidden",
+              chatDockOpen ? "md:flex" : "md:hidden",
             ].join(" ")}
           >
             <FlowChatDock
@@ -1221,7 +1240,7 @@ export function CanvasEditorPage({
           <div
             className={[
               "min-h-0 min-w-0 flex-1 flex-col",
-              mobileFlowPane === "nodes" ? "flex" : "hidden lg:flex",
+              mobileFlowPane === "nodes" ? "flex" : "hidden md:flex",
             ].join(" ")}
           >
             <FlowNodeCanvas
@@ -1234,6 +1253,11 @@ export function CanvasEditorPage({
               generatorHasKey={generatorHasKey}
               executionMode={activeExecutionMode}
               rendering={rendering}
+              chatDockOpen={chatDockOpen}
+              onOpenChatDock={() => {
+                setChatDockOpen(true);
+                setMobileFlowPane("chat");
+              }}
               onChangeIngredientIds={(ids) => void handleChangeFlowIngredients(ids)}
               onOpenIngredients={onOpenIngredients}
               onPatchSlots={handlePatchFlowSlots}
@@ -1248,9 +1272,9 @@ export function CanvasEditorPage({
           </div>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col lg:overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col md:overflow-hidden">
           {/* Mobile Pane Switcher */}
-          <div className="shrink-0 border-b border-border bg-card px-2.5 py-1.5 lg:hidden">
+          <div className="shrink-0 border-b border-border bg-card px-2.5 py-1.5 md:hidden">
             <AppTabs
               size="sm"
               fullWidth
@@ -1265,12 +1289,12 @@ export function CanvasEditorPage({
           </div>
 
           {/* Upper Docked 3-Zone NLE Workstation */}
-          <div className="flex min-h-0 flex-1 flex-col lg:flex-row lg:overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col md:flex-row md:overflow-hidden">
             <aside
               className={[
-                "min-h-0 shrink-0 flex-col border-border bg-card lg:w-[280px] lg:border-b-0 lg:border-r xl:w-[310px]",
-                mobilePane === "bin" ? "flex h-[360px] border-b lg:h-auto" : "hidden",
-                leftDockOpen ? "lg:flex" : "lg:hidden",
+                "min-h-0 shrink-0 flex-col border-border bg-card md:w-[244px] md:border-b-0 md:border-r xl:w-[304px]",
+                mobilePane === "bin" ? "flex h-[360px] border-b md:h-auto" : "hidden",
+                leftDockOpen ? "md:flex" : "md:hidden",
               ].join(" ")}
             >
               <CanvasBinPanel
@@ -1290,8 +1314,8 @@ export function CanvasEditorPage({
             <section
               aria-label="Màn hình xem trước"
               className={[
-                "min-h-[300px] min-w-0 flex-1 flex-col lg:min-h-0",
-                mobilePane === "stage" ? "flex" : "hidden lg:flex",
+                "min-h-[300px] min-w-0 flex-1 flex-col md:min-h-0",
+                mobilePane === "stage" ? "flex" : "hidden md:flex",
               ].join(" ")}
             >
               <StageCanvasPanel
@@ -1329,9 +1353,9 @@ export function CanvasEditorPage({
 
             <aside
               className={[
-                "min-h-0 shrink-0 flex-col border-border bg-card lg:w-[288px] lg:border-t-0 lg:border-l xl:w-[320px]",
-                mobilePane === "inspector" ? "flex h-[360px] border-t lg:h-auto" : "hidden",
-                rightDockOpen ? "lg:flex" : "lg:hidden",
+                "min-h-0 shrink-0 flex-col border-border bg-card md:w-[252px] md:border-t-0 md:border-l xl:w-[316px]",
+                mobilePane === "inspector" ? "flex h-[360px] border-t md:h-auto" : "hidden",
+                rightDockOpen ? "md:flex" : "md:hidden",
               ].join(" ")}
             >
               <CanvasInspectorPanel
@@ -1412,7 +1436,7 @@ export function CanvasEditorPage({
                 setTimelineHeight((h) => Math.max(180, h - 16));
               }
             }}
-            className="hidden h-2 w-full shrink-0 cursor-row-resize items-center justify-center border-y border-border bg-sidebar p-0 hover:bg-primary/25 lg:flex"
+            className="hidden h-2 w-full shrink-0 cursor-row-resize items-center justify-center border-y border-border bg-sidebar p-0 hover:bg-primary/25 md:flex"
           >
             <span className="h-0.5 w-10 rounded-full bg-border-strong" />
           </button>
@@ -1420,7 +1444,7 @@ export function CanvasEditorPage({
           {/* Bottom Edge-to-Edge Multi-Track Timeline */}
           <div
             style={{ "--tl-h": `${timelineHeight}px` } as React.CSSProperties}
-            className="flex min-h-[220px] shrink-0 flex-col border-t border-border lg:h-[var(--tl-h)] lg:border-t-0"
+            className="flex min-h-[220px] shrink-0 flex-col border-t border-border md:h-[var(--tl-h)] md:border-t-0"
           >
             <MultiTrackTimeline
               timeline={draft}

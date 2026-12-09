@@ -254,8 +254,8 @@ export function LlmProviderForm({
         </div>
       </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)]">
-        <aside className="flex min-h-0 flex-col gap-2.5 border-b border-border bg-card/40 p-3 lg:border-r lg:border-b-0">
+      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[256px_minmax(0,1fr)] lg:grid-cols-[310px_minmax(0,1fr)]">
+        <aside className="flex min-h-0 flex-col gap-2.5 border-b border-border bg-card/40 p-3 md:border-r md:border-b-0">
           <div className="flex items-center justify-between gap-2 px-1">
             <h3 className="m-0 text-xs font-semibold text-foreground">Danh bạ nhà cung cấp</h3>
             <span className="tabular-nums text-[11px] text-muted-foreground">
@@ -275,7 +275,7 @@ export function LlmProviderForm({
             />
           </div>
 
-          <div className="flex max-h-56 flex-col gap-1 overflow-y-auto lg:max-h-none lg:flex-1">
+          <div className="flex max-h-56 flex-col gap-1 overflow-y-auto md:max-h-none md:flex-1">
             {filteredProviders.length === 0 ? (
               <p className="m-0 px-2 py-3 text-xs text-muted-foreground">
                 Không tìm thấy nhà cung cấp phù hợp

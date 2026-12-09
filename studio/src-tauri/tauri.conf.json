@@ -14,10 +14,11 @@
       {
         "label": "main",
         "title": "MPPMP",
-        "width": 1400,
-        "height": 920,
-        "minWidth": 960,
-        "minHeight": 680,
+        "width": 1280,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 640,
+        "maximized": true,
         "center": true,
         "decorations": false,
         "shadow": true
