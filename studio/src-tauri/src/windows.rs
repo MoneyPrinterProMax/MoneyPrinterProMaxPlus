@@ -27,10 +27,11 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON},
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
-            DestroyIcon, FindWindowW, GetCursorPos, IsIconic, MessageBoxW, PostMessageW,
-            SendMessageW, SetForegroundWindow, ShowWindow, HICON, HTCAPTION, ICON_BIG, ICON_SMALL,
-            IDOK, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL, SM_CXSMICON,
-            SM_CYSMICON, SW_RESTORE, SW_SHOWNORMAL, WM_NCLBUTTONDOWN, WM_SETICON,
+            DestroyIcon, FindWindowW, GetCursorPos, IsIconic, IsWindowVisible, MessageBoxW,
+            PostMessageW, SendMessageW, SetForegroundWindow, ShowWindow, HICON, HTCAPTION,
+            ICON_BIG, ICON_SMALL, IDOK, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK,
+            MB_OKCANCEL, SM_CXSMICON, SM_CYSMICON, SW_RESTORE, SW_SHOWNORMAL, WM_NCLBUTTONDOWN,
+            WM_SETICON,
         },
     },
 };
@@ -54,15 +55,16 @@ pub fn acquire_single_instance() -> InstanceLock {
         drop(guard);
         let title: Vec<u16> = "MPPMP\0".encode_utf16().collect();
         let hwnd = unsafe { FindWindowW(null(), title.as_ptr()) };
-        if !hwnd.is_null() {
+        if !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) != 0 || IsIconic(hwnd) != 0 } {
             unsafe {
                 if IsIconic(hwnd) != 0 {
                     ShowWindow(hwnd, SW_RESTORE);
                 }
                 SetForegroundWindow(hwnd);
             }
+            return InstanceLock::SecondaryFocused;
         }
-        return InstanceLock::SecondaryFocused;
+        return InstanceLock::Fallback;
     }
     InstanceLock::Primary(guard)
 }
