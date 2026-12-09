@@ -11,6 +11,11 @@ import type {
 import * as api from "../../../shared/api";
 import { FlowChatDock } from "../../canvas/FlowChatDock";
 import { FlowNodeCanvas } from "../../canvas/FlowNodeCanvas";
+import {
+  buildGoogleFlowInstructions,
+  formatScenePromptWithIngredientRefs,
+  slugifyIngredientRefName,
+} from "../../canvas/flowInstructions";
 import { ProjectHubPage } from "../ProjectHubPage";
 import { ProjectVideosPage } from "../ProjectVideosPage";
 
@@ -438,6 +443,90 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
 
     await waitFor(() => {
       expect(patchSpy).toHaveBeenCalledWith("tl_draft_2", { name: "Tập 2 - Dọn Sân Sau" });
+    });
+
+    vi.restoreAllMocks();
+  });
+
+  it("compiles Google Flow instructions and copies exact @tag names cleanly", async () => {
+    expect(slugifyIngredientRefName("Nhà Hoang Đa Góc!")).toBe("nha_hoang_da_goc");
+
+    const projectWithInst: StudioProject = {
+      ...SAMPLE_PROJECT,
+      flow_instructions: "Keep locked eye-level camera, zero subtitles.",
+    };
+    const instructionsText = buildGoogleFlowInstructions({
+      project: projectWithInst,
+      ingredients: [SAMPLE_INGREDIENT],
+      selectedIds: ["ing_villa"],
+      aspect: "9:16",
+      resolution: "1080p",
+    });
+    expect(instructionsText).toContain("[PROJECT FORMAT]");
+    expect(instructionsText).toContain("Keep locked eye-level camera, zero subtitles.");
+    expect(instructionsText).toContain("@nhahoang (Flow Ingredient name: nhahoang");
+
+    expect(
+      formatScenePromptWithIngredientRefs({
+        veo_prompt_en: "Wide shot of @nhahoang under overcast light",
+        voiceover_vi: "Lời thoại",
+        ingredient_tags: ["nhahoang", "tho_don"],
+      }),
+    ).toBe("Using @tho_don: Wide shot of @nhahoang under overcast light");
+
+    expect(
+      formatScenePromptWithIngredientRefs({
+        veo_prompt_en: "Wide shot of @nhahoang under overcast light",
+        voiceover_vi: "Lời thoại",
+        ingredient_tags: ["nhahoang"],
+      }),
+    ).toBe("Wide shot of @nhahoang under overcast light");
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    render(
+      <FlowNodeCanvas
+        timeline={SAMPLE_TIMELINE}
+        project={projectWithInst}
+        ingredients={[SAMPLE_INGREDIENT]}
+        selectedIngredientIds={["ing_villa"]}
+        backendInfo={null}
+        generatorId="manual"
+        generatorHasKey={false}
+        executionMode="chained"
+        rendering={false}
+        onChangeIngredientIds={vi.fn()}
+        onOpenIngredients={vi.fn()}
+        onPatchSlots={vi.fn(async () => {})}
+        onUploadSlotFile={vi.fn(async () => {})}
+        onGenerateSlot={vi.fn(async () => {})}
+        onCancelGeneration={vi.fn(async () => {})}
+        onSwapTake={vi.fn(async () => {})}
+        onOpenFullPreview={vi.fn()}
+        onExportFinal={vi.fn()}
+        onOpenNle={vi.fn()}
+      />,
+    );
+
+    const copyInstBtn = screen.getByRole("button", { name: /Copy Instructions/ });
+    expect(copyInstBtn).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Xem Instructions" })).toBeInTheDocument();
+
+    fireEvent.click(copyInstBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining("[PROJECT FORMAT]"));
+    });
+
+    const chipBtns = screen.getAllByRole("button", { name: "Chép tên nhahoang" });
+    const firstChipBtn = chipBtns[0];
+    expect(firstChipBtn).toBeDefined();
+    if (firstChipBtn) fireEvent.click(firstChipBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("nhahoang");
     });
 
     vi.restoreAllMocks();

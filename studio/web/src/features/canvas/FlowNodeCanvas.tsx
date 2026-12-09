@@ -2,6 +2,7 @@ import {
   Check,
   Copy,
   Download,
+  FileText,
   Film,
   LayoutGrid,
   Link2,
@@ -23,19 +24,26 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
-import type {
-  FlowExecutionMode,
-  FlowGeneratorId,
-  FlowMode,
-  StudioIngredient,
-  StudioProject,
-  TimelineFlowSlot,
-  TimelineSequence,
+import { AppDialog } from "../../components/ui/AppDialog";
+import {
+  type FlowExecutionMode,
+  type FlowGeneratorId,
+  type FlowMode,
+  patchProject,
+  type StudioIngredient,
+  type StudioProject,
+  type TimelineFlowSlot,
+  type TimelineSequence,
 } from "../../shared/api";
 import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 
 import { FlowIngredientPicker } from "./FlowIngredientPicker";
+import {
+  buildGoogleFlowInstructions,
+  formatScenePromptWithIngredientRefs,
+  ingredientDownloadFilename,
+} from "./flowInstructions";
 
 interface FlowNodeCanvasProps {
   timeline: TimelineSequence;
@@ -52,6 +60,7 @@ interface FlowNodeCanvasProps {
   onChangeIngredientIds: (nextIds: string[]) => void;
   onCreateIngredient?: (onCreated?: (ing: StudioIngredient) => void) => void;
   onOpenIngredients?: () => void;
+  onProjectUpdated?: () => void;
   onPatchSlots: (nextSlots: TimelineFlowSlot[]) => Promise<void>;
   onUploadSlotFile: (slotIndex: number, file: File) => Promise<void>;
   onGenerateSlot: (slotIndex: number) => Promise<void>;
@@ -133,6 +142,7 @@ export function FlowNodeCanvas({
   onChangeIngredientIds,
   onCreateIngredient,
   onOpenIngredients,
+  onProjectUpdated,
   onPatchSlots,
   onUploadSlotFile,
   onGenerateSlot,
@@ -149,6 +159,10 @@ export function FlowNodeCanvas({
   const [zoom, setZoom] = useState(0.92);
   const [selectedSlotIdx, setSelectedSlotIdx] = useState<number | null>(null);
   const [copiedSlotIdx, setCopiedSlotIdx] = useState<number | null>(null);
+  const [copiedInstructions, setCopiedInstructions] = useState(false);
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [draftFlowInstructions, setDraftFlowInstructions] = useState("");
+  const [savingInstructions, setSavingInstructions] = useState(false);
   const [playingPreviewIdx, setPlayingPreviewIdx] = useState<number | null>(null);
   const [playingAudioIdx, setPlayingAudioIdx] = useState<number | null>(null);
   const [dragPositions, setDragPositions] = useState<Record<number, { x: number; y: number }>>({});
@@ -249,38 +263,113 @@ export function FlowNodeCanvas({
     }
   }
 
-  async function handleCopyPrompt(slot: TimelineFlowSlot) {
+  const compiledInstructions = useMemo(
+    () =>
+      buildGoogleFlowInstructions({
+        project,
+        ingredients,
+        selectedIds: selectedIngredientIds,
+        aspect: timeline.aspect,
+        resolution: timeline.resolution,
+      }),
+    [project, ingredients, selectedIngredientIds, timeline.aspect, timeline.resolution],
+  );
+
+  const modalPreviewInstructions = useMemo(
+    () =>
+      buildGoogleFlowInstructions({
+        project,
+        ingredients,
+        selectedIds: selectedIngredientIds,
+        aspect: timeline.aspect,
+        resolution: timeline.resolution,
+        customInstructionsOverride: draftFlowInstructions,
+      }),
+    [
+      project,
+      ingredients,
+      selectedIngredientIds,
+      timeline.aspect,
+      timeline.resolution,
+      draftFlowInstructions,
+    ],
+  );
+
+  const activeVisualIngredients = useMemo(() => {
+    const idSet = new Set(selectedIngredientIds);
+    return ingredients.filter(
+      (ing) => ing.kind !== "audio" && Boolean(ing.tag) && (idSet.size === 0 || idSet.has(ing.id)),
+    );
+  }, [ingredients, selectedIngredientIds]);
+
+  async function handleCopyText(text: string, okMessage: string, onCopied?: () => void) {
     try {
-      await navigator.clipboard.writeText(slot.veo_prompt_en || slot.voiceover_vi);
-      setCopiedSlotIdx(slot.slot_index);
-      window.setTimeout(
-        () => setCopiedSlotIdx((cur) => (cur === slot.slot_index ? null : cur)),
-        1500,
-      );
-      toast.success(`Đã chép Prompt cảnh S${String(slot.slot_index).padStart(2, "0")}`);
+      await navigator.clipboard.writeText(text);
+      onCopied?.();
+      toast.success(okMessage);
     } catch {
       toast.error("Không thể sao chép vào clipboard");
     }
   }
 
+  async function handleCopyInstructions(text = compiledInstructions) {
+    await handleCopyText(text, "Đã chép Instructions Google Flow", () => {
+      setCopiedInstructions(true);
+      window.setTimeout(() => setCopiedInstructions(false), 1500);
+    });
+  }
+
+  async function handleSaveProjectInstructions() {
+    if (!project) return;
+    setSavingInstructions(true);
+    try {
+      await patchProject(project.id, { flow_instructions: draftFlowInstructions.trim() });
+      onProjectUpdated?.();
+      toast.success("Đã lưu Instructions dự án");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể lưu Instructions");
+    } finally {
+      setSavingInstructions(false);
+    }
+  }
+
+  async function handleCopyPrompt(slot: TimelineFlowSlot) {
+    await handleCopyText(
+      formatScenePromptWithIngredientRefs(slot),
+      `Đã chép Prompt cảnh S${String(slot.slot_index).padStart(2, "0")}`,
+      () => {
+        setCopiedSlotIdx(slot.slot_index);
+        window.setTimeout(
+          () => setCopiedSlotIdx((cur) => (cur === slot.slot_index ? null : cur)),
+          1500,
+        );
+      },
+    );
+  }
+
   async function handleAddSceneNode() {
     const nextIdx = slots.length > 0 ? Math.max(...slots.map((s) => s.slot_index)) + 1 : 1;
     const pos = defaultNodePos(nextIdx);
+    const activeTags = ingredients
+      .filter((ing) => selectedIngredientIds.includes(ing.id) && ing.kind !== "audio")
+      .map((ing) => ing.tag)
+      .slice(0, 3);
+    const veoPrompt = `${
+      activeTags.length > 0
+        ? `Scene ${nextIdx} with ${activeTags.map((tag) => `@${tag}`).join(" ")}`
+        : `Scene ${nextIdx} continuation shot`
+    }, smooth tracking shot, no text, no subtitles, no watermarks`;
     const newSlot: TimelineFlowSlot = {
       id: `flow_s${String(nextIdx).padStart(2, "0")}`,
       slot_index: nextIdx,
       title_vi: `Cảnh ${nextIdx}`,
       slug_filename: `S${String(nextIdx).padStart(2, "0")}_canh_${nextIdx}.mp4`,
       voiceover_vi: "",
-      veo_prompt_en: project?.visual_style_prompt
-        ? `${project.visual_style_prompt}, continuation scene ${nextIdx}, no text, no subtitles`
-        : `Scene ${nextIdx} continuation shot, no text, no watermarks`,
+      veo_prompt_en: veoPrompt,
       flow_mode: nextIdx === 1 ? "ingredients" : "frame_relay",
       camera_motion: "smooth tracking shot",
       anchor_ingredient_id: selectedIngredientIds[0] ?? project?.pinned_ingredient_ids?.[0] ?? "",
-      ingredient_tags: ingredients
-        .filter((ing) => selectedIngredientIds.includes(ing.id))
-        .map((ing) => ing.tag),
+      ingredient_tags: activeTags,
       tts_duration_sec: 5,
       recommended_flow_seconds: 5,
       extend_needed: false,
@@ -960,6 +1049,35 @@ export function FlowNodeCanvas({
               onCreateIngredient={onCreateIngredient ? () => onCreateIngredient() : undefined}
               onOpenIngredients={onOpenIngredients}
             />
+            <div className="flex items-center gap-1">
+              <AppButton
+                size="sm"
+                variant="secondary"
+                className="flex-1"
+                iconLeft={
+                  copiedInstructions ? (
+                    <Check className="size-3 text-primary" />
+                  ) : (
+                    <Copy className="size-3" />
+                  )
+                }
+                onClick={() => void handleCopyInstructions()}
+              >
+                {copiedInstructions ? "Đã chép" : "Copy Instructions"}
+              </AppButton>
+              <button
+                type="button"
+                aria-label="Xem Instructions"
+                title="Xem Instructions"
+                onClick={() => {
+                  setDraftFlowInstructions(project?.flow_instructions ?? "");
+                  setInstructionsOpen(true);
+                }}
+                className="ui-transition inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] border border-border bg-secondary text-muted-foreground hover:bg-secondary-hover hover:text-foreground"
+              >
+                <FileText className="size-3.5" />
+              </button>
+            </div>
             {!chatDockOpen && onOpenChatDock && (
               <AppButton
                 size="sm"
@@ -1177,7 +1295,12 @@ export function FlowNodeCanvas({
 
             {(ingredients.length > 0 || Boolean(onCreateIngredient)) && (
               <div className="flex flex-col gap-1.5">
-                <span className="font-medium text-foreground">Nguyên liệu</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-foreground">Nguyên liệu</span>
+                  {editTags.length > 3 && (
+                    <AppBadge size="sm" variant="warning" label="Tối đa 3 @tag/cảnh" />
+                  )}
+                </div>
                 <div className="flex flex-wrap gap-1">
                   {ingredients.map((ing) => {
                     const active = editTags.includes(ing.tag);
@@ -1279,6 +1402,116 @@ export function FlowNodeCanvas({
           </div>
         </aside>
       )}
+
+      <AppDialog
+        open={instructionsOpen}
+        onClose={() => setInstructionsOpen(false)}
+        size="lg"
+        title="Instructions Google Flow"
+        footer={
+          <>
+            <AppButton size="sm" variant="secondary" onClick={() => setInstructionsOpen(false)}>
+              Đóng
+            </AppButton>
+            {project && (
+              <AppButton
+                size="sm"
+                variant="outline"
+                loading={savingInstructions}
+                disabled={draftFlowInstructions.trim() === (project.flow_instructions ?? "").trim()}
+                onClick={() => void handleSaveProjectInstructions()}
+              >
+                Lưu
+              </AppButton>
+            )}
+            <AppButton
+              size="sm"
+              variant="primary"
+              iconLeft={
+                copiedInstructions ? <Check className="size-3.5" /> : <Copy className="size-3.5" />
+              }
+              onClick={() => void handleCopyInstructions(modalPreviewInstructions)}
+            >
+              {copiedInstructions ? "Đã chép" : "Copy Instructions"}
+            </AppButton>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-4">
+          {activeVisualIngredients.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-semibold text-foreground">
+                Tên đặt trùng trên Google Flow
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {activeVisualIngredients.map((ing) => {
+                  const primaryAsset =
+                    ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
+                  const mediaSrc =
+                    primaryAsset && backendInfo
+                      ? resolveMediaSrc(primaryAsset.media_url, backendInfo)
+                      : "";
+                  return (
+                    <div
+                      key={ing.id}
+                      className="inline-flex items-center gap-1.5 rounded-[8px] border border-border bg-muted px-2.5 py-1.5 text-xs"
+                    >
+                      <span className="font-mono font-semibold text-foreground">{ing.tag}</span>
+                      <span className="truncate text-muted-foreground">{ing.name}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyText(ing.tag, `Đã chép tên nguyên liệu: ${ing.tag}`)
+                        }
+                        className="ui-transition inline-flex items-center gap-1 rounded-[6px] border border-border bg-card px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-secondary"
+                      >
+                        <Copy className="size-2.5" />
+                        <span>Chép tên</span>
+                      </button>
+                      {mediaSrc && (
+                        <a
+                          href={mediaSrc}
+                          download={ingredientDownloadFilename(ing)}
+                          className="ui-transition inline-flex items-center gap-1 rounded-[6px] border border-border bg-card px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-secondary"
+                        >
+                          <Download className="size-2.5" />
+                          <span>Tải ảnh</span>
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {project && (
+            <label className="flex flex-col gap-1.5">
+              <span className="text-xs font-semibold text-foreground">Luật bổ sung</span>
+              <textarea
+                rows={3}
+                name="flow-custom-instructions"
+                autoComplete="off"
+                placeholder="Camera rules, negative rules, continuity constraints…"
+                value={draftFlowInstructions}
+                onChange={(e) => setDraftFlowInstructions(e.target.value)}
+                className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+              />
+            </label>
+          )}
+
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs font-semibold text-foreground">Bản Instructions đầy đủ</span>
+            <textarea
+              rows={9}
+              readOnly
+              name="flow-compiled-instructions"
+              value={modalPreviewInstructions}
+              className="ui-transition w-full rounded-[8px] border border-border bg-muted/60 p-2.5 font-mono text-[11px] leading-relaxed text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+            />
+          </label>
+        </div>
+      </AppDialog>
     </div>
   );
 }

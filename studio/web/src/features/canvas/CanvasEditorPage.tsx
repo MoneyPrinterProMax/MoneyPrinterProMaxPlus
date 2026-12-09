@@ -1447,6 +1447,9 @@ export function CanvasEditorPage({
               onChangeIngredientIds={(ids) => void handleChangeFlowIngredients(ids)}
               onCreateIngredient={onCreateIngredient ? handleCreateAndAttachIngredient : undefined}
               onOpenIngredients={onOpenIngredients}
+              onProjectUpdated={() =>
+                void queryClient.invalidateQueries({ queryKey: ["studio-projects"] })
+              }
               onPatchSlots={handlePatchFlowSlots}
               onUploadSlotFile={handleUploadFlowSlotFile}
               onGenerateSlot={(idx) => handleRunFlowGeneration([idx])}

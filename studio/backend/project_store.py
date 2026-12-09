@@ -292,6 +292,7 @@ def _seed_default_project(now: float | None = None) -> dict[str, Any]:
         "template_id": "blank",
         "description": "Dự án khởi tạo mặc định.",
         "visual_style_prompt": "",
+        "flow_instructions": "",
         "default_params": copy.deepcopy(tpl["default_params"]),
         "target_duration_sec": 60,
         "resolution": "1080p",
@@ -339,6 +340,7 @@ def _normalize_store(raw: Any) -> dict[str, Any]:
                 "template_id": tpl_id,
                 "description": str(proj.get("description") or "").strip()[:240],
                 "visual_style_prompt": str(proj.get("visual_style_prompt") or "").strip()[:1000],
+                "flow_instructions": str(proj.get("flow_instructions") or "").strip()[:4000],
                 "default_params": defaults,
                 "target_duration_sec": _sanitize_target_duration(proj.get("target_duration_sec"), 60),
                 "resolution": _sanitize_resolution(proj.get("resolution")),
@@ -645,6 +647,7 @@ def create_project(
     template_id: str = "blank",
     description: str = "",
     visual_style_prompt: str | None = None,
+    flow_instructions: str | None = None,
     default_params: dict[str, Any] | None = None,
     target_duration_sec: int = 60,
     resolution: str = "1080p",
@@ -684,6 +687,11 @@ def create_project(
                 visual_style_prompt.strip()[:1000]
                 if isinstance(visual_style_prompt, str)
                 else tpl["visual_style_prompt"]
+            ),
+            "flow_instructions": (
+                flow_instructions.strip()[:4000]
+                if isinstance(flow_instructions, str)
+                else str(tpl.get("flow_instructions") or "").strip()[:4000]
             ),
             "default_params": params,
             "target_duration_sec": _sanitize_target_duration(target_duration_sec, 60),
@@ -734,6 +742,8 @@ def update_project(project_id: str, patch: dict[str, Any]) -> dict[str, Any]:
             proj["description"] = str(patch["description"]).strip()[:240]
         if "visual_style_prompt" in patch and patch["visual_style_prompt"] is not None:
             proj["visual_style_prompt"] = str(patch["visual_style_prompt"]).strip()[:1000]
+        if "flow_instructions" in patch and patch["flow_instructions"] is not None:
+            proj["flow_instructions"] = str(patch["flow_instructions"]).strip()[:4000]
         if isinstance(patch.get("default_params"), dict):
             proj["default_params"] = {**proj["default_params"], **patch["default_params"]}
         if "target_duration_sec" in patch and patch["target_duration_sec"] is not None:

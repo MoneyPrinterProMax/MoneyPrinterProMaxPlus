@@ -60,6 +60,7 @@ def test_projects_crud_templates_and_last_project_guard(studio_env: tuple[TestCl
         json={
             "name": "Dọn nhà hoang",
             "template_id": "timelapse_makeover",
+            "flow_instructions": "Lock waist-level tripod camera, zero subtitles",
             "social_defaults": {
                 "youtube_privacy": "public",
                 "facebook_mode": "reels",
@@ -71,10 +72,22 @@ def test_projects_crud_templates_and_last_project_guard(studio_env: tuple[TestCl
     proj = created.json()["project"]
     pid = proj["id"]
     assert created.json()["active_project_id"] == pid
+    assert proj["flow_instructions"] == "Lock waist-level tripod camera, zero subtitles"
     assert proj["default_params"]["video_concat_mode"] == "sequential"
     assert proj["default_params"]["video_transition_mode"] is None
     assert proj["social_defaults"]["youtube_privacy"] == "public"
     assert proj["social_defaults"]["default_hashtags"] == ["donnhahoang", "timelapse"]
+
+    patched_proj = client.patch(
+        f"/api/studio/projects/{pid}",
+        headers=HEADERS,
+        json={"flow_instructions": "Updated Flow rules: golden dusk progression"},
+    )
+    assert patched_proj.status_code == 200
+    assert (
+        patched_proj.json()["project"]["flow_instructions"]
+        == "Updated Flow rules: golden dusk progression"
+    )
 
     # Attach task link to project, then delete project -> link falls back cleanly to default.
     link_res = client.post(

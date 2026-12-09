@@ -88,6 +88,7 @@ export function ProjectDialog({
   const [templateId, setTemplateId] = useState("koc_review");
   const [description, setDescription] = useState("");
   const [visualStylePrompt, setVisualStylePrompt] = useState("");
+  const [flowInstructions, setFlowInstructions] = useState("");
   const [aspect, setAspect] = useState<TimelineAspect>("9:16");
   const [resolution, setResolution] = useState<TimelineResolution>("1080p");
   const [targetDurationSec, setTargetDurationSec] = useState("60");
@@ -110,6 +111,7 @@ export function ProjectDialog({
     templateId,
     description,
     visualStylePrompt,
+    flowInstructions,
     aspect,
     resolution,
     targetDurationSec,
@@ -146,6 +148,7 @@ export function ProjectDialog({
       const nextTplId = project.template_id;
       const nextDesc = project.description;
       const nextVisual = project.visual_style_prompt;
+      const nextFlowInst = project.flow_instructions ?? "";
       const nextAspect = (project.default_params?.video_aspect as TimelineAspect) || "9:16";
       const nextRes = project.resolution ?? "1080p";
       const nextDur = String(project.target_duration_sec ?? 60);
@@ -162,6 +165,7 @@ export function ProjectDialog({
       setTemplateId(nextTplId);
       setDescription(nextDesc);
       setVisualStylePrompt(nextVisual);
+      setFlowInstructions(nextFlowInst);
       setAspect(nextAspect);
       setResolution(nextRes);
       setTargetDurationSec(nextDur);
@@ -179,6 +183,7 @@ export function ProjectDialog({
         templateId: nextTplId,
         description: nextDesc,
         visualStylePrompt: nextVisual,
+        flowInstructions: nextFlowInst,
         aspect: nextAspect,
         resolution: nextRes,
         targetDurationSec: nextDur,
@@ -196,6 +201,7 @@ export function ProjectDialog({
       const tpl = templates.find((t) => t.template_id === "koc_review") ?? templates[0];
       const nextTplId = tpl?.template_id ?? "koc_review";
       const nextVisual = tpl?.visual_style_prompt ?? "";
+      const nextFlowInst = tpl?.flow_instructions ?? "";
       const nextAspect = ((tpl?.default_params?.video_aspect as TimelineAspect) ||
         "9:16") as TimelineAspect;
       const nextExec = tpl?.template_id === "timelapse_makeover" ? "chained" : "parallel";
@@ -203,6 +209,7 @@ export function ProjectDialog({
       setTemplateId(nextTplId);
       setDescription("");
       setVisualStylePrompt(nextVisual);
+      setFlowInstructions(nextFlowInst);
       setAspect(nextAspect);
       setResolution("1080p");
       setTargetDurationSec("60");
@@ -220,6 +227,7 @@ export function ProjectDialog({
         templateId: nextTplId,
         description: "",
         visualStylePrompt: nextVisual,
+        flowInstructions: nextFlowInst,
         aspect: nextAspect,
         resolution: "1080p",
         targetDurationSec: "60",
@@ -294,6 +302,7 @@ export function ProjectDialog({
           template_id: templateId,
           description: description.trim(),
           visual_style_prompt: visualStylePrompt.trim(),
+          flow_instructions: flowInstructions.trim(),
           target_duration_sec: parsedDur,
           resolution,
           default_video_generator: defaultGenerator,
@@ -314,6 +323,7 @@ export function ProjectDialog({
           name: name.trim(),
           description: description.trim(),
           visual_style_prompt: visualStylePrompt.trim(),
+          flow_instructions: flowInstructions.trim(),
           target_duration_sec: parsedDur,
           resolution,
           default_video_generator: defaultGenerator,
@@ -551,6 +561,25 @@ export function ProjectDialog({
             onChange={(e) => {
               setConfirmDiscard(false);
               setVisualStylePrompt(e.target.value);
+            }}
+            className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="mppm-proj-flow-inst" className="text-[13px] font-medium text-foreground">
+            Instructions Google Flow
+          </label>
+          <textarea
+            id="mppm-proj-flow-inst"
+            name="project-flow-instructions"
+            autoComplete="off"
+            rows={3}
+            placeholder="Camera rules, negative rules, continuity constraints…"
+            value={flowInstructions}
+            onChange={(e) => {
+              setConfirmDiscard(false);
+              setFlowInstructions(e.target.value);
             }}
             className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
           />

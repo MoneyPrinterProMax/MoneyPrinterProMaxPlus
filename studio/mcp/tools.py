@@ -546,6 +546,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 },
                 "description": {"type": "string", "default": ""},
                 "visual_style_prompt": {"type": "string"},
+                "flow_instructions": {"type": "string"},
                 "default_params": {"type": "object"},
                 "target_duration_sec": {"type": "integer", "minimum": 10, "maximum": 600},
                 "resolution": {"type": "string", "enum": ["720p", "1080p", "4k"]},
@@ -2200,6 +2201,7 @@ async def _handle_upsert_project(requester: StudioRequester, args: dict[str, Any
             "name",
             "description",
             "visual_style_prompt",
+            "flow_instructions",
             "default_params",
             "target_duration_sec",
             "resolution",
@@ -2230,6 +2232,7 @@ async def _handle_upsert_project(requester: StudioRequester, args: dict[str, Any
     }
     for field in (
         "visual_style_prompt",
+        "flow_instructions",
         "default_params",
         "target_duration_sec",
         "resolution",

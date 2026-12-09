@@ -686,6 +686,7 @@ export interface ProjectTemplate {
   name: string;
   description: string;
   visual_style_prompt: string;
+  flow_instructions?: string;
   default_params: Partial<TaskVideoPayload>;
 }
 
@@ -716,6 +717,7 @@ export interface StudioProject {
   template_id: string;
   description: string;
   visual_style_prompt: string;
+  flow_instructions?: string;
   default_params: Partial<TaskVideoPayload>;
   target_duration_sec?: number;
   resolution?: TimelineResolution;
@@ -817,6 +819,7 @@ export const createProject = (payload: {
   template_id?: string;
   description?: string;
   visual_style_prompt?: string;
+  flow_instructions?: string;
   default_params?: Partial<TaskVideoPayload>;
   target_duration_sec?: number;
   resolution?: TimelineResolution;
@@ -843,6 +846,7 @@ export const patchProject = (
     name?: string;
     description?: string;
     visual_style_prompt?: string;
+    flow_instructions?: string;
     default_params?: Partial<TaskVideoPayload>;
     target_duration_sec?: number;
     resolution?: TimelineResolution;

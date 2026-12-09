@@ -20,6 +20,7 @@ class ProjectCreateRequest(BaseModel):
     template_id: str = Field(default="blank", max_length=40)
     description: str = Field(default="", max_length=240)
     visual_style_prompt: str | None = Field(default=None, max_length=1000)
+    flow_instructions: str | None = Field(default=None, max_length=4000)
     default_params: dict[str, Any] | None = None
     target_duration_sec: int = Field(default=60, ge=10, le=600)
     resolution: str = Field(default="1080p", max_length=16)
@@ -38,6 +39,7 @@ class ProjectUpdateRequest(BaseModel):
     name: str | None = Field(default=None, max_length=80)
     description: str | None = Field(default=None, max_length=240)
     visual_style_prompt: str | None = Field(default=None, max_length=1000)
+    flow_instructions: str | None = Field(default=None, max_length=4000)
     default_params: dict[str, Any] | None = None
     target_duration_sec: int | None = Field(default=None, ge=10, le=600)
     resolution: str | None = Field(default=None, max_length=16)
@@ -166,6 +168,7 @@ def create_project(body: ProjectCreateRequest) -> dict[str, Any]:
         template_id=body.template_id,
         description=body.description,
         visual_style_prompt=body.visual_style_prompt,
+        flow_instructions=body.flow_instructions,
         default_params=body.default_params,
         target_duration_sec=body.target_duration_sec,
         resolution=body.resolution,

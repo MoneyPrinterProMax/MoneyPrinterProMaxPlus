@@ -27,6 +27,7 @@ import {
 import { INGREDIENT_KIND_VI, INGREDIENT_SCOPE_VI, VI } from "../../shared/i18n";
 import { type BackendInfo, getBackendInfo, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
+import { slugifyIngredientRefName } from "../canvas/flowInstructions";
 
 interface IngredientDialogProps {
   open: boolean;
@@ -444,10 +445,10 @@ export function IngredientDialog({
             onChange={setName}
           />
           <AppInput
-            label="Mã @tag"
+            label="Tên ref @tag"
             name="ingredient-tag"
             autoComplete="off"
-            placeholder="koc_linh"
+            placeholder={slugifyIngredientRefName(name) || "nha_hoang"}
             value={tag}
             onChange={setTag}
           />

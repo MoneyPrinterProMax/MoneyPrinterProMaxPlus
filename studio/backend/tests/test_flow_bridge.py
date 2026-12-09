@@ -25,6 +25,7 @@ def flow_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("MPT_HOME", str(tmp_path))
     monkeypatch.setattr(config, "root_dir", str(tmp_path))
     monkeypatch.setattr(config, "config_file", str(tmp_config))
+    monkeypatch.setattr(flow_bridge, "_has_configured_llm", lambda: False)
     app = create_studio_app(session_token=TOKEN)
     with TestClient(app) as client:
         yield client, tmp_path
@@ -164,7 +165,25 @@ def test_flow_storyboard_upload_end_frame_relay_smart_fit_and_render(flow_env: t
     assert slots[0]["flow_mode"] == "ingredients"
     assert slots[1]["flow_mode"] == "frame_relay"
     assert slots[0]["slug_filename"].startswith("S01_")
-    assert Path(sb_data["shotlist_path"]).is_file()
+    shotlist_file = Path(sb_data["shotlist_path"])
+    assert shotlist_file.is_file()
+    shotlist_text = shotlist_file.read_text(encoding="utf-8")
+    assert "## Google Flow Project Instructions" in shotlist_text
+    assert "`nha_hoang` -> gọi `@nha_hoang`" in shotlist_text
+    compiled_inst = flow_bridge.build_flow_project_instructions(
+        {
+            "name": "Demo Flow",
+            "resolution": "1080p",
+            "visual_style_prompt": "Natural overcast light",
+            "flow_instructions": "Locked camera tripod",
+        },
+        [ing],
+        aspect="9:16",
+        resolution="1080p",
+    )
+    assert "[PROJECT FORMAT]" in compiled_inst
+    assert "Locked camera tripod" in compiled_inst
+    assert "@nha_hoang (Flow Ingredient name: nha_hoang" in compiled_inst
 
     # Generate real tiny MP4 clips covering:
     # - S01 single clip (6.0s -> trimmed smoothly via Smart Fit)

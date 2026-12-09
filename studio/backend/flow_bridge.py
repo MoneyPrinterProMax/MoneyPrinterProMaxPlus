@@ -291,6 +291,7 @@ def _compile_llm_flow_slots(
         for ing in compiled_plan.get("ingredients") or []
     )
     style_hint = str(project.get("visual_style_prompt") or "").strip()
+    flow_instructions = str(project.get("flow_instructions") or "").strip()
     aspect_desc = "vertical 9:16" if aspect == "9:16" else ("square 1:1" if aspect == "1:1" else "horizontal 16:9")
 
     prompt = (
@@ -299,13 +300,14 @@ def _compile_llm_flow_slots(
         f"Idea: {idea}\n"
         f"Project Template: {project.get('name', '')} | Aspect: {aspect_desc}\n"
         f"Visual Style: {style_hint or 'Photorealistic, natural lighting, cinematic depth'}\n"
+        f"Project Instructions: {flow_instructions or 'Use Visual Style & Locked Ingredients'}\n"
         f"Locked Ingredients:\n{anchor_summary or '- None specified'}\n\n"
         f"Rules:\n"
         f"1. Output ONLY a valid JSON array with exactly {scene_count} objects.\n"
         f"2. Each object must have keys: title_vi, voiceover_vi, flow_mode, camera_motion, veo_prompt_en.\n"
         f"3. voiceover_vi: concise natural spoken Vietnamese (10-18 words per scene, fits cleanly inside 4-8 seconds).\n"
         f"4. flow_mode: 'ingredients' for scene 1 or new location shifts; 'frame_relay' when the next shot seamlessly continues from the previous clip's final frame (Google Flow Frames-to-Video); 'scene_break' only for deliberate chapter jumps.\n"
-        f"5. veo_prompt_en: vivid English prompt describing exact visual continuity, subject appearance, action progression, camera lens/motion, lighting, and ending with 'no text, no subtitles, no watermarks'.\n"
+        f"5. veo_prompt_en: Assume Google Flow Project Instructions already lock the global visual style and each @tag's identity, and Google Flow Ingredients are named identically to each tag (max 3 @tag refs per scene). Reference active ingredients directly by their exact @<tag> token (e.g. @nha_hoang), focus veo_prompt_en concisely on shot framing, subject action, camera motion, and lighting without repeating full biographies, and end with 'no text, no subtitles, no watermarks'.\n"
     )
     try:
         raw = llm_service._generate_response(prompt=prompt, request_timeout=45.0, max_retries=1)
@@ -371,9 +373,8 @@ def _deterministic_flow_slots(
 
     tpl = str(project.get("template_id") or "")
     ingredients = compiled_plan.get("ingredients") or []
-    anchor_blocks = compiled_plan.get("anchor_blocks") or []
-    anchor_text = " ".join(anchor_blocks).strip()
-    style_text = str(project.get("visual_style_prompt") or "").strip() or "Photorealistic cinematic video, natural lighting"
+    visual_tags = [str(ing["tag"]) for ing in ingredients if ing.get("tag") and ing.get("kind") != "audio"][:3]
+    ref_clause = f"Ingredients: {', '.join('@' + t for t in visual_tags)}." if visual_tags else ""
     aspect_desc = "vertical 9:16" if aspect == "9:16" else ("square 1:1" if aspect == "1:1" else "horizontal 16:9")
 
     timelapse_beats = [
@@ -432,11 +433,10 @@ def _deterministic_flow_slots(
         veo_parts = [
             f"Shot {i + 1} of {scene_count} ({title_vi}), {aspect_desc}.",
             continuity_clause,
-            anchor_text if anchor_text else "",
-            style_text,
+            ref_clause,
             f"Action beat: {fold_vi_ascii(vo)}.",
             f"Camera movement: {motion}.",
-            "Photorealistic motion, coherent physics, no text overlay, no subtitles, no watermarks.",
+            "Photorealistic motion, coherent physics, no text, no subtitles, no watermarks.",
         ]
         rows.append(
             {
@@ -474,9 +474,102 @@ def _synthesize_or_estimate_beat(
     return "", est, False
 
 
+def build_flow_project_instructions(
+    project: dict[str, Any],
+    ingredients: list[dict[str, Any]],
+    *,
+    aspect: str = "9:16",
+    resolution: str = "1080p",
+) -> str:
+    """Compile Google Flow Project Instructions (format, global style, custom rules, exact @tag lock)."""
+    aspect_desc = (
+        "Vertical 9:16"
+        if aspect == "9:16"
+        else ("Square 1:1" if aspect == "1:1" else "Horizontal 16:9")
+    )
+    res_label = str(resolution or project.get("resolution") or "1080p").upper()
+    proj_name = str(project.get("name") or "Studio Project").strip()
+    desc = str(project.get("description") or "").strip()
+    style = (
+        str(project.get("visual_style_prompt") or "").strip()
+        or "Photorealistic cinematic video, natural lighting, consistent geometry across shots"
+    )
+    extra_rules = str(project.get("flow_instructions") or "").strip()
+
+    lines = [
+        "[PROJECT FORMAT]",
+        f"- Project: {proj_name}",
+        f"- Output Format: {aspect_desc}, {res_label}",
+    ]
+    if desc:
+        lines.append(f"- Premise: {desc}")
+
+    lines.extend(
+        [
+            "",
+            "[VISUAL STYLE & GLOBAL RULES]",
+            f"- Visual Style: {style}",
+            "- Continuity: Maintain coherent physics, consistent camera geometry on matched angles, and smooth lighting progression across sequential shots.",
+            "- Clean Frame: No on-screen text, no subtitles, no watermarks, no logos.",
+        ]
+    )
+    if extra_rules:
+        lines.append(f"- Custom Instructions: {extra_rules}")
+
+    visual_ings = [
+        ing
+        for ing in (ingredients or [])
+        if isinstance(ing, dict) and ing.get("tag") and ing.get("kind") != "audio"
+    ]
+    if visual_ings:
+        lines.extend(
+            [
+                "",
+                "[LOCKED INGREDIENTS - MATCH EXACT NAME IN GOOGLE FLOW]",
+            ]
+        )
+        for ing in visual_ings:
+            detail = str(ing.get("anchor_prompt") or "").strip()
+            facts = "; ".join(str(f).strip() for f in (ing.get("facts") or []) if str(f).strip())
+            merged_detail = f"{detail} ({facts})" if (detail and facts) else (detail or facts or ing.get("name", ""))
+            lines.append(
+                f"- @{ing['tag']} (Flow Ingredient name: {ing['tag']} | {ing.get('kind', 'asset')} - {ing.get('name', '')}): {merged_detail}"
+            )
+        lines.append(
+            "- Always match every @tag token in scene prompts to the Google Flow Ingredient with that exact same name and keep its appearance locked across shots."
+        )
+
+    return "\n".join(lines)
+
+
 def write_flow_shotlist_markdown(tl: dict[str, Any], inbox_dir: Path) -> Path:
     """Write an offline human-friendly SHOTLIST.md inside the timeline's Flow Inbox."""
     inbox_dir.mkdir(parents=True, exist_ok=True)
+    proj_payload = project_store.list_projects_payload()
+    proj = next((p for p in proj_payload["projects"] if p["id"] == tl.get("project_id")), None)
+    if proj is None:
+        proj = proj_payload["projects"][0]
+    resolved_ids = set(_resolve_flow_ingredient_ids(tl, proj))
+    slot_tags = {
+        str(tag).strip().lower()
+        for s in (tl.get("flow_slots") or [])
+        if isinstance(s, dict)
+        for tag in (s.get("ingredient_tags") or [])
+        if str(tag).strip()
+    }
+    all_ings = project_store.list_ingredients(project_id=proj["id"], include_global=True)
+    active_ings = [
+        ing
+        for ing in all_ings
+        if ing["id"] in resolved_ids or str(ing.get("tag") or "").lower() in slot_tags
+    ]
+    instructions_block = build_flow_project_instructions(
+        proj,
+        active_ings,
+        aspect=str(tl.get("aspect") or "9:16"),
+        resolution=str(tl.get("resolution") or proj.get("resolution") or "1080p"),
+    )
+
     slots = tl.get("flow_slots") or []
     lines = [
         f"# Google Flow Shotlist - {tl.get('name', 'Timeline')}",
@@ -485,15 +578,30 @@ def write_flow_shotlist_markdown(tl: dict[str, Any], inbox_dir: Path) -> Path:
         f"- Tỷ lệ khung hình: `{tl.get('aspect', '9:16')}`",
         f"- Ý tưởng: {tl.get('flow_idea') or '(chưa nhập)'}",
         "",
-        "## Quy tắc đặt tên tệp khi lưu vào thư mục này",
-        "- Đánh số đầu tên tệp: `S01_...mp4`, `01.mp4`, `scene_02.mp4`, ...",
-        "- Nhiều clip nối tiếp cho cùng 1 câu: `S02a.mp4`, `S02b.mp4`",
-        "- Nhiều bản nháp cùng cảnh: đặt đuôi `_final` hoặc `_chon` cho bản muốn chọn (ví dụ `S02_final.mp4`)",
-        "- Nhạc nền riêng cho chuỗi này: `bgm_nhac_nen.mp3`",
-        "",
-        "| # | Tên tệp gợi ý | Chế độ Google Flow | Thời lượng Flow | Trạng thái | Lời thoại (VI) | Prompt Veo (EN) |",
-        "|---|---|---|---|---|---|---|",
+        "## Google Flow Project Instructions",
+        "```text",
+        instructions_block,
+        "```",
     ]
+    visual_ings = [ing for ing in active_ings if ing.get("tag") and ing.get("kind") != "audio"]
+    if visual_ings:
+        lines.extend(["", "## Tên Ingredient đặt trùng trên Google Flow"])
+        for ing in visual_ings:
+            lines.append(f"- `{ing['tag']}` -> gọi `@{ing['tag']}` ({ing.get('name', '')})")
+
+    lines.extend(
+        [
+            "",
+            "## Quy tắc đặt tên tệp khi lưu vào thư mục này",
+            "- Đánh số đầu tên tệp: `S01_...mp4`, `01.mp4`, `scene_02.mp4`, ...",
+            "- Nhiều clip nối tiếp cho cùng 1 câu: `S02a.mp4`, `S02b.mp4`",
+            "- Nhiều bản nháp cùng cảnh: đặt đuôi `_final` hoặc `_chon` cho bản muốn chọn (ví dụ `S02_final.mp4`)",
+            "- Nhạc nền riêng cho chuỗi này: `bgm_nhac_nen.mp3`",
+            "",
+            "| # | Tên tệp gợi ý | Chế độ Google Flow | Thời lượng Flow | Trạng thái | Lời thoại (VI) | Prompt Veo (EN) |",
+            "|---|---|---|---|---|---|---|",
+        ]
+    )
     for slot in slots:
         flow_len = (
             "8s + Extend"
@@ -704,6 +812,10 @@ def generate_flow_storyboard(
         tl = timeline_store._read_timeline_locked(timeline_id)
         tl["flow_idea"] = clean_idea
         tl["flow_voice_name"] = use_voice
+        if ingredient_ids:
+            tl["flow_ingredient_ids"] = list(
+                compiled.get("resolved_ingredient_ids") or resolved_ing_ids
+            )
         tl["flow_slots"] = built_slots
         tl["a1_clips"] = new_a1
         tl["t1_items"] = new_t1
@@ -1200,6 +1312,7 @@ def chat_flow_director(
             f"aspect='{tl.get('aspect', '9:16')}', resolution='{tl.get('resolution', '1080p')}', "
             f"target_duration=~{target_dur}s.\n"
             f"Visual Style: {proj.get('visual_style_prompt') or 'Photorealistic natural lighting'}\n"
+            f"Project Instructions: {proj.get('flow_instructions') or 'Use Visual Style & Locked Ingredients'}\n"
             f"Locked Cast/Props:\n{anchor_summary or '- None specified'}\n"
             f"Current Scenes:\n{current_scenes or '- None yet'}\n"
             f"Recent Chat:\n{history_lines or '- New session'}\n"
@@ -1207,7 +1320,7 @@ def chat_flow_director(
             "Output ONLY valid JSON with keys:\n"
             "- reply_vi: friendly direct Vietnamese response (2-4 short sentences reviewing/refining scenes and suggesting 1 follow-up option if helpful).\n"
             "- idea_summary: concise 1-line Vietnamese episode premise.\n"
-            f"- scenes: JSON array of {scene_count} objects with keys: slot_index (1..N), title_vi, voiceover_vi (10-18 natural spoken Vietnamese words), flow_mode ('ingredients'|'frame_relay'|'scene_break'), camera_motion, veo_prompt_en (detailed Veo English prompt including @ingredient anchors and 'no text, no subtitles, no watermarks').\n"
+            f"- scenes: JSON array of {scene_count} objects with keys: slot_index (1..N), title_vi, voiceover_vi (10-18 natural spoken Vietnamese words), flow_mode ('ingredients'|'frame_relay'|'scene_break'), camera_motion, veo_prompt_en (Assume Google Flow Project Instructions already lock global visual style and each @tag identity, and Google Flow Ingredients are named identically to each tag (max 3 @tag refs per scene). Reference active ingredients directly by exact @<tag> token (e.g. @nha_hoang), focus veo_prompt_en concisely on shot framing, subject action, camera motion, lighting, and end with 'no text, no subtitles, no watermarks').\n"
         )
         try:
             raw = llm_service._generate_response(

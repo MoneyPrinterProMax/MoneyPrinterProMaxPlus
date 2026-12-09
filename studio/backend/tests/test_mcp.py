@@ -548,13 +548,18 @@ def test_mcp_project_and_ingredient_compilation_and_linking(mcp_client: TestClie
             "tools/call",
             {
                 "name": "studio_upsert_project",
-                "arguments": {"name": "KOC Linh Channel", "template_id": "koc_review"},
+                "arguments": {
+                    "name": "KOC Linh Channel",
+                    "template_id": "koc_review",
+                    "flow_instructions": "Keep pastel lighting and clean background",
+                },
             },
             req_id=10,
         ),
     )
     assert proj_res.status_code == 200
     proj_data = json.loads(proj_res.json()["result"]["content"][0]["text"])
+    assert proj_data["project"]["flow_instructions"] == "Keep pastel lighting and clean background"
     project_id = proj_data["project"]["id"]
 
     ing_res = mcp_client.post(

@@ -1,7 +1,9 @@
-import { Check, FolderPlus, Plus, X } from "lucide-react";
+import { Check, Download, FolderPlus, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { StudioIngredient } from "../../shared/api";
 import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
+import { toast } from "../../shared/toastStore";
+import { ingredientDownloadFilename } from "./flowInstructions";
 
 interface FlowIngredientPickerProps {
   ingredients: StudioIngredient[];
@@ -25,6 +27,7 @@ export function FlowIngredientPicker({
   compact = false,
 }: FlowIngredientPickerProps) {
   const [open, setOpen] = useState(false);
+  const [copiedTag, setCopiedTag] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -88,12 +91,31 @@ export function FlowIngredientPicker({
     return resolveMediaSrc(primary.thumb_url || primary.media_url, backendInfo);
   }
 
+  function mediaUrlFor(ing: StudioIngredient): string {
+    if (!backendInfo) return "";
+    const primary = ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
+    if (!primary) return "";
+    return resolveMediaSrc(primary.media_url, backendInfo);
+  }
+
+  async function handleCopyTag(tagName: string) {
+    try {
+      await navigator.clipboard.writeText(tagName);
+      setCopiedTag(tagName);
+      window.setTimeout(() => setCopiedTag((cur) => (cur === tagName ? null : cur)), 1200);
+      toast.success(`Đã chép tên nguyên liệu: ${tagName}`);
+    } catch {
+      toast.error("Không thể sao chép vào clipboard");
+    }
+  }
+
   const directCreate = orderedIngredients.length === 0 && Boolean(onCreateIngredient);
 
   return (
     <div ref={rootRef} className="relative flex flex-wrap items-center gap-1">
       {selectedItems.map((ing) => {
         const thumb = thumbFor(ing);
+        const mediaSrc = mediaUrlFor(ing);
         return (
           <span
             key={ing.id}
@@ -112,7 +134,27 @@ export function FlowIngredientPicker({
                 className="size-3.5 shrink-0 rounded-full object-cover"
               />
             )}
-            <span>@{ing.tag}</span>
+            <button
+              type="button"
+              aria-label={`Chép tên ${ing.tag}`}
+              title={`Chép tên trùng Flow: ${ing.tag}`}
+              onClick={() => void handleCopyTag(ing.tag)}
+              className="ui-transition inline-flex items-center gap-0.5 rounded px-0.5 font-medium hover:text-primary"
+            >
+              <span>@{ing.tag}</span>
+              {copiedTag === ing.tag && <Check className="size-2.5 text-primary" />}
+            </button>
+            {mediaSrc && (
+              <a
+                href={mediaSrc}
+                download={ingredientDownloadFilename(ing)}
+                aria-label={`Tải ảnh ${ing.tag}`}
+                title={`Tải ${ingredientDownloadFilename(ing)}`}
+                className="ui-transition inline-flex size-3.5 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+              >
+                <Download className="size-2.5" />
+              </a>
+            )}
             <button
               type="button"
               aria-label={`Bỏ @${ing.tag}`}
