@@ -248,4 +248,16 @@ describe("SettingsPage workstation layout", () => {
       within(proxySection as HTMLElement).getByRole("switch", { name: "Ghi chi tiết yêu cầu API" }),
     ).toBeInTheDocument();
   });
+
+  it("shows manual IDE MCP guide directly with copy-prompt button and no wall of prompt text", async () => {
+    renderWithQuery("mcp");
+
+    await waitFor(() => {
+      expect(screen.getByText("Cài đặt theo IDE")).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole("button", { name: "Sao chép prompt cài" })).toBeInTheDocument();
+    expect(screen.getByText("~/.gemini/config/mcp_config.json")).toBeInTheDocument();
+    expect(screen.queryByText(/BƯỚC 0 - KIỂM TRA HỆ THỐNG HIỆN TẠI/)).not.toBeInTheDocument();
+  });
 });
