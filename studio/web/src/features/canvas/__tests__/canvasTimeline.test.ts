@@ -3,6 +3,7 @@ import type { TimelineSubtitleItem, TimelineV1Clip } from "../../../shared/api";
 import {
   computeLocalV1Layout,
   pushUndoHistory,
+  resolveClipSourceUrl,
   snapTimelineTime,
   splitSubtitleAtSec,
   splitV1ClipAtTimelineSec,
@@ -105,5 +106,18 @@ describe("Canvas Timeline pure NLE operations", () => {
     expect(stack).toHaveLength(30);
     expect(stack[0]).toBe(6);
     expect(idx).toBe(29);
+  });
+
+  it("resolves flow_inbox clips to timeline media inbox stream URLs", () => {
+    const res = resolveClipSourceUrl(
+      makeV1Clip("f1", { source_type: "flow_inbox", filename: "S01_mo_dau.mp4" }),
+      [],
+      undefined,
+      "tl_flow123",
+      { baseUrl: "http://127.0.0.1:23262", token: "abc", mode: "local", isRemote: false },
+    );
+    expect(res.mediaKind).toBe("video");
+    expect(res.url).toContain("/api/studio/timelines/media/tl_flow123/inbox/S01_mo_dau.mp4");
+    expect(res.url).toContain("token=abc");
   });
 });

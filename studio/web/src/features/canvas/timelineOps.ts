@@ -249,6 +249,22 @@ export function resolveClipSourceUrl(
     };
   }
 
+  if (clip.source_type === "flow_inbox" && clip.filename) {
+    const extLower = clip.filename.toLowerCase();
+    const kind = /\.(jpg|jpeg|png|webp)$/i.test(extLower)
+      ? "image"
+      : /\.(mp3|wav|m4a|ogg|aac|flac)$/i.test(extLower)
+        ? "audio"
+        : "video";
+    return {
+      url: resolveMediaSrc(
+        `/api/studio/timelines/media/${encodeURIComponent(timelineId)}/inbox/${encodeURIComponent(clip.filename)}`,
+        backendInfo,
+      ),
+      mediaKind: kind,
+    };
+  }
+
   if (clip.source_type === "timeline_media" && clip.filename) {
     return {
       url: resolveMediaSrc(

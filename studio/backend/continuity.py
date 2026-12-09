@@ -259,6 +259,15 @@ def resolve_clip_source_path(clip: dict[str, Any], *, timeline_id: str = "") -> 
             raise StudioHttpError(404, f"Không tìm thấy tệp '{fname}' trong Timeline", "MEDIA_NOT_FOUND")
         return candidate, _classify_path(candidate)
 
+    if source_type == "flow_inbox":
+        tl_id = validate_safe_id(str(clip.get("timeline_id") or timeline_id), "timeline_id")
+        fname = validate_safe_id(Path(str(clip.get("filename") or "")).name, "filename")
+        inbox_dir = (timeline_dir(tl_id) / "inbox").resolve()
+        candidate = (inbox_dir / fname).resolve()
+        if not candidate.is_relative_to(inbox_dir) or not candidate.is_file():
+            raise StudioHttpError(404, f"Không tìm thấy tệp '{fname}' trong Flow Inbox", "MEDIA_NOT_FOUND")
+        return candidate, _classify_path(candidate)
+
     if source_type == "bgm":
         raw_name = Path(str(clip.get("filename") or "")).name
         if not raw_name:
@@ -273,12 +282,12 @@ def resolve_clip_source_path(clip: dict[str, Any], *, timeline_id: str = "") -> 
 
 
 def resolve_timeline_media_file(timeline_id: str, bucket: str, filename: str) -> Path:
-    """Resolve stored frame or synthesized audio inside timelines/<id>/<bucket>/."""
-    if bucket not in {"frames", "media"}:
+    """Resolve stored frame, synthesized audio, Flow inbox clip, or end-frame PNG inside timelines/<id>/."""
+    if bucket not in {"frames", "media", "inbox", "end_frames"}:
         raise StudioHttpError(404, "Không tìm thấy thư mục media", "MEDIA_NOT_FOUND")
     tdir = timeline_dir(timeline_id)
     fname = validate_safe_id(filename, "filename")
-    bucket_dir = (tdir / bucket).resolve()
+    bucket_dir = (tdir / "inbox" / "end_frames").resolve() if bucket == "end_frames" else (tdir / bucket).resolve()
     candidate = (bucket_dir / fname).resolve()
     if not candidate.is_relative_to(bucket_dir) or not candidate.is_file():
         raise StudioHttpError(404, "Không tìm thấy tệp media", "MEDIA_NOT_FOUND")

@@ -888,14 +888,82 @@ _BASE_TOOLS: list[dict[str, Any]] = [
             "openWorldHint": True,
         },
     },
+    {
+        "name": "studio_upsert_flow_storyboard",
+        "description": (
+            "Create or update a Google Flow Storyboard (S01..SN slots with copy-ready English "
+            "Veo prompts, pre-measured Vietnamese TTS beats, explicit S01_...mp4 filenames, and "
+            "Frames-to-Video relay modes) on a Canvas Timeline. Automatically creates a Timeline if "
+            "timeline_id is omitted."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeline_id": {"type": "string", "default": ""},
+                "project_id": {"type": "string", "default": ""},
+                "name": {"type": "string", "default": ""},
+                "aspect": {"type": "string", "enum": ["9:16", "16:9", "1:1"]},
+                "idea": {"type": "string", "default": ""},
+                "scene_count": {"type": "integer", "minimum": 1, "maximum": 20, "default": 6},
+                "voice_name": {"type": "string", "default": ""},
+                "voice_rate": {"type": "number", "minimum": 0.5, "maximum": 2.0},
+                "ingredient_ids": {"type": "array", "items": {"type": "string"}},
+                "slots": {"type": "array", "items": {"type": "object"}},
+                "auto_synthesize_tts": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "studio_sync_flow_inbox",
+        "description": (
+            "Scan a Timeline's Flow Inbox directory for numbered Google Flow clips (01.mp4, "
+            "S01_...mp4, S02a/b.mp4, bgm_...mp3), extract End-Frame Relay PNGs, Smart-Fit trim/speed "
+            "and align V1/A1/T1/A2, audit continuity, and optionally trigger preview or final render."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeline_id": {"type": "string", "minLength": 1},
+                "pace_mode": {
+                    "type": "string",
+                    "enum": ["smart_fit", "keep_raw"],
+                    "default": "smart_fit",
+                },
+                "auto_harmonize": {"type": "boolean", "default": True},
+                "clip_audio_volume": {"type": "number", "minimum": 0.0, "maximum": 2.0, "default": 0.0},
+                "auto_synthesize_tts": {"type": "boolean", "default": True},
+                "render_quality": {
+                    "type": "string",
+                    "enum": ["", "preview", "final"],
+                    "default": "",
+                },
+                "wait": {"type": "boolean", "default": True},
+            },
+            "required": ["timeline_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+    },
 ]
 
 _LOCAL_FILE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_upload_local_file",
         "description": (
-            "Upload a video/image clip, BGM audio file, or new/edited Ingredient reference image "
-            "from the client machine into Studio storage."
+            "Upload a video/image clip, BGM audio file, Flow Inbox numbered clip, or new/edited "
+            "Ingredient reference image from the client machine into Studio storage."
         ),
         "inputSchema": {
             "type": "object",
@@ -903,8 +971,13 @@ _LOCAL_FILE_TOOLS: list[dict[str, Any]] = [
                 "file_path": {"type": "string", "minLength": 1},
                 "kind": {
                     "type": "string",
-                    "enum": ["video_material", "bgm", "ingredient_asset"],
+                    "enum": ["video_material", "bgm", "ingredient_asset", "flow_inbox"],
                     "default": "video_material",
+                },
+                "timeline_id": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Required when kind='flow_inbox'.",
                 },
                 "ingredient_id": {
                     "type": "string",
@@ -1961,6 +2034,71 @@ async def _handle_render_timeline(
     return res
 
 
+async def _handle_upsert_flow_storyboard(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    tid = str(args.get("timeline_id") or "").strip()
+    if not tid:
+        create_body: dict[str, Any] = {}
+        for k in ("project_id", "name", "aspect"):
+            if str(args.get(k) or "").strip():
+                create_body[k] = str(args[k]).strip()
+        created = await requester.request_json("POST", "/api/studio/timelines", json_body=create_body)
+        tid = str((created.get("timeline") or {}).get("id") or "").strip()
+        if not tid:
+            raise McpToolError("Could not create timeline for Flow storyboard")
+
+    body: dict[str, Any] = {}
+    for k in (
+        "idea",
+        "scene_count",
+        "voice_name",
+        "voice_rate",
+        "ingredient_ids",
+        "slots",
+        "auto_synthesize_tts",
+    ):
+        if k in args and args[k] is not None:
+            body[k] = args[k]
+    return await requester.request_json(
+        "POST",
+        f"/api/studio/timelines/{quote(tid, safe='')}/flow/storyboard",
+        json_body=body,
+    )
+
+
+async def _handle_sync_flow_inbox(
+    requester: StudioRequester, args: dict[str, Any], *, public_base_url: str
+) -> dict[str, Any]:
+    tid = str(args.get("timeline_id") or "").strip()
+    if not tid:
+        raise McpToolError("timeline_id is required")
+    body = {
+        "pace_mode": str(args.get("pace_mode") or "smart_fit").strip().lower(),
+        "auto_harmonize": bool(args.get("auto_harmonize", True)),
+        "clip_audio_volume": float(args.get("clip_audio_volume") or 0.0),
+        "auto_synthesize_tts": bool(args.get("auto_synthesize_tts", True)),
+    }
+    synced = await requester.request_json(
+        "POST",
+        f"/api/studio/timelines/{quote(tid, safe='')}/flow/sync",
+        json_body=body,
+    )
+    render_quality = str(args.get("render_quality") or "").strip().lower()
+    if render_quality in {"preview", "final"} and synced.get("matched_count", 0) > 0:
+        rendered = await _handle_render_timeline(
+            requester,
+            {
+                "timeline_id": tid,
+                "quality": render_quality,
+                "wait": bool(args.get("wait", True)),
+            },
+            public_base_url=public_base_url,
+        )
+        return {**synced, "render": rendered}
+    return synced
+
+
 async def _handle_list_projects(requester: StudioRequester) -> dict[str, Any]:
     return await requester.request_json("GET", "/api/studio/projects")
 
@@ -2070,11 +2208,16 @@ async def _handle_upload_local_file(requester: StudioRequester, args: dict[str, 
     if not raw_path:
         raise McpToolError("file_path is required")
     kind = str(args.get("kind") or "video_material").strip().lower()
-    if kind not in {"video_material", "bgm", "ingredient_asset"}:
-        raise McpToolError("kind must be 'video_material', 'bgm', or 'ingredient_asset'")
+    if kind not in {"video_material", "bgm", "ingredient_asset", "flow_inbox"}:
+        raise McpToolError(
+            "kind must be 'video_material', 'bgm', 'ingredient_asset', or 'flow_inbox'"
+        )
     ingredient_id = str(args.get("ingredient_id") or "").strip()
     if kind == "ingredient_asset" and not ingredient_id:
         raise McpToolError("ingredient_id is required when kind='ingredient_asset'")
+    timeline_id = str(args.get("timeline_id") or "").strip()
+    if kind == "flow_inbox" and not timeline_id:
+        raise McpToolError("timeline_id is required when kind='flow_inbox'")
 
     try:
         resolved = Path(raw_path).expanduser().resolve()
@@ -2091,6 +2234,22 @@ async def _handle_upload_local_file(requester: StudioRequester, args: dict[str, 
 
     mime_type, _ = mimetypes.guess_type(resolved.name)
     data = resolved.read_bytes()
+    if kind == "flow_inbox":
+        resp = await requester.request_json(
+            "POST",
+            f"/api/studio/timelines/{quote(timeline_id, safe='')}/flow/inbox/upload",
+            query={"auto_sync": True},
+            multipart_file=("files", resolved.name, data, mime_type or "application/octet-stream"),
+        )
+        return {
+            "kind": kind,
+            "timeline_id": timeline_id,
+            "source_name": resolved.name,
+            "uploaded_files": resp.get("uploaded_files") or [],
+            "matched_count": resp.get("matched_count", 0),
+            "total_slots": resp.get("total_slots", 0),
+            "size_bytes": size_bytes,
+        }
     if kind == "ingredient_asset":
         query: dict[str, Any] = {}
         if str(args.get("stage_label") or "").strip():
@@ -2324,6 +2483,10 @@ async def call_tool(
         return await _handle_audit_timeline_continuity(requester, arguments)
     if name == "studio_render_timeline":
         return await _handle_render_timeline(requester, arguments, public_base_url=public_base_url)
+    if name == "studio_upsert_flow_storyboard":
+        return await _handle_upsert_flow_storyboard(requester, arguments)
+    if name == "studio_sync_flow_inbox":
+        return await _handle_sync_flow_inbox(requester, arguments, public_base_url=public_base_url)
     if name == "studio_upload_local_file":
         return await _handle_upload_local_file(requester, arguments)
     if name == "studio_download_artifact":

@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, File, Query, UploadFile
 from fastapi.responses import FileResponse
+import anyio
 from pydantic import BaseModel, Field
 
+from app import desktop_storage
 from app.services import bgm as bgm_service
 from app.utils import utils
-from studio.backend import continuity, project_store, timeline_renderer, timeline_store
+from studio.backend import continuity, flow_bridge, project_store, timeline_renderer, timeline_store
 from studio.backend.errors import StudioHttpError
 
 router = APIRouter()
@@ -69,7 +73,33 @@ class TimelinePatchRequest(BaseModel):
     t1_items: list[dict[str, Any]] | None = None
     a1_clips: list[dict[str, Any]] | None = None
     a2_clips: list[dict[str, Any]] | None = None
+    flow_idea: str | None = Field(default=None, max_length=4000)
+    flow_voice_name: str | None = Field(default=None, max_length=128)
+    flow_slots: list[dict[str, Any]] | None = None
     ops: list[dict[str, Any]] | None = None
+
+
+class FlowStoryboardRequest(BaseModel):
+    idea: str = Field(default="", max_length=4000)
+    scene_count: int = Field(default=6, ge=1, le=20)
+    voice_name: str = Field(default="", max_length=128)
+    voice_rate: float | None = Field(default=None, ge=0.5, le=2.0)
+    ingredient_ids: list[str] = Field(default_factory=list, max_length=32)
+    slots: list[dict[str, Any]] | None = None
+    auto_synthesize_tts: bool = True
+
+
+class FlowSyncRequest(BaseModel):
+    pace_mode: str = Field(default="smart_fit", max_length=16)
+    auto_harmonize: bool = True
+    clip_audio_volume: float = Field(default=0.0, ge=0.0, le=2.0)
+    auto_synthesize_tts: bool = True
+
+
+class FlowSwapTakeRequest(BaseModel):
+    slot_index: int = Field(ge=1, le=99)
+    filename: str = Field(min_length=1, max_length=256)
+    auto_synthesize_tts: bool = True
 
 
 class TimelineAuditRequest(BaseModel):
@@ -189,9 +219,131 @@ def render_timeline_route(
 
 @router.get("/timelines/media/{timeline_id}/{bucket}/{filename}")
 def get_timeline_media(timeline_id: str, bucket: str, filename: str) -> FileResponse:
-    """Serve Timeline boundary frames and synthesized/preview media files."""
+    """Serve Timeline boundary frames, synthesized/preview media, Flow inbox clips, and end-frames."""
     target = continuity.resolve_timeline_media_file(timeline_id, bucket, filename)
     return FileResponse(target, headers={"Cache-Control": "private, max-age=3600"})
+
+
+_MAX_FLOW_UPLOAD_BYTES = 512 * 1024 * 1024
+
+
+@router.post("/timelines/{timeline_id}/flow/storyboard")
+def create_flow_storyboard_route(
+    timeline_id: str, body: FlowStoryboardRequest
+) -> dict[str, Any]:
+    """Generate Google Flow slots, copy-ready Veo prompts, measured TTS beats, and SHOTLIST.md."""
+    return flow_bridge.generate_flow_storyboard(
+        timeline_id,
+        idea=body.idea,
+        scene_count=body.scene_count,
+        voice_name=body.voice_name,
+        voice_rate=body.voice_rate,
+        ingredient_ids=body.ingredient_ids,
+        slots_override=body.slots,
+        auto_synthesize_tts=body.auto_synthesize_tts,
+    )
+
+
+@router.post("/timelines/{timeline_id}/flow/inbox/upload")
+async def upload_flow_inbox_files_route(
+    timeline_id: str,
+    files: list[UploadFile] = File(...),
+    auto_sync: bool = Query(default=True),
+    auto_synthesize_tts: bool = Query(default=True),
+) -> dict[str, Any]:
+    """Batch-upload Google Flow MP4/image/audio clips into timelines/<id>/inbox/ keeping numbered names."""
+    timeline_store.get_timeline(timeline_id, run_audit=False)
+    inbox_dir = flow_bridge.flow_inbox_dir(timeline_id, create=True)
+    uploaded_names: list[str] = []
+
+    for upload in files:
+        safe_name = flow_bridge.sanitize_inbox_filename(upload.filename or "")
+        dest_path = (inbox_dir / safe_name).resolve()
+        if not dest_path.is_relative_to(inbox_dir):
+            raise StudioHttpError(400, "Tên tệp đích không hợp lệ", "INVALID_FILENAME")
+
+        fd, tmp_name = tempfile.mkstemp(prefix=".flow-", suffix=".tmp", dir=str(inbox_dir))
+        tmp_path = Path(tmp_name)
+        written = 0
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                while True:
+                    chunk = await upload.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > _MAX_FLOW_UPLOAD_BYTES:
+                        raise StudioHttpError(
+                            413, "Tệp vượt quá giới hạn 512 MiB", "UPLOAD_TOO_LARGE"
+                        )
+                    handle.write(chunk)
+                handle.flush()
+                os.fsync(handle.fileno())
+            if written <= 0:
+                raise StudioHttpError(400, f"Tệp '{safe_name}' bị rỗng", "EMPTY_UPLOAD")
+            os.replace(tmp_path, dest_path)
+            uploaded_names.append(safe_name)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        finally:
+            await upload.close()
+
+    if auto_sync:
+        synced = await anyio.to_thread.run_sync(
+            lambda: flow_bridge.sync_flow_inbox(
+                timeline_id,
+                pace_mode="smart_fit",
+                auto_harmonize=True,
+                auto_synthesize_tts=auto_synthesize_tts,
+            )
+        )
+        return {**synced, "uploaded_files": uploaded_names}
+    return {"timeline_id": timeline_id, "uploaded_files": uploaded_names, "inbox_dir": str(inbox_dir)}
+
+
+@router.post("/timelines/{timeline_id}/flow/sync")
+def sync_flow_inbox_route(
+    timeline_id: str, body: FlowSyncRequest | None = None
+) -> dict[str, Any]:
+    """Scan Flow Inbox, extract End-Frames for Flow relay, and auto-assemble Timeline tracks."""
+    req = body or FlowSyncRequest()
+    return flow_bridge.sync_flow_inbox(
+        timeline_id,
+        pace_mode=req.pace_mode,
+        auto_harmonize=req.auto_harmonize,
+        clip_audio_volume=req.clip_audio_volume,
+        auto_synthesize_tts=req.auto_synthesize_tts,
+    )
+
+
+@router.post("/timelines/{timeline_id}/flow/swap-take")
+def swap_flow_take_route(
+    timeline_id: str, body: FlowSwapTakeRequest
+) -> dict[str, Any]:
+    """Switch a Flow storyboard slot to an alternate uploaded/saved take."""
+    return flow_bridge.swap_flow_slot_take(
+        timeline_id,
+        slot_index=body.slot_index,
+        filename=body.filename,
+        auto_synthesize_tts=body.auto_synthesize_tts,
+    )
+
+
+@router.post("/timelines/{timeline_id}/flow/open-inbox")
+def open_flow_inbox_route(timeline_id: str) -> dict[str, Any]:
+    """Create and open the timeline Flow Inbox directory in Windows Explorer when running locally."""
+    tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+    inbox_dir = flow_bridge.flow_inbox_dir(timeline_id, create=True)
+    flow_bridge.write_flow_shotlist_markdown(tl, inbox_dir)
+    if os.environ.get("STUDIO_REMOTE_MODE", "").strip() == "1":
+        raise StudioHttpError(
+            403,
+            "Không hỗ trợ mở thư mục trực tiếp khi chạy máy chủ từ xa",
+            "REMOTE_UNSUPPORTED",
+        )
+    opened = desktop_storage.open_directory(inbox_dir)
+    return {"opened": bool(opened), "inbox_dir": str(inbox_dir)}
 
 
 @router.get("/media/library")

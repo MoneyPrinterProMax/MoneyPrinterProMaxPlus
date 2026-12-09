@@ -170,7 +170,7 @@ def test_http_mcp_tools_list_and_calls(mcp_client: TestClient):
     list_res = mcp_client.post("/mcp", headers=_auth_headers(), json=_rpc("tools/list"))
     assert list_res.status_code == 200
     tool_names = [t["name"] for t in list_res.json()["result"]["tools"]]
-    assert len(tool_names) == 24
+    assert len(tool_names) == 26
     assert "studio_get_status" in tool_names
     assert "studio_create_video" in tool_names
     assert "studio_publish_video" not in tool_names
@@ -178,6 +178,8 @@ def test_http_mcp_tools_list_and_calls(mcp_client: TestClient):
     assert "studio_upsert_timeline" in tool_names
     assert "studio_audit_timeline_continuity" in tool_names
     assert "studio_render_timeline" in tool_names
+    assert "studio_upsert_flow_storyboard" in tool_names
+    assert "studio_sync_flow_inbox" in tool_names
     assert "studio_list_projects" in tool_names
     assert "studio_upsert_project" in tool_names
     assert "studio_list_ingredients" in tool_names
@@ -287,10 +289,12 @@ def test_stdio_mcp_subprocess_and_local_file_tools(tmp_path: Path):
     assert lines[0]["result"]["serverInfo"]["name"] == "moneyprinter-studio"
 
     stdio_tools = [t["name"] for t in lines[1]["result"]["tools"]]
-    assert len(stdio_tools) == 27
+    assert len(stdio_tools) == 29
     assert "studio_upload_local_file" in stdio_tools
     assert "studio_download_artifact" in stdio_tools
     assert "studio_export_ingredient_asset" in stdio_tools
+    assert "studio_upsert_flow_storyboard" in stdio_tools
+    assert "studio_sync_flow_inbox" in stdio_tools
 
     # Unit-test local file upload & atomic download handlers.
     class _FakeRequester:

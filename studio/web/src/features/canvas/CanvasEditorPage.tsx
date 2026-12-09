@@ -30,6 +30,7 @@ import { type BackendInfo, getBackendInfo, resolveMediaSrc } from "../../shared/
 import { toast } from "../../shared/toastStore";
 import { CanvasBinPanel } from "./CanvasBinPanel";
 import { CanvasInspectorPanel } from "./CanvasInspectorPanel";
+import { FlowStoryboardPanel } from "./FlowStoryboardPanel";
 import { MultiTrackTimeline, type NleTool } from "./MultiTrackTimeline";
 import { StageCanvasPanel } from "./StageCanvasPanel";
 import {
@@ -52,6 +53,7 @@ interface CanvasEditorPageProps {
 }
 
 type MobilePane = "stage" | "bin" | "inspector";
+type CanvasWorkspaceMode = "nle" | "flow";
 
 export function CanvasEditorPage({
   serverId,
@@ -73,6 +75,7 @@ export function CanvasEditorPage({
   const [zoomPxPerSec, setZoomPxPerSec] = useState(40);
   const [selection, setSelection] = useState<CanvasSelection>(null);
   const [seamViewMode, setSeamViewMode] = useState(false);
+  const [workspaceMode, setWorkspaceMode] = useState<CanvasWorkspaceMode>("nle");
   const [mobilePane, setMobilePane] = useState<MobilePane>("stage");
   const [rendering, setRendering] = useState(false);
   const [harmonizing, setHarmonizing] = useState(false);
@@ -82,6 +85,7 @@ export function CanvasEditorPage({
 
   const saveTimerRef = useRef<number | null>(null);
   const lastRemoteUpdatedAtRef = useRef<number>(0);
+  const autoSelectedModeIdRef = useRef<string>("");
 
   useEffect(() => {
     void getBackendInfo().then(setBackendInfo);
@@ -118,6 +122,12 @@ export function CanvasEditorPage({
   useEffect(() => {
     const remote = timelineQuery.data?.timeline;
     if (!remote) return;
+    if (autoSelectedModeIdRef.current !== remote.id) {
+      autoSelectedModeIdRef.current = remote.id;
+      if ((remote.flow_slots?.length ?? 0) > 0 && remote.v1_clips.length === 0) {
+        setWorkspaceMode("flow");
+      }
+    }
     if (draft?.id !== remote.id || remote.updated_at !== lastRemoteUpdatedAtRef.current) {
       lastRemoteUpdatedAtRef.current = remote.updated_at;
       setDraft(remote);
@@ -632,259 +642,337 @@ export function CanvasEditorPage({
 
   const defaultVoice =
     String(activeProject?.default_params?.voice_name || "") || "vi-VN-HoaiMyNeural-Female";
+  const flowSlots = draft.flow_slots ?? [];
+  const flowMatchedCount = flowSlots.filter(
+    (s) => s.status === "matched" || s.status === "duration_short",
+  ).length;
+  const flowTabLabel =
+    flowSlots.length > 0 ? `Google Flow (${flowMatchedCount}/${flowSlots.length})` : "Google Flow";
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Mobile Pane Switcher */}
-      <div className="flex items-center justify-between gap-2 lg:hidden">
+      {/* Top Workspace Mode Bar & Mobile Pane Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <AppTabs
           size="sm"
-          value={mobilePane}
-          onChange={setMobilePane}
+          value={workspaceMode}
+          onChange={setWorkspaceMode}
+          aria-label="Chế độ dựng phim"
           items={[
-            { key: "stage", label: "Canvas" },
-            { key: "bin", label: "Nguyên liệu" },
-            { key: "inspector", label: "Thông số" },
+            { key: "nle", label: "Bàn dựng Canvas" },
+            { key: "flow", label: flowTabLabel },
           ]}
         />
+
+        <div className="flex flex-wrap items-center gap-2">
+          {workspaceMode === "flow" && (
+            <>
+              <select
+                aria-label="Chọn Sequence"
+                value={draft.id}
+                onChange={(e) => {
+                  setActiveTimelineId(e.target.value);
+                  setSelection(null);
+                }}
+                className="h-8 rounded-[8px] border border-border bg-card px-2.5 text-xs text-foreground"
+              >
+                {timelines.map((tl) => (
+                  <option key={tl.id} value={tl.id}>
+                    {tl.name}
+                  </option>
+                ))}
+              </select>
+              <AppButton
+                size="sm"
+                variant="secondary"
+                iconLeft={<Plus className="size-3.5" />}
+                onClick={() => void handleCreateNewTimeline()}
+              >
+                Sequence mới
+              </AppButton>
+            </>
+          )}
+
+          {workspaceMode === "nle" && (
+            <div className="flex items-center gap-2 lg:hidden">
+              <AppTabs
+                size="sm"
+                value={mobilePane}
+                onChange={setMobilePane}
+                items={[
+                  { key: "stage", label: "Canvas" },
+                  { key: "bin", label: "Nguyên liệu" },
+                  { key: "inspector", label: "Thông số" },
+                ]}
+              />
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Upper 3-Pane Adobe-Style NLE Workspace */}
-      <div className="grid grid-cols-1 gap-3 lg:h-[480px] lg:grid-cols-[270px_minmax(0,1fr)_285px]">
-        <div className={mobilePane === "bin" ? "h-[420px] lg:h-full" : "hidden lg:block lg:h-full"}>
-          <CanvasBinPanel
-            timelines={timelines}
-            activeTimelineId={draft.id}
-            onSelectTimeline={(id) => {
-              setActiveTimelineId(id);
-              setSelection(null);
-            }}
-            onCreateTimeline={() => void handleCreateNewTimeline()}
-            onDeleteTimeline={(id) => void handleDeleteTimeline(id)}
-            ingredients={ingredients}
-            mediaLibrary={mediaQuery.data}
-            catalogs={catalogs}
-            backendInfo={backendInfo}
-            defaultVoiceName={defaultVoice}
-            onAddIngredientToTrack={handleAddIngredientToTrack}
-            onAddMediaToTrack={handleAddMediaToTrack}
-            onAutoBuildFromScript={handleAutoBuildFromScript}
-            onMediaUploaded={() => void mediaQuery.refetch()}
-            autoBuilding={autoBuilding}
-          />
-        </div>
+      {workspaceMode === "flow" ? (
+        <FlowStoryboardPanel
+          key={draft.id}
+          timeline={draft}
+          ingredients={ingredients}
+          catalogs={catalogs}
+          backendInfo={backendInfo}
+          defaultVoiceName={defaultVoice}
+          rendering={rendering}
+          onTimelineUpdated={(next) => {
+            lastRemoteUpdatedAtRef.current = next.updated_at;
+            setDraft(next);
+            setHistory([next]);
+            setHistoryIndex(0);
+            void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+          }}
+          onOpenNle={() => setWorkspaceMode("nle")}
+          onRender={(quality) => void handleRender(quality)}
+        />
+      ) : (
+        <>
+          {/* Upper 3-Pane Adobe-Style NLE Workspace */}
+          <div className="grid grid-cols-1 gap-3 lg:h-[480px] lg:grid-cols-[270px_minmax(0,1fr)_285px]">
+            <div
+              className={mobilePane === "bin" ? "h-[420px] lg:h-full" : "hidden lg:block lg:h-full"}
+            >
+              <CanvasBinPanel
+                timelines={timelines}
+                activeTimelineId={draft.id}
+                onSelectTimeline={(id) => {
+                  setActiveTimelineId(id);
+                  setSelection(null);
+                }}
+                onCreateTimeline={() => void handleCreateNewTimeline()}
+                onDeleteTimeline={(id) => void handleDeleteTimeline(id)}
+                ingredients={ingredients}
+                mediaLibrary={mediaQuery.data}
+                catalogs={catalogs}
+                backendInfo={backendInfo}
+                defaultVoiceName={defaultVoice}
+                onAddIngredientToTrack={handleAddIngredientToTrack}
+                onAddMediaToTrack={handleAddMediaToTrack}
+                onAutoBuildFromScript={handleAutoBuildFromScript}
+                onMediaUploaded={() => void mediaQuery.refetch()}
+                autoBuilding={autoBuilding}
+              />
+            </div>
 
-        <div
-          className={
-            mobilePane === "stage" ? "min-h-[380px] lg:h-full" : "hidden lg:block lg:h-full"
-          }
-        >
-          <StageCanvasPanel
+            <div
+              className={
+                mobilePane === "stage" ? "min-h-[380px] lg:h-full" : "hidden lg:block lg:h-full"
+              }
+            >
+              <StageCanvasPanel
+                timeline={draft}
+                ingredients={ingredients}
+                mediaLibrary={mediaQuery.data}
+                backendInfo={backendInfo}
+                currentTimeSec={currentTimeSec}
+                isPlaying={isPlaying}
+                seamViewMode={seamViewMode}
+                activeSeam={activeSeam}
+                rendering={rendering}
+                harmonizing={harmonizing}
+                onSeek={setCurrentTimeSec}
+                onTogglePlay={() => setIsPlaying((p) => !p)}
+                onToggleSeamView={() => setSeamViewMode((v) => !v)}
+                onSelectSeam={(seamId) => {
+                  setSelection({ kind: "seam", seamId });
+                  setSeamViewMode(true);
+                }}
+                onChangeAspect={(aspect: TimelineAspect) =>
+                  commitDraft((prev) => ({ ...prev, aspect }))
+                }
+                onUpdateV2Position={(clipId, patch) =>
+                  commitDraft((prev) => ({
+                    ...prev,
+                    v2_clips: prev.v2_clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+                  }))
+                }
+                onUpdateSubtitleStyle={(patch) =>
+                  commitDraft((prev) => ({
+                    ...prev,
+                    subtitle_style: { ...prev.subtitle_style, ...patch },
+                  }))
+                }
+                onHarmonizeAll={() => void handleHarmonizeAll()}
+                onRender={(quality) => void handleRender(quality)}
+                onOpenLastTask={
+                  draft.last_task_id && backendInfo
+                    ? () =>
+                        setPreviewVideoUrl(
+                          resolveMediaSrc(
+                            `/tasks/${encodeURIComponent(draft.last_task_id)}/final-1.mp4`,
+                            backendInfo,
+                          ),
+                        )
+                    : undefined
+                }
+              />
+            </div>
+
+            <div
+              className={
+                mobilePane === "inspector" ? "h-[420px] lg:h-full" : "hidden lg:block lg:h-full"
+              }
+            >
+              <CanvasInspectorPanel
+                timeline={draft}
+                ingredients={ingredients}
+                catalogs={catalogs}
+                selection={selection}
+                harmonizing={harmonizing}
+                synthesizing={synthesizing}
+                onUpdateSequenceMeta={(patch) => commitDraft((prev) => ({ ...prev, ...patch }))}
+                onUpdateV1Clip={(clipId, patch) =>
+                  commitDraft((prev) => ({
+                    ...prev,
+                    v1_clips: prev.v1_clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+                  }))
+                }
+                onUpdateV2Clip={(clipId, patch) =>
+                  commitDraft((prev) => ({
+                    ...prev,
+                    v2_clips: prev.v2_clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+                  }))
+                }
+                onUpdateT1Item={(cueId, patch) =>
+                  commitDraft((prev) => ({
+                    ...prev,
+                    t1_items: prev.t1_items.map((c) => (c.id === cueId ? { ...c, ...patch } : c)),
+                  }))
+                }
+                onUpdateA1Clip={(clipId, patch) =>
+                  commitDraft((prev) => ({
+                    ...prev,
+                    a1_clips: prev.a1_clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+                  }))
+                }
+                onUpdateA2Clip={(clipId, patch) =>
+                  commitDraft((prev) => ({
+                    ...prev,
+                    a2_clips: prev.a2_clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
+                  }))
+                }
+                onDeleteSelected={handleDeleteSelected}
+                onSelectSeam={(seamId) => {
+                  setSelection({ kind: "seam", seamId });
+                  setSeamViewMode(true);
+                }}
+                onHarmonizeAll={() => void handleHarmonizeAll()}
+                onSynthesizeBeat={(beatId) => void handleSynthesizeBeats([beatId])}
+              />
+            </div>
+          </div>
+
+          {/* Bottom Full Multi-Track NLE Timeline */}
+          <MultiTrackTimeline
             timeline={draft}
-            ingredients={ingredients}
-            mediaLibrary={mediaQuery.data}
             backendInfo={backendInfo}
             currentTimeSec={currentTimeSec}
-            isPlaying={isPlaying}
-            seamViewMode={seamViewMode}
-            activeSeam={activeSeam}
-            rendering={rendering}
-            harmonizing={harmonizing}
-            onSeek={setCurrentTimeSec}
-            onTogglePlay={() => setIsPlaying((p) => !p)}
-            onToggleSeamView={() => setSeamViewMode((v) => !v)}
-            onSelectSeam={(seamId) => {
-              setSelection({ kind: "seam", seamId });
-              setSeamViewMode(true);
-            }}
-            onChangeAspect={(aspect: TimelineAspect) =>
-              commitDraft((prev) => ({ ...prev, aspect }))
-            }
-            onUpdateV2Position={(clipId, patch) =>
-              commitDraft((prev) => ({
-                ...prev,
-                v2_clips: prev.v2_clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
-              }))
-            }
-            onUpdateSubtitleStyle={(patch) =>
-              commitDraft((prev) => ({
-                ...prev,
-                subtitle_style: { ...prev.subtitle_style, ...patch },
-              }))
-            }
-            onHarmonizeAll={() => void handleHarmonizeAll()}
-            onRender={(quality) => void handleRender(quality)}
-            onOpenLastTask={
-              draft.last_task_id && backendInfo
-                ? () =>
-                    setPreviewVideoUrl(
-                      resolveMediaSrc(
-                        `/tasks/${encodeURIComponent(draft.last_task_id)}/final-1.mp4`,
-                        backendInfo,
-                      ),
-                    )
-                : undefined
-            }
-          />
-        </div>
-
-        <div
-          className={
-            mobilePane === "inspector" ? "h-[420px] lg:h-full" : "hidden lg:block lg:h-full"
-          }
-        >
-          <CanvasInspectorPanel
-            timeline={draft}
-            ingredients={ingredients}
-            catalogs={catalogs}
+            activeTool={activeTool}
+            snapEnabled={snapEnabled}
+            zoomPxPerSec={zoomPxPerSec}
             selection={selection}
-            harmonizing={harmonizing}
+            canUndo={historyIndex > 0}
+            canRedo={historyIndex < history.length - 1}
             synthesizing={synthesizing}
-            onUpdateSequenceMeta={(patch) => commitDraft((prev) => ({ ...prev, ...patch }))}
-            onUpdateV1Clip={(clipId, patch) =>
-              commitDraft((prev) => ({
-                ...prev,
-                v1_clips: prev.v1_clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
-              }))
-            }
-            onUpdateV2Clip={(clipId, patch) =>
-              commitDraft((prev) => ({
-                ...prev,
-                v2_clips: prev.v2_clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
-              }))
-            }
-            onUpdateT1Item={(cueId, patch) =>
-              commitDraft((prev) => ({
-                ...prev,
-                t1_items: prev.t1_items.map((c) => (c.id === cueId ? { ...c, ...patch } : c)),
-              }))
-            }
-            onUpdateA1Clip={(clipId, patch) =>
-              commitDraft((prev) => ({
-                ...prev,
-                a1_clips: prev.a1_clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
-              }))
-            }
-            onUpdateA2Clip={(clipId, patch) =>
-              commitDraft((prev) => ({
-                ...prev,
-                a2_clips: prev.a2_clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
-              }))
-            }
-            onDeleteSelected={handleDeleteSelected}
+            onSeek={setCurrentTimeSec}
+            onToolChange={setActiveTool}
+            onToggleSnap={() => setSnapEnabled((s) => !s)}
+            onZoomChange={setZoomPxPerSec}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onSelect={(sel) => {
+              setSelection(sel);
+              setSeamViewMode(false);
+            }}
             onSelectSeam={(seamId) => {
               setSelection({ kind: "seam", seamId });
               setSeamViewMode(true);
             }}
-            onHarmonizeAll={() => void handleHarmonizeAll()}
-            onSynthesizeBeat={(beatId) => void handleSynthesizeBeats([beatId])}
+            onToggleTrackMute={(track) =>
+              commitDraft((prev) => ({
+                ...prev,
+                track_muted: { ...prev.track_muted, [track]: !prev.track_muted[track] },
+              }))
+            }
+            onTrimV1Clip={(clipId, trimStart, trimEnd) =>
+              commitDraft((prev) => ({
+                ...prev,
+                v1_clips: prev.v1_clips.map((c) =>
+                  c.id === clipId ? { ...c, trim_start: trimStart, trim_end: trimEnd } : c,
+                ),
+              }))
+            }
+            onReorderV1Clip={(clipId, toIndex) =>
+              commitDraft((prev) => {
+                const fromIdx = prev.v1_clips.findIndex((c) => c.id === clipId);
+                if (fromIdx < 0 || fromIdx === toIndex) return prev;
+                const copy = [...prev.v1_clips];
+                const [moved] = copy.splice(fromIdx, 1);
+                if (!moved) return prev;
+                copy.splice(Math.max(0, Math.min(copy.length, toIndex)), 0, moved);
+                return { ...prev, v1_clips: copy };
+              })
+            }
+            onMoveOrTrimClip={(track, clipId, nextStartSec, nextDurationSec) =>
+              commitDraft((prev) => {
+                if (track === "v2") {
+                  return {
+                    ...prev,
+                    v2_clips: prev.v2_clips.map((c) =>
+                      c.id === clipId
+                        ? { ...c, start_sec: nextStartSec, duration: nextDurationSec }
+                        : c,
+                    ),
+                  };
+                }
+                if (track === "t1") {
+                  return {
+                    ...prev,
+                    t1_items: prev.t1_items.map((c) =>
+                      c.id === clipId
+                        ? {
+                            ...c,
+                            start_sec: nextStartSec,
+                            end_sec: Number((nextStartSec + nextDurationSec).toFixed(2)),
+                          }
+                        : c,
+                    ),
+                  };
+                }
+                if (track === "a1") {
+                  return {
+                    ...prev,
+                    a1_clips: prev.a1_clips.map((c) =>
+                      c.id === clipId
+                        ? { ...c, start_sec: nextStartSec, duration: nextDurationSec }
+                        : c,
+                    ),
+                  };
+                }
+                return {
+                  ...prev,
+                  a2_clips: prev.a2_clips.map((c) =>
+                    c.id === clipId
+                      ? { ...c, start_sec: nextStartSec, duration: nextDurationSec }
+                      : c,
+                  ),
+                };
+              })
+            }
+            onRazorSplit={handleRazorSplit}
+            onSplitAtPlayhead={() => {
+              if (selection && selection.kind !== "seam" && selection.kind !== "a2") {
+                handleRazorSplit(selection.kind, selection.id, currentTimeSec);
+              }
+            }}
+            onSynthesizeAllBeats={() => void handleSynthesizeBeats()}
           />
-        </div>
-      </div>
-
-      {/* Bottom Full Multi-Track NLE Timeline */}
-      <MultiTrackTimeline
-        timeline={draft}
-        backendInfo={backendInfo}
-        currentTimeSec={currentTimeSec}
-        activeTool={activeTool}
-        snapEnabled={snapEnabled}
-        zoomPxPerSec={zoomPxPerSec}
-        selection={selection}
-        canUndo={historyIndex > 0}
-        canRedo={historyIndex < history.length - 1}
-        synthesizing={synthesizing}
-        onSeek={setCurrentTimeSec}
-        onToolChange={setActiveTool}
-        onToggleSnap={() => setSnapEnabled((s) => !s)}
-        onZoomChange={setZoomPxPerSec}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-        onSelect={(sel) => {
-          setSelection(sel);
-          setSeamViewMode(false);
-        }}
-        onSelectSeam={(seamId) => {
-          setSelection({ kind: "seam", seamId });
-          setSeamViewMode(true);
-        }}
-        onToggleTrackMute={(track) =>
-          commitDraft((prev) => ({
-            ...prev,
-            track_muted: { ...prev.track_muted, [track]: !prev.track_muted[track] },
-          }))
-        }
-        onTrimV1Clip={(clipId, trimStart, trimEnd) =>
-          commitDraft((prev) => ({
-            ...prev,
-            v1_clips: prev.v1_clips.map((c) =>
-              c.id === clipId ? { ...c, trim_start: trimStart, trim_end: trimEnd } : c,
-            ),
-          }))
-        }
-        onReorderV1Clip={(clipId, toIndex) =>
-          commitDraft((prev) => {
-            const fromIdx = prev.v1_clips.findIndex((c) => c.id === clipId);
-            if (fromIdx < 0 || fromIdx === toIndex) return prev;
-            const copy = [...prev.v1_clips];
-            const [moved] = copy.splice(fromIdx, 1);
-            if (!moved) return prev;
-            copy.splice(Math.max(0, Math.min(copy.length, toIndex)), 0, moved);
-            return { ...prev, v1_clips: copy };
-          })
-        }
-        onMoveOrTrimClip={(track, clipId, nextStartSec, nextDurationSec) =>
-          commitDraft((prev) => {
-            if (track === "v2") {
-              return {
-                ...prev,
-                v2_clips: prev.v2_clips.map((c) =>
-                  c.id === clipId
-                    ? { ...c, start_sec: nextStartSec, duration: nextDurationSec }
-                    : c,
-                ),
-              };
-            }
-            if (track === "t1") {
-              return {
-                ...prev,
-                t1_items: prev.t1_items.map((c) =>
-                  c.id === clipId
-                    ? {
-                        ...c,
-                        start_sec: nextStartSec,
-                        end_sec: Number((nextStartSec + nextDurationSec).toFixed(2)),
-                      }
-                    : c,
-                ),
-              };
-            }
-            if (track === "a1") {
-              return {
-                ...prev,
-                a1_clips: prev.a1_clips.map((c) =>
-                  c.id === clipId
-                    ? { ...c, start_sec: nextStartSec, duration: nextDurationSec }
-                    : c,
-                ),
-              };
-            }
-            return {
-              ...prev,
-              a2_clips: prev.a2_clips.map((c) =>
-                c.id === clipId ? { ...c, start_sec: nextStartSec, duration: nextDurationSec } : c,
-              ),
-            };
-          })
-        }
-        onRazorSplit={handleRazorSplit}
-        onSplitAtPlayhead={() => {
-          if (selection && selection.kind !== "seam" && selection.kind !== "a2") {
-            handleRazorSplit(selection.kind, selection.id, currentTimeSec);
-          }
-        }}
-        onSynthesizeAllBeats={() => void handleSynthesizeBeats()}
-      />
+        </>
+      )}
 
       <AppDialog
         open={Boolean(previewVideoUrl)}

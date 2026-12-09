@@ -987,7 +987,47 @@ export type ClipSourceType =
   | "ingredient"
   | "task_video"
   | "timeline_media"
+  | "flow_inbox"
   | "bgm";
+
+export type FlowMode = "ingredients" | "frame_relay" | "scene_break";
+export type FlowSlotStatus = "missing" | "matched" | "duration_short";
+
+export interface TimelineFlowSlot {
+  id: string;
+  slot_index: number;
+  title_vi: string;
+  slug_filename: string;
+  voiceover_vi: string;
+  veo_prompt_en: string;
+  flow_mode: FlowMode;
+  camera_motion: string;
+  anchor_ingredient_id: string;
+  ingredient_tags: string[];
+  tts_duration_sec: number;
+  recommended_flow_seconds: number;
+  extend_needed: boolean;
+  status: FlowSlotStatus;
+  status_note: string;
+  matched_files: string[];
+  selected_file: string;
+  alternate_takes: string[];
+  matched_duration_sec: number;
+  end_frame_url: string;
+  prev_end_frame_url: string;
+}
+
+export interface FlowSyncResponse {
+  timeline: TimelineSequence;
+  inbox_dir: string;
+  shotlist_path: string;
+  matched_count: number;
+  total_slots: number;
+  missing_slots: number[];
+  duration_short_slots: number[];
+  unmatched_files: string[];
+  uploaded_files?: string[];
+}
 
 export interface TimelineColorAdjust {
   brightness: number;
@@ -1149,6 +1189,9 @@ export interface TimelineSequence {
   t1_items: TimelineSubtitleItem[];
   a1_clips: TimelineA1Clip[];
   a2_clips: TimelineA2Clip[];
+  flow_idea?: string;
+  flow_voice_name?: string;
+  flow_slots?: TimelineFlowSlot[];
   v1_layout: TimelineV1LayoutSlot[];
   total_duration: number;
   last_task_id: string;
@@ -1165,6 +1208,8 @@ export interface TimelineSummary {
   aspect: TimelineAspect;
   v1_count: number;
   a1_count: number;
+  flow_slots_count?: number;
+  flow_matched_count?: number;
   total_duration: number;
   strict_continuity: boolean;
   last_task_id: string;
@@ -1231,6 +1276,9 @@ export const patchTimeline = (
     t1_items: Partial<TimelineSubtitleItem>[];
     a1_clips: Partial<TimelineA1Clip>[];
     a2_clips: Partial<TimelineA2Clip>[];
+    flow_idea: string;
+    flow_voice_name: string;
+    flow_slots: Partial<TimelineFlowSlot>[];
     ops: Array<Record<string, unknown>>;
   }>,
 ) =>
@@ -1240,6 +1288,74 @@ export const patchTimeline = (
       method: "PATCH",
       body: JSON.stringify(payload),
     },
+  );
+
+export const generateFlowStoryboard = (
+  timelineId: string,
+  payload: {
+    idea: string;
+    scene_count?: number;
+    voice_name?: string;
+    voice_rate?: number;
+    ingredient_ids?: string[];
+    slots?: Partial<TimelineFlowSlot>[];
+    auto_synthesize_tts?: boolean;
+  },
+) =>
+  apiRequest<FlowSyncResponse>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/storyboard`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const uploadFlowInboxFiles = (timelineId: string, files: File[], autoSync = true) => {
+  const form = new FormData();
+  for (const file of files) {
+    form.append("files", file);
+  }
+  return apiRequest<FlowSyncResponse>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/inbox/upload?auto_sync=${autoSync ? "true" : "false"}`,
+    {
+      method: "POST",
+      body: form,
+    },
+  );
+};
+
+export const syncFlowInbox = (
+  timelineId: string,
+  payload?: {
+    pace_mode?: "smart_fit" | "keep_raw";
+    auto_harmonize?: boolean;
+    clip_audio_volume?: number;
+  },
+) =>
+  apiRequest<FlowSyncResponse>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/sync`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+
+export const swapFlowSlotTake = (
+  timelineId: string,
+  payload: { slot_index: number; filename: string },
+) =>
+  apiRequest<FlowSyncResponse>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/swap-take`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const openFlowInboxDirectory = (timelineId: string) =>
+  apiRequest<{ opened: boolean; inbox_dir: string }>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/open-inbox`,
+    { method: "POST" },
   );
 
 export const deleteTimeline = (timelineId: string) =>

@@ -28,6 +28,8 @@ VALID_FIT_MODES = frozenset({"cover", "contain"})
 VALID_MOTIONS = frozenset({"none", "zoom_in", "zoom_out", "pan_up", "pan_down"})
 VALID_TRANSITIONS = frozenset({"none", "xfade"})
 VALID_TRACKS = frozenset({"v1", "v2", "t1", "a1", "a2"})
+VALID_FLOW_MODES = frozenset({"ingredients", "frame_relay", "scene_break"})
+VALID_FLOW_STATUSES = frozenset({"missing", "matched", "duration_short"})
 _PREVIEW_COPY_LOCK = threading.Lock()
 
 
@@ -218,6 +220,69 @@ def _normalize_a2_clip(raw: dict[str, Any], idx: int) -> dict[str, Any]:
     }
 
 
+def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
+    try:
+        slot_index = max(1, min(99, int(raw.get("slot_index") or (idx + 1))))
+    except (TypeError, ValueError):
+        slot_index = max(1, min(99, idx + 1))
+
+    flow_mode = str(raw.get("flow_mode") or ("ingredients" if slot_index == 1 else "frame_relay")).strip().lower()
+    if flow_mode not in VALID_FLOW_MODES:
+        flow_mode = "ingredients" if slot_index == 1 else "frame_relay"
+
+    status = str(raw.get("status") or "missing").strip().lower()
+    if status not in VALID_FLOW_STATUSES:
+        status = "missing"
+
+    default_slug = f"S{slot_index:02d}_scene_{slot_index:02d}.mp4"
+    slug_filename = str(raw.get("slug_filename") or default_slug).strip()[:80] or default_slug
+
+    try:
+        rec_sec = max(5, min(16, int(raw.get("recommended_flow_seconds") or 5)))
+    except (TypeError, ValueError):
+        rec_sec = 5
+
+    tags = [
+        str(t).strip().lstrip("@")[:32]
+        for t in (raw.get("ingredient_tags") or [])
+        if str(t or "").strip()
+    ][:8]
+    matched_files = [
+        str(f).strip()[:256]
+        for f in (raw.get("matched_files") or [])
+        if str(f or "").strip()
+    ][:16]
+    alternate_takes = [
+        str(f).strip()[:256]
+        for f in (raw.get("alternate_takes") or [])
+        if str(f or "").strip()
+    ][:16]
+
+    return {
+        "id": str(raw.get("id") or f"flow_s{slot_index:02d}").strip()[:64],
+        "slot_index": slot_index,
+        "title_vi": str(raw.get("title_vi") or f"Cảnh {slot_index}").strip()[:100] or f"Cảnh {slot_index}",
+        "slug_filename": slug_filename,
+        "voiceover_vi": str(raw.get("voiceover_vi") or "").strip()[:1000],
+        "veo_prompt_en": str(raw.get("veo_prompt_en") or "").strip()[:2000],
+        "flow_mode": flow_mode,
+        "camera_motion": str(raw.get("camera_motion") or "smooth tracking shot").strip()[:120],
+        "anchor_ingredient_id": str(raw.get("anchor_ingredient_id") or "").strip()[:64],
+        "ingredient_tags": tags,
+        "tts_duration_sec": round(_clamp_num(raw.get("tts_duration_sec"), 4.2, 0.0, 120.0), 2),
+        "recommended_flow_seconds": rec_sec,
+        "extend_needed": bool(raw.get("extend_needed", False)),
+        "status": status,
+        "status_note": str(raw.get("status_note") or "").strip()[:240],
+        "matched_files": matched_files,
+        "selected_file": str(raw.get("selected_file") or "").strip()[:256],
+        "alternate_takes": alternate_takes,
+        "matched_duration_sec": round(_clamp_num(raw.get("matched_duration_sec"), 0.0, 0.0, 600.0), 2),
+        "end_frame_url": str(raw.get("end_frame_url") or "")[:300],
+        "prev_end_frame_url": str(raw.get("prev_end_frame_url") or "")[:300],
+    }
+
+
 def compute_v1_layout(v1_clips: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], float]:
     """Compute exact playback start/end timestamps accounting for speed and xfade overlaps."""
     layout: list[dict[str, Any]] = []
@@ -256,6 +321,10 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
     t1 = [_normalize_t1_item(c) for c in (raw.get("t1_items") or []) if isinstance(c, dict)]
     a1 = [_normalize_a1_clip(c, i) for i, c in enumerate(raw.get("a1_clips") or []) if isinstance(c, dict)]
     a2 = [_normalize_a2_clip(c, i) for i, c in enumerate(raw.get("a2_clips") or []) if isinstance(c, dict)]
+    flow_slots = sorted(
+        [_normalize_flow_slot(s, i) for i, s in enumerate(raw.get("flow_slots") or []) if isinstance(s, dict)],
+        key=lambda item: int(item["slot_index"]),
+    )
     raw_muted = raw.get("track_muted") if isinstance(raw.get("track_muted"), dict) else {}
     track_muted = {t: bool(raw_muted.get(t, False)) for t in ("v1", "v2", "t1", "a1", "a2")}
     v1_layout, v1_total = compute_v1_layout(v1)
@@ -281,6 +350,9 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         "t1_items": t1,
         "a1_clips": a1,
         "a2_clips": a2,
+        "flow_idea": str(raw.get("flow_idea") or "").strip()[:4000],
+        "flow_voice_name": str(raw.get("flow_voice_name") or "").strip()[:128],
+        "flow_slots": flow_slots,
         "v1_layout": v1_layout,
         "total_duration": round(max_other, 3),
         "last_task_id": str(raw.get("last_task_id") or "").strip()[:128],
@@ -346,6 +418,10 @@ def list_timelines(project_id: str = "") -> list[dict[str, Any]]:
                 "aspect": tl["aspect"],
                 "v1_count": len(tl["v1_clips"]),
                 "a1_count": len(tl["a1_clips"]),
+                "flow_slots_count": len(tl["flow_slots"]),
+                "flow_matched_count": sum(
+                    1 for s in tl["flow_slots"] if s.get("status") in {"matched", "duration_short"}
+                ),
                 "total_duration": tl["total_duration"],
                 "strict_continuity": tl["strict_continuity"],
                 "last_task_id": tl["last_task_id"],
@@ -631,9 +707,11 @@ def update_timeline(timeline_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     """Update Timeline metadata, track arrays, or apply granular NLE ops."""
     with _timeline_lock(timeline_id):
         tl = _read_timeline_locked(timeline_id)
-        for field in ("name", "project_id", "aspect"):
+        for field in ("name", "project_id", "aspect", "flow_idea", "flow_voice_name"):
             if field in patch and patch[field] is not None:
                 tl[field] = patch[field]
+        if isinstance(patch.get("flow_slots"), list):
+            tl["flow_slots"] = [copy.deepcopy(s) for s in patch["flow_slots"] if isinstance(s, dict)]
         for bfield in ("strict_continuity", "auto_duck_bgm"):
             if bfield in patch and patch[bfield] is not None:
                 tl[bfield] = bool(patch[bfield])
