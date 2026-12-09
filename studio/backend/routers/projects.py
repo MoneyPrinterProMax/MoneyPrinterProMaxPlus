@@ -261,10 +261,22 @@ def generate_ingredient_preview(body: IngredientPreviewGenerateRequest) -> dict[
 
 
 @router.get("/ingredients/media/{ingredient_id}/{filename}")
-def get_ingredient_media(ingredient_id: str, filename: str) -> FileResponse:
+def get_ingredient_media(
+    ingredient_id: str,
+    filename: str,
+    download: bool = Query(default=False),
+) -> FileResponse:
     """Serve stored reference image or generated video poster inside ingredient storage."""
     target = project_store.resolve_ingredient_media_file(ingredient_id, filename)
-    return FileResponse(target, headers={"Cache-Control": "private, max-age=3600"})
+    headers = {"Cache-Control": "private, no-cache"}
+    if download:
+        return FileResponse(
+            target,
+            filename=target.name,
+            content_disposition_type="attachment",
+            headers=headers,
+        )
+    return FileResponse(target, headers=headers)
 
 
 @router.patch("/ingredients/{ingredient_id}")

@@ -1,5 +1,16 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check, Copy, Crop, Sparkles, Star, Trash2, Upload, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Crop,
+  Download,
+  Sparkles,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -27,7 +38,7 @@ import {
 import { INGREDIENT_KIND_VI, INGREDIENT_SCOPE_VI, VI } from "../../shared/i18n";
 import { type BackendInfo, getBackendInfo, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
-import { slugifyIngredientRefName } from "../canvas/flowInstructions";
+import { ingredientDownloadUrl, slugifyIngredientRefName } from "../canvas/flowInstructions";
 
 interface IngredientDialogProps {
   open: boolean;
@@ -684,95 +695,117 @@ export function IngredientDialog({
 
             {(assets.length > 0 || pendingImages.length > 0) && (
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                {assets.map((asset) => (
-                  <div
-                    key={asset.id}
-                    className={[
-                      "group relative flex flex-col overflow-hidden rounded-[8px] border bg-stage",
-                      asset.is_primary ? "border-accent ring-1 ring-accent" : "border-border",
-                    ].join(" ")}
-                  >
-                    <div className="relative aspect-square w-full overflow-hidden">
-                      {backendInfo && (
-                        <img
-                          src={resolveMediaSrc(asset.thumb_url, backendInfo)}
-                          alt={asset.stage_label || asset.filename}
-                          width={160}
-                          height={160}
-                          loading="lazy"
-                          className="h-full w-full object-cover"
-                        />
-                      )}
-                      {asset.is_primary && (
-                        <span className="absolute left-1 top-1 rounded bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-accent-foreground">
-                          Chính
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        disabled={busy || generatingAi}
-                        aria-label="Xóa ảnh tham chiếu"
-                        onClick={() => void handleRemoveAsset(asset.id)}
-                        className="absolute right-1 top-1 rounded-full bg-black/70 p-1 text-white hover:bg-destructive disabled:opacity-50"
-                      >
-                        <Trash2 className="size-3" />
-                      </button>
-                    </div>
-                    <div className="flex flex-col gap-1 border-t border-border bg-card p-1.5">
-                      <input
-                        type="text"
-                        name={`stage-label-${asset.id}`}
-                        autoComplete="off"
-                        defaultValue={asset.stage_label ?? ""}
-                        placeholder="Trạng thái…"
-                        onBlur={(e) => {
-                          const next = e.target.value.trim();
-                          if (next !== (asset.stage_label ?? "")) {
-                            void handleUpdateStageLabel(asset.id, next);
-                          }
-                        }}
-                        className="w-full rounded border border-input bg-input-bg px-1.5 py-0.5 text-[11px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-                      />
-                      <div className="flex items-center justify-between gap-1">
-                        {!asset.is_primary ? (
-                          <button
-                            type="button"
-                            disabled={busy || generatingAi}
-                            title="Đặt làm ảnh chính"
-                            onClick={() => void handleSetPrimaryAsset(asset.id)}
-                            className="inline-flex items-center gap-0.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-secondary-hover disabled:opacity-50"
-                          >
-                            <Star className="size-2.5" />
-                            <span>Chính</span>
-                          </button>
-                        ) : (
-                          <span className="text-[10px] text-muted-foreground">Đang dùng</span>
+                {assets.map((asset) => {
+                  const assetDownloadHref = ingredientDownloadUrl(asset.media_url, backendInfo);
+                  return (
+                    <div
+                      key={asset.id}
+                      className={[
+                        "group relative flex flex-col overflow-hidden rounded-[8px] border bg-stage",
+                        asset.is_primary ? "border-accent ring-1 ring-accent" : "border-border",
+                      ].join(" ")}
+                    >
+                      <div className="relative aspect-square w-full overflow-hidden">
+                        {backendInfo && (
+                          <img
+                            src={resolveMediaSrc(asset.thumb_url, backendInfo)}
+                            alt={asset.stage_label || asset.filename}
+                            width={160}
+                            height={160}
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
                         )}
-                        <div className="flex items-center gap-0.5">
-                          <button
-                            type="button"
-                            disabled={busy || generatingAi}
-                            title="Cắt khung 9:16"
-                            onClick={() => void handleCropAsset(asset.id, "9:16")}
-                            className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"
+                        {asset.is_primary && (
+                          <span className="absolute left-1 top-1 rounded bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-accent-foreground">
+                            Chính
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busy || generatingAi}
+                          aria-label="Xóa ảnh tham chiếu"
+                          onClick={() => void handleRemoveAsset(asset.id)}
+                          className="absolute right-1 top-1 rounded-full bg-black/70 p-1 text-white hover:bg-destructive disabled:opacity-50"
+                        >
+                          <Trash2 className="size-3" />
+                        </button>
+                      </div>
+                      <div className="flex flex-col gap-1 border-t border-border bg-card p-1.5">
+                        <input
+                          type="text"
+                          name={`stage-label-${asset.id}`}
+                          autoComplete="off"
+                          defaultValue={asset.stage_label ?? ""}
+                          placeholder="Trạng thái…"
+                          onBlur={(e) => {
+                            const next = e.target.value.trim();
+                            if (next !== (asset.stage_label ?? "")) {
+                              void handleUpdateStageLabel(asset.id, next);
+                            }
+                          }}
+                          className="w-full rounded border border-input bg-input-bg px-1.5 py-0.5 text-[11px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                        />
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            title={asset.filename}
+                            className="min-w-0 truncate font-mono text-[10px] text-muted-foreground"
                           >
-                            <Crop className="size-2.5" />
-                            <span>9:16</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy || generatingAi}
-                            title="Cắt khung 16:9"
-                            onClick={() => void handleCropAsset(asset.id, "16:9")}
-                            className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"
-                          >
-                            <span>16:9</span>
-                          </button>
+                            {asset.filename}
+                          </span>
+                          {assetDownloadHref && (
+                            <a
+                              href={assetDownloadHref}
+                              download={asset.filename}
+                              aria-label={`Tải ${asset.filename}`}
+                              title={`Tải ${asset.filename}`}
+                              className="ui-transition inline-flex size-5 shrink-0 items-center justify-center rounded border border-border bg-secondary text-foreground hover:bg-secondary-hover"
+                            >
+                              <Download className="size-2.5" />
+                            </a>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between gap-1">
+                          {!asset.is_primary ? (
+                            <button
+                              type="button"
+                              disabled={busy || generatingAi}
+                              title="Đặt làm ảnh chính"
+                              onClick={() => void handleSetPrimaryAsset(asset.id)}
+                              className="inline-flex items-center gap-0.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-secondary-hover disabled:opacity-50"
+                            >
+                              <Star className="size-2.5" />
+                              <span>Chính</span>
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-muted-foreground">Đang dùng</span>
+                          )}
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              disabled={busy || generatingAi}
+                              title="Cắt khung 9:16"
+                              onClick={() => void handleCropAsset(asset.id, "9:16")}
+                              className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"
+                            >
+                              <Crop className="size-2.5" />
+                              <span>9:16</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy || generatingAi}
+                              title="Cắt khung 16:9"
+                              onClick={() => void handleCropAsset(asset.id, "16:9")}
+                              className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"
+                            >
+                              <span>16:9</span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
                 {pendingImages.map((item) => (
                   <div
                     key={item.id}

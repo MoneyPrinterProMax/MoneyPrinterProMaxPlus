@@ -1,4 +1,10 @@
-import type { StudioIngredient, StudioProject, TimelineFlowSlot } from "../../shared/api";
+import type {
+  IngredientAsset,
+  StudioIngredient,
+  StudioProject,
+  TimelineFlowSlot,
+} from "../../shared/api";
+import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -112,11 +118,24 @@ export function formatScenePromptWithIngredientRefs(
 }
 
 /**
- * Return `<tag><ext>` filename so downloaded reference photos match the Google Flow Ingredient ref name 1:1.
+ * Build an attachment-disposition download URL for a stored ingredient reference asset.
  */
-export function ingredientDownloadFilename(ing: StudioIngredient): string {
-  const primary = ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
-  const rawName = primary?.filename || "";
+export function ingredientDownloadUrl(mediaUrl: string, backendInfo: BackendInfo | null): string {
+  const clean = mediaUrl.trim();
+  if (!clean || !backendInfo) return "";
+  const sep = clean.includes("?") ? "&" : "?";
+  return resolveMediaSrc(`${clean}${sep}download=1`, backendInfo);
+}
+
+/**
+ * Return the canonical `<tag><ext>` filename (or explicit stage filename) for downloading an asset.
+ */
+export function ingredientDownloadFilename(ing: StudioIngredient, asset?: IngredientAsset): string {
+  const target = asset ?? ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
+  const rawName = target?.filename || "";
+  if (rawName && !/^(ref|thumb)_[a-f0-9]+\./i.test(rawName)) {
+    return rawName;
+  }
   const match = /\.(png|jpe?g|webp)$/i.exec(rawName);
   const ext = match ? match[0].toLowerCase() : ".png";
   const safeTag = ing.tag || slugifyIngredientRefName(ing.name) || "ingredient";

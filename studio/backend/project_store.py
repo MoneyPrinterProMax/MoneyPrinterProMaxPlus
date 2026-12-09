@@ -563,6 +563,108 @@ def _collect_asset_warnings(assets: list[dict[str, Any]]) -> list[str]:
     return warnings
 
 
+def _slugify_ascii_slug(raw: str, max_len: int = 28) -> str:
+    decomposed = unicodedata.normalize("NFD", str(raw or "").strip())
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    ascii_base = stripped.replace("đ", "d").replace("Đ", "d").lower()
+    return re.sub(r"[^a-z0-9]+", "_", ascii_base).strip("_")[:max_len].rstrip("_")
+
+
+def _sync_ingredient_asset_filenames_locked(ing: dict[str, Any]) -> bool:
+    """Rename reference assets atomically to `<tag><ext>` (primary) and `<tag>_<stage><ext>`."""
+    iid = str(ing.get("id") or "").strip()
+    assets = ing.get("reference_assets")
+    if not iid or not isinstance(assets, list) or not assets:
+        return False
+
+    base_tag = (
+        _slugify_ascii_slug(str(ing.get("tag") or ""), max_len=32)
+        or _slugify_ascii_slug(str(ing.get("name") or ""), max_len=28)
+        or "asset"
+    )
+    primary_idx = next((i for i, a in enumerate(assets) if a.get("is_primary")), 0)
+
+    def _pick_ext(raw_fname: str) -> str:
+        ext = Path(raw_fname).suffix.lower()
+        return ext if ext in SUPPORTED_REF_EXTENSIONS else ".jpg"
+
+    desired_by_idx: dict[int, str] = {}
+    used_names: set[str] = set()
+
+    primary_ext = _pick_ext(str(assets[primary_idx].get("filename") or ""))
+    primary_name = f"{base_tag[:96]}{primary_ext}"
+    desired_by_idx[primary_idx] = primary_name
+    used_names.add(primary_name.lower())
+
+    for idx, entry in enumerate(assets):
+        if idx == primary_idx:
+            continue
+        ext = _pick_ext(str(entry.get("filename") or ""))
+        stage_slug = _slugify_ascii_slug(str(entry.get("stage_label") or ""), max_len=28)
+        stem = f"{base_tag}_{stage_slug}" if stage_slug else base_tag
+        stem = stem[:96].rstrip("_") or base_tag
+        candidate = f"{stem}{ext}"
+        suffix = 2
+        while candidate.lower() in used_names:
+            candidate = f"{stem[:88].rstrip('_')}_{suffix}{ext}"
+            suffix += 1
+        desired_by_idx[idx] = candidate
+        used_names.add(candidate.lower())
+
+    asset_dir = (_ingredients_media_root() / iid).resolve()
+    changed = False
+    staged: list[tuple[int, Path, Path, str, bool]] = []
+
+    for idx, entry in enumerate(assets):
+        desired = desired_by_idx[idx]
+        old_fname = str(entry.get("filename") or "").strip()
+        dest_path = asset_dir / desired
+        if old_fname == desired:
+            expected_url = f"/api/studio/ingredients/media/{iid}/{desired}"
+            if entry.get("media_url") != expected_url or entry.get("local_path") != str(dest_path):
+                entry["media_url"] = expected_url
+                entry["local_path"] = str(dest_path)
+                changed = True
+            continue
+        if not old_fname or not _SAFE_FILENAME_RE.match(old_fname):
+            continue
+        src_path = (asset_dir / old_fname).resolve()
+        if not src_path.is_relative_to(asset_dir) or not src_path.is_file():
+            continue
+        tmp_path = asset_dir / f".ren_{uuid.uuid4().hex[:8]}_{desired}"
+        copy_only = old_fname == str(entry.get("thumb_filename") or "").strip()
+        staged.append((idx, src_path, tmp_path, desired, copy_only))
+
+    if not staged:
+        return changed
+
+    moved_to_tmp: list[tuple[int, Path, Path, Path, str, bool]] = []
+    try:
+        for idx, src_path, tmp_path, desired, copy_only in staged:
+            if copy_only:
+                shutil.copy2(src_path, tmp_path)
+            else:
+                os.replace(src_path, tmp_path)
+            moved_to_tmp.append((idx, src_path, tmp_path, asset_dir / desired, desired, copy_only))
+        for idx, _src_path, tmp_path, dest_path, desired, _copy_only in moved_to_tmp:
+            os.replace(tmp_path, dest_path)
+            entry = assets[idx]
+            entry["filename"] = desired
+            entry["media_url"] = f"/api/studio/ingredients/media/{iid}/{desired}"
+            entry["local_path"] = str(dest_path)
+            changed = True
+    except Exception:
+        for _idx, src_path, tmp_path, _dest_path, _desired, copy_only in moved_to_tmp:
+            if tmp_path.exists():
+                if copy_only:
+                    tmp_path.unlink(missing_ok=True)
+                elif not src_path.exists():
+                    os.replace(tmp_path, src_path)
+        raise
+
+    return changed
+
+
 def _read_locked(db_path: Path) -> dict[str, Any]:
     if not db_path.is_file():
         return _default_db()
@@ -570,7 +672,14 @@ def _read_locked(db_path: Path) -> dict[str, Any]:
         raw = json.loads(db_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError):
         return _default_db()
-    return _normalize_store(raw)
+    store = _normalize_store(raw)
+    migrated = False
+    for ing in store["ingredients"].values():
+        if _sync_ingredient_asset_filenames_locked(ing):
+            migrated = True
+    if migrated:
+        _write_locked(db_path, store)
+    return store
 
 
 def _write_locked(db_path: Path, data: dict[str, Any]) -> None:
@@ -589,13 +698,9 @@ def _write_locked(db_path: Path, data: dict[str, Any]) -> None:
 
 
 def _normalize_tag_slug(raw: str, existing_tags: set[str]) -> str:
-    decomposed = unicodedata.normalize("NFD", str(raw or "").strip())
-    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-    ascii_base = stripped.replace("đ", "d").replace("Đ", "d").lower()
-    slug = re.sub(r"[^a-z0-9]+", "_", ascii_base).strip("_")
-    if len(slug) < 2:
-        slug = "asset"
-    base = slug[:28].rstrip("_") or "asset"
+    base = _slugify_ascii_slug(raw, max_len=28)
+    if len(base) < 2:
+        base = "asset"
     candidate = base
     suffix = 2
     while candidate in existing_tags:
@@ -948,6 +1053,7 @@ def update_ingredient(ingredient_id: str, patch: dict[str, Any]) -> dict[str, An
         if "local_material_files" in patch and patch["local_material_files"] is not None:
             ing["local_material_files"] = _normalize_str_list(patch["local_material_files"], 24)
 
+        _sync_ingredient_asset_filenames_locked(ing)
         ing["updated_at"] = time.time()
         _write_locked(path, store)
         return copy.deepcopy(ing)
@@ -1153,6 +1259,11 @@ def add_ingredient_reference_asset(
 
         ing["reference_assets"] = _normalize_reference_assets(assets_list)
         ing["quality_warnings"] = _collect_asset_warnings(ing["reference_assets"])
+        # Remove replaced/dropped files before syncing so canonical `<tag><ext>` names aren't unlinked afterwards.
+        for target in files_to_delete:
+            target.unlink(missing_ok=True)
+        files_to_delete.clear()
+        _sync_ingredient_asset_filenames_locked(ing)
         ing["updated_at"] = time.time()
         _write_locked(path, store)
         updated_asset = next(
@@ -1161,8 +1272,6 @@ def add_ingredient_reference_asset(
         )
         result = {"ingredient": copy.deepcopy(ing), "asset": updated_asset}
 
-    for target in files_to_delete:
-        target.unlink(missing_ok=True)
     return result
 
 
@@ -1197,6 +1306,7 @@ def update_ingredient_reference_asset(
         elif make_primary is False and found.get("is_primary"):
             found["is_primary"] = False
         ing["reference_assets"] = _normalize_reference_assets(ing["reference_assets"])
+        _sync_ingredient_asset_filenames_locked(ing)
         ing["updated_at"] = time.time()
         _write_locked(path, store)
         return copy.deepcopy(ing)
@@ -1379,12 +1489,14 @@ def delete_ingredient_reference_asset(ingredient_id: str, asset_id: str) -> dict
             raise StudioHttpError(404, "Không tìm thấy ảnh tham chiếu", "ASSET_NOT_FOUND")
         ing["reference_assets"] = _normalize_reference_assets(remaining)
         ing["quality_warnings"] = _collect_asset_warnings(ing["reference_assets"])
+        for target in files_to_delete:
+            target.unlink(missing_ok=True)
+        files_to_delete.clear()
+        _sync_ingredient_asset_filenames_locked(ing)
         ing["updated_at"] = time.time()
         _write_locked(path, store)
         result = copy.deepcopy(ing)
 
-    for target in files_to_delete:
-        target.unlink(missing_ok=True)
     return result
 
 
@@ -1677,6 +1789,7 @@ def create_ingredient_from_material(payload: dict[str, Any]) -> dict[str, Any]:
                 target["local_material_files"] = [stored_material_name]
                 if poster is not None:
                     target["reference_assets"] = [poster]
+                _sync_ingredient_asset_filenames_locked(target)
                 target["updated_at"] = time.time()
                 _write_locked(path, store)
                 ing = copy.deepcopy(target)

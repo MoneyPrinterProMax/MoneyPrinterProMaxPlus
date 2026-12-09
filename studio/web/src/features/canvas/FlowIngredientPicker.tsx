@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { StudioIngredient } from "../../shared/api";
 import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
-import { ingredientDownloadFilename } from "./flowInstructions";
+import { ingredientDownloadFilename, ingredientDownloadUrl } from "./flowInstructions";
 
 interface FlowIngredientPickerProps {
   ingredients: StudioIngredient[];
@@ -91,11 +91,9 @@ export function FlowIngredientPicker({
     return resolveMediaSrc(primary.thumb_url || primary.media_url, backendInfo);
   }
 
-  function mediaUrlFor(ing: StudioIngredient): string {
-    if (!backendInfo) return "";
+  function downloadUrlFor(ing: StudioIngredient): string {
     const primary = ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
-    if (!primary) return "";
-    return resolveMediaSrc(primary.media_url, backendInfo);
+    return ingredientDownloadUrl(primary?.media_url ?? "", backendInfo);
   }
 
   async function handleCopyTag(tagName: string) {
@@ -115,7 +113,7 @@ export function FlowIngredientPicker({
     <div ref={rootRef} className="relative flex flex-wrap items-center gap-1">
       {selectedItems.map((ing) => {
         const thumb = thumbFor(ing);
-        const mediaSrc = mediaUrlFor(ing);
+        const downloadHref = downloadUrlFor(ing);
         return (
           <span
             key={ing.id}
@@ -144,9 +142,9 @@ export function FlowIngredientPicker({
               <span>@{ing.tag}</span>
               {copiedTag === ing.tag && <Check className="size-2.5 text-primary" />}
             </button>
-            {mediaSrc && (
+            {downloadHref && (
               <a
-                href={mediaSrc}
+                href={downloadHref}
                 download={ingredientDownloadFilename(ing)}
                 aria-label={`Tải ảnh ${ing.tag}`}
                 title={`Tải ${ingredientDownloadFilename(ing)}`}
@@ -236,9 +234,11 @@ export function FlowIngredientPicker({
                         )}
                         <div className="min-w-0">
                           <div className="truncate font-medium">@{ing.tag}</div>
-                          <div className="truncate text-[10px] text-muted-foreground">
-                            {ing.name}
-                          </div>
+                          {ing.name && ing.name !== ing.tag && (
+                            <div className="truncate text-[10px] text-muted-foreground">
+                              {ing.name}
+                            </div>
+                          )}
                         </div>
                       </div>
                       {checked && <Check className="size-3.5 shrink-0 text-primary" />}

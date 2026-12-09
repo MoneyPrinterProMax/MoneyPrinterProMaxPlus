@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  Download,
   Film,
   MapPin,
   Music,
@@ -30,6 +31,7 @@ import {
 import { INGREDIENT_KIND_VI, INGREDIENT_SCOPE_VI, VI } from "../../shared/i18n";
 import { type BackendInfo, getBackendInfo, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
+import { ingredientDownloadFilename, ingredientDownloadUrl } from "../canvas/flowInstructions";
 import { IngredientDialog } from "./IngredientDialog";
 
 interface IngredientsPageProps {
@@ -204,9 +206,14 @@ export function IngredientsPage({
               ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
             const thumbSrc =
               firstAsset && backendInfo ? resolveMediaSrc(firstAsset.thumb_url, backendInfo) : "";
+            const downloadHref = firstAsset
+              ? ingredientDownloadUrl(firstAsset.media_url, backendInfo)
+              : "";
+            const downloadName = firstAsset ? ingredientDownloadFilename(ing, firstAsset) : "";
             const isPinned = pinnedSet.has(ing.id);
             const isHighlighted = highlightIngredientId === ing.id;
             const summaryParts: string[] = [];
+            if (firstAsset?.filename) summaryParts.push(firstAsset.filename);
             if (ing.facts.length > 0) summaryParts.push(`${ing.facts.length} ý thật`);
             if (ing.local_material_files.length > 0) {
               summaryParts.push(`${ing.local_material_files.length} tệp`);
@@ -286,6 +293,17 @@ export function IngredientsPage({
                       {isPinned ? VI.pinnedBtn : VI.pinBtn}
                     </AppButton>
                     <div className="flex items-center gap-1">
+                      {downloadHref && (
+                        <AppButton
+                          size="sm"
+                          variant="outline"
+                          href={downloadHref}
+                          download={downloadName}
+                          aria-label={`Tải ${downloadName}`}
+                          title={`Tải ${downloadName}`}
+                          iconLeft={<Download className="size-3" />}
+                        />
+                      )}
                       <AppButton
                         size="sm"
                         variant="outline"

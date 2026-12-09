@@ -356,3 +356,95 @@ def test_ingredient_ai_image_generate_and_preview(
     assert len(g2_body["ingredient"]["reference_assets"]) == 2
     assert g2_body["asset"]["stage_label"] == "Sân sạch bùn"
     assert len(calls[-1]["contents"]) == 2
+
+
+def test_ingredient_reference_filenames_follow_tag_and_download_header(
+    studio_env: tuple[TestClient, Path],
+):
+    client, _ = studio_env
+    from studio.backend import project_store
+
+    ing = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={"name": "Nhà Hoang", "tag": "nha_hoang", "kind": "location"},
+    ).json()["ingredient"]
+    iid = ing["id"]
+
+    up1 = client.post(
+        f"/api/studio/ingredients/{iid}/assets",
+        headers=HEADERS,
+        params={"stage_label": "Hiện trạng"},
+        files={"file": ("IMG_0001.png", _make_png_bytes(600, 900, (90, 100, 110)), "image/png")},
+    )
+    assert up1.status_code == 200
+    a1 = up1.json()["asset"]
+    assert a1["filename"] == "nha_hoang.png"
+    assert a1["media_url"] == f"/api/studio/ingredients/media/{iid}/nha_hoang.png"
+    assert (project_store._ingredients_media_root() / iid / "nha_hoang.png").is_file()
+
+    up2 = client.post(
+        f"/api/studio/ingredients/{iid}/assets",
+        headers=HEADERS,
+        params={"stage_label": "S04 - Sạch cỏ lộ bùn"},
+        files={"file": ("IMG_0002.png", _make_png_bytes(600, 900, (120, 130, 140)), "image/png")},
+    )
+    assert up2.status_code == 200
+    a2 = up2.json()["asset"]
+    assert a2["filename"] == "nha_hoang_s04_sach_co_lo_bun.png"
+    assert (
+        project_store._ingredients_media_root() / iid / "nha_hoang_s04_sach_co_lo_bun.png"
+    ).is_file()
+
+    # Renaming @tag via PATCH immediately renames on-disk files and URLs.
+    renamed = client.patch(
+        f"/api/studio/ingredients/{iid}",
+        headers=HEADERS,
+        json={"name": "nha_moi", "tag": "nha_moi"},
+    )
+    assert renamed.status_code == 200
+    r_assets = renamed.json()["ingredient"]["reference_assets"]
+    assert r_assets[0]["filename"] == "nha_moi.png"
+    assert r_assets[0]["media_url"] == f"/api/studio/ingredients/media/{iid}/nha_moi.png"
+    assert r_assets[1]["filename"] == "nha_moi_s04_sach_co_lo_bun.png"
+    assert not (project_store._ingredients_media_root() / iid / "nha_hoang.png").exists()
+    assert (project_store._ingredients_media_root() / iid / "nha_moi.png").is_file()
+
+    # Promoting second asset swaps canonical primary filename cleanly without losing stage 1.
+    promoted = client.patch(
+        f"/api/studio/ingredients/{iid}/assets/{a2['id']}",
+        headers=HEADERS,
+        json={"make_primary": True},
+    )
+    assert promoted.status_code == 200
+    p_assets = promoted.json()["ingredient"]["reference_assets"]
+    assert p_assets[0]["filename"] == "nha_moi_hien_trang.png"
+    assert p_assets[1]["filename"] == "nha_moi.png"
+    assert (project_store._ingredients_media_root() / iid / "nha_moi.png").is_file()
+    assert (project_store._ingredients_media_root() / iid / "nha_moi_hien_trang.png").is_file()
+
+    # Replacement with keep_history=False must preserve the newly replaced primary file on disk.
+    replaced = client.post(
+        f"/api/studio/ingredients/{iid}/assets",
+        headers=HEADERS,
+        params={
+            "replace_asset_id": a2["id"],
+            "make_primary": "true",
+            "keep_history": "false",
+        },
+        files={"file": ("NEW.png", _make_png_bytes(600, 900, (150, 160, 170)), "image/png")},
+    )
+    assert replaced.status_code == 200
+    assert replaced.json()["asset"]["filename"] == "nha_moi.png"
+    assert (project_store._ingredients_media_root() / iid / "nha_moi.png").is_file()
+
+    # ?download=1 returns Content-Disposition: attachment with the canonical filename.
+    dl = client.get(
+        f"/api/studio/ingredients/media/{iid}/nha_moi.png",
+        headers=HEADERS,
+        params={"download": "true"},
+    )
+    assert dl.status_code == 200
+    cd = dl.headers.get("content-disposition", "")
+    assert "attachment" in cd.lower()
+    assert "nha_moi.png" in cd

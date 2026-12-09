@@ -43,6 +43,7 @@ import {
   buildGoogleFlowInstructions,
   formatScenePromptWithIngredientRefs,
   ingredientDownloadFilename,
+  ingredientDownloadUrl,
 } from "./flowInstructions";
 
 interface FlowNodeCanvasProps {
@@ -1447,17 +1448,19 @@ export function FlowNodeCanvas({
                 {activeVisualIngredients.map((ing) => {
                   const primaryAsset =
                     ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
-                  const mediaSrc =
-                    primaryAsset && backendInfo
-                      ? resolveMediaSrc(primaryAsset.media_url, backendInfo)
-                      : "";
+                  const downloadHref = ingredientDownloadUrl(
+                    primaryAsset?.media_url ?? "",
+                    backendInfo,
+                  );
                   return (
                     <div
                       key={ing.id}
                       className="inline-flex items-center gap-1.5 rounded-[8px] border border-border bg-muted px-2.5 py-1.5 text-xs"
                     >
                       <span className="font-mono font-semibold text-foreground">{ing.tag}</span>
-                      <span className="truncate text-muted-foreground">{ing.name}</span>
+                      {ing.name && ing.name !== ing.tag && (
+                        <span className="truncate text-muted-foreground">{ing.name}</span>
+                      )}
                       <button
                         type="button"
                         onClick={() =>
@@ -1468,9 +1471,9 @@ export function FlowNodeCanvas({
                         <Copy className="size-2.5" />
                         <span>Chép tên</span>
                       </button>
-                      {mediaSrc && (
+                      {downloadHref && (
                         <a
-                          href={mediaSrc}
+                          href={downloadHref}
                           download={ingredientDownloadFilename(ing)}
                           className="ui-transition inline-flex items-center gap-1 rounded-[6px] border border-border bg-card px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-secondary"
                         >
