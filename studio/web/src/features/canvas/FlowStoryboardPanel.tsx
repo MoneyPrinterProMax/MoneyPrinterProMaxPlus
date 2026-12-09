@@ -25,7 +25,7 @@ import {
   type TimelineSequence,
   uploadFlowInboxFiles,
 } from "../../shared/api";
-import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
+import { type BackendInfo, downloadMediaFile, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 
 interface FlowStoryboardPanelProps {
@@ -96,6 +96,14 @@ function SlotCard({
         : "Chờ clip";
   const flowBadge = slot.extend_needed ? "Flow 8s+" : `Flow ${slot.recommended_flow_seconds}s`;
   const allTakes = Array.from(new Set([...slot.matched_files, ...slot.alternate_takes]));
+
+  async function handleDownloadFrame(url: string, filename: string) {
+    try {
+      await downloadMediaFile(url, filename);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tải khung hình");
+    }
+  }
 
   async function handleSave() {
     setSaving(true);
@@ -176,14 +184,19 @@ function SlotCard({
                 alt={`Khung cuối cảnh ${slot.slot_index - 1}`}
                 className="h-10 w-10 rounded-[6px] object-cover outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
               />
-              <a
-                href={prevFrameSrc}
-                download={`S${String(slot.slot_index - 1).padStart(2, "0")}_start_frame.png`}
+              <button
+                type="button"
+                onClick={() =>
+                  void handleDownloadFrame(
+                    prevFrameSrc,
+                    `S${String(slot.slot_index - 1).padStart(2, "0")}_start_frame.png`,
+                  )
+                }
                 className="inline-flex items-center gap-1 rounded-[6px] border border-border bg-secondary px-2 py-1 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
               >
                 <Download className="size-3" />
                 Khung đầu S{String(slot.slot_index - 1).padStart(2, "0")}
-              </a>
+              </button>
             </div>
           )}
 
@@ -194,14 +207,19 @@ function SlotCard({
                 alt={`Khung cuối S${String(slot.slot_index).padStart(2, "0")}`}
                 className="h-10 w-10 rounded-[6px] object-cover outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
               />
-              <a
-                href={endFrameSrc}
-                download={`S${String(slot.slot_index).padStart(2, "0")}_end_frame.png`}
+              <button
+                type="button"
+                onClick={() =>
+                  void handleDownloadFrame(
+                    endFrameSrc,
+                    `S${String(slot.slot_index).padStart(2, "0")}_end_frame.png`,
+                  )
+                }
                 className="inline-flex items-center gap-1 rounded-[6px] border border-border bg-secondary px-2 py-1 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
               >
                 <Download className="size-3" />
                 Khung cuối S{String(slot.slot_index).padStart(2, "0")}
-              </a>
+              </button>
             </div>
           )}
 

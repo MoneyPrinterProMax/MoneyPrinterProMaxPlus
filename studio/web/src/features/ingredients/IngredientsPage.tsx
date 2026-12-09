@@ -29,7 +29,12 @@ import {
   type TimelineAspect,
 } from "../../shared/api";
 import { INGREDIENT_KIND_VI, INGREDIENT_SCOPE_VI, VI } from "../../shared/i18n";
-import { type BackendInfo, getBackendInfo, resolveMediaSrc } from "../../shared/tauri";
+import {
+  type BackendInfo,
+  downloadMediaFile,
+  getBackendInfo,
+  resolveMediaSrc,
+} from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { ingredientDownloadFilename, ingredientDownloadUrl } from "../canvas/flowInstructions";
 import { IngredientDialog } from "./IngredientDialog";
@@ -117,6 +122,14 @@ export function IngredientsPage({
       toast.success("Đã xóa nguyên liệu");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể xóa nguyên liệu");
+    }
+  }
+
+  async function handleDownloadAsset(url: string, filename: string) {
+    try {
+      await downloadMediaFile(url, filename);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tải ảnh tham chiếu");
     }
   }
 
@@ -297,11 +310,10 @@ export function IngredientsPage({
                         <AppButton
                           size="sm"
                           variant="outline"
-                          href={downloadHref}
-                          download={downloadName}
                           aria-label={`Tải ${downloadName}`}
                           title={`Tải ${downloadName}`}
                           iconLeft={<Download className="size-3" />}
+                          onClick={() => void handleDownloadAsset(downloadHref, downloadName)}
                         />
                       )}
                       <AppButton

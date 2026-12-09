@@ -36,7 +36,12 @@ import {
   uploadMaterialFile,
 } from "../../shared/api";
 import { INGREDIENT_KIND_VI, INGREDIENT_SCOPE_VI, VI } from "../../shared/i18n";
-import { type BackendInfo, getBackendInfo, resolveMediaSrc } from "../../shared/tauri";
+import {
+  type BackendInfo,
+  downloadMediaFile,
+  getBackendInfo,
+  resolveMediaSrc,
+} from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { ingredientDownloadUrl, slugifyIngredientRefName } from "../canvas/flowInstructions";
 
@@ -294,6 +299,14 @@ export function IngredientDialog({
       toast.success("Đã chép prompt tạo ảnh");
     } catch {
       toast.error("Không thể sao chép vào clipboard");
+    }
+  }
+
+  async function handleDownloadAsset(url: string, filename: string) {
+    try {
+      await downloadMediaFile(url, filename);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tải ảnh tham chiếu");
     }
   }
 
@@ -754,15 +767,17 @@ export function IngredientDialog({
                             {asset.filename}
                           </span>
                           {assetDownloadHref && (
-                            <a
-                              href={assetDownloadHref}
-                              download={asset.filename}
+                            <button
+                              type="button"
                               aria-label={`Tải ${asset.filename}`}
                               title={`Tải ${asset.filename}`}
+                              onClick={() =>
+                                void handleDownloadAsset(assetDownloadHref, asset.filename)
+                              }
                               className="ui-transition inline-flex size-5 shrink-0 items-center justify-center rounded border border-border bg-secondary text-foreground hover:bg-secondary-hover"
                             >
                               <Download className="size-2.5" />
-                            </a>
+                            </button>
                           )}
                         </div>
                         <div className="flex items-center justify-between gap-1">

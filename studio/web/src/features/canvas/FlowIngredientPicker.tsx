@@ -1,7 +1,7 @@
 import { Check, Download, FolderPlus, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { StudioIngredient } from "../../shared/api";
-import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
+import { type BackendInfo, downloadMediaFile, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { ingredientDownloadFilename, ingredientDownloadUrl } from "./flowInstructions";
 
@@ -96,6 +96,14 @@ export function FlowIngredientPicker({
     return ingredientDownloadUrl(primary?.media_url ?? "", backendInfo);
   }
 
+  async function handleDownloadIngredient(url: string, filename: string) {
+    try {
+      await downloadMediaFile(url, filename);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tải ảnh nguyên liệu");
+    }
+  }
+
   async function handleCopyTag(tagName: string) {
     try {
       await navigator.clipboard.writeText(tagName);
@@ -143,15 +151,17 @@ export function FlowIngredientPicker({
               {copiedTag === ing.tag && <Check className="size-2.5 text-primary" />}
             </button>
             {downloadHref && (
-              <a
-                href={downloadHref}
-                download={ingredientDownloadFilename(ing)}
+              <button
+                type="button"
                 aria-label={`Tải ảnh ${ing.tag}`}
                 title={`Tải ${ingredientDownloadFilename(ing)}`}
+                onClick={() =>
+                  void handleDownloadIngredient(downloadHref, ingredientDownloadFilename(ing))
+                }
                 className="ui-transition inline-flex size-3.5 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
               >
                 <Download className="size-2.5" />
-              </a>
+              </button>
             )}
             <button
               type="button"

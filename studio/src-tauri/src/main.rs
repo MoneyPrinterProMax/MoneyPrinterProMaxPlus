@@ -325,6 +325,35 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
 }
 
+fn navigation_guard_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navigation-guard")
+        .on_navigation(|_webview, url| match url.scheme() {
+            "tauri" | "asset" | "blob" | "about" => true,
+            "http" | "https" => {
+                let host = url.host_str().unwrap_or("");
+                if host == "tauri.localhost" || host == "asset.localhost" {
+                    return true;
+                }
+                let has_download_param = url
+                    .query()
+                    .unwrap_or("")
+                    .split('&')
+                    .any(|p| p == "download=1" || p == "download=true");
+                if url.path().starts_with("/api/v1/download/") || has_download_param {
+                    return true;
+                }
+                #[cfg(debug_assertions)]
+                if (host == "127.0.0.1" || host == "localhost") && url.port() == Some(23261) {
+                    let path = url.path();
+                    return !path.starts_with("/api/") && !path.starts_with("/tasks/");
+                }
+                false
+            }
+            _ => false,
+        })
+        .build()
+}
+
 fn main() {
     #[cfg(windows)]
     let _instance_lock = match windows::acquire_single_instance() {
@@ -341,6 +370,7 @@ fn main() {
     let remote_mode_for_window = remote_mode.clone();
 
     let app = tauri::Builder::default()
+        .plugin(navigation_guard_plugin())
         .manage(connection)
         .invoke_handler(tauri::generate_handler![
             get_backend_info,

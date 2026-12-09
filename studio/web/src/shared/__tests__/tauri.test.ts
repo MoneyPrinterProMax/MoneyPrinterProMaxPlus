@@ -9,6 +9,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import {
   clearRemoteBackend,
   DEFAULT_LOCAL_BACKEND_URL,
+  downloadMediaFile,
   getBackendInfo,
   isLoopbackBackendUrl,
   LOCAL_SERVER_ID,
@@ -214,5 +215,41 @@ describe("tauri server profiles, connection and media helpers", () => {
     expect(invoke).toHaveBeenCalledWith("open_external_url", { url: "https://youtu.be/demo123" });
     await expect(openExternalUrl("file:///C:/secret.txt")).rejects.toThrow();
     await expect(openExternalUrl("javascript:alert(1)")).rejects.toThrow();
+  });
+
+  it("downloads media via blob URL without navigating top-level window", async () => {
+    const origFetch = globalThis.fetch;
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    const clicked: Array<{ href: string; download: string }> = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      clicked.push({ href: this.href, download: this.download });
+    });
+    URL.createObjectURL = vi.fn(() => "blob:tauri.localhost/test-blob-1");
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      globalThis.fetch = vi.fn(async () => new Response(new Blob(["img"]), { status: 200 }));
+      await downloadMediaFile(
+        "http://127.0.0.1:23262/api/studio/ingredients/media/ing_1/nha_hoang.jpg?download=1",
+        "nha_hoang.jpg",
+      );
+      expect(clicked).toEqual([
+        { href: "blob:tauri.localhost/test-blob-1", download: "nha_hoang.jpg" },
+      ]);
+
+      globalThis.fetch = vi.fn(async () => new Response("not found", { status: 404 }));
+      await expect(
+        downloadMediaFile("http://127.0.0.1:23262/missing.jpg", "missing.jpg"),
+      ).rejects.toThrow("HTTP 404");
+      expect(clicked).toHaveLength(1);
+    } finally {
+      clickSpy.mockRestore();
+      globalThis.fetch = origFetch;
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
   });
 });

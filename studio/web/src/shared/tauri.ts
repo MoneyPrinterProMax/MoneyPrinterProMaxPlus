@@ -532,6 +532,34 @@ export function resolveDownloadUrl(pathOrUrl: string, backend: BackendInfo): str
   return appendStudioToken(`${base}/api/v1/download/${rel}`, backend.token);
 }
 
+/**
+ * Fetch an authenticated media/image file and trigger a same-origin `blob:` save without navigating the window.
+ */
+export async function downloadMediaFile(url: string, filename: string): Promise<void> {
+  const cleanUrl = url.trim();
+  const cleanName = filename.trim() || "download";
+  if (!cleanUrl) {
+    throw new Error("Không tìm thấy đường dẫn tệp để tải xuống");
+  }
+  const response = await fetch(cleanUrl);
+  if (!response.ok) {
+    throw new Error(`Không thể tải tệp (HTTP ${response.status})`);
+  }
+  const blob = await response.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = cleanName;
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+  }
+}
+
 export async function startWindowDrag(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("start_window_drag");

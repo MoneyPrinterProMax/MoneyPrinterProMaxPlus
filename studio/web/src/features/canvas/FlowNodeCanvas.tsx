@@ -35,7 +35,7 @@ import {
   type TimelineFlowSlot,
   type TimelineSequence,
 } from "../../shared/api";
-import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
+import { type BackendInfo, downloadMediaFile, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 
 import { FlowIngredientPicker } from "./FlowIngredientPicker";
@@ -310,6 +310,14 @@ export function FlowNodeCanvas({
       toast.success(okMessage);
     } catch {
       toast.error("Không thể sao chép vào clipboard");
+    }
+  }
+
+  async function handleDownloadAsset(url: string, filename: string) {
+    try {
+      await downloadMediaFile(url, filename);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tải tệp");
     }
   }
 
@@ -692,15 +700,20 @@ export function FlowNodeCanvas({
                     Start từ cuối S{String(slot.slot_index - 1).padStart(2, "0")}
                   </span>
                 </div>
-                <a
-                  href={prevFrameSrc}
-                  download={`start_S${String(slot.slot_index).padStart(2, "0")}.png`}
+                <button
+                  type="button"
                   title="Tải ảnh khung đầu cho Google Flow"
+                  onClick={() =>
+                    void handleDownloadAsset(
+                      prevFrameSrc,
+                      `start_S${String(slot.slot_index).padStart(2, "0")}.png`,
+                    )
+                  }
                   className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-primary hover:underline"
                 >
                   <Download className="size-3" />
                   Tải
-                </a>
+                </button>
               </div>
             )}
           </div>
@@ -1472,14 +1485,16 @@ export function FlowNodeCanvas({
                         <span>Chép tên</span>
                       </button>
                       {downloadHref && (
-                        <a
-                          href={downloadHref}
-                          download={ingredientDownloadFilename(ing)}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleDownloadAsset(downloadHref, ingredientDownloadFilename(ing))
+                          }
                           className="ui-transition inline-flex items-center gap-1 rounded-[6px] border border-border bg-card px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-secondary"
                         >
                           <Download className="size-2.5" />
                           <span>Tải ảnh</span>
-                        </a>
+                        </button>
                       )}
                     </div>
                   );
