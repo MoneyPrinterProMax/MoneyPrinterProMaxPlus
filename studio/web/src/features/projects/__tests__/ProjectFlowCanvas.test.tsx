@@ -371,4 +371,75 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     fireEvent.click(addBtn);
     expect(onCreatePopulated).toHaveBeenCalledTimes(1);
   });
+
+  it("renames a video inline from ProjectVideosPage and cancels cleanly on Escape", async () => {
+    const tlSummaries: TimelineSummary[] = [
+      {
+        id: "tl_draft_2",
+        project_id: "proj_house",
+        name: "Video đang dựng",
+        aspect: "9:16",
+        resolution: "1080p",
+        target_duration_sec: 40,
+        v1_count: 0,
+        a1_count: 0,
+        flow_slots_count: 8,
+        flow_matched_count: 0,
+        total_duration: 0,
+        strict_continuity: true,
+        last_task_id: "",
+        created_at: 11,
+        updated_at: 15,
+      },
+    ];
+
+    vi.spyOn(api, "fetchTimelines").mockResolvedValue({ timelines: tlSummaries });
+    vi.spyOn(api, "fetchTasks").mockResolvedValue({
+      tasks: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+    });
+    vi.spyOn(api, "fetchTaskLinks").mockResolvedValue({ links: {} });
+    const patchSpy = vi.spyOn(api, "patchTimeline").mockResolvedValue({
+      timeline: { ...SAMPLE_TIMELINE, id: "tl_draft_2", name: "Tập 2 - Dọn Sân Sau" },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ProjectVideosPage
+          serverId="local"
+          project={SAMPLE_PROJECT}
+          ingredients={[SAMPLE_INGREDIENT]}
+          backendInfo={null}
+          onBackToProjects={vi.fn()}
+          onOpenTimeline={vi.fn()}
+          onEditProject={vi.fn()}
+          onOpenIngredients={vi.fn()}
+          onOpenSocialSettings={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Video đang dựng")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Đổi tên Video đang dựng" }));
+    const firstInput = screen.getByRole("textbox", { name: "Tên video" });
+    fireEvent.keyDown(firstInput, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Tên video" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Đổi tên Video đang dựng" }));
+    const input = screen.getByRole("textbox", { name: "Tên video" });
+    fireEvent.change(input, { target: { value: "  Tập 2 - Dọn Sân Sau  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu tên video" }));
+
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith("tl_draft_2", { name: "Tập 2 - Dọn Sân Sau" });
+    });
+
+    vi.restoreAllMocks();
+  });
 });

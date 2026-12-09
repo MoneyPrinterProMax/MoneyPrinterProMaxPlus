@@ -1,14 +1,17 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  Check,
   ExternalLink,
   Eye,
   Film,
   FolderOpen,
+  Pencil,
   Plus,
   Settings,
   Share2,
   Trash2,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
@@ -23,7 +26,9 @@ import {
   fetchTaskLinks,
   fetchTasks,
   fetchTimelines,
+  linkTaskToProject,
   patchProject,
+  patchTimeline,
   type StudioIngredient,
   type StudioProject,
   type TaskProjectLink,
@@ -201,10 +206,20 @@ export function ProjectVideosPage({
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<VideoFilter>(() => readInitialVideoFilter());
   const [creating, setCreating] = useState(false);
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
+  const [renameBusyKey, setRenameBusyKey] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [deleteBusyKey, setDeleteBusyKey] = useState<string | null>(null);
   const [previewRow, setPreviewRow] = useState<{ title: string; src: string } | null>(null);
   const [publishTarget, setPublishTarget] = useState<ProjectVideoRow | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!editingKey) return;
+    renameInputRef.current?.focus();
+    renameInputRef.current?.select();
+  }, [editingKey]);
 
   useEffect(() => {
     try {
@@ -346,6 +361,59 @@ export function ProjectVideosPage({
     }
   }
 
+  function startRenameRow(row: ProjectVideoRow) {
+    setConfirmDeleteKey(null);
+    setEditingKey(row.key);
+    setEditingTitle(row.title);
+  }
+
+  function cancelRenameRow() {
+    setEditingKey(null);
+    setEditingTitle("");
+  }
+
+  async function handleSaveRowTitle(row: ProjectVideoRow) {
+    if (renameBusyKey === row.key) return;
+    const trimmed = editingTitle.trim().slice(0, 80);
+    if (!trimmed) {
+      toast.error("Vui lòng nhập tên video");
+      return;
+    }
+    if (trimmed === row.title) {
+      cancelRenameRow();
+      return;
+    }
+    setRenameBusyKey(row.key);
+    try {
+      if (row.timeline) {
+        await patchTimeline(row.timeline.id, { name: trimmed });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["studio-timelines"] }),
+          queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] }),
+          queryClient.invalidateQueries({
+            queryKey: ["studio-timeline", serverId, row.timeline.id],
+          }),
+        ]);
+      } else if (row.task) {
+        await linkTaskToProject(row.task.task_id, {
+          project_id: row.link?.project_id ?? project.id,
+          ingredient_ids: row.link?.ingredient_ids ?? [],
+          params_snapshot: {
+            ...(row.link?.params_snapshot ?? {}),
+            video_subject: trimmed,
+          },
+        });
+        await queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
+      }
+      cancelRenameRow();
+      toast.success("Đã đổi tên video");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể đổi tên video");
+    } finally {
+      setRenameBusyKey(null);
+    }
+  }
+
   const aspect = String(project.default_params?.video_aspect ?? "9:16");
   const resolution = String(project.resolution ?? "1080p").toUpperCase();
   const duration = project.target_duration_sec ?? 60;
@@ -479,25 +547,87 @@ export function ProjectVideosPage({
                     return (
                       <tr key={row.key} className="ui-transition hover:bg-muted/60">
                         <td className="px-4 py-3">
-                          {timelineRow ? (
-                            <button
-                              type="button"
-                              onClick={() => onOpenTimeline(timelineRow.id)}
-                              className="group text-left"
-                            >
-                              <div className="font-semibold text-foreground group-hover:text-primary">
-                                {row.title}
-                              </div>
-                              <div className="text-[11px] text-muted-foreground">
-                                {row.subtitle}
-                              </div>
-                            </button>
-                          ) : (
+                          {editingKey === row.key ? (
                             <div>
-                              <div className="font-semibold text-foreground">{row.title}</div>
-                              <div className="text-[11px] text-muted-foreground">
+                              <form
+                                className="flex items-center gap-1.5"
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  void handleSaveRowTitle(row);
+                                }}
+                              >
+                                <input
+                                  ref={renameInputRef}
+                                  type="text"
+                                  name="video-title"
+                                  autoComplete="off"
+                                  aria-label="Tên video"
+                                  maxLength={80}
+                                  disabled={renameBusyKey === row.key}
+                                  value={editingTitle}
+                                  onChange={(e) => setEditingTitle(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Escape") {
+                                      e.preventDefault();
+                                      cancelRenameRow();
+                                    }
+                                  }}
+                                  className="ui-transition h-8 w-52 max-w-full rounded-[7px] border border-input bg-input-bg px-2.5 text-[13px] font-medium text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none sm:w-64"
+                                />
+                                <AppButton
+                                  type="submit"
+                                  size="sm"
+                                  variant="primary"
+                                  loading={renameBusyKey === row.key}
+                                  aria-label="Lưu tên video"
+                                  iconLeft={<Check className="size-3.5" />}
+                                />
+                                <AppButton
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={renameBusyKey === row.key}
+                                  aria-label="Hủy đổi tên"
+                                  iconLeft={<X className="size-3.5" />}
+                                  onClick={cancelRenameRow}
+                                />
+                              </form>
+                              <div className="mt-0.5 text-[11px] text-muted-foreground">
                                 {row.subtitle}
                               </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-start gap-1.5">
+                              {timelineRow ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenTimeline(timelineRow.id)}
+                                  className="group text-left"
+                                >
+                                  <div className="font-semibold text-foreground group-hover:text-primary">
+                                    {row.title}
+                                  </div>
+                                  <div className="text-[11px] text-muted-foreground">
+                                    {row.subtitle}
+                                  </div>
+                                </button>
+                              ) : (
+                                <div>
+                                  <div className="font-semibold text-foreground">{row.title}</div>
+                                  <div className="text-[11px] text-muted-foreground">
+                                    {row.subtitle}
+                                  </div>
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                aria-label={`Đổi tên ${row.title}`}
+                                title="Đổi tên video"
+                                onClick={() => startRenameRow(row)}
+                                className="ui-transition mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-[7px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                              >
+                                <Pencil className="size-3.5" />
+                              </button>
                             </div>
                           )}
                         </td>

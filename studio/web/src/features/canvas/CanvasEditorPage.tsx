@@ -1,10 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  Check,
   Eye,
   Film,
   PanelLeft,
   PanelRight,
+  Pencil,
   Play,
   Plus,
   Settings,
@@ -12,6 +14,7 @@ import {
   ShieldCheck,
   Square,
   Trash2,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
@@ -91,6 +94,25 @@ type MobilePane = "stage" | "bin" | "inspector";
 type MobileFlowPane = "nodes" | "chat";
 type CanvasWorkspaceMode = "nle" | "flow";
 
+function buildTimelinePersistPayload(seq: TimelineSequence) {
+  return {
+    name: seq.name,
+    aspect: seq.aspect,
+    flow_generator: seq.flow_generator,
+    flow_execution_mode: seq.flow_execution_mode,
+    flow_ingredient_ids: seq.flow_ingredient_ids ?? undefined,
+    strict_continuity: seq.strict_continuity,
+    auto_duck_bgm: seq.auto_duck_bgm,
+    subtitle_style: seq.subtitle_style,
+    track_muted: seq.track_muted,
+    v1_clips: seq.v1_clips,
+    v2_clips: seq.v2_clips,
+    t1_items: seq.t1_items,
+    a1_clips: seq.a1_clips,
+    a2_clips: seq.a2_clips,
+  };
+}
+
 export function CanvasEditorPage({
   serverId,
   activeProject,
@@ -135,8 +157,12 @@ export function CanvasEditorPage({
   const [lastRenderedTaskId, setLastRenderedTaskId] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
   const [confirmDeleteVideo, setConfirmDeleteVideo] = useState(false);
+  const [editingVideoName, setEditingVideoName] = useState(false);
+  const [videoNameDraft, setVideoNameDraft] = useState("");
+  const [savingVideoName, setSavingVideoName] = useState(false);
 
   const saveTimerRef = useRef<number | null>(null);
+  const videoNameInputRef = useRef<HTMLInputElement | null>(null);
   const lastRemoteUpdatedAtRef = useRef<number>(0);
   const seededMobilePaneTimelineRef = useRef<string>("");
   const resizeDragRef = useRef<{ startY: number; origH: number } | null>(null);
@@ -149,6 +175,12 @@ export function CanvasEditorPage({
       document.body.classList.remove("select-none");
     };
   }, []);
+
+  useEffect(() => {
+    if (!editingVideoName) return;
+    videoNameInputRef.current?.focus();
+    videoNameInputRef.current?.select();
+  }, [editingVideoName]);
 
   useEffect(() => {
     if (!confirmDeleteVideo) return;
@@ -201,6 +233,9 @@ export function CanvasEditorPage({
     const remote = timelineQuery.data?.timeline;
     if (!remote) return;
     if (draft?.id !== remote.id || remote.updated_at !== lastRemoteUpdatedAtRef.current) {
+      if (draft?.id !== remote.id) {
+        setEditingVideoName(false);
+      }
       lastRemoteUpdatedAtRef.current = remote.updated_at;
       setDraft(remote);
       setHistory([remote]);
@@ -242,22 +277,8 @@ export function CanvasEditorPage({
     (nextSeq: TimelineSequence) => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
-        void patchTimeline(nextSeq.id, {
-          name: nextSeq.name,
-          aspect: nextSeq.aspect,
-          flow_generator: nextSeq.flow_generator,
-          flow_execution_mode: nextSeq.flow_execution_mode,
-          flow_ingredient_ids: nextSeq.flow_ingredient_ids ?? undefined,
-          strict_continuity: nextSeq.strict_continuity,
-          auto_duck_bgm: nextSeq.auto_duck_bgm,
-          subtitle_style: nextSeq.subtitle_style,
-          track_muted: nextSeq.track_muted,
-          v1_clips: nextSeq.v1_clips,
-          v2_clips: nextSeq.v2_clips,
-          t1_items: nextSeq.t1_items,
-          a1_clips: nextSeq.a1_clips,
-          a2_clips: nextSeq.a2_clips,
-        })
+        saveTimerRef.current = null;
+        void patchTimeline(nextSeq.id, buildTimelinePersistPayload(nextSeq))
           .then((res) => {
             lastRemoteUpdatedAtRef.current = res.timeline.updated_at;
             const byId = new Map(res.timeline.v1_clips.map((c) => [c.id, c]));
@@ -419,6 +440,7 @@ export function CanvasEditorPage({
       void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
       setActiveTimelineId(res.timeline.id);
       setDraft(res.timeline);
+      setEditingVideoName(false);
       onSelectTimeline?.(res.timeline.id);
       toast.success("Đã tạo video mới");
     } catch (err) {
@@ -437,6 +459,7 @@ export function CanvasEditorPage({
         onBackToVideos?.();
       }
       setDraft(null);
+      setEditingVideoName(false);
       setActiveTimelineId(nextId);
       queryClient.removeQueries({ queryKey: ["studio-timeline", serverId, id] });
       await deleteTimeline(id);
@@ -445,6 +468,45 @@ export function CanvasEditorPage({
       toast.success("Đã xóa video");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể xóa video");
+    }
+  }
+
+  async function handleSaveVideoName() {
+    if (!draft || savingVideoName) return;
+    const trimmed = videoNameDraft.trim().slice(0, 80);
+    if (!trimmed) {
+      toast.error("Vui lòng nhập tên video");
+      return;
+    }
+    if (trimmed === draft.name) {
+      setEditingVideoName(false);
+      return;
+    }
+    setSavingVideoName(true);
+    const hadPendingSave = saveTimerRef.current !== null;
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const latestDraft = draftRef.current ?? draft;
+    const patchPayload = hadPendingSave
+      ? { ...buildTimelinePersistPayload(latestDraft), name: trimmed }
+      : { name: trimmed };
+    try {
+      const res = await patchTimeline(draft.id, patchPayload);
+      lastRemoteUpdatedAtRef.current = res.timeline.updated_at;
+      setDraft((cur) => (cur && cur.id === draft.id ? { ...cur, name: res.timeline.name } : cur));
+      await Promise.all([
+        timelinesQuery.refetch(),
+        queryClient.invalidateQueries({ queryKey: ["studio-timelines"] }),
+        queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] }),
+      ]);
+      setEditingVideoName(false);
+      toast.success("Đã đổi tên video");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể đổi tên video");
+    } finally {
+      setSavingVideoName(false);
     }
   }
 
@@ -996,23 +1058,87 @@ export function CanvasEditorPage({
           )}
 
           <div className="flex items-center gap-1">
-            <select
-              aria-label="Chọn video"
-              value={draft.id}
-              onChange={(e) => {
-                setConfirmDeleteVideo(false);
-                setActiveTimelineId(e.target.value);
-                onSelectTimeline?.(e.target.value);
-                setSelection(null);
-              }}
-              className="h-7 max-w-[110px] truncate rounded-[7px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground xl:max-w-[170px] xl:px-2"
-            >
-              {timelines.map((tl) => (
-                <option key={tl.id} value={tl.id}>
-                  {tl.name}
-                </option>
-              ))}
-            </select>
+            {editingVideoName ? (
+              <form
+                className="flex items-center gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSaveVideoName();
+                }}
+              >
+                <input
+                  ref={videoNameInputRef}
+                  type="text"
+                  name="canvas-video-title"
+                  autoComplete="off"
+                  aria-label="Tên video"
+                  maxLength={80}
+                  disabled={savingVideoName}
+                  value={videoNameDraft}
+                  onChange={(e) => setVideoNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setEditingVideoName(false);
+                    }
+                  }}
+                  className="h-7 w-36 rounded-[7px] border border-input bg-input-bg px-2 text-xs font-medium text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none xl:w-52"
+                />
+                <button
+                  type="submit"
+                  disabled={savingVideoName}
+                  aria-label="Lưu tên video"
+                  title="Lưu tên video"
+                  className="ui-transition inline-flex size-7 items-center justify-center rounded-[7px] bg-primary text-primary-foreground hover:bg-primary-hover disabled:opacity-45"
+                >
+                  <Check className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={savingVideoName}
+                  aria-label="Hủy đổi tên"
+                  title="Hủy đổi tên"
+                  onClick={() => setEditingVideoName(false)}
+                  className="ui-transition inline-flex size-7 items-center justify-center rounded-[7px] border border-border bg-secondary text-foreground hover:bg-secondary-hover disabled:opacity-45"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </form>
+            ) : (
+              <>
+                <select
+                  aria-label="Chọn video"
+                  value={draft.id}
+                  onChange={(e) => {
+                    setConfirmDeleteVideo(false);
+                    setEditingVideoName(false);
+                    setActiveTimelineId(e.target.value);
+                    onSelectTimeline?.(e.target.value);
+                    setSelection(null);
+                  }}
+                  className="h-7 max-w-[110px] truncate rounded-[7px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground xl:max-w-[170px] xl:px-2"
+                >
+                  {timelines.map((tl) => (
+                    <option key={tl.id} value={tl.id}>
+                      {tl.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  aria-label="Đổi tên video"
+                  title="Đổi tên video"
+                  onClick={() => {
+                    setConfirmDeleteVideo(false);
+                    setVideoNameDraft(draft.name);
+                    setEditingVideoName(true);
+                  }}
+                  className="ui-transition inline-flex size-7 items-center justify-center rounded-[7px] border border-border bg-secondary text-foreground hover:bg-secondary-hover"
+                >
+                  <Pencil className="size-3.5" />
+                </button>
+              </>
+            )}
             <button
               type="button"
               aria-label="Tạo video mới"

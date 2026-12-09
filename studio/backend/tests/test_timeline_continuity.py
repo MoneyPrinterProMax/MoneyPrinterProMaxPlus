@@ -251,3 +251,30 @@ def test_continuity_gate_blocks_broken_seams_and_renders_xfade(tl_env: tuple[Tes
         small = img.convert("RGB").resize((16, 16))
         avg_y = sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in small.getdata()) / 256.0
     assert avg_y > 40.0
+
+
+def test_timeline_rename_preserves_name_on_blank_patch(tl_env: tuple[TestClient, Path]):
+    client, _ = tl_env
+    created = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"name": "Video 1", "aspect": "9:16"},
+    )
+    assert created.status_code == 200
+    tl_id = created.json()["timeline"]["id"]
+
+    renamed = client.patch(
+        f"/api/studio/timelines/{tl_id}",
+        headers=HEADERS,
+        json={"name": "  Tập 2 - Dọn Sân Vườn  "},
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["timeline"]["name"] == "Tập 2 - Dọn Sân Vườn"
+
+    blank_patch = client.patch(
+        f"/api/studio/timelines/{tl_id}",
+        headers=HEADERS,
+        json={"name": "   "},
+    )
+    assert blank_patch.status_code == 200
+    assert blank_patch.json()["timeline"]["name"] == "Tập 2 - Dọn Sân Vườn"

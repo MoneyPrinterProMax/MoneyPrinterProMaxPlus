@@ -819,8 +819,11 @@ def update_timeline(timeline_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     """Update Timeline metadata, track arrays, or apply granular NLE ops."""
     with _timeline_lock(timeline_id):
         tl = _read_timeline_locked(timeline_id)
+        if "name" in patch and patch["name"] is not None:
+            clean_name = str(patch["name"]).strip()[:80]
+            if clean_name:
+                tl["name"] = clean_name
         for field in (
-            "name",
             "project_id",
             "aspect",
             "resolution",
