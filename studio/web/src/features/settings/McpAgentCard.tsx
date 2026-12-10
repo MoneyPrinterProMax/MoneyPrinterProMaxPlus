@@ -95,9 +95,9 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2 sm:px-5">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
+      <header className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 sm:px-4">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <h2 className="m-0 text-[13px] font-semibold tracking-[-0.01em] text-foreground">
             {VI.mcpCardTitle}
           </h2>
           {statusQuery.isLoading ? (
@@ -115,19 +115,19 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
           <AppBadge size="sm" variant="outline" label={`${httpTools} HTTP · ${stdioTools} stdio`} />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <AppButton
             size="sm"
             variant="ghost"
+            aria-label={VI.refreshBtn}
+            title={VI.refreshBtn}
             iconLeft={
               <RefreshCw
                 className={statusQuery.isFetching ? "size-3.5 animate-spin" : "size-3.5"}
               />
             }
             onClick={() => void statusQuery.refetch()}
-          >
-            {VI.refreshBtn}
-          </AppButton>
+          />
           <AppButton
             size="sm"
             variant="primary"
@@ -145,19 +145,14 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
-        <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
-          <AppCard title="Phiên kết nối & Đầu cuối">
-            <div className="flex flex-col gap-3.5">
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-foreground">
-                    Phiên trực tuyến ({connectedCount} đang kết nối)
-                  </span>
-                </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
+        <div className="grid grid-cols-1 items-start gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+          <AppCard title="Phiên kết nối">
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-col gap-1.5">
                 {sessions.length === 0 ? (
-                  <p className="m-0 rounded-[8px] border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
-                    Chưa có Agent nào mở phiên kết nối từ lúc bật backend
+                  <p className="m-0 rounded-[7px] border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                    Chưa có phiên
                   </p>
                 ) : (
                   <div className="flex flex-col divide-y divide-border rounded-[8px] border border-border bg-muted/30">
@@ -259,7 +254,7 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
           </AppCard>
 
           <AppCard title="Cài đặt theo IDE">
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-2.5">
               <AppTabs<McpClientId>
                 size="sm"
                 variant="segmented"
@@ -269,7 +264,7 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
                 items={MCP_CLIENT_TABS}
               />
 
-              <div className="flex flex-col gap-2.5 rounded-[8px] border border-border bg-muted/40 p-3">
+              <div className="flex flex-col gap-2 rounded-[7px] border border-border bg-muted/40 p-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-2">
                     <span className="text-xs font-semibold text-foreground">
@@ -295,22 +290,9 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
                   </AppButton>
                 </div>
 
-                <p className="m-0 text-xs text-muted-foreground">{manualGuide.summary}</p>
-
-                <ol className="m-0 list-decimal space-y-1 pl-4 text-xs text-foreground">
-                  {manualGuide.steps.map((step) => (
-                    <li key={step}>{step}</li>
-                  ))}
-                </ol>
-
-                <div className="flex flex-col gap-1">
-                  <span className="text-[11px] font-medium text-muted-foreground">
-                    {manualGuide.snippetLabel}
-                  </span>
-                  <pre className="m-0 max-h-64 overflow-auto rounded-[8px] border border-border bg-muted p-2.5 font-mono text-xs leading-relaxed text-foreground">
-                    {manualGuide.snippet}
-                  </pre>
-                </div>
+                <pre className="m-0 max-h-64 overflow-auto rounded-[7px] border border-border bg-muted p-2.5 font-mono text-xs leading-relaxed text-foreground">
+                  {manualGuide.snippet}
+                </pre>
               </div>
             </div>
           </AppCard>

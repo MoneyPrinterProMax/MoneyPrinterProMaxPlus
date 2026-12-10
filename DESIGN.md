@@ -67,11 +67,11 @@ typography:
   sans: "'Noto Sans Variable', 'Noto Sans', ui-sans-serif, system-ui, -apple-system, sans-serif"
   numeric: tabular-nums
 rounded:
-  control: 8px
+  control: 7px
   popover: 10px
-  card: 12px
-  dialog: 14px
-  pill: 9999px
+  card: 10px
+  dialog: 12px
+  pill: 5px
 ---
 
 # Quiet Graphite Studio Design Spec (MPPMP)
@@ -79,5 +79,5 @@ rounded:
 - **Language:** Strictly 100% Vietnamese (`studio/web/src/shared/i18n.ts`), keeping headings <= 6 words and control labels <= 4 words.
 - **Default Theme:** `dark` (`#0e1013` canvas, `#13161b` topbar/chrome, `#171a20` cards, `#101318` preview stage), toggleable live to Light (`#f6f7f9` / `#ffffff`) inside `Cài đặt` with zero FOUC via `studio/web/index.html`.
 - **Single Primary Accent:** Cobalt blue (`#2563eb` fill with `#ffffff` text) reserved for primary submission CTAs and active progress; tinted `--accent-soft` + `--accent-fg` for active navigation items and subtle tags.
-- **Shell & Layout:** Unified `44px` custom topbar (`[Logo] MPPMP | Tạo  Dựng phim  Nguyên liệu  Lịch sử  Cài đặt` + compact MCP status pill & popover on the right + frameless Tauri drag region and window controls) above a full-width fluid workspace (`w-full`, no artificial width cap). `Tạo` adapts from 1 to 2 columns with a responsive `360px-440px` render rail; `Dựng phim` runs edge-to-edge (`p-0`, viewport-locked on desktop) as a docked NLE workstation or 2-pane `Google Flow` board; `Cài đặt` renders a sticky `220px` left rail + fluid form column.
+- **Shell & Layout:** Compact `40px` (`h-10`) topbar (`[Logo] MPPMP | Agent  Dự án  Nguyên liệu  Lịch sử  Cài đặt` + short status pill & icon-only logout) above a high-density workspace (`px-3 py-3 sm:px-4`, zero filler descriptions). `Dựng phim` runs edge-to-edge (`p-0`); `Cài đặt` renders a slim `184px-200px` left rail + compact form column.
 - **Single Elevation Rule:** Cards use crisp `1px solid var(--border)` without shadows; only floating popovers, toasts, and `<dialog>` overlays use offset blur shadows.

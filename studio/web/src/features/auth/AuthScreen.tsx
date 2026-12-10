@@ -151,44 +151,31 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
     }
   };
 
-  const heading = mfaToken
-    ? VI.authMfaHeading
-    : isSetup
-      ? VI.authSetupHeading
-      : VI.authLoginHeading;
-
-  const subtitle = mfaToken
-    ? "Nhập mã 2FA hoặc dùng Passkey"
-    : isSetup
-      ? "Khởi tạo tài khoản quản trị"
-      : "Đăng nhập để mở Studio";
+  const heading = mfaToken ? "Mã 2FA" : isSetup ? "Tạo quản trị" : "Đăng nhập";
 
   return (
     <div className="flex min-h-dvh w-full items-center justify-center bg-background p-4 text-foreground">
-      <div className="w-full max-w-md">
+      <div className="w-full max-w-[340px]">
         <AppCard>
-          <div className="space-y-5">
-            <div className="flex items-center gap-3">
-              <AppLogo size="lg" appName={VI.brandName} showText={false} />
-              <div className="min-w-0">
-                <h1 className="m-0 text-base font-semibold tracking-[-0.01em] text-foreground">
-                  {heading}
-                </h1>
-                <p className="m-0 mt-0.5 text-xs text-muted-foreground">{subtitle}</p>
-              </div>
+          <div className="space-y-3">
+            <div className="flex items-center gap-2.5">
+              <AppLogo size="md" appName={VI.brandName} showText={false} />
+              <h1 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
+                {heading}
+              </h1>
             </div>
 
             {errorMsg ? (
               <p
                 role="alert"
-                className="m-0 rounded-[8px] border border-destructive/40 bg-destructive-soft px-3 py-2 text-xs font-medium text-destructive-fg"
+                className="m-0 rounded-[7px] border border-destructive/40 bg-destructive-soft px-2.5 py-1.5 text-xs font-medium text-destructive-fg"
               >
                 {errorMsg}
               </p>
             ) : null}
 
             {mfaToken ? (
-              <form onSubmit={handleMfaTotpSubmit} className="space-y-3.5">
+              <form onSubmit={handleMfaTotpSubmit} className="space-y-2.5">
                 <AppInput
                   label={VI.authTotpCodeLabel}
                   name="totp-code"
@@ -231,7 +218,7 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
                 </AppButton>
               </form>
             ) : isSetup ? (
-              <form onSubmit={handleSetupSubmit} className="space-y-3.5">
+              <form onSubmit={handleSetupSubmit} className="space-y-2.5">
                 <AppInput
                   label={VI.authUsernameLabel}
                   name="setup-username"
@@ -275,7 +262,7 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
                 </AppButton>
               </form>
             ) : (
-              <form onSubmit={handleLoginSubmit} className="space-y-3.5">
+              <form onSubmit={handleLoginSubmit} className="space-y-2.5">
                 <AppInput
                   label={VI.authUsernameLabel}
                   name="login-username"

@@ -29,9 +29,9 @@ const VARIANT_CLASSES: Record<AppBadgeVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<"sm" | "md" | "lg", string> = {
-  sm: "px-2 py-0.5 text-[11px]",
-  md: "px-2.5 py-1 text-xs",
-  lg: "px-3 py-1 text-xs",
+  sm: "px-1.5 py-0.5 text-[11px]",
+  md: "px-2 py-0.5 text-xs",
+  lg: "px-2.5 py-0.5 text-xs",
 };
 
 export function AppBadge({
@@ -45,7 +45,7 @@ export function AppBadge({
   return (
     <span
       className={[
-        "tabular-nums inline-flex items-center gap-1 rounded-full font-medium leading-none whitespace-nowrap",
+        "tabular-nums inline-flex items-center gap-1 rounded-[5px] font-medium leading-none whitespace-nowrap",
         VARIANT_CLASSES[variant],
         SIZE_CLASSES[size],
         className,

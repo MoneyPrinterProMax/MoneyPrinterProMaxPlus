@@ -145,17 +145,17 @@ export function AppDropdown<T extends string = string>({
     }
   }
 
-  const heightClass = size === "sm" ? "h-8" : size === "lg" ? "h-10" : "h-9";
+  const heightClass = size === "sm" ? "h-7" : size === "lg" ? "h-9" : "h-8";
 
   return (
     <div
       ref={containerRef}
-      className={`relative flex flex-col gap-1.5 min-w-0 ${fullWidth ? "w-full" : ""}`}
+      className={`relative flex flex-col gap-1 min-w-0 ${fullWidth ? "w-full" : ""}`}
     >
       {label && (
         <label
           htmlFor={triggerId}
-          className="text-[13px] font-medium leading-tight text-foreground"
+          className="text-xs font-medium leading-tight text-muted-foreground"
         >
           {label}
         </label>
@@ -177,7 +177,7 @@ export function AppDropdown<T extends string = string>({
           }}
           onKeyDown={handleKeyDown}
           className={[
-            "ui-transition flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[8px] border bg-input-bg px-3 text-left text-[13px] text-foreground hover:border-input-hover",
+            "ui-transition flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[7px] border bg-input-bg px-2.5 text-left text-xs text-foreground hover:border-input-hover",
             heightClass,
             error ? "border-destructive" : open ? "border-ring" : "border-input",
             disabled ? "opacity-45 cursor-not-allowed" : "",
@@ -198,7 +198,7 @@ export function AppDropdown<T extends string = string>({
             type="button"
             aria-label="Xóa lựa chọn"
             onClick={() => onChange(null)}
-            className="ui-transition inline-flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-input bg-input-bg text-muted-foreground hover:border-input-hover hover:text-foreground"
+            className="ui-transition inline-flex size-8 shrink-0 items-center justify-center rounded-[7px] border border-input bg-input-bg text-muted-foreground hover:border-input-hover hover:text-foreground"
           >
             <X className="size-3.5" />
           </button>
@@ -210,7 +210,7 @@ export function AppDropdown<T extends string = string>({
             role="presentation"
           >
             {searchable && (
-              <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+              <div className="flex items-center gap-2 border-b border-border px-2.5 py-1.5">
                 <Search className="size-3.5 shrink-0 text-muted-foreground" />
                 <input
                   ref={searchRef}
@@ -223,7 +223,7 @@ export function AppDropdown<T extends string = string>({
                     setActiveIndex(0);
                     setVisibleLimit(PAGE_SIZE);
                   }}
-                  className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
                 />
               </div>
             )}
@@ -249,7 +249,7 @@ export function AppDropdown<T extends string = string>({
                         disabled={opt.disabled}
                         onClick={() => selectOption(opt)}
                         className={[
-                          "ui-transition flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-left text-[13px]",
+                          "ui-transition flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs",
                           isActive
                             ? "bg-secondary text-foreground"
                             : "text-popover-foreground hover:bg-secondary hover:text-foreground",

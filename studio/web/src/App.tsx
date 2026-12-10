@@ -526,28 +526,23 @@ export function App() {
 
   if (canQueryBackend && authStatusQuery.data?.authenticated && mandatoryReason) {
     return (
-      <div className="min-h-dvh w-full bg-background p-4 sm:p-6">
-        <div className="mx-auto max-w-3xl space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <AppLogo size="md" appName="MPPMP" showText={false} />
-              <div>
-                <h1 className="m-0 text-base font-semibold tracking-[-0.01em] text-foreground">
-                  Hoàn tất bảo mật tài khoản
-                </h1>
-                <p className="m-0 text-xs text-muted-foreground">
-                  Thiết lập bắt buộc trước khi mở Studio
-                </p>
-              </div>
+      <div className="min-h-dvh w-full bg-background p-4">
+        <div className="mx-auto max-w-2xl space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AppLogo size="sm" appName="MPPMP" showText={false} />
+              <h1 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
+                Bảo mật bắt buộc
+              </h1>
             </div>
             <AppButton
               size="sm"
-              variant="outline"
+              variant="ghost"
+              aria-label="Đăng xuất"
+              title="Đăng xuất"
               iconLeft={<LogOut className="size-3.5" />}
               onClick={() => void handleLogout()}
-            >
-              Đăng xuất
-            </AppButton>
+            />
           </div>
           <SecurityMfaForm
             mandatoryReason={mandatoryReason}

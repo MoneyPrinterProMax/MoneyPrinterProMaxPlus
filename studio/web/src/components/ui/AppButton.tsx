@@ -36,9 +36,9 @@ const VARIANT_CLASSES: Record<AppButtonVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<AppButtonSize, string> = {
-  sm: "h-8 px-3 text-xs",
-  md: "h-9 px-3.5 text-[13px]",
-  lg: "h-10 px-4 text-sm",
+  sm: "h-7 px-2.5 text-xs rounded-[6px]",
+  md: "h-8 px-3 text-xs rounded-[7px]",
+  lg: "h-9 px-3.5 text-[13px] rounded-[8px]",
 };
 
 export function AppButton({
@@ -65,7 +65,7 @@ export function AppButton({
   const content = children ?? label;
   const leadingIcon = loading ? <Loader2 className="size-3.5 animate-spin" /> : iconLeft;
   const classes = [
-    "ui-transition inline-flex items-center justify-center gap-1.5 rounded-[8px] font-medium leading-none whitespace-nowrap select-none",
+    "ui-transition inline-flex items-center justify-center gap-1.5 font-medium leading-none whitespace-nowrap select-none",
     VARIANT_CLASSES[variant],
     SIZE_CLASSES[size],
     fullWidth ? "w-full" : "",

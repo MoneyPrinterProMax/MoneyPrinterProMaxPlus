@@ -300,26 +300,26 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
   };
 
   if (loading && !profile) {
-    return <p className="m-0 text-xs text-muted-foreground">Đang tải thông tin bảo mật...</p>;
+    return <p className="m-0 text-xs text-muted-foreground">Đang tải...</p>;
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-2.5">
       {mandatoryReason ? (
         <p
           role="alert"
-          className="m-0 rounded-[8px] border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs font-medium text-warning-fg"
+          className="m-0 rounded-[7px] border border-warning/40 bg-warning-soft px-3 py-2 text-xs font-medium text-warning-fg"
         >
           {mandatoryReason === "CHANGE_PASSWORD_REQUIRED"
-            ? "Cần đổi mật khẩu trước khi tiếp tục"
-            : "Cần bật 2FA hoặc Passkey trước khi dùng"}
+            ? "Cần đổi mật khẩu"
+            : "Cần bật 2FA hoặc Passkey"}
         </p>
       ) : null}
 
       {errorMsg ? (
         <p
           role="alert"
-          className="m-0 rounded-[8px] border border-destructive/40 bg-destructive-soft px-3.5 py-2.5 text-xs font-medium text-destructive-fg"
+          className="m-0 rounded-[7px] border border-destructive/40 bg-destructive-soft px-3 py-2 text-xs font-medium text-destructive-fg"
         >
           {errorMsg}
         </p>
@@ -328,7 +328,7 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
       {statusMsg ? (
         <p
           role="status"
-          className="m-0 rounded-[8px] border border-success/40 bg-success-soft px-3.5 py-2.5 text-xs font-medium text-success-fg"
+          className="m-0 rounded-[7px] border border-success/40 bg-success-soft px-3 py-2 text-xs font-medium text-success-fg"
         >
           {statusMsg}
         </p>
@@ -337,7 +337,6 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
       {recoveryCodes ? (
         <AppCard
           title="Mã khôi phục 2FA"
-          subtitle="Lưu ngay vì chỉ hiện một lần"
           actions={
             <>
               <AppButton
@@ -363,11 +362,11 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
             </>
           }
         >
-          <div className="grid grid-cols-2 gap-2 font-mono text-xs tabular-nums sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-1.5 font-mono text-xs tabular-nums sm:grid-cols-4">
             {recoveryCodes.map((code) => (
               <div
                 key={code}
-                className="rounded-[8px] border border-border bg-muted px-2.5 py-1.5 text-center"
+                className="rounded-[6px] border border-border bg-muted px-2 py-1 text-center"
               >
                 {code}
               </div>
@@ -377,9 +376,9 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
       ) : null}
 
       {/* Change Password */}
-      <AppCard title="Đổi mật khẩu" actions={<KeyRound className="size-4 text-muted-foreground" />}>
-        <form onSubmit={handlePasswordChange} className="space-y-3.5">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+      <AppCard title="Mật khẩu" actions={<KeyRound className="size-3.5 text-muted-foreground" />}>
+        <form onSubmit={handlePasswordChange} className="space-y-2.5">
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
             <AppInput
               type="password"
               label="Mật khẩu hiện tại"
@@ -419,26 +418,24 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
 
       {/* TOTP 2FA */}
       <AppCard
-        title="Xác thực TOTP 2FA"
+        title="2FA TOTP"
         actions={
           <AppBadge
             size="sm"
             variant={profile?.subject.totpEnabled ? "success" : "neutral"}
             iconLeft={<ShieldCheck className="size-3" />}
-            label={profile?.subject.totpEnabled ? "Đã bật 2FA" : "Chưa bật"}
+            label={profile?.subject.totpEnabled ? "Đã bật" : "Chưa bật"}
           />
         }
       >
         {!profile?.mfa_service_configured ? (
-          <p className="m-0 text-xs text-muted-foreground">
-            Cần cấu hình MFA_SERVICE_URL và MFA_API_KEY trên máy chủ
-          </p>
+          <p className="m-0 text-xs text-muted-foreground">Chưa cấu hình MFA_SERVICE_URL</p>
         ) : profile.subject.totpEnabled ? (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             <p className="m-0 text-xs text-muted-foreground tabular-nums">
               Còn {profile.subject.recoveryCodesRemaining} mã khôi phục
             </p>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <AppInput
                 type="password"
                 label="Mật khẩu hiện tại"
@@ -464,16 +461,13 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
             </div>
           </div>
         ) : setupData ? (
-          <form onSubmit={handleEnableTotp} className="flex flex-col items-start gap-4 sm:flex-row">
+          <form onSubmit={handleEnableTotp} className="flex flex-col items-start gap-3 sm:flex-row">
             <img
               src={setupData.qrDataUrl}
               alt="Mã QR TOTP 2FA"
-              className="size-44 shrink-0 rounded-[8px] bg-white p-2 outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
+              className="size-40 shrink-0 rounded-[7px] bg-white p-1.5 outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
             />
-            <div className="min-w-0 flex-1 space-y-3">
-              <p className="m-0 text-xs text-muted-foreground">
-                Quét mã bằng ứng dụng Authenticator
-              </p>
+            <div className="min-w-0 flex-1 space-y-2.5">
               <div className="flex items-center gap-2">
                 <code className="break-all rounded-[6px] border border-border bg-muted px-2.5 py-1.5 font-mono text-xs">
                   {setupData.manualKey}
@@ -528,15 +522,15 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
       </AppCard>
 
       {/* Passkeys */}
-      <AppCard
-        title="Passkey đăng nhập nhanh"
-        actions={<Fingerprint className="size-4 text-muted-foreground" />}
-      >
-        <div className="space-y-4">
+      <AppCard title="Passkey" actions={<Fingerprint className="size-3.5 text-muted-foreground" />}>
+        <div className="space-y-2.5">
           {profile?.subject.passkeys?.length ? (
-            <div className="divide-y divide-border rounded-[8px] border border-border">
+            <div className="divide-y divide-border rounded-[7px] border border-border">
               {profile.subject.passkeys.map((pk) => (
-                <div key={pk.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                <div
+                  key={pk.id}
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                >
                   {editingPasskeyId === pk.id ? (
                     <div className="flex flex-1 items-center gap-2">
                       <AppInput value={editingPasskeyName} onChange={setEditingPasskeyName} />
@@ -578,9 +572,9 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
                 </div>
               ))}
             </div>
-          ) : (
-            <p className="m-0 text-xs text-muted-foreground">Chưa có Passkey nào được đăng ký</p>
-          )}
+          ) : !(isWebAuthnSupported() && profile?.mfa_service_configured) ? (
+            <p className="m-0 text-xs text-muted-foreground">Chưa cấu hình MFA</p>
+          ) : null}
 
           {deletePasskeyTarget ? (
             <div className="flex flex-wrap items-end gap-2 rounded-[8px] border border-destructive/40 bg-destructive-soft p-3">
@@ -635,14 +629,12 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
       </AppCard>
 
       {/* API Tokens (MCP & Windows Worker) */}
-      <AppCard title="Khóa truy cập API">
-        <div className="space-y-4">
+      <AppCard title="Token API">
+        <div className="space-y-2.5">
           {createdRawToken ? (
-            <div className="space-y-2 rounded-[8px] border border-success/40 bg-success-soft p-3">
+            <div className="space-y-1.5 rounded-[7px] border border-success/40 bg-success-soft p-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-success-fg">
-                  Khóa mới (chỉ hiện một lần)
-                </span>
+                <span className="text-xs font-medium text-success-fg">Token mới</span>
                 <AppButton
                   size="sm"
                   iconLeft={
@@ -688,9 +680,12 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
           </form>
 
           {profile?.tokens?.length ? (
-            <div className="divide-y divide-border rounded-[8px] border border-border">
+            <div className="divide-y divide-border rounded-[7px] border border-border">
               {profile.tokens.map((tok) => (
-                <div key={tok.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                <div
+                  key={tok.id}
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                >
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-medium text-foreground">{tok.name}</span>
                     <AppBadge size="sm" variant="neutral" label={tok.kind} />
@@ -706,9 +701,7 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
                 </div>
               ))}
             </div>
-          ) : (
-            <p className="m-0 text-xs text-muted-foreground">Chưa có khóa kết nối nào</p>
-          )}
+          ) : null}
         </div>
       </AppCard>
     </div>

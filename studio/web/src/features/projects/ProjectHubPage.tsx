@@ -60,30 +60,30 @@ export function ProjectHubPage({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-4 py-2.5 sm:px-6">
-        <div className="flex items-center gap-2.5">
-          <h1 className="m-0 text-base font-semibold tracking-[-0.01em] text-foreground">Dự án</h1>
+      <header className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 sm:px-4">
+        <div className="flex items-center gap-2">
+          <h1 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">Dự án</h1>
           <AppBadge size="sm" variant="neutral" label={`${projects.length} kênh`} />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="ui-transition flex h-9 w-56 items-center gap-2 rounded-[8px] border border-input bg-input-bg px-2.5 text-[13px] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="ui-transition flex h-8 w-48 items-center gap-1.5 rounded-[7px] border border-input bg-input-bg px-2.5 text-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30">
             <Search className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               type="search"
               name="project-search"
               autoComplete="off"
               aria-label="Tìm dự án"
-              placeholder="Tìm dự án…"
+              placeholder="Tìm dự án..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+              className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
           </div>
           <AppButton
-            size="md"
+            size="sm"
             variant="primary"
-            iconLeft={<Plus className="size-4" />}
+            iconLeft={<Plus className="size-3.5" />}
             onClick={onCreateProject}
           >
             Tạo dự án mới
@@ -91,8 +91,8 @@ export function ProjectHubPage({
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {filtered.map((proj) => {
             const aspect = String(proj.default_params?.video_aspect ?? "9:16");
             const resolution = String(proj.resolution ?? "1080p").toUpperCase();
@@ -117,11 +117,11 @@ export function ProjectHubPage({
               <article
                 key={proj.id}
                 className={[
-                  "ui-transition group flex flex-col justify-between gap-3 rounded-[12px] border bg-card p-4",
+                  "ui-transition group flex flex-col justify-between gap-2.5 rounded-[10px] border bg-card p-3.5",
                   isCurrent ? "border-primary/60" : "border-border hover:border-border-strong",
                 ].join(" ")}
               >
-                <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
@@ -182,7 +182,7 @@ export function ProjectHubPage({
                         return (
                           <span
                             key={ing.id}
-                            className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+                            className="inline-flex items-center gap-1 rounded-[5px] border border-border bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground"
                           >
                             {thumbUrl && (
                               <img
@@ -202,7 +202,7 @@ export function ProjectHubPage({
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
+                <div className="flex items-center justify-between gap-2 border-t border-border pt-2.5">
                   <div className="flex items-center gap-3 text-xs text-muted-foreground tabular-nums">
                     <span className="inline-flex items-center gap-1">
                       <Film className="size-3.5" />
@@ -223,16 +223,18 @@ export function ProjectHubPage({
             );
           })}
 
-          <button
-            type="button"
-            onClick={onCreateProject}
-            className="ui-transition flex min-h-[190px] flex-col items-center justify-center gap-2 rounded-[12px] border border-dashed border-border-strong bg-card/40 p-6 text-center hover:border-primary hover:bg-card"
-          >
-            <span className="inline-flex size-10 items-center justify-center rounded-full bg-secondary text-foreground">
-              <Plus className="size-5" />
-            </span>
-            <span className="text-sm font-semibold text-foreground">Tạo dự án mới</span>
-          </button>
+          {projects.length === 0 && (
+            <button
+              type="button"
+              onClick={onCreateProject}
+              className="ui-transition flex min-h-[120px] flex-col items-center justify-center gap-1.5 rounded-[10px] border border-dashed border-border-strong bg-card/40 p-4 text-center hover:border-primary hover:bg-card"
+            >
+              <span className="inline-flex size-8 items-center justify-center rounded-[7px] bg-secondary text-foreground">
+                <Plus className="size-4" />
+              </span>
+              <span className="text-xs font-semibold text-foreground">Tạo dự án mới</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -70,10 +70,10 @@ export function StudioShell({
   const workerOnline = bootstrap?.workers?.online_count ?? 0;
   const activeServerLabel = serverName || bootstrap?.machine?.hostname || VI.localServerName;
   const serverPillText = r2Enabled
-    ? `R2 · ${workerOnline > 0 ? `${workerOnline} Worker` : "Cloud"}`
-    : bootstrap?.video_codec_effective
-      ? `${activeServerLabel} · ${bootstrap.video_codec_effective}`
-      : activeServerLabel;
+    ? workerOnline > 0
+      ? `R2 · ${workerOnline}W`
+      : "R2"
+    : activeServerLabel;
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
@@ -84,16 +84,16 @@ export function StudioShell({
         Chuyển tới nội dung chính
       </a>
 
-      <header className="z-40 flex h-11 w-full shrink-0 items-center justify-between border-b border-border bg-sidebar select-none">
-        <div className="flex min-w-0 flex-1 items-center gap-1 pl-2 sm:gap-2 sm:pl-3.5">
+      <header className="z-40 flex h-10 w-full shrink-0 items-center justify-between border-b border-border bg-sidebar select-none">
+        <div className="flex min-w-0 flex-1 items-center gap-1 pl-2 sm:gap-1.5 sm:pl-3">
           <AppLogo appName={VI.brandName} size="sm" onClick={() => onTabChange("agent")} />
           <span
             aria-hidden="true"
-            className="mx-0.5 hidden h-4 w-px shrink-0 bg-border-strong md:block"
+            className="mx-0.5 hidden h-3.5 w-px shrink-0 bg-border-strong md:block"
           />
           <nav
             aria-label="Điều hướng chính"
-            className="hidden min-w-0 flex-1 items-center gap-1 overflow-x-auto md:flex"
+            className="hidden min-w-0 flex-1 items-center gap-0.5 overflow-x-auto md:flex"
           >
             {navItems.map((item) => {
               const active =
@@ -106,7 +106,7 @@ export function StudioShell({
                   aria-current={active ? "page" : undefined}
                   onClick={() => onTabChange(item.key)}
                   className={[
-                    "ui-transition inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] px-2.5 text-[13px] whitespace-nowrap",
+                    "ui-transition inline-flex h-7 shrink-0 items-center gap-1 rounded-[6px] px-2 text-xs whitespace-nowrap",
                     active
                       ? "bg-accent-soft font-semibold text-accent-fg"
                       : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -114,7 +114,7 @@ export function StudioShell({
                 >
                   <span>{item.label}</span>
                   {typeof item.count === "number" && item.count > 0 && (
-                    <span className="tabular-nums rounded-full bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                    <span className="tabular-nums text-[11px] font-medium text-muted-foreground">
                       {item.count}
                     </span>
                   )}
@@ -124,20 +124,20 @@ export function StudioShell({
           </nav>
         </div>
 
-        <div className="flex h-full shrink-0 items-center gap-1 px-2 sm:gap-1.5 sm:px-3">
+        <div className="flex h-full shrink-0 items-center gap-1 px-2 sm:px-2.5">
           {headerRightSlot}
 
           {backendStarting && !backendError && (
             <span
               role="status"
-              className="hidden rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline-flex"
+              className="hidden rounded-[5px] bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline-flex"
             >
               {VI.engineStarting}
             </span>
           )}
 
           {bootstrap && !bootstrap.ffmpeg_ready && (
-            <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-medium text-warning-fg">
+            <span className="rounded-[5px] bg-warning-soft px-1.5 py-0.5 text-[11px] font-medium text-warning-fg">
               {VI.ffmpegMissing}
             </span>
           )}
@@ -148,14 +148,14 @@ export function StudioShell({
               title={serverPillText}
               aria-label={serverPillText}
               onClick={onOpenConnection}
-              className="ui-transition inline-flex h-8 items-center gap-1 rounded-full border border-border bg-secondary px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
+              className="ui-transition inline-flex h-7 items-center gap-1 rounded-[6px] border border-border bg-secondary px-2 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
             >
               {r2Enabled ? (
-                <Cloud className="size-3.5 shrink-0 text-success" />
+                <Cloud className="size-3 shrink-0 text-success" />
               ) : (
-                <Server className="size-3.5 shrink-0" />
+                <Server className="size-3 shrink-0" />
               )}
-              <span className="hidden max-w-40 truncate sm:inline">{serverPillText}</span>
+              <span className="hidden max-w-32 truncate sm:inline">{serverPillText}</span>
             </button>
           )}
 
@@ -166,15 +166,15 @@ export function StudioShell({
                 title={`${activeServerLabel} · ${VI.engineOffline}`}
                 aria-label={`${activeServerLabel} · ${VI.engineOffline}`}
                 onClick={onOpenConnection}
-                className="ui-transition inline-flex h-8 items-center gap-1 rounded-full bg-destructive-soft px-2.5 text-[11px] font-medium text-destructive-fg hover:opacity-90"
+                className="ui-transition inline-flex h-7 items-center gap-1 rounded-[6px] bg-destructive-soft px-2 text-[11px] font-medium text-destructive-fg hover:opacity-90"
               >
-                <Server className="size-3.5 shrink-0" />
-                <span className="hidden max-w-40 truncate sm:inline">{VI.engineOffline}</span>
+                <Server className="size-3 shrink-0" />
+                <span className="hidden max-w-32 truncate sm:inline">{VI.engineOffline}</span>
               </button>
             ) : (
               <span
                 role="status"
-                className="hidden rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-medium text-destructive-fg sm:inline-flex"
+                className="hidden rounded-[5px] bg-destructive-soft px-1.5 py-0.5 text-[11px] font-medium text-destructive-fg sm:inline-flex"
               >
                 {VI.engineOffline}
               </span>
@@ -183,14 +183,12 @@ export function StudioShell({
           {onLogout && (
             <AppButton
               size="sm"
-              variant="outline"
+              variant="ghost"
               aria-label={VI.logoutBtn}
               title={VI.logoutBtn}
               iconLeft={<LogOut className="size-3.5" />}
               onClick={onLogout}
-            >
-              <span className="hidden lg:inline">{VI.logoutBtn}</span>
-            </AppButton>
+            />
           )}
         </div>
       </header>
@@ -199,8 +197,8 @@ export function StudioShell({
         id="main-content"
         tabIndex={-1}
         className={[
-          "min-h-0 min-w-0 flex-1 pb-[calc(3.5rem+env(safe-area-inset-bottom))] focus:outline-none md:pb-0",
-          isEdgeLayout ? "flex flex-col overflow-hidden p-0" : "overflow-y-auto px-4 py-4 sm:px-6",
+          "min-h-0 min-w-0 flex-1 pb-[calc(3rem+env(safe-area-inset-bottom))] focus:outline-none md:pb-0",
+          isEdgeLayout ? "flex flex-col overflow-hidden p-0" : "overflow-y-auto px-3 py-3 sm:px-4",
         ].join(" ")}
       >
         {isEdgeLayout ? children : <div className="mx-auto w-full max-w-[1440px]">{children}</div>}
@@ -222,7 +220,7 @@ export function StudioShell({
               aria-current={active ? "page" : undefined}
               onClick={() => onTabChange(item.key)}
               className={[
-                "flex min-h-[52px] flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium [-webkit-tap-highlight-color:transparent]",
+                "flex min-h-11 flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium [-webkit-tap-highlight-color:transparent]",
                 active ? "text-accent-fg" : "text-muted-foreground",
               ].join(" ")}
             >

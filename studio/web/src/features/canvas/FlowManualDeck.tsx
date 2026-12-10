@@ -1,4 +1,4 @@
-import { Check, Cloud, Copy, Download, Film, HardDrive, Upload } from "lucide-react";
+import { Check, Cloud, Copy, Download, HardDrive, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -105,7 +105,7 @@ export function FlowManualDeck({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-background">
       {/* Sticky Command Bar */}
-      <div className="sticky top-0 z-10 border-b border-border bg-card px-3 py-2.5 sm:px-5">
+      <div className="sticky top-0 z-10 border-b border-border bg-card px-3 py-1.5 sm:px-4">
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <AppBadge
@@ -120,12 +120,11 @@ export function FlowManualDeck({
             ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <AppButton
               size="sm"
               variant="secondary"
               disabled={slots.length === 0}
-              className="min-h-10 sm:min-h-8"
               iconLeft={
                 copiedGuide ? <Check className="size-3.5" /> : <Copy className="size-3.5" />
               }
@@ -150,7 +149,6 @@ export function FlowManualDeck({
               size="sm"
               variant="secondary"
               disabled={slots.length === 0}
-              className="min-h-10 sm:min-h-8"
               iconLeft={<Upload className="size-3.5" />}
               onClick={() => batchInputRef.current?.click()}
             >
@@ -162,7 +160,6 @@ export function FlowManualDeck({
               variant="primary"
               loading={rendering}
               disabled={slots.length === 0}
-              className="min-h-10 sm:min-h-8"
               iconLeft={<Cloud className="size-3.5" />}
               onClick={() => void onConcatCloud()}
             >
@@ -174,7 +171,6 @@ export function FlowManualDeck({
               variant="secondary"
               loading={rendering}
               disabled={slots.length === 0}
-              className="min-h-10 sm:min-h-8"
               iconLeft={<HardDrive className="size-3.5" />}
               onClick={() => void onRenderWorker()}
             >
@@ -185,14 +181,10 @@ export function FlowManualDeck({
       </div>
 
       {/* Sequential Scene Cards */}
-      <div className="w-full space-y-4 p-3 sm:p-5">
+      <div className="w-full space-y-2.5 p-3 sm:p-4">
         {slots.length === 0 ? (
-          <div className="rounded-[12px] border border-dashed border-border bg-card p-8 text-center">
-            <Film className="mx-auto mb-2 size-7 text-muted-foreground" />
-            <p className="m-0 text-sm font-medium text-foreground">Chưa có kịch bản phân cảnh</p>
-            <p className="m-0 mt-1 text-xs text-muted-foreground">
-              Giao việc cho MCP Agent hoặc chuyển chế độ Flow
-            </p>
+          <div className="rounded-[10px] border border-dashed border-border bg-card px-4 py-8 text-center">
+            <p className="m-0 text-xs text-muted-foreground">Chưa có phân cảnh</p>
           </div>
         ) : (
           slots.map((slot) => {
@@ -252,10 +244,10 @@ export function FlowManualDeck({
                   </>
                 }
               >
-                <div className="space-y-4">
+                <div className="space-y-2.5">
                   {/* @tag Reference Images & Keyframes */}
                   {slotIngredients.length > 0 || prevEndUrl || endFrameUrl ? (
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {slotIngredients.map((ing) => {
                         const primaryAsset =
                           ing.reference_assets?.find((a) => a.is_primary) ??
@@ -269,13 +261,13 @@ export function FlowManualDeck({
                         return (
                           <div
                             key={ing.id}
-                            className="flex items-center gap-2 rounded-[8px] bg-muted p-1.5 pr-2"
+                            className="flex items-center gap-1.5 rounded-[7px] bg-muted p-1 pr-1.5"
                           >
                             {thumbUrl ? (
                               <img
                                 src={thumbUrl}
                                 alt={ing.name}
-                                className="size-10 rounded-[6px] object-cover outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
+                                className="size-8 rounded-[5px] object-cover outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
                               />
                             ) : null}
                             <div className="text-xs">
@@ -323,23 +315,22 @@ export function FlowManualDeck({
                   ) : null}
 
                   {/* Prompt & Primary Actions */}
-                  <div className="space-y-3 rounded-[8px] bg-muted p-3.5">
-                    <p className="m-0 whitespace-pre-wrap text-[13px] leading-relaxed text-foreground select-all">
+                  <div className="space-y-2 rounded-[7px] bg-muted p-2.5">
+                    <p className="m-0 whitespace-pre-wrap text-xs leading-relaxed text-foreground select-all">
                       {slot.veo_prompt_en || "Chưa có prompt cho cảnh này"}
                     </p>
                     {slot.voiceover_vi ? (
-                      <p className="m-0 border-t border-border pt-2 text-xs text-muted-foreground">
+                      <p className="m-0 border-t border-border pt-1.5 text-[11px] text-muted-foreground">
                         Lời thoại: {slot.voiceover_vi}
                       </p>
                     ) : null}
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <AppButton
-                        size="md"
+                        size="sm"
                         variant={copied ? "secondary" : "primary"}
-                        className="min-h-11 flex-1 sm:flex-initial"
                         iconLeft={
-                          copied ? <Check className="size-4" /> : <Copy className="size-4" />
+                          copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />
                         }
                         onClick={() =>
                           void copyToClipboard(slot.veo_prompt_en || "", () => {
@@ -365,10 +356,9 @@ export function FlowManualDeck({
                         }}
                       />
                       <AppButton
-                        size="md"
+                        size="sm"
                         variant="outline"
-                        className="min-h-11 flex-1 sm:flex-initial"
-                        iconLeft={<Upload className="size-4" />}
+                        iconLeft={<Upload className="size-3.5" />}
                         onClick={() => slotInputRefs.current[slot.slot_index]?.click()}
                       >
                         {hasClip ? "Thay clip" : "Tải clip lên"}

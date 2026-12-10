@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Check, FlaskConical, Globe, Plus, Sparkles, Star, Trash2 } from "lucide-react";
+import { Check, FlaskConical, Plus, Sparkles, Star, Trash2 } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -275,14 +275,15 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2 sm:px-5">
-        <div className="flex min-w-0 items-center gap-2">
-          <Globe className="size-4 text-primary" />
-          <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
-            {VI.customProvidersTitle}
-          </h2>
-          <AppBadge size="sm" variant="neutral" label={`${providers.length} nguồn`} />
-        </div>
+      <header className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 sm:px-4">
+        <AppTabs
+          variant="segmented"
+          size="sm"
+          aria-label="Lọc nhóm API"
+          value={filterCat}
+          onChange={setFilterCat}
+          items={CATEGORY_TABS}
+        />
         <AppButton
           size="sm"
           variant="primary"
@@ -293,16 +294,7 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
         </AppButton>
       </header>
 
-      <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
-        <AppTabs
-          variant="segmented"
-          size="sm"
-          aria-label="Lọc nhóm API"
-          value={filterCat}
-          onChange={setFilterCat}
-          items={CATEGORY_TABS}
-        />
-
+      <div className="flex-1 space-y-3 overflow-y-auto p-3 sm:p-4">
         {editorOpen ? (
           <AppCard
             title={editingId ? "Sửa nguồn API" : "Thêm API mới"}
@@ -318,8 +310,8 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
               ) : undefined
             }
           >
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <form onSubmit={handleSubmit} className="space-y-3">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 <AppDropdown
                   label="Nhóm API"
                   searchable={false}
@@ -501,70 +493,73 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
           </AppCard>
         ) : null}
 
-        {providers.length === 0 ? (
-          <div className="rounded-[12px] border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
-            Chưa có API tùy chỉnh nào trong nhóm này
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            {providers.map((item) => {
-              const endpoint = String(
-                item.config?.submit_url || item.config?.base_url || item.config?.model || "",
-              );
-              const categoryBadge =
-                CATEGORY_TABS.find((t) => t.key === item.category)?.label ??
-                item.category.toUpperCase();
-              const adapterLabel =
-                ADAPTER_OPTIONS[item.category]?.find((a) => a.value === item.adapter)?.label ??
-                item.adapter;
-              return (
-                <AppCard
-                  key={item.id}
-                  title={item.label}
-                  subtitle={endpoint || adapterLabel}
-                  actions={
-                    <>
-                      <AppBadge size="sm" variant="neutral" label={categoryBadge} />
-                      {item.is_default ? (
-                        <AppBadge size="sm" variant="success" label="Mặc định" />
-                      ) : null}
-                    </>
-                  }
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <AppButton
-                      size="sm"
-                      loading={testingId === item.id}
-                      iconLeft={<FlaskConical className="size-3.5" />}
-                      onClick={() => void handleTest(item.id)}
-                    >
-                      {testingId === item.id ? "Đang thử..." : "Kiểm tra"}
-                    </AppButton>
-                    {!item.is_default ? (
+        <AppCard noPadding>
+          {providers.length === 0 ? (
+            <p className="m-0 px-3.5 py-6 text-center text-xs text-muted-foreground">Chưa có API</p>
+          ) : (
+            <div className="divide-y divide-border">
+              {providers.map((item) => {
+                const endpoint = String(
+                  item.config?.submit_url || item.config?.base_url || item.config?.model || "",
+                );
+                const categoryBadge =
+                  CATEGORY_TABS.find((t) => t.key === item.category)?.label ??
+                  item.category.toUpperCase();
+                const adapterLabel =
+                  ADAPTER_OPTIONS[item.category]?.find((a) => a.value === item.adapter)?.label ??
+                  item.adapter;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-foreground">{item.label}</span>
+                        <AppBadge size="sm" variant="neutral" label={categoryBadge} />
+                        {item.is_default ? (
+                          <AppBadge size="sm" variant="success" label="Mặc định" />
+                        ) : null}
+                      </div>
+                      <div className="truncate font-mono text-[11px] text-muted-foreground">
+                        {endpoint || adapterLabel}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <AppButton
                         size="sm"
-                        iconLeft={<Star className="size-3.5" />}
-                        onClick={() => void handleToggleDefault(item)}
+                        loading={testingId === item.id}
+                        iconLeft={<FlaskConical className="size-3.5" />}
+                        onClick={() => void handleTest(item.id)}
                       >
-                        Mặc định
+                        {testingId === item.id ? "Đang thử..." : "Kiểm tra"}
                       </AppButton>
-                    ) : null}
-                    <AppButton size="sm" onClick={() => openEdit(item)}>
-                      Sửa
-                    </AppButton>
-                    <AppButton
-                      size="sm"
-                      variant="ghost"
-                      aria-label={`Xóa ${item.label}`}
-                      iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
-                      onClick={() => void handleDelete(item.id)}
-                    />
+                      {!item.is_default ? (
+                        <AppButton
+                          size="sm"
+                          iconLeft={<Star className="size-3.5" />}
+                          onClick={() => void handleToggleDefault(item)}
+                        >
+                          Mặc định
+                        </AppButton>
+                      ) : null}
+                      <AppButton size="sm" onClick={() => openEdit(item)}>
+                        Sửa
+                      </AppButton>
+                      <AppButton
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Xóa ${item.label}`}
+                        iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
+                        onClick={() => void handleDelete(item.id)}
+                      />
+                    </div>
                   </div>
-                </AppCard>
-              );
-            })}
-          </div>
-        )}
+                );
+              })}
+            </div>
+          )}
+        </AppCard>
       </div>
     </div>
   );

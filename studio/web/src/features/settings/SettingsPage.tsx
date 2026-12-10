@@ -90,12 +90,6 @@ function shortCodecTag(rawCodec?: string): string {
   return "CPU";
 }
 
-function fileBasename(filePath?: string): string {
-  if (!filePath) return "config.toml";
-  const parts = filePath.split(/[/\\]+/).filter(Boolean);
-  return parts[parts.length - 1] || filePath;
-}
-
 export function SettingsPage({
   serverId = "local",
   section = "llm",
@@ -282,12 +276,12 @@ export function SettingsPage({
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col md:flex-row">
       {/* Mobile Header + Horizontal Section Tabs */}
-      <div className="flex shrink-0 flex-col gap-2 border-b border-border bg-card px-4 pt-3 md:hidden">
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="m-0 text-base font-semibold tracking-[-0.01em] text-foreground">
+      <div className="flex shrink-0 flex-col gap-1.5 border-b border-border bg-card px-3 pt-2 md:hidden">
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
             {VI.tabSettings}
           </h1>
-          <div className="w-32 shrink-0">{themeToggle}</div>
+          <div className="w-28 shrink-0">{themeToggle}</div>
         </div>
         <AppTabs
           variant="underline"
@@ -298,15 +292,18 @@ export function SettingsPage({
       </div>
 
       {/* Desktop Left Docked Rail */}
-      <aside className="hidden w-[216px] shrink-0 flex-col justify-between border-r border-border bg-card md:flex lg:w-[240px]">
+      <aside className="hidden w-[200px] shrink-0 flex-col justify-between border-r border-border bg-card md:flex lg:w-[216px]">
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex h-11 shrink-0 items-center border-b border-border px-4">
+          <div className="flex h-10 shrink-0 items-center border-b border-border px-3">
             <h1 className="m-0 text-[13px] font-semibold tracking-[-0.01em] text-foreground">
               {VI.tabSettings}
             </h1>
           </div>
 
-          <nav aria-label="Mục cài đặt" className="flex flex-1 flex-col gap-1 overflow-y-auto p-2">
+          <nav
+            aria-label="Mục cài đặt"
+            className="flex flex-1 flex-col gap-0.5 overflow-y-auto p-1.5"
+          >
             {navSections.map((item) => {
               const active = section === item.key;
               return (
@@ -316,20 +313,20 @@ export function SettingsPage({
                   aria-current={active ? "page" : undefined}
                   onClick={() => onSectionChange?.(item.key)}
                   className={[
-                    "ui-transition flex h-9 w-full items-center justify-between gap-2 rounded-[8px] px-2.5 text-left text-[13px]",
+                    "ui-transition flex h-8 w-full items-center justify-between gap-1.5 rounded-[6px] px-2 text-left text-xs",
                     active
                       ? "bg-accent-soft font-semibold text-accent-fg"
                       : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground",
                   ].join(" ")}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
+                  <span className="flex min-w-0 items-center gap-1.5">
                     {item.icon}
                     <span className="truncate">{item.label}</span>
                   </span>
                   <AppBadge
                     size="sm"
                     variant={active ? "default" : item.badgeVariant}
-                    className="max-w-[92px] shrink-0"
+                    className="max-w-[96px] shrink-0"
                   >
                     {item.dot && (
                       <span
@@ -345,17 +342,9 @@ export function SettingsPage({
           </nav>
         </div>
 
-        <div className="flex shrink-0 flex-col gap-2 border-t border-border p-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-muted-foreground">{VI.themeLabel}</span>
-            <div className="w-[120px] shrink-0">{themeToggle}</div>
-          </div>
-          <p
-            title={settingsQuery.data?.config_file ?? "config.toml"}
-            className="m-0 truncate font-mono text-[11px] text-muted-foreground"
-          >
-            Tệp: {fileBasename(settingsQuery.data?.config_file)}
-          </p>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border p-2.5">
+          <span className="text-[11px] font-medium text-muted-foreground">{VI.themeLabel}</span>
+          <div className="w-[108px] shrink-0">{themeToggle}</div>
         </div>
       </aside>
 
@@ -378,17 +367,11 @@ export function SettingsPage({
         )}
         {section === "mcp" && <McpAgentCard bootstrap={bootstrap} backendInfo={backendInfo} />}
         {section === "security" && (
-          <div className="flex min-h-0 flex-1 flex-col">
-            <header className="flex min-h-11 shrink-0 items-center gap-2 border-b border-border bg-card px-4 py-2 sm:px-5">
-              <ShieldCheck className="size-4 text-primary" />
-              <h2 className="m-0 text-sm font-semibold">{VI.securityMfaTitle}</h2>
-            </header>
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5">
-              <SecurityMfaForm
-                mandatoryReason={securityMandatoryReason}
-                onSecurityUpdated={onSecurityUpdated}
-              />
-            </div>
+          <div className="flex-1 overflow-y-auto p-3.5 sm:p-4">
+            <SecurityMfaForm
+              mandatoryReason={securityMandatoryReason}
+              onSecurityUpdated={onSecurityUpdated}
+            />
           </div>
         )}
         {section === "system" && (

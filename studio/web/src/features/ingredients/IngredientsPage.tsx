@@ -139,9 +139,9 @@ export function IngredientsPage({
   }
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="m-0 text-xl font-semibold tracking-[-0.02em] text-foreground">
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="m-0 text-base font-semibold tracking-[-0.01em] text-foreground">
           {VI.tabIngredients}
         </h1>
         <AppButton
@@ -157,7 +157,7 @@ export function IngredientsPage({
         </AppButton>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <AppTabs
           size="sm"
           value={kindFilter}
@@ -197,8 +197,8 @@ export function IngredientsPage({
 
       {visibleItems.length === 0 ? (
         <AppCard>
-          <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
-            <p className="m-0 text-sm text-muted-foreground">Chưa có nguyên liệu nào</p>
+          <div className="flex flex-col items-center justify-center gap-2.5 py-8 text-center">
+            <p className="m-0 text-xs text-muted-foreground">Chưa có nguyên liệu nào</p>
             <AppButton
               size="sm"
               variant="secondary"
@@ -213,7 +213,7 @@ export function IngredientsPage({
           </div>
         </AppCard>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {visibleItems.map((ing) => {
             const firstAsset =
               ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
@@ -240,7 +240,7 @@ export function IngredientsPage({
                 noPadding
                 className={isHighlighted ? "ring-2 ring-accent" : undefined}
               >
-                <div className="relative flex aspect-[16/9] items-center justify-center overflow-hidden rounded-t-[12px] border-b border-border bg-stage">
+                <div className="relative flex aspect-[16/9] items-center justify-center overflow-hidden rounded-t-[10px] border-b border-border bg-stage">
                   {thumbSrc ? (
                     <img src={thumbSrc} alt={ing.name} className="h-full w-full object-cover" />
                   ) : (
@@ -276,10 +276,10 @@ export function IngredientsPage({
                   )}
                 </div>
 
-                <div className="flex flex-col gap-2.5 p-4">
+                <div className="flex flex-col gap-2 p-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <h2 className="m-0 truncate text-sm font-semibold text-foreground">
+                      <h2 className="m-0 truncate text-[13px] font-semibold text-foreground">
                         {ing.name}
                       </h2>
                       <p className="m-0 mt-0.5 truncate text-xs text-muted-foreground">
@@ -296,7 +296,7 @@ export function IngredientsPage({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-1.5 border-t border-border pt-2.5">
+                  <div className="flex items-center justify-between gap-1.5 border-t border-border pt-2">
                     <AppButton
                       size="sm"
                       variant={isPinned ? "primary" : "secondary"}

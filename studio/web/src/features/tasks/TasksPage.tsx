@@ -178,12 +178,12 @@ export function TasksPage({
   }
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="m-0 text-xl font-semibold tracking-[-0.02em] text-foreground">
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="m-0 text-base font-semibold tracking-[-0.01em] text-foreground">
           {VI.tabTasks}
         </h1>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {activeProject && (
             <AppTabs
               size="sm"
@@ -223,11 +223,9 @@ export function TasksPage({
 
       <AppCard noPadding>
         {filteredTasks.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
-            <div className="flex size-11 items-center justify-center rounded-full bg-secondary text-muted-foreground">
-              <Film className="size-5" />
-            </div>
-            <p className="m-0 text-sm font-medium text-foreground">{VI.noTasks}</p>
+          <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-8 text-center">
+            <Film className="size-4 text-muted-foreground" />
+            <p className="m-0 text-xs font-medium text-muted-foreground">{VI.noTasks}</p>
             {filter === "all" && onCreateNew && (
               <AppButton variant="primary" size="sm" onClick={onCreateNew}>
                 {VI.createFirstVideoBtn}
@@ -236,28 +234,28 @@ export function TasksPage({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-[13px] tabular-nums">
+            <table className="w-full border-collapse text-xs tabular-nums">
               <thead>
                 <tr className="border-b border-border bg-muted text-left text-xs font-medium text-muted-foreground">
-                  <th scope="col" className="px-4 py-3">
+                  <th scope="col" className="px-3 py-2">
                     Mã
                   </th>
-                  <th scope="col" className="px-4 py-3">
+                  <th scope="col" className="px-3 py-2">
                     {VI.subjectLabel}
                   </th>
-                  <th scope="col" className="px-4 py-3">
+                  <th scope="col" className="px-3 py-2">
                     {VI.projectLabel}
                   </th>
-                  <th scope="col" className="px-4 py-3">
+                  <th scope="col" className="px-3 py-2">
                     {VI.statusLabel}
                   </th>
-                  <th scope="col" className="px-4 py-3">
+                  <th scope="col" className="px-3 py-2">
                     Tiến độ
                   </th>
-                  <th scope="col" className="px-4 py-3">
+                  <th scope="col" className="px-3 py-2">
                     Đăng chéo
                   </th>
-                  <th scope="col" className="px-4 py-3 text-right">
+                  <th scope="col" className="px-3 py-2 text-right">
                     Thao tác
                   </th>
                 </tr>
@@ -291,24 +289,24 @@ export function TasksPage({
                   );
                   return (
                     <tr key={task.task_id} className="ui-transition hover:bg-muted/60">
-                      <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
+                      <td className="px-3 py-2 font-mono text-xs text-muted-foreground">
                         {task.task_id.slice(0, 12)}
                       </td>
-                      <td className="max-w-xs truncate px-4 py-3 font-medium text-foreground">
+                      <td className="max-w-xs truncate px-3 py-2 font-medium text-foreground">
                         {subject}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-3 py-2">
                         {linkedProject ? (
                           <AppBadge size="sm" variant="outline" label={linkedProject.name} />
                         ) : (
                           <span className="text-muted-foreground">-</span>
                         )}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-3 py-2">
                         <AppBadge size="sm" variant={badge.variant} label={badge.label} />
                       </td>
-                      <td className="px-4 py-3 font-medium text-foreground">{task.progress}%</td>
-                      <td className="px-4 py-3">
+                      <td className="px-3 py-2 font-medium text-foreground">{task.progress}%</td>
+                      <td className="px-3 py-2">
                         <div className="inline-flex flex-wrap items-center gap-1.5">
                           {crossPostLabel ? (
                             <AppBadge
@@ -340,7 +338,7 @@ export function TasksPage({
                           ))}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1.5">
                           {hasVideo && (
                             <AppButton

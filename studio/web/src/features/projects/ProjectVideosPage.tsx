@@ -4,7 +4,6 @@ import {
   Check,
   ExternalLink,
   Eye,
-  Film,
   FolderOpen,
   Pencil,
   Plus,
@@ -420,8 +419,8 @@ export function ProjectVideosPage({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-4 py-2.5 sm:px-6">
-        <div className="flex flex-wrap items-center gap-2">
+      <header className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 sm:px-4">
+        <div className="flex flex-wrap items-center gap-1.5">
           <AppButton
             size="sm"
             variant="ghost"
@@ -431,7 +430,7 @@ export function ProjectVideosPage({
             Dự án
           </AppButton>
 
-          <h1 className="m-0 max-w-64 truncate text-base font-semibold tracking-[-0.01em] text-foreground">
+          <h1 className="m-0 max-w-64 truncate text-sm font-semibold tracking-[-0.01em] text-foreground">
             {project.name}
           </h1>
 
@@ -472,7 +471,7 @@ export function ProjectVideosPage({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <AppTabs
             size="sm"
             value={filter}
@@ -485,10 +484,10 @@ export function ProjectVideosPage({
             ]}
           />
           <AppButton
-            size="md"
+            size="sm"
             variant="primary"
             loading={creating}
-            iconLeft={<Plus className="size-4" />}
+            iconLeft={<Plus className="size-3.5" />}
             onClick={() => void handleCreateVideo()}
           >
             Tạo video mới
@@ -496,14 +495,11 @@ export function ProjectVideosPage({
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
         <AppCard noPadding>
           {filteredRows.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
-              <div className="flex size-11 items-center justify-center rounded-full bg-secondary text-muted-foreground">
-                <Film className="size-5" />
-              </div>
-              <p className="m-0 text-sm font-medium text-foreground">Chưa có video nào</p>
+            <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-8 text-center">
+              <p className="m-0 text-xs font-medium text-muted-foreground">Chưa có video nào</p>
               <AppButton
                 size="sm"
                 variant="primary"
@@ -516,25 +512,25 @@ export function ProjectVideosPage({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-[13px] tabular-nums">
+              <table className="w-full border-collapse text-xs tabular-nums">
                 <thead>
                   <tr className="border-b border-border bg-muted text-left text-xs font-medium text-muted-foreground">
-                    <th scope="col" className="px-4 py-3">
+                    <th scope="col" className="px-3 py-2">
                       Video
                     </th>
-                    <th scope="col" className="px-4 py-3">
+                    <th scope="col" className="px-3 py-2">
                       Cảnh
                     </th>
-                    <th scope="col" className="px-4 py-3">
+                    <th scope="col" className="px-3 py-2">
                       Trạng thái
                     </th>
-                    <th scope="col" className="px-4 py-3">
+                    <th scope="col" className="px-3 py-2">
                       Tiến độ
                     </th>
-                    <th scope="col" className="px-4 py-3">
+                    <th scope="col" className="px-3 py-2">
                       Đăng kênh
                     </th>
-                    <th scope="col" className="px-4 py-3 text-right">
+                    <th scope="col" className="px-3 py-2 text-right">
                       Thao tác
                     </th>
                   </tr>
@@ -546,7 +542,7 @@ export function ProjectVideosPage({
                     const timelineRow = row.timeline;
                     return (
                       <tr key={row.key} className="ui-transition hover:bg-muted/60">
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-2">
                           {editingKey === row.key ? (
                             <div>
                               <form
@@ -632,13 +628,13 @@ export function ProjectVideosPage({
                           )}
                         </td>
 
-                        <td className="px-4 py-3 font-medium text-foreground">{row.scenesText}</td>
+                        <td className="px-3 py-2 font-medium text-foreground">{row.scenesText}</td>
 
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-2">
                           <AppBadge size="sm" variant={row.statusVariant} label={row.statusLabel} />
                         </td>
 
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-2">
                           <div className="flex w-32 items-center gap-2">
                             <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary">
                               <div
@@ -659,7 +655,7 @@ export function ProjectVideosPage({
                           </div>
                         </td>
 
-                        <td className="px-4 py-3">
+                        <td className="px-3 py-2">
                           <div className="inline-flex flex-wrap items-center gap-1.5">
                             <AppBadge
                               size="sm"
@@ -680,7 +676,7 @@ export function ProjectVideosPage({
                           </div>
                         </td>
 
-                        <td className="px-4 py-3 text-right">
+                        <td className="px-3 py-2 text-right">
                           <div className="inline-flex items-center gap-1.5">
                             {timelineRow && (
                               <AppButton

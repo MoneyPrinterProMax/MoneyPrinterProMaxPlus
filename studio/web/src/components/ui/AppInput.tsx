@@ -57,16 +57,14 @@ export function AppInput({
 
   return (
     <div
-      className={
-        fullWidth ? "flex w-full flex-col gap-1.5 min-w-0" : "flex flex-col gap-1.5 min-w-0"
-      }
+      className={fullWidth ? "flex w-full flex-col gap-1 min-w-0" : "flex flex-col gap-1 min-w-0"}
     >
       {(label || labelAction) && (
         <div className="flex items-center justify-between gap-2">
           {label ? (
             <label
               htmlFor={inputId}
-              className="text-[13px] font-medium leading-tight text-foreground"
+              className="text-xs font-medium leading-tight text-muted-foreground"
             >
               {label}
               {required && <span className="ml-0.5 text-destructive">*</span>}
@@ -79,7 +77,7 @@ export function AppInput({
       )}
       <div
         className={[
-          "ui-transition flex h-9 items-center gap-2 rounded-[8px] px-3 text-[13px]",
+          "ui-transition flex h-8 items-center gap-2 rounded-[7px] px-2.5 text-xs",
           variant === "bare"
             ? "bg-transparent border-0 px-0"
             : "border border-input bg-input-bg text-foreground hover:border-input-hover focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30",
@@ -108,7 +106,7 @@ export function AppInput({
           onChange={(event) => onChange?.(event.target.value)}
           onKeyDown={onKeyDown}
           className={[
-            "min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none",
+            "min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none",
             type === "number" ? "tabular-nums" : "",
           ]
             .filter(Boolean)

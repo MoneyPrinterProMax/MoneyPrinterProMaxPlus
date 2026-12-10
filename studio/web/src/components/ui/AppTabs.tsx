@@ -62,21 +62,21 @@ export function AppTabs<K extends string = string>({
 
   const sizeClass =
     size === "sm"
-      ? "h-7 px-2.5 text-xs"
+      ? "h-6 px-2 text-xs"
       : size === "lg"
-        ? "h-9 px-4 text-[13px]"
-        : "h-8 px-3 text-[13px]";
+        ? "h-8 px-3.5 text-[13px]"
+        : "h-7 px-2.5 text-xs";
 
   return (
     <div
       role="tablist"
       aria-label={ariaLabel}
       className={[
-        "inline-flex max-w-full items-center gap-1 overflow-x-auto overflow-y-hidden",
+        "inline-flex max-w-full items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
         variant === "segmented"
-          ? "rounded-[8px] border border-border bg-muted p-1"
+          ? "rounded-[7px] border border-border bg-muted p-0.5"
           : variant === "underline"
-            ? "gap-5 border-b border-border"
+            ? "gap-4 border-b border-border"
             : "",
         fullWidth ? "w-full" : "",
       ].join(" ")}
@@ -93,8 +93,8 @@ export function AppTabs<K extends string = string>({
                 ? "rounded-full bg-accent-soft text-accent-fg font-semibold"
                 : "rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground font-medium"
               : selected
-                ? "rounded-[6px] border border-border bg-card text-foreground font-semibold"
-                : "rounded-[6px] border border-transparent text-muted-foreground hover:text-foreground font-medium";
+                ? "rounded-[5px] border border-border bg-card text-foreground font-semibold"
+                : "rounded-[5px] border border-transparent text-muted-foreground hover:text-foreground font-medium";
         return (
           <button
             key={item.key}
