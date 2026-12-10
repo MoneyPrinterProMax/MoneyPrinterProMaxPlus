@@ -279,6 +279,53 @@ def _resolve_slot_end_image(tl: dict[str, Any], slot: dict[str, Any]) -> Path | 
     return _find_asset_path_across_ingredients(all_ing, end_id, candidate_ing_ids)
 
 
+def _resolve_slot_reference_images(tl: dict[str, Any], slot: dict[str, Any]) -> list[Path]:
+    all_ing, candidate_ing_ids = _candidate_ingredient_ids(tl, slot)
+    by_id = {str(ing.get("id") or ""): ing for ing in all_ing}
+    out: list[Path] = []
+    seen: set[str] = set()
+    for iid in candidate_ing_ids:
+        ing = by_id.get(iid)
+        if not ing:
+            continue
+        assets = ing.get("reference_assets") or []
+        primary = next((a for a in assets if a.get("is_primary")), assets[0] if assets else None)
+        if not primary or not primary.get("id"):
+            continue
+        try:
+            _, _, asset_path = project_store.resolve_ingredient_asset_file(iid, str(primary["id"]))
+        except Exception:
+            continue
+        if not asset_path.is_file():
+            continue
+        key = str(asset_path.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(asset_path)
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _slot_uses_explicit_frames(
+    slot: dict[str, Any],
+    inbox_dir: Path,
+    execution_mode: str,
+    end_img: Path | None,
+) -> bool:
+    if end_img is not None or str(slot.get("start_asset_id") or "").strip():
+        return True
+    if str(slot.get("flow_mode") or "").strip().lower() in {"frames", "first_frame", "first_last"}:
+        return True
+    sidx = int(slot["slot_index"])
+    if execution_mode == "chained" and sidx > 1 and slot.get("flow_mode") != "scene_break":
+        prev_end = (inbox_dir / "end_frames" / f"S{sidx - 1:02d}_end_frame.png").resolve()
+        if prev_end.is_file() and prev_end.stat().st_size > 0:
+            return True
+    return False
+
+
 def _resolve_gemini_video_model() -> str:
     explicit_video = str(config.app.get("gemini_veo_model") or "").strip()
     if explicit_video:
@@ -569,6 +616,8 @@ def _generate_one_slot_clip(
     inbox_dir = flow_bridge.flow_inbox_dir(timeline_id, create=True)
     start_img = _resolve_slot_start_image(tl, slot, inbox_dir, execution_mode)
     end_img = _resolve_slot_end_image(tl, slot)
+    ref_imgs = _resolve_slot_reference_images(tl, slot)
+    use_frames = _slot_uses_explicit_frames(slot, inbox_dir, execution_mode, end_img)
     prompt = str(slot.get("veo_prompt_en") or slot.get("title_vi") or f"Scene {slot_index}").strip()
     if start_img and execution_mode == "chained" and "continue seamlessly" not in prompt.lower():
         prompt = f"Continue seamlessly from the reference start frame. {prompt}"
@@ -584,6 +633,10 @@ def _generate_one_slot_clip(
                 aspect=tl["aspect"],
                 resolution=tl["resolution"],
                 start_image=start_img,
+                end_image=end_img,
+                reference_images=ref_imgs,
+                use_frame_conditioning=use_frames,
+                scene_id=f"{timeline_id}_S{slot_index:02d}",
                 dest_path=dest_path,
                 cancel_event=cancel_event,
             )
@@ -726,9 +779,11 @@ def start_flow_generation(
     with _JOBS_LOCK:
         _ACTIVE_JOBS[timeline_id] = cancel_event
 
+    serialize_slots = use_mode != "parallel" or provider_registry.is_flowkit_provider(use_gen)
+
     def _run_job() -> None:
         try:
-            if use_mode == "parallel" and len(target_indices) > 1:
+            if not serialize_slots and len(target_indices) > 1:
                 with ThreadPoolExecutor(max_workers=min(3, len(target_indices))) as pool:
                     futures = [
                         pool.submit(

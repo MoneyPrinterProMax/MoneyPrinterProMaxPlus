@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
+import mimetypes
 import os
 import re
+import shutil
 import threading
 import time
 import unicodedata
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
+from urllib.request import url2pathname
 
 import edge_tts
 import jmespath
@@ -31,6 +35,9 @@ VALID_PROVIDER_CATEGORIES = frozenset({"llm", "video", "image", "tts"})
 _ORIGINAL_LLM_GENERATE = None
 _ORIGINAL_VOICE_TTS = None
 _INSTALL_LOCK = threading.Lock()
+_FLOWKIT_LOCK = threading.Lock()
+_FLOWKIT_MEDIA_CACHE: dict[tuple[str, str, str], tuple[str, str]] = {}
+_FLOWKIT_LAST_SUBMIT_TS: dict[str, float] = {}
 
 
 def _slugify_id(category: str, raw_label: str) -> str:
@@ -123,6 +130,12 @@ def get_provider_profile(provider_id: str, *, include_raw_secrets: bool = False)
     return _decrypt_profile_row(row, include_raw_secrets=include_raw_secrets) if row else None
 
 
+def is_flowkit_provider(provider_id: str) -> bool:
+    """Return True if provider_id resolves to a Flow Kit video profile."""
+    prof = get_provider_profile(provider_id)
+    return bool(prof and prof["category"] == "video" and prof["adapter"] == "flowkit")
+
+
 def is_custom_provider_ready(provider_id: str) -> bool:
     prof = get_provider_profile(provider_id, include_raw_secrets=True)
     if not prof or not prof["enabled"]:
@@ -133,7 +146,9 @@ def is_custom_provider_ready(provider_id: str) -> bool:
     if cat == "llm":
         return bool(cfg.get("base_url"))
     if cat == "video":
-        return bool(cfg.get("submit_url")) and (not cfg.get("requires_api_key", True) or bool(secrets.get("api_key")))
+        has_url = bool(cfg.get("base_url") or cfg.get("submit_url"))
+        req_key = bool(cfg.get("requires_api_key", prof["adapter"] != "flowkit"))
+        return has_url and (not req_key or bool(secrets.get("api_key")))
     if cat in {"image", "tts"}:
         return bool(cfg.get("base_url") or cfg.get("submit_url"))
     return False
@@ -154,6 +169,31 @@ def _sanitize_provider_config(category: str, adapter: str, raw: dict[str, Any]) 
         }
 
     if category == "video":
+        if adapter == "flowkit":
+            base_url = _validate_http_url(str(cfg.get("base_url") or cfg.get("submit_url") or ""), "Flow Kit Base URL")
+            if not base_url:
+                raise StudioHttpError(400, "Flow Kit bắt buộc có Base URL", "MISSING_BASE_URL")
+            raw_family = str(
+                cfg.get("model_family") or ("veo" if "veo" in str(cfg.get("model") or "").lower() else "omni_flash")
+            ).strip().lower()
+            model_family = "veo" if raw_family == "veo" else "omni_flash"
+            omni_version = "1.1" if str(cfg.get("omni_version") or "").strip() == "1.1" else "1.2"
+            flow_project_id = str(cfg.get("flow_project_id") or "").strip()[:120]
+            extra_headers = cfg.get("extra_headers") if isinstance(cfg.get("extra_headers"), dict) else {}
+            return {
+                "base_url": base_url,
+                "submit_url": base_url,
+                "auth_header": str(cfg.get("auth_header") or "Authorization").strip()[:64],
+                "auth_prefix": str(cfg.get("auth_prefix") if cfg.get("auth_prefix") is not None else "Bearer ")[:32],
+                "requires_api_key": bool(cfg.get("requires_api_key", False)),
+                "extra_headers": {str(k)[:64]: str(v)[:512] for k, v in extra_headers.items() if str(k).strip()},
+                "model_family": model_family,
+                "omni_version": omni_version,
+                "flow_project_id": flow_project_id,
+                "supports_start_frame": True,
+                "poll_interval_sec": max(2.0, min(30.0, float(cfg.get("poll_interval_sec") or 4.0))),
+                "timeout_sec": max(30, min(900, int(cfg.get("timeout_sec") or 480))),
+            }
         submit_url = _validate_http_url(str(cfg.get("submit_url") or ""), "Submit URL")
         if not submit_url:
             raise StudioHttpError(400, "Custom Video API bắt buộc có Submit URL", "MISSING_SUBMIT_URL")
@@ -445,6 +485,525 @@ def _prepare_start_image_reference(start_image: Path | None) -> str:
     return f"data:{mime};base64,{b64}"
 
 
+def _sleep_cancelable(seconds: float, deadline: float, cancel_event: threading.Event | None) -> None:
+    end = min(deadline, time.monotonic() + max(0.0, seconds))
+    while time.monotonic() < end:
+        if cancel_event is not None and cancel_event.is_set():
+            raise StudioHttpError(409, "Đã hủy tạo cảnh video", "FLOW_GENERATION_CANCELLED")
+        time.sleep(min(0.5, max(0.05, end - time.monotonic())))
+
+
+def _extract_flowkit_media_id(payload: Any, _depth: int = 0) -> str:
+    if _depth > 5 or payload is None:
+        return ""
+    if isinstance(payload, dict):
+        for key in (
+            "media_id",
+            "mediaId",
+            "mediaGenerationId",
+            "primaryMediaId",
+            "primary_media_id",
+            "mediaKey",
+            "media_key",
+        ):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+            if isinstance(val, dict):
+                nested = _extract_flowkit_media_id(val, _depth + 1)
+                if nested:
+                    return nested
+        for nested_key in ("media", "image", "video", "result", "data", "item", "imageInput"):
+            if nested_key in payload:
+                nested = _extract_flowkit_media_id(payload[nested_key], _depth + 1)
+                if nested:
+                    return nested
+        for v in payload.values():
+            if isinstance(v, (dict, list)):
+                nested = _extract_flowkit_media_id(v, _depth + 1)
+                if nested:
+                    return nested
+    elif isinstance(payload, list):
+        for item in payload:
+            nested = _extract_flowkit_media_id(item, _depth + 1)
+            if nested:
+                return nested
+    return ""
+
+
+def _upload_flowkit_image(
+    base_url: str,
+    img_path: Path,
+    *,
+    project_id: str,
+    headers: dict[str, str],
+) -> tuple[str, str]:
+    raw_bytes = img_path.read_bytes()
+    sha = hashlib.sha256(raw_bytes).hexdigest()
+    with _FLOWKIT_LOCK:
+        cached = _FLOWKIT_MEDIA_CACHE.get((base_url, project_id, sha))
+        if cached:
+            return cached
+
+    mime = mimetypes.guess_type(str(img_path))[0] or "image/png"
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
+    try:
+        resp = requests.post(
+            f"{base_url}/api/flow/upload-image",
+            json={
+                "image_base64": b64,
+                "mime_type": mime,
+                "file_name": img_path.name,
+                "project_id": project_id,
+            },
+            headers=headers,
+            timeout=60,
+            proxies=config.proxy,
+        )
+        resp.raise_for_status()
+        resp_json = resp.json()
+    except Exception as exc:
+        raise StudioHttpError(502, f"Flow Kit upload-image thất bại: {exc}", "FLOWKIT_UPLOAD_FAILED") from exc
+
+    media_id = _extract_flowkit_media_id(resp_json)
+    if not media_id:
+        raise StudioHttpError(502, "Flow Kit upload-image không trả về media_id", "FLOWKIT_UPLOAD_FAILED")
+    eff_pid = project_id
+    if isinstance(resp_json, dict):
+        eff_pid = str(
+            resp_json.get("project_id") or resp_json.get("projectId") or resp_json.get("flow_project_id") or project_id
+        ).strip()
+
+    entry = (media_id, eff_pid)
+    with _FLOWKIT_LOCK:
+        if len(_FLOWKIT_MEDIA_CACHE) > 512:
+            oldest_key = next(iter(_FLOWKIT_MEDIA_CACHE), None)
+            if oldest_key is not None:
+                _FLOWKIT_MEDIA_CACHE.pop(oldest_key, None)
+        _FLOWKIT_MEDIA_CACHE[(base_url, eff_pid, sha)] = entry
+        _FLOWKIT_MEDIA_CACHE[(base_url, project_id, sha)] = entry
+    return entry
+
+
+def _post_flowkit_submit(
+    base_url: str,
+    path: str,
+    payload: dict[str, Any],
+    *,
+    headers: dict[str, str],
+    deadline: float,
+    cancel_event: threading.Event | None,
+) -> dict[str, Any]:
+    url = f"{base_url}{path}"
+    for attempt in range(5):
+        if cancel_event is not None and cancel_event.is_set():
+            raise StudioHttpError(409, "Đã hủy tạo cảnh video", "FLOW_GENERATION_CANCELLED")
+        with _FLOWKIT_LOCK:
+            now = time.monotonic()
+            last_ts = _FLOWKIT_LAST_SUBMIT_TS.get(base_url, 0.0)
+            next_slot = max(now, last_ts + 3.0)
+            wait_needed = next_slot - now
+            _FLOWKIT_LAST_SUBMIT_TS[base_url] = next_slot
+        if wait_needed > 0:
+            _sleep_cancelable(wait_needed, deadline, cancel_event)
+        try:
+            resp = requests.post(url, json=payload, headers=headers, timeout=45, proxies=config.proxy)
+        except Exception as exc:
+            raise StudioHttpError(502, f"Gửi lệnh Flow Kit thất bại: {exc}", "CUSTOM_VIDEO_SUBMIT_FAILED") from exc
+
+        if resp.status_code == 429 and attempt < 4:
+            delay = 5.0
+            retry_hdr = resp.headers.get("Retry-After") if hasattr(resp, "headers") else None
+            if retry_hdr:
+                try:
+                    delay = float(retry_hdr)
+                except ValueError:
+                    pass
+            else:
+                try:
+                    err_json = resp.json()
+                    if isinstance(err_json, dict):
+                        val = err_json.get("retryAfterSec") or err_json.get("cooldown_remaining_s")
+                        if val is not None:
+                            delay = float(val)
+                except Exception:
+                    pass
+            delay = max(1.0, delay)
+            if delay > 90.0 or time.monotonic() + delay >= deadline:
+                raise StudioHttpError(429, f"Flow Kit đang bận/cooldown ({round(delay)}s)", "FLOWKIT_RATE_LIMITED")
+            _sleep_cancelable(delay, deadline, cancel_event)
+            continue
+
+        if resp.status_code < 200 or resp.status_code >= 300:
+            detail = ""
+            try:
+                err_body = resp.json()
+                detail = str(err_body.get("detail") or err_body.get("error") or err_body) if isinstance(err_body, dict) else str(err_body)
+            except Exception:
+                detail = str(getattr(resp, "text", "") or "")[:200]
+            raise StudioHttpError(502, f"Flow Kit lỗi HTTP {resp.status_code}: {detail[:200]}", "CUSTOM_VIDEO_SUBMIT_FAILED")
+        try:
+            body = resp.json()
+        except Exception as exc:
+            raise StudioHttpError(502, f"Flow Kit trả về JSON không hợp lệ: {exc}", "CUSTOM_VIDEO_SUBMIT_FAILED") from exc
+        return body if isinstance(body, dict) else {"data": body}
+    raise StudioHttpError(502, "Flow Kit quá số lần thử lại", "FLOWKIT_RATE_LIMITED")
+
+
+def _inspect_flowkit_poll(payload: Any) -> tuple[str, str, str, str, str]:
+    urls: list[str] = []
+    b64s: list[str] = []
+    errors: list[str] = []
+    flags = {"pending": False, "success": False, "failed": False}
+
+    def _walk(node: Any, parent_key: str = "") -> None:
+        if isinstance(node, dict):
+            if "done" in node:
+                if node["done"] is False:
+                    flags["pending"] = True
+                elif node["done"] is True:
+                    flags["success"] = True
+            err_val = node.get("error")
+            if err_val not in (None, "", {}, []):
+                flags["failed"] = True
+                errors.append(str(err_val.get("message") or err_val) if isinstance(err_val, dict) else str(err_val))
+            for st_key in ("status", "mediaGenerationStatus", "state"):
+                st_raw = node.get(st_key)
+                if isinstance(st_raw, str) and st_raw.strip():
+                    up = st_raw.strip().upper()
+                    if any(tok in up for tok in ("FAILED", "ERROR", "CANCEL", "REJECT", "BLOCK")):
+                        flags["failed"] = True
+                        errors.append(st_raw.strip())
+                    elif any(tok in up for tok in ("PENDING", "ACTIVE", "PROCESSING", "RUNNING", "QUEUED", "IN_PROGRESS")):
+                        flags["pending"] = True
+                    elif any(tok in up for tok in ("SUCCESS", "SUCCEEDED", "COMPLETED", "DONE")):
+                        flags["success"] = True
+            for u_key in ("fifeUrl", "videoUrl", "video_url", "output_url", "downloadUrl", "download_url", "signed_url"):
+                u_val = node.get(u_key)
+                if isinstance(u_val, str) and u_val.strip().startswith(("http://", "https://", "file://")):
+                    urls.append(u_val.strip())
+            if parent_key in {"video", "generatedVideo", "media"} and isinstance(node.get("url"), str):
+                u_val = node["url"].strip()
+                if u_val.startswith(("http://", "https://", "file://")):
+                    urls.append(u_val)
+            for b_key in ("encodedVideo", "video_base64"):
+                b_val = node.get(b_key)
+                if isinstance(b_val, str) and b_val.strip():
+                    b64s.append(b_val.strip())
+            for k, v in node.items():
+                if isinstance(v, (dict, list)):
+                    _walk(v, k)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item, parent_key)
+
+    _walk(payload)
+    mid = _extract_flowkit_media_id(payload)
+    if flags["failed"]:
+        return ("failed", urls[0] if urls else "", b64s[0] if b64s else "", mid, errors[0] if errors else "Flow Kit tạo video thất bại")
+    if flags["pending"]:
+        return ("pending", "", "", mid, "")
+    if urls or b64s or (flags["success"] and mid):
+        return ("done", urls[0] if urls else "", b64s[0] if b64s else "", mid, "")
+    return ("pending", "", "", mid, "")
+
+
+def _poll_flowkit_until_done(
+    base_url: str,
+    submit_json: dict[str, Any],
+    *,
+    fallback_project_id: str,
+    headers: dict[str, str],
+    poll_interval: float,
+    deadline: float,
+    cancel_event: threading.Event | None,
+) -> tuple[str, str, str, dict[str, Any]]:
+    polling_meta = submit_json.get("flowkitPolling") if isinstance(submit_json.get("flowkitPolling"), dict) else {}
+    operations = (
+        polling_meta.get("operations")
+        or submit_json.get("operations")
+        or ([submit_json["operation"]] if isinstance(submit_json.get("operation"), dict) else [])
+    )
+    workflows = polling_meta.get("workflows") or submit_json.get("workflows")
+    poll_pid = str(
+        polling_meta.get("project_id")
+        or polling_meta.get("projectId")
+        or submit_json.get("project_id")
+        or submit_json.get("projectId")
+        or fallback_project_id
+        or ""
+    ).strip()
+
+    check_payload: dict[str, Any] = {
+        "operations": operations if isinstance(operations, list) else [],
+        "project_id": poll_pid,
+        "include_encoded_video": False,
+    }
+    if isinstance(workflows, list) and workflows:
+        check_payload["workflows"] = workflows
+
+    state, v_url, b64, mid, err_msg = _inspect_flowkit_poll(submit_json)
+    if state == "failed":
+        raise StudioHttpError(502, f"Flow Kit báo lỗi: {err_msg}", "CUSTOM_VIDEO_FAILED")
+    if state == "done":
+        return v_url, b64, mid, check_payload
+
+    if not check_payload["operations"] and not check_payload.get("workflows"):
+        raise StudioHttpError(502, "Flow Kit không trả về operations hoặc workflows để theo dõi", "FLOWKIT_NO_POLL_HANDLE")
+
+    while True:
+        if time.monotonic() >= deadline:
+            raise StudioHttpError(504, "Hết thời gian chờ Flow Kit tạo video", "CUSTOM_VIDEO_TIMEOUT")
+        _sleep_cancelable(poll_interval, deadline, cancel_event)
+        try:
+            poll_resp = requests.post(
+                f"{base_url}/api/flow/check-status",
+                json=check_payload,
+                headers=headers,
+                timeout=30,
+                proxies=config.proxy,
+            )
+            poll_resp.raise_for_status()
+            poll_json = poll_resp.json()
+        except Exception as exc:
+            raise StudioHttpError(502, f"Lỗi kiểm tra trạng thái Flow Kit: {exc}", "CUSTOM_VIDEO_POLL_FAILED") from exc
+
+        state, v_url, b64, poll_mid, err_msg = _inspect_flowkit_poll(poll_json)
+        if poll_mid:
+            mid = poll_mid
+        if state == "failed":
+            raise StudioHttpError(502, f"Flow Kit báo lỗi: {err_msg}", "CUSTOM_VIDEO_FAILED")
+        if state == "done":
+            return v_url, b64, mid, check_payload
+
+
+def _write_flowkit_video_file(dest_path: Path, *, video_url: str, encoded_b64: str) -> None:
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest_path.with_suffix(".tmp")
+    try:
+        if encoded_b64:
+            clean_b64 = encoded_b64.split(",", 1)[1] if encoded_b64.startswith("data:") and "," in encoded_b64 else encoded_b64
+            tmp.write_bytes(base64.b64decode(clean_b64))
+        elif video_url.startswith("file://"):
+            local_path = Path(url2pathname(urlparse(video_url).path))
+            if not local_path.is_file():
+                raise StudioHttpError(502, f"Không tìm thấy tệp Flow Kit cục bộ: {local_path}", "EMPTY_GENERATED_VIDEO")
+            with local_path.open("rb") as src_f, tmp.open("wb") as dst_f:
+                shutil.copyfileobj(src_f, dst_f)
+        else:
+            dl = requests.get(video_url.strip(), stream=True, timeout=(20, 180), proxies=config.proxy)
+            dl.raise_for_status()
+            with tmp.open("wb") as fh:
+                for chunk in dl.iter_content(chunk_size=1024 * 256):
+                    if chunk:
+                        fh.write(chunk)
+        if not tmp.is_file() or tmp.stat().st_size <= 0:
+            raise StudioHttpError(502, "Tệp video Flow Kit tải về bị rỗng", "EMPTY_GENERATED_VIDEO")
+        os.replace(tmp, dest_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _run_flowkit_video_provider(
+    prof: dict[str, Any],
+    *,
+    prompt: str,
+    duration_sec: int,
+    aspect: str,
+    resolution: str,
+    start_image: Path | None,
+    end_image: Path | None,
+    reference_images: list[Path] | None,
+    use_frame_conditioning: bool,
+    scene_id: str,
+    dest_path: Path,
+    cancel_event: threading.Event | None,
+) -> None:
+    cfg = prof["config"]
+    secrets = prof.get("_raw_secrets") or {}
+    base_url = str(cfg.get("base_url") or cfg.get("submit_url") or "").rstrip("/")
+    headers = _build_custom_auth_headers(cfg, secrets)
+    model_family = "veo" if str(cfg.get("model_family") or "").lower() == "veo" else "omni_flash"
+    omni_version = "1.1" if str(cfg.get("omni_version") or "") == "1.1" else "1.2"
+    aspect_ratio = "VIDEO_ASPECT_RATIO_LANDSCAPE" if aspect == "16:9" else "VIDEO_ASPECT_RATIO_PORTRAIT"
+    if model_family == "veo":
+        duration_s = 8
+    elif duration_sec <= 4:
+        duration_s = 4
+    elif duration_sec <= 6:
+        duration_s = 6
+    elif duration_sec <= 8:
+        duration_s = 8
+    else:
+        duration_s = 10
+    base_res = "360p" if str(resolution).lower() == "360p" else "720p"
+    eff_scene_id = scene_id or f"mppmp_{int(time.time() * 1000)}"
+    eff_pid = str(cfg.get("flow_project_id") or "").strip()
+
+    deadline = time.monotonic() + float(cfg.get("timeout_sec") or 480)
+    poll_interval = float(cfg.get("poll_interval_sec") or 4.0)
+
+    has_start = bool(start_image is not None and start_image.is_file())
+    has_end = bool(end_image is not None and end_image.is_file())
+    ref_candidates: list[Path] = []
+    seen_ref_paths: set[str] = set()
+    for p in list(reference_images or []) + ([start_image] if start_image is not None else []):
+        if p is None or not p.is_file():
+            continue
+        key = str(p.resolve())
+        if key not in seen_ref_paths:
+            seen_ref_paths.add(key)
+            ref_candidates.append(p)
+        if len(ref_candidates) >= 3:
+            break
+
+    if has_start and (use_frame_conditioning or has_end):
+        assert start_image is not None
+        start_mid, eff_pid = _upload_flowkit_image(base_url, start_image, project_id=eff_pid, headers=headers)
+        body: dict[str, Any] = {
+            "start_image_media_id": start_mid,
+            "prompt": prompt,
+            "project_id": eff_pid,
+            "scene_id": eff_scene_id,
+            "aspect_ratio": aspect_ratio,
+            "model_family": model_family,
+            "duration_s": duration_s,
+            "resolution": base_res,
+            "omni_version": omni_version,
+        }
+        if has_end:
+            assert end_image is not None
+            if end_image.resolve() != start_image.resolve():
+                end_mid, eff_pid = _upload_flowkit_image(base_url, end_image, project_id=eff_pid, headers=headers)
+                body["end_image_media_id"] = end_mid
+                body["project_id"] = eff_pid
+            else:
+                body["end_image_media_id"] = start_mid
+        submit_json = _post_flowkit_submit(
+            base_url,
+            "/api/flow/generate-video",
+            body,
+            headers=headers,
+            deadline=deadline,
+            cancel_event=cancel_event,
+        )
+    elif ref_candidates:
+        ref_mids: list[str] = []
+        for ref_p in ref_candidates:
+            mid, eff_pid = _upload_flowkit_image(base_url, ref_p, project_id=eff_pid, headers=headers)
+            ref_mids.append(mid)
+        body = {
+            "reference_media_ids": ref_mids,
+            "prompt": prompt,
+            "project_id": eff_pid,
+            "scene_id": eff_scene_id,
+            "aspect_ratio": aspect_ratio,
+            "model_family": model_family,
+            "duration_s": duration_s,
+            "resolution": base_res,
+        }
+        submit_json = _post_flowkit_submit(
+            base_url,
+            "/api/flow/generate-video-refs",
+            body,
+            headers=headers,
+            deadline=deadline,
+            cancel_event=cancel_event,
+        )
+    else:
+        body = {
+            "prompt": prompt,
+            "project_id": eff_pid,
+            "scene_id": eff_scene_id,
+            "duration_s": duration_s,
+            "resolution": base_res,
+            "aspect_ratio": aspect_ratio,
+            "omni_version": omni_version,
+        }
+        submit_json = _post_flowkit_submit(
+            base_url,
+            "/api/flow/generate-video-omni-text",
+            body,
+            headers=headers,
+            deadline=deadline,
+            cancel_event=cancel_event,
+        )
+
+    video_url, encoded_b64, media_id, check_payload = _poll_flowkit_until_done(
+        base_url,
+        submit_json,
+        fallback_project_id=eff_pid,
+        headers=headers,
+        poll_interval=poll_interval,
+        deadline=deadline,
+        cancel_event=cancel_event,
+    )
+
+    if str(resolution).lower() == "4k" and media_id:
+        try:
+            up_submit = _post_flowkit_submit(
+                base_url,
+                "/api/flow/upscale-video",
+                {
+                    "media_id": media_id,
+                    "scene_id": eff_scene_id,
+                    "aspect_ratio": aspect_ratio,
+                    "resolution": "VIDEO_RESOLUTION_4K",
+                },
+                headers=headers,
+                deadline=deadline,
+                cancel_event=cancel_event,
+            )
+            up_url, up_b64, up_mid, up_chk = _poll_flowkit_until_done(
+                base_url,
+                up_submit,
+                fallback_project_id=eff_pid,
+                headers=headers,
+                poll_interval=poll_interval,
+                deadline=deadline,
+                cancel_event=cancel_event,
+            )
+            if up_url or up_b64 or up_mid:
+                video_url, encoded_b64, media_id, check_payload = up_url, up_b64, up_mid or media_id, up_chk
+        except StudioHttpError as exc:
+            if exc.code == "FLOW_GENERATION_CANCELLED":
+                raise
+        except Exception:
+            pass
+
+    if not video_url and not encoded_b64 and media_id:
+        try:
+            m_resp = requests.get(
+                f"{base_url}/api/flow/media/{quote(media_id, safe='')}",
+                headers=headers,
+                timeout=30,
+                proxies=config.proxy,
+            )
+            m_resp.raise_for_status()
+            _, video_url, encoded_b64, _, _ = _inspect_flowkit_poll(m_resp.json())
+        except Exception:
+            pass
+
+    if not video_url and not encoded_b64:
+        try:
+            enc_resp = requests.post(
+                f"{base_url}/api/flow/check-status",
+                json={**check_payload, "include_encoded_video": True},
+                headers=headers,
+                timeout=45,
+                proxies=config.proxy,
+            )
+            enc_resp.raise_for_status()
+            _, video_url, encoded_b64, _, _ = _inspect_flowkit_poll(enc_resp.json())
+        except Exception:
+            pass
+
+    if not video_url and not encoded_b64:
+        raise StudioHttpError(502, f"Flow Kit '{prof['label']}' không trả về URL hoặc dữ liệu video", "EMPTY_GENERATED_VIDEO")
+
+    _write_flowkit_video_file(dest_path, video_url=video_url, encoded_b64=encoded_b64)
+
+
 def run_custom_video_provider(
     provider_id: str,
     *,
@@ -453,13 +1012,33 @@ def run_custom_video_provider(
     aspect: str,
     resolution: str,
     start_image: Path | None,
+    end_image: Path | None = None,
+    reference_images: list[Path] | None = None,
+    use_frame_conditioning: bool = False,
+    scene_id: str = "",
     dest_path: Path,
     cancel_event: threading.Event | None = None,
 ) -> None:
-    """Invoke a generic Custom Video REST API (sync or async polling with JMESPath)."""
+    """Invoke a generic Custom Video REST API (sync, async polling with JMESPath, or Flow Kit)."""
     prof = get_provider_profile(provider_id, include_raw_secrets=True)
     if prof is None or not prof["enabled"] or prof["category"] != "video":
         raise StudioHttpError(400, f"Custom Video provider '{provider_id}' không tồn tại hoặc đã tắt", "INVALID_GENERATOR")
+    if prof["adapter"] == "flowkit":
+        _run_flowkit_video_provider(
+            prof,
+            prompt=prompt,
+            duration_sec=duration_sec,
+            aspect=aspect,
+            resolution=resolution,
+            start_image=start_image,
+            end_image=end_image,
+            reference_images=reference_images,
+            use_frame_conditioning=use_frame_conditioning,
+            scene_id=scene_id,
+            dest_path=dest_path,
+            cancel_event=cancel_event,
+        )
+        return
     cfg = prof["config"]
     secrets = prof.get("_raw_secrets") or {}
     headers = _build_custom_auth_headers(cfg, secrets)
@@ -642,6 +1221,35 @@ def test_custom_provider(provider_id: str) -> dict[str, Any]:
             "latency_ms": elapsed_ms,
             "message": "Kết nối LLM thành công" if ok else reply,
         }
+    if cat == "video" and prof["adapter"] == "flowkit":
+        base_url = str(cfg.get("base_url") or cfg.get("submit_url") or "").rstrip("/")
+        headers = _build_custom_auth_headers(cfg, prof.get("_raw_secrets") or {})
+        try:
+            resp = requests.get(f"{base_url}/api/flow/status", headers=headers, timeout=10, proxies=config.proxy)
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
+            if resp.status_code >= 500:
+                return {"ok": False, "provider_id": provider_id, "latency_ms": elapsed_ms, "message": f"Lỗi máy chủ HTTP {resp.status_code}"}
+            resp.raise_for_status()
+            data = resp.json()
+            if not isinstance(data, dict):
+                return {"ok": False, "provider_id": provider_id, "latency_ms": elapsed_ms, "message": "Phản hồi trạng thái không hợp lệ"}
+            connected = bool(data.get("connected"))
+            throttle = data.get("generation_throttle") if isinstance(data.get("generation_throttle"), dict) else {}
+            cooldown = bool(throttle.get("cooldown_active"))
+            rem = round(float(throttle.get("cooldown_remaining_s") or 0))
+            transport = str(data.get("transport") or "flow")
+            if cooldown:
+                return {"ok": False, "provider_id": provider_id, "latency_ms": elapsed_ms, "message": f"Đang tạm khóa cooldown ({rem}s)"}
+            if not connected:
+                return {"ok": False, "provider_id": provider_id, "latency_ms": elapsed_ms, "message": "Flow Extension chưa kết nối"}
+            return {"ok": True, "provider_id": provider_id, "latency_ms": elapsed_ms, "message": f"Flow Kit sẵn sàng ({transport})"}
+        except Exception as exc:
+            return {
+                "ok": False,
+                "provider_id": provider_id,
+                "latency_ms": round((time.perf_counter() - started) * 1000),
+                "message": str(exc),
+            }
     target_url = str(cfg.get("base_url") or cfg.get("submit_url") or "")
     headers = _build_custom_auth_headers(cfg, prof.get("_raw_secrets") or {})
     try:
