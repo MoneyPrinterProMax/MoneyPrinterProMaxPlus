@@ -703,6 +703,63 @@ def test_silent_timelapse_8_scene_slow_macro_bookends(
     assert slots[7]["target_speed"] <= 1.0
 
 
+def test_slot_ingredient_isolation_prevents_cross_episode_image_leakage(
+    flow_env: tuple[TestClient, Path],
+):
+    import io
+
+    from PIL import Image
+
+    from studio.backend import flow_generator
+
+    client, _ = flow_env
+    buf = io.BytesIO()
+    Image.new("RGB", (360, 640), color=(40, 80, 60)).save(buf, format="PNG")
+
+    proj = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={"name": "Multi Episode Project", "template_id": "timelapse_makeover"},
+    ).json()["project"]
+
+    hien = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={"name": "Hiên gỗ", "tag": "hien_go_tra", "kind": "location", "project_id": proj["id"]},
+    ).json()["ingredient"]
+    nha = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={"name": "Nhà hoang", "tag": "nha_hoang", "kind": "location", "project_id": proj["id"]},
+    ).json()["ingredient"]
+    client.post(
+        f"/api/studio/ingredients/{nha['id']}/assets?stage_label=S01",
+        headers=HEADERS,
+        files={"file": ("nha_hoang.png", buf.getvalue(), "image/png")},
+    )
+
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={
+            "project_id": proj["id"],
+            "name": "Tập 3 - Hiên Gỗ",
+            "aspect": "9:16",
+            "flow_ingredient_ids": [hien["id"], nha["id"]],
+        },
+    ).json()["timeline"]
+
+    inbox_dir = flow_bridge.flow_inbox_dir(tl["id"], create=True)
+    slot_only_hien = {
+        "slot_index": 1,
+        "flow_mode": "ingredients",
+        "anchor_ingredient_id": hien["id"],
+        "ingredient_tags": ["hien_go_tra"],
+    }
+    assert flow_generator._resolve_slot_start_image(tl, slot_only_hien, inbox_dir, "chained") is None
+    assert flow_generator._resolve_slot_reference_images(tl, slot_only_hien) == []
+
+
 def test_project_resolution_patch_propagates_to_inherited_timelines_preserving_overrides(
     flow_env: tuple[TestClient, Path],
 ):

@@ -531,6 +531,19 @@ def _extract_flowkit_media_id(payload: Any, _depth: int = 0) -> str:
     return ""
 
 
+def _format_flowkit_http_error(prefix: str, resp: Any) -> str:
+    detail = ""
+    try:
+        err_body = resp.json()
+        detail = str(err_body.get("detail") or err_body.get("error") or err_body) if isinstance(err_body, dict) else str(err_body)
+    except Exception:
+        detail = str(getattr(resp, "text", "") or "")
+    detail = detail.strip()[:220]
+    hint = " - kiểm tra và làm mới tab flow.google.com đang kết nối Flow Kit" if "CAPTCHA_FAILED" in detail else ""
+    code = getattr(resp, "status_code", "?")
+    return f"{prefix} HTTP {code}: {detail or 'Lỗi không xác định'}{hint}"
+
+
 def _upload_flowkit_image(
     base_url: str,
     img_path: Path,
@@ -560,10 +573,18 @@ def _upload_flowkit_image(
             timeout=60,
             proxies=config.proxy,
         )
-        resp.raise_for_status()
-        resp_json = resp.json()
     except Exception as exc:
         raise StudioHttpError(502, f"Flow Kit upload-image thất bại: {exc}", "FLOWKIT_UPLOAD_FAILED") from exc
+    if resp.status_code < 200 or resp.status_code >= 300:
+        raise StudioHttpError(
+            502,
+            _format_flowkit_http_error("Flow Kit upload-image lỗi", resp),
+            "FLOWKIT_UPLOAD_FAILED",
+        )
+    try:
+        resp_json = resp.json()
+    except Exception as exc:
+        raise StudioHttpError(502, f"Flow Kit upload-image trả về JSON không hợp lệ: {exc}", "FLOWKIT_UPLOAD_FAILED") from exc
 
     media_id = _extract_flowkit_media_id(resp_json)
     if not media_id:
@@ -635,13 +656,11 @@ def _post_flowkit_submit(
             continue
 
         if resp.status_code < 200 or resp.status_code >= 300:
-            detail = ""
-            try:
-                err_body = resp.json()
-                detail = str(err_body.get("detail") or err_body.get("error") or err_body) if isinstance(err_body, dict) else str(err_body)
-            except Exception:
-                detail = str(getattr(resp, "text", "") or "")[:200]
-            raise StudioHttpError(502, f"Flow Kit lỗi HTTP {resp.status_code}: {detail[:200]}", "CUSTOM_VIDEO_SUBMIT_FAILED")
+            raise StudioHttpError(
+                502,
+                _format_flowkit_http_error("Flow Kit lỗi", resp),
+                "CUSTOM_VIDEO_SUBMIT_FAILED",
+            )
         try:
             body = resp.json()
         except Exception as exc:

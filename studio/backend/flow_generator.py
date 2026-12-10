@@ -184,23 +184,33 @@ def _download_url_to_file(url: str, dest_path: Path) -> None:
 
 
 def _candidate_ingredient_ids(tl: dict[str, Any], slot: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
-    candidate_ing_ids: list[str] = []
-    if slot.get("anchor_ingredient_id"):
-        candidate_ing_ids.append(str(slot["anchor_ingredient_id"]))
     all_ing = project_store.list_ingredients(project_id=tl.get("project_id") or "", include_global=True)
-    for tag in slot.get("ingredient_tags") or []:
-        matched = next((i["id"] for i in all_ing if i.get("tag", "").lower() == str(tag).lower()), "")
-        if matched and matched not in candidate_ing_ids:
-            candidate_ing_ids.append(matched)
-    if isinstance(tl.get("flow_ingredient_ids"), list):
-        flow_ings = tl["flow_ingredient_ids"]
-    else:
-        proj_list = project_store.list_projects_payload().get("projects") or []
-        proj = next((p for p in proj_list if p.get("id") == tl.get("project_id")), {})
-        flow_ings = proj.get("pinned_ingredient_ids") or []
-    for iid in flow_ings:
-        if iid and iid not in candidate_ing_ids:
-            candidate_ing_ids.append(iid)
+    by_id = {str(i.get("id") or ""): i for i in all_ing}
+    by_tag = {str(i.get("tag") or "").lower(): str(i.get("id") or "") for i in all_ing if i.get("tag")}
+    anchor_id = str(slot.get("anchor_ingredient_id") or "").strip()
+    explicit_tags = [str(t).strip().lower() for t in (slot.get("ingredient_tags") or []) if str(t).strip()]
+
+    candidate_ing_ids: list[str] = []
+    if explicit_tags:
+        tag_ids = [by_tag[t] for t in explicit_tags if t in by_tag]
+        if anchor_id and anchor_id in tag_ids:
+            candidate_ing_ids.append(anchor_id)
+        for iid in tag_ids:
+            if iid not in candidate_ing_ids:
+                candidate_ing_ids.append(iid)
+    elif anchor_id and anchor_id in by_id:
+        candidate_ing_ids.append(anchor_id)
+
+    if not candidate_ing_ids:
+        if isinstance(tl.get("flow_ingredient_ids"), list):
+            flow_ings = tl["flow_ingredient_ids"]
+        else:
+            proj_list = project_store.list_projects_payload().get("projects") or []
+            proj = next((p for p in proj_list if p.get("id") == tl.get("project_id")), {})
+            flow_ings = proj.get("pinned_ingredient_ids") or []
+        for iid in flow_ings:
+            if iid and iid not in candidate_ing_ids:
+                candidate_ing_ids.append(iid)
     return all_ing, candidate_ing_ids
 
 

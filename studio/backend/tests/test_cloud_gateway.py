@@ -654,4 +654,34 @@ def test_flowkit_video_provider_status_and_generation_modes(
     assert submitted[2][0] == "text"
     assert submitted[2][1]["duration_s"] == 10
 
+    # Upload HTTP 502 must surface Flow Kit JSON `detail` and browser-tab hint on CAPTCHA_FAILED
+    img3 = tmp_path / "ref3.png"
+    img3.write_bytes(b"png-bytes-3")
+
+    def _mock_post_502(url: str, **kw):
+        if url == "http://flowkit.test:8100/api/flow/upload-image":
+            return _MockResp(
+                {"detail": "FlowBatchError: maseQ: CAPTCHA_FAILED: CONTENT_TIMEOUT"},
+                status_code=502,
+            )
+        return _mock_post(url, **kw)
+
+    monkeypatch.setattr(provider_registry.requests, "post", _mock_post_502)
+    with pytest.raises(provider_registry.StudioHttpError) as err_info:
+        provider_registry.run_custom_video_provider(
+            fk_id,
+            prompt="room closeup",
+            duration_sec=5,
+            aspect="9:16",
+            resolution="720p",
+            start_image=img3,
+            reference_images=[img3],
+            use_frame_conditioning=False,
+            scene_id="scene_s04",
+            dest_path=tmp_path / "fail.mp4",
+        )
+    assert err_info.value.code == "FLOWKIT_UPLOAD_FAILED"
+    assert "CAPTCHA_FAILED: CONTENT_TIMEOUT" in err_info.value.message
+    assert "flow.google.com" in err_info.value.message
+
     assert client.delete(f"/api/studio/providers/{fk_id}").status_code == 200
