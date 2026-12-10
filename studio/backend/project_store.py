@@ -99,10 +99,11 @@ PROJECT_TEMPLATES: dict[str, dict[str, Any]] = {
     "timelapse_makeover": {
         "template_id": "timelapse_makeover",
         "name": "Timelapse Cải tạo 9:16",
-        "description": "Biến đổi trước-sau theo trình tự thời gian, nối tuần tự không chớp đen.",
+        "description": "Biến đổi 3 hồi: mở chậm & cận cảnh chi tiết nhỏ -> giữa Hyper-Timelapse 0-100% -> kết chậm soi chi tiết sạch bóng & toàn cảnh.",
         "visual_style_prompt": (
-            "Photorealistic architectural timelapse, locked tripod camera angle, consistent geometry "
-            "across stages, natural daylight to warm dusk, vertical 9:16, zero text, zero watermarks"
+            "Photorealistic architectural makeover, slow macro close-ups of weathered-to-restored "
+            "small items bookending locked-tripod hyper-timelapse stages, consistent geometry, "
+            "natural daylight to warm dusk, vertical 9:16, zero text, zero watermarks"
         ),
         "default_params": {
             "video_aspect": "9:16",
@@ -128,12 +129,14 @@ PROJECT_TEMPLATES: dict[str, dict[str, Any]] = {
             "font_size": 60,
             "paragraph_number": 1,
             "video_script_prompt": (
-                "Viết kịch bản trần thuật tua nhanh từ lúc bừa bộn/bỏ hoang đến khi hoàn thiện sạch đẹp, "
-                "mỗi câu ứng với một bước thi công theo đúng trình tự thời gian."
+                "Viết kịch bản cải tạo 3 hồi: mở đầu quay chậm toàn cảnh kèm cận cảnh macro soi chi tiết "
+                "các vật dụng nhỏ cũ bẩn, phần giữa tua nhanh liên tục từng bước thi công 0-100%, "
+                "phần cuối quay chậm cận cảnh lại các chi tiết nhỏ sạch bóng và mở rộng toàn cảnh thành quả."
             ),
             "custom_system_prompt": (
-                "Bạn viết lời bình phim tài liệu cải tạo ngắn. Đi thẳng vào diễn biến từng bước, "
-                "câu mạch lạc súc tích, không lời chào thừa."
+                "Bạn là đạo diễn video cải tạo Timelapse. Luôn mở đầu chậm rãi soi cận cảnh chi tiết nhỏ xuống cấp, "
+                "đẩy nhịp tua nhanh dứt khoát ở các bước làm sạch giữa video, và khép lại chậm rãi soi cận cảnh "
+                "các chi tiết nhỏ tinh tươm cùng toàn cảnh hoàn thiện."
             ),
         },
     },

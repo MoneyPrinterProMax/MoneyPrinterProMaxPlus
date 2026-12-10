@@ -658,6 +658,51 @@ def test_silent_timelapse_storyboard_preserves_clip_audio_and_full_clip_speed(
     assert abs(synced["v1_layout"][1]["effective_duration"] - 5.0) < 0.05
 
 
+def test_silent_timelapse_8_scene_slow_macro_bookends(
+    flow_env: tuple[TestClient, Path],
+):
+    client, _ = flow_env
+    proj = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={
+            "name": "Hiên Gỗ ASMR",
+            "template_id": "timelapse_makeover",
+            "description": "Video dọn dẹp 3 hồi không lời thoại",
+            "target_duration_sec": 42,
+            "default_params": {
+                "video_aspect": "9:16",
+                "voice_name": "",
+                "bgm_volume": 0.0,
+            },
+            "flow_instructions": "Silent 3-Act no speech Hyper-Timelapse ASMR",
+        },
+    ).json()["project"]
+
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": proj["id"], "name": "Tập 3 - Hiên Gỗ", "aspect": "9:16"},
+    ).json()["timeline"]
+
+    # Deterministic 8-scene generation via AI Director chat (when no LLM key is set)
+    # should default to 8 scenes and create slow wide + slow macro close-up bookends.
+    chat_res = client.post(
+        f"/api/studio/timelines/{tl['id']}/flow/chat",
+        headers=HEADERS,
+        json={"message": "Lên kịch bản dọn hiên gỗ rừng thông", "auto_spawn": True, "auto_synthesize_tts": False},
+    )
+    assert chat_res.status_code == 200
+    slots = chat_res.json()["timeline"]["flow_slots"]
+    assert len(slots) == 8
+    assert all(s["voiceover_vi"] == "" for s in slots)
+    assert slots[0]["target_speed"] <= 1.0
+    assert slots[1]["target_speed"] <= 1.0 and "macro" in slots[1]["camera_motion"]
+    assert all(s["target_speed"] >= 1.5 and s["recommended_flow_seconds"] == 8 for s in slots[2:6])
+    assert slots[6]["target_speed"] <= 1.0 and "macro" in slots[6]["camera_motion"]
+    assert slots[7]["target_speed"] <= 1.0
+
+
 def test_project_resolution_patch_propagates_to_inherited_timelines_preserving_overrides(
     flow_env: tuple[TestClient, Path],
 ):
