@@ -6,9 +6,7 @@ import asyncio
 import copy
 import hashlib
 import json
-import os
 import shutil
-import tempfile
 import threading
 import time
 import uuid
@@ -21,7 +19,7 @@ from urllib.parse import quote
 from filelock import FileLock
 
 from app.services import voice as voice_service
-from studio.backend import continuity, project_store
+from studio.backend import continuity, db, project_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.routers import tasks_ext
 
@@ -468,57 +466,64 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
     }
 
 
+def _import_legacy_timelines_if_needed() -> None:
+    root = continuity.timelines_root()
+    if not root.is_dir():
+        return
+    existing_ids = {k for k, _ in db.kv_list("timelines")}
+    for entry in root.iterdir():
+        if not entry.is_dir() or entry.name in existing_ids:
+            continue
+        jpath = entry / "timeline.json"
+        if not jpath.is_file():
+            continue
+        try:
+            raw = json.loads(jpath.read_text(encoding="utf-8"))
+            norm = _normalize_timeline(raw)
+            db.kv_set("timelines", entry.name, norm)
+        except Exception:
+            continue
+
+
 def _read_timeline_locked(timeline_id: str) -> dict[str, Any]:
-    jpath = _timeline_json_path(timeline_id)
+    tid = continuity.validate_safe_id(timeline_id, "timeline_id")
+    raw = db.kv_get("timelines", tid)
+    if raw is not None:
+        return _normalize_timeline(raw)
+
+    jpath = _timeline_json_path(tid)
     if not jpath.is_file():
         raise StudioHttpError(404, "Không tìm thấy Timeline", "TIMELINE_NOT_FOUND")
     try:
         raw = json.loads(jpath.read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeError) as exc:
         raise StudioHttpError(500, "Tệp Timeline bị hỏng", "CORRUPT_TIMELINE") from exc
-    return _normalize_timeline(raw)
+    normalized = _normalize_timeline(raw)
+    db.kv_set("timelines", tid, normalized)
+    return normalized
 
 
 def _write_timeline_locked(timeline_id: str, data: dict[str, Any]) -> None:
-    jpath = _timeline_json_path(timeline_id)
-    jpath.parent.mkdir(parents=True, exist_ok=True)
+    tid = continuity.validate_safe_id(timeline_id, "timeline_id")
     normalized = _normalize_timeline(data)
-    payload = json.dumps(normalized, ensure_ascii=False, indent=2).encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".timeline-", suffix=".tmp", dir=str(jpath.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, jpath)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    db.kv_set("timelines", tid, normalized)
 
 
 def list_timelines(project_id: str = "") -> list[dict[str, Any]]:
     """Return lightweight Timeline summaries sorted by most recently updated."""
-    root = continuity.timelines_root()
-    if not root.is_dir():
-        return []
+    _import_legacy_timelines_if_needed()
     clean_pid = project_id.strip()
     summaries: list[dict[str, Any]] = []
-    for entry in root.iterdir():
-        if not entry.is_dir():
-            continue
-        jpath = entry / "timeline.json"
-        if not jpath.is_file():
-            continue
+    for tid, raw_tl in db.kv_list("timelines"):
         try:
-            with _timeline_lock(entry.name):
-                tl = _read_timeline_locked(entry.name)
+            tl = _normalize_timeline(raw_tl)
         except Exception:
             continue
         if clean_pid and tl["project_id"] != clean_pid:
             continue
         summaries.append(
             {
-                "id": tl["id"],
+                "id": tl["id"] or tid,
                 "project_id": tl["project_id"],
                 "name": tl["name"],
                 "aspect": tl["aspect"],
@@ -885,13 +890,16 @@ def update_timeline(timeline_id: str, patch: dict[str, Any]) -> dict[str, Any]:
 
 
 def delete_timeline(timeline_id: str) -> dict[str, Any]:
-    """Delete a Timeline sequence and its cached frames/media directory."""
-    tdir = continuity.timeline_dir(timeline_id)
-    with _timeline_lock(timeline_id):
-        if not (tdir / "timeline.json").is_file():
+    """Delete a Timeline sequence from SQLite and remove its cached frames/media directory."""
+    tid = continuity.validate_safe_id(timeline_id, "timeline_id")
+    tdir = continuity.timeline_dir(tid)
+    with _timeline_lock(tid):
+        deleted_kv = db.kv_delete("timelines", tid)
+        had_file = (tdir / "timeline.json").is_file()
+        if not deleted_kv and not had_file:
             raise StudioHttpError(404, "Không tìm thấy Timeline", "TIMELINE_NOT_FOUND")
     shutil.rmtree(tdir, ignore_errors=True)
-    return {"deleted_id": timeline_id}
+    return {"deleted_id": tid}
 
 
 def sync_project_timelines_resolution(
@@ -901,27 +909,23 @@ def sync_project_timelines_resolution(
     previous_resolution: str = "",
 ) -> int:
     """Propagate a project's resolution change to timelines still matching its prior default."""
-    root = continuity.timelines_root()
-    if not root.is_dir():
-        return 0
+    _import_legacy_timelines_if_needed()
     clean_pid = project_id.strip()
     clean_new = project_store._sanitize_resolution(new_resolution)
     clean_prev = project_store._sanitize_resolution(previous_resolution) if previous_resolution else ""
     updated_count = 0
 
-    for entry in root.iterdir():
-        if not entry.is_dir() or not (entry / "timeline.json").is_file():
-            continue
+    for tid, _ in db.kv_list("timelines"):
         try:
-            with _timeline_lock(entry.name):
-                tl = _read_timeline_locked(entry.name)
+            with _timeline_lock(tid):
+                tl = _read_timeline_locked(tid)
                 if tl["project_id"] != clean_pid or tl["resolution"] == clean_new:
                     continue
                 if clean_prev and tl["resolution"] != clean_prev:
                     continue
                 tl["resolution"] = clean_new
                 tl["updated_at"] = time.time()
-                _write_timeline_locked(entry.name, tl)
+                _write_timeline_locked(tid, tl)
                 updated_count += 1
         except Exception:
             continue

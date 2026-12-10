@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { Bot, Cpu, HardDrive, Mic, Moon, Share2, Sun } from "lucide-react";
+import { Bot, Cpu, Globe, HardDrive, Mic, Moon, Share2, ShieldCheck, Sun } from "lucide-react";
 import type { ReactNode } from "react";
 import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppTabs } from "../../components/ui/AppTabs";
 import {
   type BootstrapInfo,
   type CatalogsResponse,
+  fetchCustomProviders,
   fetchMcpStatus,
   fetchSettings,
   fetchSocialAccounts,
@@ -13,13 +14,22 @@ import {
 } from "../../shared/api";
 import { VI } from "../../shared/i18n";
 import { type BackendInfo, DEFAULT_LOCAL_BACKEND_URL } from "../../shared/tauri";
+import { SecurityMfaForm } from "../auth/SecurityMfaForm";
+import { CustomProvidersForm } from "./CustomProvidersForm";
 import { LlmProviderForm } from "./LlmProviderForm";
 import { McpAgentCard } from "./McpAgentCard";
 import { SocialAccountsForm } from "./SocialAccountsForm";
 import { StorageSystemForm } from "./StorageSystemForm";
 import { TtsProviderForm } from "./TtsProviderForm";
 
-export type SettingsSection = "llm" | "tts" | "social" | "mcp" | "system";
+export type SettingsSection =
+  | "llm"
+  | "tts"
+  | "providers"
+  | "social"
+  | "mcp"
+  | "security"
+  | "system";
 
 interface SettingsPageProps {
   serverId?: string;
@@ -33,6 +43,8 @@ interface SettingsPageProps {
   onSettingsChanged: () => void;
   onOpenConnection?: () => void;
   onDisconnectRemote?: () => void;
+  securityMandatoryReason?: "CHANGE_PASSWORD_REQUIRED" | "SETUP_2FA_REQUIRED" | null;
+  onSecurityUpdated?: () => void;
 }
 
 const MATERIAL_SECRET_KEYS = [
@@ -96,6 +108,8 @@ export function SettingsPage({
   onSettingsChanged,
   onOpenConnection,
   onDisconnectRemote,
+  securityMandatoryReason,
+  onSecurityUpdated,
 }: SettingsPageProps) {
   const isRemote = backendInfo?.isRemote ?? bootstrap?.remote_mode ?? false;
   const chatGptOAuthSupported =
@@ -119,6 +133,12 @@ export function SettingsPage({
     queryFn: fetchMcpStatus,
     refetchInterval: 5_000,
     retry: 1,
+  });
+
+  const customProvidersQuery = useQuery({
+    queryKey: ["studio-custom-providers", ""],
+    queryFn: () => fetchCustomProviders("").catch(() => ({ providers: [] })),
+    retry: false,
   });
 
   function handleSaved() {
@@ -145,6 +165,8 @@ export function SettingsPage({
   const mcpConnected = mcpStatusQuery.data?.connected_count ?? 0;
   const mcpReady = mcpStatusQuery.data?.server_ready;
   const mcpPill = mcpConnected > 0 ? String(mcpConnected) : mcpReady ? "Sẵn" : "Tắt";
+  const customProviderCount =
+    customProvidersQuery.data?.providers?.length ?? bootstrap?.custom_provider_count ?? 0;
 
   const systemCodec = shortCodecTag(
     bootstrap?.video_codec_effective ||
@@ -174,6 +196,13 @@ export function SettingsPage({
       badgeVariant: mediaCount > 0 ? "success" : "neutral",
     },
     {
+      key: "providers",
+      label: VI.customProvidersTitle,
+      icon: <Globe className="size-3.5 shrink-0" />,
+      badge: String(customProviderCount),
+      badgeVariant: customProviderCount > 0 ? "success" : "neutral",
+    },
+    {
       key: "social",
       label: VI.socialTab,
       icon: <Share2 className="size-3.5 shrink-0" />,
@@ -188,6 +217,13 @@ export function SettingsPage({
       badge: mcpPill,
       badgeVariant: mcpConnected > 0 ? "success" : "neutral",
       dot: mcpConnected > 0,
+    },
+    {
+      key: "security",
+      label: VI.securityMfaTitle,
+      icon: <ShieldCheck className="size-3.5 shrink-0" />,
+      badge: bootstrap?.auth_enabled ? "2FA" : "Mở",
+      badgeVariant: bootstrap?.auth_enabled ? "success" : "neutral",
     },
     {
       key: "system",
@@ -336,10 +372,25 @@ export function SettingsPage({
         {section === "tts" && (
           <TtsProviderForm settings={settingsQuery.data} onSaved={handleSaved} />
         )}
+        {section === "providers" && <CustomProvidersForm onSaved={handleSaved} />}
         {section === "social" && (
           <SocialAccountsForm serverId={serverId} backendInfo={backendInfo} />
         )}
         {section === "mcp" && <McpAgentCard bootstrap={bootstrap} backendInfo={backendInfo} />}
+        {section === "security" && (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <header className="flex min-h-11 shrink-0 items-center gap-2 border-b border-border bg-card px-4 py-2 sm:px-5">
+              <ShieldCheck className="size-4 text-primary" />
+              <h2 className="m-0 text-sm font-semibold">{VI.securityMfaTitle}</h2>
+            </header>
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+              <SecurityMfaForm
+                mandatoryReason={securityMandatoryReason}
+                onSecurityUpdated={onSecurityUpdated}
+              />
+            </div>
+          </div>
+        )}
         {section === "system" && (
           <StorageSystemForm
             settings={settingsQuery.data}

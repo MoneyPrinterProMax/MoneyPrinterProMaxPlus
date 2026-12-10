@@ -43,20 +43,39 @@ def _derive_state(entry: dict[str, Any], now: float) -> str:
 
 
 class McpSessionRegistry:
-    """Thread-safe bounded RAM registry of active and recent MCP client sessions."""
+    """Thread-safe registry of active/recent MCP sessions & events (SQLite-backed when persist=True)."""
 
-    def __init__(self, max_sessions: int = MAX_TRACKED_SESSIONS) -> None:
+    def __init__(self, max_sessions: int = MAX_TRACKED_SESSIONS, *, persist: bool = False) -> None:
         self._max_sessions = max(1, max_sessions)
+        self._persist = persist
         self._lock = threading.RLock()
         self._sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._events: list[dict[str, Any]] = []
         self._event_seq = 0
+
+    def _db_mod(self):
+        if not self._persist:
+            return None
+        try:
+            from studio.backend import db
+
+            return db
+        except Exception:
+            return None
 
     def clear(self) -> None:
         with self._lock:
             self._sessions.clear()
             self._events.clear()
             self._event_seq = 0
+            db_mod = self._db_mod()
+            if db_mod is not None:
+                try:
+                    with db_mod.connect_db(write=True) as conn:
+                        conn.execute("DELETE FROM mcp_sessions")
+                        conn.execute("DELETE FROM mcp_events")
+                except Exception:
+                    pass
 
     def register_or_touch(
         self,
@@ -83,9 +102,95 @@ class McpSessionRegistry:
         delta = max(0, int(call_delta))
 
         with self._lock:
+            db_mod = self._db_mod()
+            if db_mod is not None:
+                with db_mod.connect_db(write=True) as conn:
+                    row = conn.execute(
+                        "SELECT * FROM mcp_sessions WHERE session_id = ?",
+                        (sid,),
+                    ).fetchone()
+                    if row is None:
+                        entry = {
+                            "session_id": sid,
+                            "transport": norm_transport,
+                            "client_name": clean_name
+                            or ("mcp-stdio-client" if norm_transport == "stdio" else "mcp-http-client"),
+                            "client_version": clean_ver,
+                            "protocol_version": clean_proto,
+                            "connected_at": ts,
+                            "last_seen_at": ts,
+                            "disconnected_at": None,
+                            "last_activity": clean_act or "connect",
+                            "call_count": delta,
+                        }
+                        conn.execute(
+                            """
+                            INSERT INTO mcp_sessions (
+                                session_id, transport, client_name, client_version, protocol_version,
+                                connected_at, last_seen_at, disconnected_at, last_activity, call_count
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                            """,
+                            (
+                                entry["session_id"],
+                                entry["transport"],
+                                entry["client_name"],
+                                entry["client_version"],
+                                entry["protocol_version"],
+                                entry["connected_at"],
+                                entry["last_seen_at"],
+                                entry["last_activity"],
+                                entry["call_count"],
+                            ),
+                        )
+                    else:
+                        entry = dict(row)
+                        if entry.get("disconnected_at") is not None:
+                            entry["connected_at"] = ts
+                            entry["disconnected_at"] = None
+                        entry["transport"] = norm_transport
+                        entry["last_seen_at"] = ts
+                        if clean_name:
+                            entry["client_name"] = clean_name
+                        if clean_ver:
+                            entry["client_version"] = clean_ver
+                        if clean_proto:
+                            entry["protocol_version"] = clean_proto
+                        if clean_act:
+                            entry["last_activity"] = clean_act
+                        entry["call_count"] = int(entry.get("call_count") or 0) + delta
+                        conn.execute(
+                            """
+                            UPDATE mcp_sessions SET
+                                transport = ?, client_name = ?, client_version = ?, protocol_version = ?,
+                                connected_at = ?, last_seen_at = ?, disconnected_at = ?, last_activity = ?, call_count = ?
+                            WHERE session_id = ?
+                            """,
+                            (
+                                entry["transport"],
+                                entry["client_name"],
+                                entry["client_version"],
+                                entry["protocol_version"],
+                                entry["connected_at"],
+                                entry["last_seen_at"],
+                                entry["disconnected_at"],
+                                entry["last_activity"],
+                                entry["call_count"],
+                                sid,
+                            ),
+                        )
+                    conn.execute(
+                        """
+                        DELETE FROM mcp_sessions WHERE session_id NOT IN (
+                            SELECT session_id FROM mcp_sessions ORDER BY last_seen_at DESC LIMIT ?
+                        )
+                        """,
+                        (self._max_sessions,),
+                    )
+                    return {**entry, "state": _derive_state(entry, ts)}
+
             existing = self._sessions.get(sid)
             if existing is None:
-                entry: dict[str, Any] = {
+                entry = {
                     "session_id": sid,
                     "transport": norm_transport,
                     "client_name": clean_name or (
@@ -129,6 +234,14 @@ class McpSessionRegistry:
             return False
         ts = time.time() if now is None else float(now)
         with self._lock:
+            db_mod = self._db_mod()
+            if db_mod is not None:
+                with db_mod.connect_db(write=True) as conn:
+                    cur = conn.execute(
+                        "UPDATE mcp_sessions SET disconnected_at = ?, last_seen_at = ? WHERE session_id = ?",
+                        (ts, ts, sid),
+                    )
+                    return cur.rowcount > 0
             entry = self._sessions.get(sid)
             if entry is None:
                 return False
@@ -139,13 +252,20 @@ class McpSessionRegistry:
     def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
         ts = time.time() if now is None else float(now)
         with self._lock:
+            db_mod = self._db_mod()
+            if db_mod is not None:
+                with db_mod.connect_db(write=False) as conn:
+                    entries = [dict(r) for r in conn.execute("SELECT * FROM mcp_sessions").fetchall()]
+            else:
+                entries = list(self._sessions.values())
+
             rows: list[dict[str, Any]] = []
             connected_count = 0
             active_count = 0
             total_calls = 0
             last_activity_at: float | None = None
 
-            for entry in self._sessions.values():
+            for entry in entries:
                 state = _derive_state(entry, ts)
                 if state == "connected":
                     connected_count += 1
@@ -206,6 +326,11 @@ class McpSessionRegistry:
         clean_tool = _clean_text(tool_name, limit=64) or "tool"
         clean_summary = _clean_text(summary, limit=180) or clean_tool
         clean_client = _clean_text(client_name, limit=64)
+        e_type = _clean_text(entity_type, limit=32)
+        e_id = _clean_text(entity_id, limit=128)
+        p_id = _clean_text(project_id, limit=64)
+        t_id = _clean_text(task_id, limit=128)
+        pct = max(0, min(100, int(progress_pct))) if progress_pct is not None else None
 
         with self._lock:
             touched = self.register_or_touch(
@@ -216,6 +341,53 @@ class McpSessionRegistry:
                 call_delta=0,
                 now=ts,
             )
+            db_mod = self._db_mod()
+            if db_mod is not None:
+                with db_mod.connect_db(write=True) as conn:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO mcp_events (
+                            ts, session_id, transport, client_name, tool_name, phase, summary,
+                            entity_type, entity_id, project_id, task_id, progress_pct
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            ts,
+                            sid,
+                            touched["transport"],
+                            touched["client_name"],
+                            clean_tool,
+                            norm_phase,
+                            clean_summary,
+                            e_type,
+                            e_id,
+                            p_id,
+                            t_id,
+                            pct,
+                        ),
+                    )
+                    seq = int(cur.lastrowid or 0)
+                    if seq % 50 == 0:
+                        conn.execute(
+                            "DELETE FROM mcp_events WHERE seq <= ?",
+                            (max(0, seq - MAX_ACTIVITY_EVENTS),),
+                        )
+                    return {
+                        "seq": seq,
+                        "ts": ts,
+                        "session_id": sid,
+                        "transport": touched["transport"],
+                        "client_name": touched["client_name"],
+                        "tool_name": clean_tool,
+                        "phase": norm_phase,
+                        "summary": clean_summary,
+                        "entity_type": e_type,
+                        "entity_id": e_id,
+                        "project_id": p_id,
+                        "task_id": t_id,
+                        "progress_pct": pct,
+                    }
+
             self._event_seq += 1
             evt: dict[str, Any] = {
                 "seq": self._event_seq,
@@ -226,13 +398,11 @@ class McpSessionRegistry:
                 "tool_name": clean_tool,
                 "phase": norm_phase,
                 "summary": clean_summary,
-                "entity_type": _clean_text(entity_type, limit=32),
-                "entity_id": _clean_text(entity_id, limit=128),
-                "project_id": _clean_text(project_id, limit=64),
-                "task_id": _clean_text(task_id, limit=128),
-                "progress_pct": (
-                    max(0, min(100, int(progress_pct))) if progress_pct is not None else None
-                ),
+                "entity_type": e_type,
+                "entity_id": e_id,
+                "project_id": p_id,
+                "task_id": t_id,
+                "progress_pct": pct,
             }
             self._events.append(evt)
             if len(self._events) > MAX_ACTIVITY_EVENTS:
@@ -246,13 +416,29 @@ class McpSessionRegistry:
         ts = time.time() if now is None else float(now)
         bounded_limit = max(1, min(MAX_ACTIVITY_EVENTS, int(limit)))
         with self._lock:
-            delta = [dict(ev) for ev in self._events if int(ev["seq"]) > after_seq]
+            db_mod = self._db_mod()
+            if db_mod is not None:
+                with db_mod.connect_db(write=False) as conn:
+                    rows = [
+                        dict(r)
+                        for r in conn.execute(
+                            "SELECT * FROM mcp_events ORDER BY seq DESC LIMIT ?",
+                            (MAX_ACTIVITY_EVENTS,),
+                        ).fetchall()
+                    ]
+                events_asc = list(reversed(rows))
+                latest_seq = int(events_asc[-1]["seq"]) if events_asc else 0
+            else:
+                events_asc = self._events
+                latest_seq = self._event_seq
+
+            delta = [dict(ev) for ev in events_asc if int(ev["seq"]) > after_seq]
             if len(delta) > bounded_limit:
                 delta = delta[-bounded_limit:]
 
             closed_keys: set[tuple[str, str]] = set()
             active_event: dict[str, Any] | None = None
-            for ev in reversed(self._events):
+            for ev in reversed(events_asc):
                 key = (str(ev["session_id"]), str(ev["tool_name"]))
                 if ev["phase"] in {"completed", "error"}:
                     closed_keys.add(key)
@@ -261,10 +447,10 @@ class McpSessionRegistry:
                     active_event = dict(ev)
                     break
 
-            latest_event = dict(self._events[-1]) if self._events else None
+            latest_event = dict(events_asc[-1]) if events_asc else None
             snap = self.snapshot(now=ts)
             return {
-                "latest_seq": self._event_seq,
+                "latest_seq": latest_seq,
                 "active_event": active_event,
                 "latest_event": latest_event,
                 "events": delta,
@@ -272,4 +458,4 @@ class McpSessionRegistry:
             }
 
 
-mcp_session_registry = McpSessionRegistry()
+mcp_session_registry = McpSessionRegistry(persist=True)

@@ -16,7 +16,9 @@ from app.config import config
 from app.services import state as sm
 from app.services import video as video_service
 from app.utils import utils
-from studio.backend import hw_codec, project_store, whisper_http
+from studio.backend import hw_codec, project_store, r2_storage, whisper_http
+from studio.backend.routers import auth as auth_router
+from studio.backend.routers import worker as worker_router
 
 router = APIRouter()
 
@@ -89,15 +91,24 @@ def get_bootstrap() -> dict[str, object]:
         "device": str(whisper_snapshot.get("device") or "cpu"),
     }
     store_counts = project_store.get_store_counts()
+    studio_role = os.environ.get("STUDIO_ROLE", "standalone").strip().lower() or "standalone"
 
     return {
         "app_name": "MoneyPrinterProMaxPlus",
         "upstream_version": __version__,
+        "studio_role": studio_role,
+        "auth_enabled": (
+            auth_router.user_count() > 0
+            or bool(os.environ.get("STUDIO_SESSION_TOKEN", "").strip())
+            or os.environ.get("STUDIO_REQUIRE_AUTH", "").strip() == "1"
+        ),
         "runtime_root": str(paths.runtime_root()),
         "storage_root": str(paths.storage_root()),
         "configured_storage_dir": str(configured_dir) if configured_dir else "",
         "desktop_mode": desktop_mode,
         "remote_mode": remote_mode,
+        "r2": r2_storage.r2_status_summary(),
+        "workers": worker_router.get_worker_summary(),
         "ffmpeg_ready": ffmpeg_ready,
         "ffmpeg_path": ffmpeg_bin,
         "redis_enabled": bool(app_snapshot.get("enable_redis", False)),

@@ -17,7 +17,7 @@ import requests
 from app.config import config
 from app.models.schema import VideoAspect
 from app.services import material as material_service
-from studio.backend import flow_bridge, project_store, timeline_store
+from studio.backend import flow_bridge, project_store, provider_registry, r2_storage, timeline_store
 from studio.backend.errors import StudioHttpError
 
 _JOBS_LOCK = threading.Lock()
@@ -121,12 +121,34 @@ def _is_generator_configured(generator_id: str) -> bool:
             return bool(str(metaso_minimax.get_api_key() or "").strip())
         except Exception:
             return False
+    if gid.startswith("custom_video_"):
+        return provider_registry.is_custom_provider_ready(gid)
     return False
 
 
 def list_flow_generators() -> list[dict[str, Any]]:
-    """Return available Flow video generators paired with live API-key configuration status."""
-    return [{**spec, "configured": _is_generator_configured(spec["id"])} for spec in FLOW_GENERATOR_SPECS]
+    """Return available Flow video generators paired with built-in and custom API readiness."""
+    rows: list[dict[str, Any]] = [
+        {**spec, "configured": _is_generator_configured(spec["id"]), "is_custom": False}
+        for spec in FLOW_GENERATOR_SPECS
+    ]
+    for prof in provider_registry.list_provider_profiles(category="video"):
+        if not prof.get("enabled"):
+            continue
+        cfg = prof.get("config") or {}
+        rows.append(
+            {
+                "id": prof["id"],
+                "label": prof["label"],
+                "requires_key": bool(cfg.get("requires_api_key", True)),
+                "configured": provider_registry.is_custom_provider_ready(prof["id"]),
+                "supports_start_frame": bool(cfg.get("supports_start_frame", False)),
+                "settings_section": "providers",
+                "hint_vi": f"Custom Video API ({prof['adapter']})",
+                "is_custom": True,
+            }
+        )
+    return rows
 
 
 def _aspect_enum(aspect: str) -> VideoAspect:
@@ -554,7 +576,18 @@ def _generate_one_slot_clip(
     dest_path = flow_bridge.reserve_slot_take_path(inbox_dir, slot_index, generator_id, ".mp4")
 
     try:
-        if generator_id == "gemini_veo":
+        if generator_id.startswith("custom_video_"):
+            provider_registry.run_custom_video_provider(
+                generator_id,
+                prompt=prompt,
+                duration_sec=dur_sec,
+                aspect=tl["aspect"],
+                resolution=tl["resolution"],
+                start_image=start_img,
+                dest_path=dest_path,
+                cancel_event=cancel_event,
+            )
+        elif generator_id == "gemini_veo":
             _run_gemini_veo(
                 prompt=prompt,
                 duration_sec=dur_sec,
@@ -574,6 +607,10 @@ def _generate_one_slot_clip(
                 aspect=tl["aspect"],
                 dest_path=dest_path,
             )
+
+        if r2_storage.is_r2_enabled() and dest_path.is_file():
+            r2_key = r2_storage.build_r2_key("timeline", timeline_id, dest_path.name, bucket="inbox")
+            r2_storage.upload_file(dest_path, r2_key, category="timeline", entity_id=timeline_id)
 
         with timeline_store._timeline_lock(timeline_id):
             latest_tl = timeline_store._read_timeline_locked(timeline_id)
@@ -595,6 +632,10 @@ def _generate_one_slot_clip(
     except Exception as exc:
         raw_msg = getattr(exc, "message", None)
         msg = str(raw_msg if raw_msg else exc).strip()[:240]
+        if r2_storage.is_r2_enabled() and dest_path.is_file():
+            r2_key = r2_storage.build_r2_key("timeline", timeline_id, dest_path.name, bucket="inbox")
+            r2_storage.upload_file(dest_path, r2_key, category="timeline", entity_id=timeline_id)
+
         with timeline_store._timeline_lock(timeline_id):
             latest_tl = timeline_store._read_timeline_locked(timeline_id)
             for item in latest_tl["flow_slots"]:

@@ -98,6 +98,33 @@ def _serialize_llm_providers() -> list[dict[str, Any]]:
                 ),
             }
         )
+    from studio.backend import provider_registry
+
+    for prof in provider_registry.list_provider_profiles(category="llm"):
+        if not prof.get("enabled"):
+            continue
+        cfg = prof.get("config") or {}
+        providers.append(
+            {
+                "provider_id": prof["id"],
+                "default_label": prof["label"],
+                "adapter": prof["adapter"],
+                "api_key_url": "",
+                "default_model": str(cfg.get("default_model") or "gpt-4o-mini"),
+                "default_base_url": str(cfg.get("base_url") or ""),
+                "model_docs_url": "",
+                "requires_api_key": True,
+                "requires_model_name": True,
+                "requires_base_url": True,
+                "show_api_key": True,
+                "show_base_url": True,
+                "extra_fields": [],
+                "endpoints": [],
+                "default_endpoint_id": "",
+                "international_endpoint_id": "",
+                "is_custom": True,
+            }
+        )
     return providers
 
 
@@ -222,6 +249,22 @@ def _serialize_voice_groups() -> list[dict[str, Any]]:
             "voices": _safe_voice_list(voice_service.get_voxcpm_voices),
         },
     ]
+    from studio.backend import provider_registry
+
+    for prof in provider_registry.list_provider_profiles(category="tts"):
+        if not prof.get("enabled"):
+            continue
+        cfg = prof.get("config") or {}
+        voices = [f"{prof['id']}:{v}" for v in (cfg.get("voices") or ["alloy"]) if str(v).strip()]
+        if voices:
+            groups.append(
+                {
+                    "provider": prof["id"],
+                    "label": prof["label"],
+                    "supports_rate": bool(cfg.get("supports_rate", True)),
+                    "voices": voices,
+                }
+            )
     return groups
 
 

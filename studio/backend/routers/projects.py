@@ -6,10 +6,10 @@ import base64
 from typing import Any
 
 from fastapi import APIRouter, File, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from studio.backend import project_store, timeline_store
+from studio.backend import project_store, r2_storage, timeline_store
 from studio.backend.errors import StudioHttpError
 
 router = APIRouter()
@@ -283,8 +283,13 @@ def get_ingredient_media(
     ingredient_id: str,
     filename: str,
     download: bool = Query(default=False),
-) -> FileResponse:
-    """Serve stored reference image or generated video poster inside ingredient storage."""
+) -> Any:
+    """Serve stored reference image or generated video poster inside ingredient storage (or 307 to R2)."""
+    if r2_storage.is_r2_enabled():
+        r2_key = r2_storage.build_r2_key("ingredient", ingredient_id, filename)
+        r2_url = r2_storage.presign_read_url(r2_key, download_name=filename if download else "")
+        if r2_url:
+            return RedirectResponse(url=r2_url, status_code=307, headers={"Cache-Control": "private, max-age=300"})
     target = project_store.resolve_ingredient_media_file(ingredient_id, filename)
     headers = {"Cache-Control": "private, no-cache"}
     if download:

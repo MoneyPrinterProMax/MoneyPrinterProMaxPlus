@@ -13,7 +13,7 @@ from PIL import ImageFont
 
 from app.services import state as sm
 from app.utils import utils
-from studio.backend import continuity, hw_codec, project_store, timeline_store
+from studio.backend import continuity, hw_codec, project_store, r2_storage, timeline_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.log_buffer import log_buffer
 
@@ -503,6 +503,21 @@ def _execute_timeline_render(
         media_dir.mkdir(parents=True, exist_ok=True)
         preview_name = f"preview_{uuid.uuid4().hex[:8]}.mp4"
         shutil.copy2(out_path, media_dir / preview_name)
+
+    if r2_storage.is_r2_enabled():
+        r2_storage.upload_file(
+            out_path,
+            r2_storage.build_r2_key("task", task_id, out_filename),
+            category="task",
+            entity_id=task_id,
+        )
+        if preview_name and (tl_dir / "media" / preview_name).is_file():
+            r2_storage.upload_file(
+                tl_dir / "media" / preview_name,
+                r2_storage.build_r2_key("timeline", timeline_id, preview_name, bucket="media"),
+                category="timeline",
+                entity_id=timeline_id,
+            )
 
     timeline_store.record_timeline_render_result(
         timeline_id,

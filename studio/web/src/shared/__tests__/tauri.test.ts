@@ -1,17 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@tauri-apps/api/core", () => ({
-  convertFileSrc: vi.fn((path: string) => `asset://localhost/${encodeURIComponent(path)}`),
-  invoke: vi.fn(),
-}));
-
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import {
   clearRemoteBackend,
-  DEFAULT_LOCAL_BACKEND_URL,
   downloadMediaFile,
   getBackendInfo,
   isLoopbackBackendUrl,
+  isTauriRuntime,
   LOCAL_SERVER_ID,
   loadServerProfiles,
   loadStoredRemoteBackend,
@@ -26,21 +20,16 @@ import {
   upsertServerProfile,
 } from "../tauri";
 
-function setTauriFlag(enabled: boolean) {
-  const win = window as unknown as Record<string, unknown>;
-  if (enabled) {
-    win.__TAURI_INTERNALS__ = {};
-  } else {
-    delete win.__TAURI_INTERNALS__;
-  }
-}
-
-describe("tauri server profiles, connection and media helpers", () => {
+describe("web runtime server profiles, connection and media helpers", () => {
   afterEach(() => {
-    setTauriFlag(false);
     localStorage.clear();
     resetBackendInfoCache();
     vi.clearAllMocks();
+    vi.restoreAllMocks();
+  });
+
+  it("reports web-only runtime instead of Tauri", () => {
+    expect(isTauriRuntime()).toBe(false);
   });
 
   it("normalizes and validates backend URLs and loopback detection", () => {
@@ -59,24 +48,15 @@ describe("tauri server profiles, connection and media helpers", () => {
     expect(isLoopbackBackendUrl("https://render-pc.tailnet.ts.net")).toBe(false);
   });
 
-  it("persists remote backend config and uses it in Tauri thin-client mode", async () => {
-    setTauriFlag(true);
-    vi.mocked(invoke).mockResolvedValue({
-      baseUrl: "",
-      token: "",
-      mode: "remote",
-    });
-
-    // Fresh Tauri thin-client defaults to local loopback backend (isRemote=false).
+  it("persists remote backend config and uses same-origin by default in web mode", async () => {
     const initial = await getBackendInfo();
     expect(initial).toEqual({
       serverId: LOCAL_SERVER_ID,
       serverName: "Máy này",
-      baseUrl: DEFAULT_LOCAL_BACKEND_URL,
+      baseUrl: "",
       token: "",
       mode: "local",
       isRemote: false,
-      configuredByEnv: false,
     });
 
     resetBackendInfoCache();
@@ -105,13 +85,6 @@ describe("tauri server profiles, connection and media helpers", () => {
   });
 
   it("supports switching saved multi-server profiles and protecting local profile", async () => {
-    setTauriFlag(true);
-    vi.mocked(invoke).mockResolvedValue({
-      baseUrl: "",
-      token: "",
-      mode: "remote",
-    });
-
     const gpu = upsertServerProfile(
       {
         name: "RX 6600 Studio",
@@ -137,12 +110,11 @@ describe("tauri server profiles, connection and media helpers", () => {
     expect(backLocal).toMatchObject({
       serverId: LOCAL_SERVER_ID,
       serverName: "Máy này",
-      baseUrl: DEFAULT_LOCAL_BACKEND_URL,
+      baseUrl: "",
       mode: "local",
       isRemote: false,
     });
 
-    // Cannot delete protected local profile; deleting active remote falls back to local.
     removeServerProfile(LOCAL_SERVER_ID);
     expect(loadServerProfiles().profiles).toHaveLength(2);
     selectServerProfile(gpu.id);
@@ -151,19 +123,14 @@ describe("tauri server profiles, connection and media helpers", () => {
     expect(afterDelete.profiles).toHaveLength(1);
   });
 
-  it("resolves media URLs safely across local and remote Tauri modes", () => {
-    setTauriFlag(true);
-
+  it("resolves media URLs safely without leaking tokens or calling local asset protocol", () => {
     const localBackend = {
       baseUrl: "http://127.0.0.1:23262",
       token: "tok-local",
       mode: "local" as const,
       isRemote: false,
     };
-    expect(resolveMediaSrc("C:\\Videos\\final-1.mp4", localBackend)).toBe(
-      "asset://localhost/C%3A%5CVideos%5Cfinal-1.mp4",
-    );
-    expect(convertFileSrc).toHaveBeenCalledTimes(1);
+    expect(resolveMediaSrc("C:\\Videos\\final-1.mp4", localBackend)).toBe("");
     expect(resolveMediaSrc("/tasks/abc/final-1.mp4", localBackend)).toBe(
       "http://127.0.0.1:23262/tasks/abc/final-1.mp4?studio_token=tok-local",
     );
@@ -177,11 +144,6 @@ describe("tauri server profiles, connection and media helpers", () => {
     expect(resolveMediaSrc("/tasks/abc/final-1.mp4", remoteBackend)).toBe(
       "https://render-pc.tailnet.ts.net/tasks/abc/final-1.mp4?studio_token=tok-remote",
     );
-    // Remote mode never feeds server-side file paths into local asset:// protocol.
-    resolveMediaSrc("C:\\Videos\\final-1.mp4", remoteBackend);
-    expect(convertFileSrc).toHaveBeenCalledTimes(1);
-
-    // Do not leak studio_token onto unrelated third-party URLs.
     expect(resolveMediaSrc("https://cdn.example.com/clip.mp4", remoteBackend)).toBe(
       "https://cdn.example.com/clip.mp4",
     );
@@ -208,16 +170,19 @@ describe("tauri server profiles, connection and media helpers", () => {
     );
   });
 
-  it("opens only http/https URLs in the external browser", async () => {
-    setTauriFlag(true);
-    vi.mocked(invoke).mockResolvedValue(undefined);
+  it("opens only http/https URLs via window.open", async () => {
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
     await openExternalUrl(" https://youtu.be/demo123 ");
-    expect(invoke).toHaveBeenCalledWith("open_external_url", { url: "https://youtu.be/demo123" });
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://youtu.be/demo123",
+      "_blank",
+      "noopener,noreferrer",
+    );
     await expect(openExternalUrl("file:///C:/secret.txt")).rejects.toThrow();
     await expect(openExternalUrl("javascript:alert(1)")).rejects.toThrow();
   });
 
-  it("downloads media via blob URL without navigating top-level window", async () => {
+  it("downloads media via blob URL with include credentials", async () => {
     const origFetch = globalThis.fetch;
     const origCreateObjectUrl = URL.createObjectURL;
     const origRevokeObjectUrl = URL.revokeObjectURL;
@@ -227,17 +192,22 @@ describe("tauri server profiles, connection and media helpers", () => {
     ) {
       clicked.push({ href: this.href, download: this.download });
     });
-    URL.createObjectURL = vi.fn(() => "blob:tauri.localhost/test-blob-1");
+    URL.createObjectURL = vi.fn(() => "blob:http://localhost/test-blob-1");
     URL.revokeObjectURL = vi.fn();
 
     try {
-      globalThis.fetch = vi.fn(async () => new Response(new Blob(["img"]), { status: 200 }));
+      const fetchMock = vi.fn(async () => new Response(new Blob(["img"]), { status: 200 }));
+      globalThis.fetch = fetchMock;
       await downloadMediaFile(
         "http://127.0.0.1:23262/api/studio/ingredients/media/ing_1/nha_hoang.jpg?download=1",
         "nha_hoang.jpg",
       );
+      expect(fetchMock).toHaveBeenCalledWith(
+        "http://127.0.0.1:23262/api/studio/ingredients/media/ing_1/nha_hoang.jpg?download=1",
+        { credentials: "include" },
+      );
       expect(clicked).toEqual([
-        { href: "blob:tauri.localhost/test-blob-1", download: "nha_hoang.jpg" },
+        { href: "blob:http://localhost/test-blob-1", download: "nha_hoang.jpg" },
       ]);
 
       globalThis.fetch = vi.fn(async () => new Response("not found", { status: 404 }));

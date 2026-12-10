@@ -207,7 +207,15 @@ def resolve_clip_source_path(clip: dict[str, Any], *, timeline_id: str = "") -> 
         fname = validate_safe_id(Path(str(clip.get("filename") or "")).name, "filename")
         base_dir = Path(utils.storage_dir("local_videos", create=True)).resolve()
         candidate = (base_dir / fname).resolve()
-        if not candidate.is_relative_to(base_dir) or not candidate.is_file():
+        if not candidate.is_relative_to(base_dir):
+            raise StudioHttpError(404, f"Không tìm thấy tư liệu '{fname}'", "MATERIAL_NOT_FOUND")
+        if not candidate.is_file():
+            from studio.backend import r2_storage
+
+            if r2_storage.is_r2_enabled():
+                r2_key = r2_storage.build_r2_key("material", "local_videos", fname)
+                r2_storage.download_to_path(r2_key, candidate)
+        if not candidate.is_file():
             raise StudioHttpError(404, f"Không tìm thấy tư liệu '{fname}'", "MATERIAL_NOT_FOUND")
         return candidate, _classify_path(candidate)
 
@@ -285,11 +293,20 @@ def resolve_timeline_media_file(timeline_id: str, bucket: str, filename: str) ->
     """Resolve stored frame, synthesized audio, Flow inbox clip, or end-frame PNG inside timelines/<id>/."""
     if bucket not in {"frames", "media", "inbox", "end_frames"}:
         raise StudioHttpError(404, "Không tìm thấy thư mục media", "MEDIA_NOT_FOUND")
-    tdir = timeline_dir(timeline_id)
+    tid = validate_safe_id(timeline_id, "timeline_id")
+    tdir = timeline_dir(tid)
     fname = validate_safe_id(filename, "filename")
     bucket_dir = (tdir / "inbox" / "end_frames").resolve() if bucket == "end_frames" else (tdir / bucket).resolve()
     candidate = (bucket_dir / fname).resolve()
-    if not candidate.is_relative_to(bucket_dir) or not candidate.is_file():
+    if not candidate.is_relative_to(bucket_dir):
+        raise StudioHttpError(404, "Không tìm thấy tệp media", "MEDIA_NOT_FOUND")
+    if not candidate.is_file():
+        from studio.backend import r2_storage
+
+        if r2_storage.is_r2_enabled():
+            r2_key = r2_storage.build_r2_key("timeline", tid, fname, bucket=bucket)
+            r2_storage.download_to_path(r2_key, candidate)
+    if not candidate.is_file():
         raise StudioHttpError(404, "Không tìm thấy tệp media", "MEDIA_NOT_FOUND")
     return candidate
 

@@ -11,15 +11,16 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 import anyio
 from pydantic import BaseModel, Field
 
 from app import desktop_storage
 from app.services import bgm as bgm_service
 from app.utils import utils
-from studio.backend import continuity, flow_bridge, flow_generator, project_store, timeline_renderer, timeline_store
+from studio.backend import cloud_concat, continuity, flow_bridge, flow_generator, project_store, r2_storage, timeline_renderer, timeline_store
 from studio.backend.errors import StudioHttpError
+from studio.backend.routers import worker as worker_router
 
 router = APIRouter()
 
@@ -143,6 +144,7 @@ class TimelineSynthesizeBeatsRequest(BaseModel):
 class TimelineRenderRequest(BaseModel):
     quality: str = Field(default="final", max_length=16)
     force_bypass_continuity: bool = False
+    render_target: str = Field(default="auto", max_length=24)
     wait: bool = False
 
 
@@ -239,8 +241,37 @@ def synthesize_timeline_beats_route(
 def render_timeline_route(
     timeline_id: str, body: TimelineRenderRequest | None = None
 ) -> dict[str, Any]:
-    """Validate Continuity Gate and compile multi-track Timeline via FFmpeg."""
+    """Compile and render multi-track Timeline via local FFmpeg, VPS cloud_fast concat, or Windows Worker queue."""
     req = body or TimelineRenderRequest()
+    target = str(req.render_target or "auto").strip().lower()
+    if target == "cloud_fast":
+        return cloud_concat.start_cloud_fast_concat(
+            timeline_id,
+            quality=req.quality,
+            wait=req.wait,
+        )
+    if target == "windows_worker":
+        tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+        return worker_router.enqueue_worker_job(
+            job_type="timeline_render",
+            timeline_id=timeline_id,
+            payload={
+                "quality": req.quality,
+                "force_bypass_continuity": req.force_bypass_continuity,
+            },
+            subject=str(tl.get("name") or "Render Timeline"),
+            project_id=str(tl.get("project_id") or "default"),
+            aspect=str(tl.get("aspect") or "9:16"),
+        )
+    if target == "auto" and os.environ.get("STUDIO_ROLE", "standalone").strip().lower() == "gateway":
+        tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+        has_complex_nle = bool(tl.get("t1_items") or tl.get("v2_clips") or tl.get("a1_clips") or tl.get("a2_clips"))
+        if not has_complex_nle:
+            return cloud_concat.start_cloud_fast_concat(
+                timeline_id,
+                quality=req.quality,
+                wait=req.wait,
+            )
     return timeline_renderer.start_timeline_render(
         timeline_id,
         quality=req.quality,
@@ -249,9 +280,27 @@ def render_timeline_route(
     )
 
 
+@router.post("/timelines/{timeline_id}/concat-cloud")
+def concat_timeline_cloud_route(
+    timeline_id: str, body: TimelineRenderRequest | None = None
+) -> dict[str, Any]:
+    """Run lightweight FFmpeg scene concatenation on VPS Gateway and upload final MP4 to R2."""
+    req = body or TimelineRenderRequest()
+    return cloud_concat.start_cloud_fast_concat(
+        timeline_id,
+        quality=req.quality,
+        wait=req.wait,
+    )
+
+
 @router.get("/timelines/media/{timeline_id}/{bucket}/{filename}")
-def get_timeline_media(timeline_id: str, bucket: str, filename: str) -> FileResponse:
-    """Serve Timeline boundary frames, synthesized/preview media, Flow inbox clips, and end-frames."""
+def get_timeline_media(timeline_id: str, bucket: str, filename: str) -> Any:
+    """Serve Timeline media or 307 redirect to presigned R2 GET URL when stored in Cloudflare R2."""
+    if bucket in {"frames", "media", "inbox", "end_frames"} and r2_storage.is_r2_enabled():
+        r2_key = r2_storage.build_r2_key("timeline", timeline_id, filename, bucket=bucket)
+        r2_url = r2_storage.presign_read_url(r2_key)
+        if r2_url:
+            return RedirectResponse(url=r2_url, status_code=307, headers={"Cache-Control": "private, max-age=300"})
     target = continuity.resolve_timeline_media_file(timeline_id, bucket, filename)
     return FileResponse(target, headers={"Cache-Control": "private, max-age=3600"})
 
@@ -321,6 +370,9 @@ async def upload_flow_inbox_files_route(
             if written <= 0:
                 raise StudioHttpError(400, f"Tệp '{safe_name}' bị rỗng", "EMPTY_UPLOAD")
             os.replace(tmp_path, dest_path)
+            if r2_storage.is_r2_enabled():
+                r2_key = r2_storage.build_r2_key("timeline", timeline_id, safe_name, bucket="inbox")
+                r2_storage.upload_file(dest_path, r2_key, category="timeline", entity_id=timeline_id)
             uploaded_names.append(safe_name)
             if slot_index is not None:
                 with timeline_store._timeline_lock(timeline_id):

@@ -248,6 +248,12 @@ def patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
     if not config.try_save_config():
         saved_immediately = False
 
+    from studio.backend import provider_registry
+
+    provider_registry.save_builtin_settings_snapshot(
+        {name: config.snapshot_config_with_pending(getter()) for name, getter in _EDITABLE_SECTIONS.items()}
+    )
+
     clear_catalog_cache()
     result = _read_all_settings()
     result["saved_immediately"] = saved_immediately
@@ -358,6 +364,19 @@ def test_llm_connection() -> dict[str, Any]:
     """Run a fast bounded connection probe against the configured LLM provider."""
     app_snapshot = config.snapshot_config_with_pending(config.app)
     provider_id = str(app_snapshot.get("llm_provider") or "moonshot").lower()
+    if provider_id.startswith("custom_llm_"):
+        from studio.backend import provider_registry
+
+        prof = provider_registry.get_provider_profile(provider_id)
+        model_name = str(((prof or {}).get("config") or {}).get("default_model") or "")
+        probe = provider_registry.test_custom_provider(provider_id)
+        return {
+            "ok": bool(probe.get("ok")),
+            "provider": provider_id,
+            "model": model_name,
+            "latency_ms": int(probe.get("latency_ms") or 0),
+            "message": "OK" if probe.get("ok") else str(probe.get("message") or "Connection failed"),
+        }
     spec = get_llm_provider(provider_id)
     model_name = (
         spec.resolve_model_name(app_snapshot.get(spec.config_key("model_name")))

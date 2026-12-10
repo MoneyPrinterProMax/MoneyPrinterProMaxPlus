@@ -1,12 +1,18 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Copy, Minus, Server, Square, X } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Bot, Cloud, FolderKanban, History, Layers, LogOut, Server, Settings } from "lucide-react";
+import type { ReactNode } from "react";
 import type { BootstrapInfo } from "../../shared/api";
 import { VI } from "../../shared/i18n";
-import { isTauriRuntime, startWindowDrag } from "../../shared/tauri";
+import { AppButton } from "../ui/AppButton";
 import { AppLogo } from "../ui/AppLogo";
 
-export type StudioTab = "projects" | "studio" | "canvas" | "ingredients" | "tasks" | "settings";
+export type StudioTab =
+  | "agent"
+  | "projects"
+  | "studio"
+  | "canvas"
+  | "ingredients"
+  | "tasks"
+  | "settings";
 
 interface StudioShellProps {
   activeTab: StudioTab;
@@ -18,6 +24,7 @@ interface StudioShellProps {
   backendError?: boolean;
   isRemote?: boolean;
   onOpenConnection?: () => void;
+  onLogout?: () => void;
   headerRightSlot?: ReactNode;
   children: ReactNode;
 }
@@ -31,95 +38,42 @@ export function StudioShell({
   backendStarting = false,
   backendError = false,
   onOpenConnection,
+  onLogout,
   headerRightSlot,
   children,
 }: StudioShellProps) {
-  const isDesktop = isTauriRuntime();
-  const [isMaximized, setIsMaximized] = useState(false);
-  const headerRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (!isDesktop) return;
-    let active = true;
-    let rafId = 0;
-    let unlisten: (() => void) | undefined;
-
-    try {
-      const appWindow = getCurrentWindow();
-      const syncMaximized = () => {
-        if (rafId) return;
-        rafId = window.requestAnimationFrame(() => {
-          rafId = 0;
-          void appWindow
-            .isMaximized()
-            .then((maximized) => {
-              if (active) setIsMaximized(maximized);
-            })
-            .catch(() => {});
-        });
-      };
-
-      syncMaximized();
-      void appWindow
-        .onResized(syncMaximized)
-        .then((fn) => {
-          if (active) {
-            unlisten = fn;
-          } else {
-            fn();
-          }
-        })
-        .catch(() => {});
-    } catch {
-      // Ignore outside Tauri runtime.
-    }
-
-    return () => {
-      active = false;
-      if (rafId) window.cancelAnimationFrame(rafId);
-      unlisten?.();
-    };
-  }, [isDesktop]);
-
-  useEffect(() => {
-    const headerEl = headerRef.current;
-    if (!isDesktop || !headerEl) return;
-
-    const handleMouseDown = (event: MouseEvent) => {
-      if (event.button !== 0) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("button, a, input, select, textarea, [role='button'], [data-no-drag]")) {
-        return;
-      }
-      event.preventDefault();
-      if (event.detail === 2) {
-        void getCurrentWindow().toggleMaximize();
-        return;
-      }
-      if (event.detail === 1) {
-        void startWindowDrag().catch(() => {});
-      }
-    };
-
-    headerEl.addEventListener("mousedown", handleMouseDown);
-    return () => {
-      headerEl.removeEventListener("mousedown", handleMouseDown);
-    };
-  }, [isDesktop]);
-
-  const navItems: Array<{ key: StudioTab; label: string; count?: number }> = [
-    { key: "projects", label: VI.projectLabel, count: bootstrap?.project_count },
-    { key: "ingredients", label: VI.tabIngredients, count: bootstrap?.ingredient_count },
-    { key: "tasks", label: VI.tabTasks, count: bootstrap?.total_task_count },
-    { key: "settings", label: VI.tabSettings },
+  const navItems: Array<{ key: StudioTab; label: string; icon: ReactNode; count?: number }> = [
+    { key: "agent", label: VI.tabAgent, icon: <Bot className="size-4 shrink-0" /> },
+    {
+      key: "projects",
+      label: VI.tabProjects,
+      icon: <FolderKanban className="size-4 shrink-0" />,
+      count: bootstrap?.project_count,
+    },
+    {
+      key: "ingredients",
+      label: VI.tabIngredients,
+      icon: <Layers className="size-4 shrink-0" />,
+      count: bootstrap?.ingredient_count,
+    },
+    {
+      key: "tasks",
+      label: VI.tabTasks,
+      icon: <History className="size-4 shrink-0" />,
+      count: bootstrap?.total_task_count,
+    },
+    { key: "settings", label: VI.tabSettings, icon: <Settings className="size-4 shrink-0" /> },
   ];
 
   const isEdgeLayout = edgeToEdge || activeTab === "canvas" || activeTab === "settings";
-
+  const r2Enabled = bootstrap?.r2?.enabled ?? false;
+  const workerOnline = bootstrap?.workers?.online_count ?? 0;
   const activeServerLabel = serverName || bootstrap?.machine?.hostname || VI.localServerName;
-  const serverPillText = bootstrap?.video_codec_effective
-    ? `${activeServerLabel} · ${bootstrap.video_codec_effective}`
-    : activeServerLabel;
+  const serverPillText = r2Enabled
+    ? `R2 · ${workerOnline > 0 ? `${workerOnline} Worker` : "Cloud"}`
+    : bootstrap?.video_codec_effective
+      ? `${activeServerLabel} · ${bootstrap.video_codec_effective}`
+      : activeServerLabel;
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
@@ -129,19 +83,17 @@ export function StudioShell({
       >
         Chuyển tới nội dung chính
       </a>
-      <header
-        ref={headerRef}
-        className="z-40 flex h-11 w-full shrink-0 items-center border-b border-border bg-sidebar select-none"
-      >
+
+      <header className="z-40 flex h-11 w-full shrink-0 items-center justify-between border-b border-border bg-sidebar select-none">
         <div className="flex min-w-0 flex-1 items-center gap-1 pl-2 sm:gap-2 sm:pl-3.5">
-          <AppLogo appName={VI.brandName} size="sm" onClick={() => onTabChange("projects")} />
+          <AppLogo appName={VI.brandName} size="sm" onClick={() => onTabChange("agent")} />
           <span
             aria-hidden="true"
-            className="mx-0.5 hidden h-4 w-px shrink-0 bg-border-strong sm:block"
+            className="mx-0.5 hidden h-4 w-px shrink-0 bg-border-strong md:block"
           />
           <nav
             aria-label="Điều hướng chính"
-            className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto sm:gap-1"
+            className="hidden min-w-0 flex-1 items-center gap-1 overflow-x-auto md:flex"
           >
             {navItems.map((item) => {
               const active =
@@ -154,7 +106,7 @@ export function StudioShell({
                   aria-current={active ? "page" : undefined}
                   onClick={() => onTabChange(item.key)}
                   className={[
-                    "ui-transition inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-1.5 text-xs whitespace-nowrap sm:h-8 sm:px-2.5 sm:text-[13px]",
+                    "ui-transition inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] px-2.5 text-[13px] whitespace-nowrap",
                     active
                       ? "bg-accent-soft font-semibold text-accent-fg"
                       : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -162,7 +114,7 @@ export function StudioShell({
                 >
                   <span>{item.label}</span>
                   {typeof item.count === "number" && item.count > 0 && (
-                    <span className="tabular-nums hidden rounded-full bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline-block">
+                    <span className="tabular-nums rounded-full bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
                       {item.count}
                     </span>
                   )}
@@ -172,102 +124,73 @@ export function StudioShell({
           </nav>
         </div>
 
-        <div className="flex h-full shrink-0 items-center">
-          {(headerRightSlot ||
-            backendStarting ||
-            backendError ||
-            Boolean(onOpenConnection) ||
-            (bootstrap && !bootstrap.ffmpeg_ready)) && (
-            <div className="flex items-center gap-1 px-1.5 sm:gap-1.5 sm:px-2.5">
-              {headerRightSlot}
-              {backendStarting && !backendError && (
-                <span
-                  role="status"
-                  className="hidden rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline-flex"
-                >
-                  {VI.engineStarting}
-                </span>
-              )}
-              {bootstrap && !bootstrap.ffmpeg_ready && (
-                <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-medium text-warning-fg">
-                  {VI.ffmpegMissing}
-                </span>
-              )}
-              {onOpenConnection && !backendError && (
-                <button
-                  type="button"
-                  title={serverPillText}
-                  aria-label={serverPillText}
-                  onClick={onOpenConnection}
-                  className="ui-transition inline-flex h-7 items-center gap-1 rounded-full border border-border bg-secondary px-2 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
-                >
-                  <Server className="size-3 shrink-0" />
-                  <span className="hidden max-w-40 truncate md:inline">{serverPillText}</span>
-                </button>
-              )}
-              {backendError &&
-                (onOpenConnection ? (
-                  <span role="status" className="inline-flex">
-                    <button
-                      type="button"
-                      title={`${activeServerLabel} · ${VI.engineOffline}`}
-                      aria-label={`${activeServerLabel} · ${VI.engineOffline}`}
-                      onClick={onOpenConnection}
-                      className="ui-transition inline-flex h-7 items-center gap-1 rounded-full bg-destructive-soft px-2 text-[11px] font-medium text-destructive-fg hover:opacity-90"
-                    >
-                      <Server className="size-3 shrink-0" />
-                      <span className="hidden max-w-40 truncate md:inline">
-                        {activeServerLabel} · {VI.engineOffline}
-                      </span>
-                    </button>
-                  </span>
-                ) : (
-                  <span
-                    role="status"
-                    className="hidden rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-medium text-destructive-fg sm:inline-flex"
-                  >
-                    {VI.engineOffline}
-                  </span>
-                ))}
-            </div>
+        <div className="flex h-full shrink-0 items-center gap-1 px-2 sm:gap-1.5 sm:px-3">
+          {headerRightSlot}
+
+          {backendStarting && !backendError && (
+            <span
+              role="status"
+              className="hidden rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline-flex"
+            >
+              {VI.engineStarting}
+            </span>
           )}
 
-          {isDesktop && (
-            <div className="flex h-full items-center border-l border-border">
+          {bootstrap && !bootstrap.ffmpeg_ready && (
+            <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-medium text-warning-fg">
+              {VI.ffmpegMissing}
+            </span>
+          )}
+
+          {onOpenConnection && !backendError && (
+            <button
+              type="button"
+              title={serverPillText}
+              aria-label={serverPillText}
+              onClick={onOpenConnection}
+              className="ui-transition inline-flex h-8 items-center gap-1 rounded-full border border-border bg-secondary px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary-hover"
+            >
+              {r2Enabled ? (
+                <Cloud className="size-3.5 shrink-0 text-success" />
+              ) : (
+                <Server className="size-3.5 shrink-0" />
+              )}
+              <span className="hidden max-w-40 truncate sm:inline">{serverPillText}</span>
+            </button>
+          )}
+
+          {backendError &&
+            (onOpenConnection ? (
               <button
                 type="button"
-                aria-label={VI.windowMinimize}
-                title={VI.windowMinimize}
-                onClick={() => {
-                  void getCurrentWindow().minimize();
-                }}
-                className="ui-transition inline-flex h-full w-11 items-center justify-center text-muted-foreground hover:bg-secondary hover:text-foreground"
+                title={`${activeServerLabel} · ${VI.engineOffline}`}
+                aria-label={`${activeServerLabel} · ${VI.engineOffline}`}
+                onClick={onOpenConnection}
+                className="ui-transition inline-flex h-8 items-center gap-1 rounded-full bg-destructive-soft px-2.5 text-[11px] font-medium text-destructive-fg hover:opacity-90"
               >
-                <Minus className="size-3.5" />
+                <Server className="size-3.5 shrink-0" />
+                <span className="hidden max-w-40 truncate sm:inline">{VI.engineOffline}</span>
               </button>
-              <button
-                type="button"
-                aria-label={isMaximized ? VI.windowRestore : VI.windowMaximize}
-                title={isMaximized ? VI.windowRestore : VI.windowMaximize}
-                onClick={() => {
-                  void getCurrentWindow().toggleMaximize();
-                }}
-                className="ui-transition inline-flex h-full w-11 items-center justify-center text-muted-foreground hover:bg-secondary hover:text-foreground"
+            ) : (
+              <span
+                role="status"
+                className="hidden rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-medium text-destructive-fg sm:inline-flex"
               >
-                {isMaximized ? <Copy className="size-3" /> : <Square className="size-3" />}
-              </button>
-              <button
-                type="button"
-                aria-label={VI.windowClose}
-                title={VI.windowClose}
-                onClick={() => {
-                  void getCurrentWindow().close();
-                }}
-                className="ui-transition inline-flex h-full w-11 items-center justify-center text-muted-foreground hover:bg-destructive hover:text-destructive-foreground"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
+                {VI.engineOffline}
+              </span>
+            ))}
+
+          {onLogout && (
+            <AppButton
+              size="sm"
+              variant="outline"
+              aria-label={VI.logoutBtn}
+              title={VI.logoutBtn}
+              iconLeft={<LogOut className="size-3.5" />}
+              onClick={onLogout}
+            >
+              <span className="hidden lg:inline">{VI.logoutBtn}</span>
+            </AppButton>
           )}
         </div>
       </header>
@@ -276,16 +199,39 @@ export function StudioShell({
         id="main-content"
         tabIndex={-1}
         className={[
-          "min-h-0 min-w-0 flex-1 focus:outline-none",
-          isEdgeLayout
-            ? "flex flex-col overflow-y-auto p-0 md:overflow-hidden"
-            : "overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 [scrollbar-gutter:stable]",
+          "min-h-0 min-w-0 flex-1 pb-[calc(3.5rem+env(safe-area-inset-bottom))] focus:outline-none md:pb-0",
+          isEdgeLayout ? "flex flex-col overflow-hidden p-0" : "overflow-y-auto px-4 py-4 sm:px-6",
         ].join(" ")}
       >
-        <div className={isEdgeLayout ? "flex min-h-0 w-full flex-1 flex-col" : "w-full"}>
-          {children}
-        </div>
+        {isEdgeLayout ? children : <div className="mx-auto w-full max-w-[1440px]">{children}</div>}
       </main>
+
+      {/* Mobile PWA Bottom Navigation */}
+      <nav
+        aria-label="Điều hướng di động"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border bg-sidebar pb-[env(safe-area-inset-bottom)] md:hidden"
+      >
+        {navItems.map((item) => {
+          const active =
+            activeTab === item.key ||
+            (item.key === "projects" && (activeTab === "studio" || activeTab === "canvas"));
+          return (
+            <button
+              key={item.key}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => onTabChange(item.key)}
+              className={[
+                "flex min-h-[52px] flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium [-webkit-tap-highlight-color:transparent]",
+                active ? "text-accent-fg" : "text-muted-foreground",
+              ].join(" ")}
+            >
+              {item.icon}
+              <span className="truncate max-w-full">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 }

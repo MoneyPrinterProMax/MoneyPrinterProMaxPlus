@@ -885,10 +885,16 @@ def upload_to_facebook(
 
 
 def _resolve_task_video_file(task_id: str, task: dict[str, Any], requested_file: str) -> Path:
+    from studio.backend import r2_storage
+
     base_dir = Path(utils.task_dir()).resolve()
     task_root = (base_dir / task_id).resolve()
-    if not task_root.is_dir() or not task_root.is_relative_to(base_dir):
+    if not task_root.is_relative_to(base_dir):
         raise StudioHttpError(404, "Không tìm thấy thư mục video", "TASK_DIR_NOT_FOUND")
+    if not task_root.is_dir():
+        if not r2_storage.is_r2_enabled():
+            raise StudioHttpError(404, "Không tìm thấy thư mục video", "TASK_DIR_NOT_FOUND")
+        task_root.mkdir(parents=True, exist_ok=True)
 
     cleaned_req = requested_file.strip()
     if cleaned_req:
@@ -906,6 +912,9 @@ def _resolve_task_video_file(task_id: str, task: dict[str, Any], requested_file:
             raise StudioHttpError(
                 403, "Đường dẫn tệp video nằm ngoài thư mục tác vụ", "FORBIDDEN_VIDEO_PATH"
             )
+        if not candidate.is_file() and r2_storage.is_r2_enabled():
+            r2_key = r2_storage.build_r2_key("task", task_id, candidate.name)
+            r2_storage.download_to_path(r2_key, candidate)
         if not candidate.is_file():
             raise StudioHttpError(404, "Không tìm thấy tệp video đã chọn", "VIDEO_NOT_FOUND")
         return candidate
@@ -915,12 +924,22 @@ def _resolve_task_video_file(task_id: str, task: dict[str, Any], requested_file:
         for item in task.get(key) or []:
             if not isinstance(item, str):
                 continue
-            if item.startswith("/tasks/"):
+            if item.startswith("r2://"):
+                fname = Path(item.removeprefix("r2://")).name
+                p = (task_root / fname).resolve()
+            elif item.startswith("/tasks/"):
                 p = (base_dir / item.removeprefix("/tasks/").lstrip("/")).resolve()
             else:
-                p = Path(item).resolve()
-            if p.is_relative_to(task_root) and p.is_file():
-                candidates.append(p)
+                p = (task_root / Path(item.replace("\\", "/")).name).resolve() if not Path(item).is_file() else Path(item).resolve()
+            if p.is_relative_to(task_root):
+                if not p.is_file() and r2_storage.is_r2_enabled():
+                    try:
+                        r2_key = r2_storage.build_r2_key("task", task_id, p.name)
+                        r2_storage.download_to_path(r2_key, p)
+                    except StudioHttpError:
+                        pass
+                if p.is_file():
+                    candidates.append(p)
     if not candidates:
         candidates = sorted(task_root.glob("final-*.mp4"))
 

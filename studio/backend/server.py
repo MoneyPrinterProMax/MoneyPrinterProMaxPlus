@@ -19,7 +19,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -41,6 +41,31 @@ _MEDIA_QUERY_AUTH_PREFIXES = (
     "/api/studio/ingredients/media/",
     "/api/studio/timelines/media/",
     "/api/studio/media/stream/",
+    "/api/studio/storage/presign-read",
+)
+_PUBLIC_AUTH_PATHS = frozenset(
+    {
+        "/api/studio/auth/status",
+        "/api/studio/auth/setup",
+        "/api/studio/auth/login",
+        "/api/studio/auth/logout",
+        "/api/studio/auth/mfa/totp",
+        "/api/studio/auth/mfa/passkey/options",
+        "/api/studio/auth/mfa/passkey/verify",
+        "/api/studio/auth/passkey/login/options",
+        "/api/studio/auth/passkey/login/verify",
+    }
+)
+_WORKER_ALLOWED_PREFIXES = (
+    "/ping",
+    "/api/studio/bootstrap",
+    "/api/studio/worker/",
+    "/api/studio/storage/",
+    "/api/studio/timelines/",
+    "/api/studio/ingredients/",
+    "/api/v1/download/",
+    "/api/v1/stream/",
+    "/tasks/",
 )
 
 
@@ -89,57 +114,136 @@ def _configure_runtime_env(*, desktop: bool, storage_default: str = "") -> None:
 
 
 class StudioAuthMiddleware(BaseHTTPMiddleware):
-    """Enforce per-session RAM-only token without touching config.app['api_key']."""
+    """Enforce cookie session, Argon2id + MFA gates, and scoped MCP/Worker/Session bearer tokens."""
 
-    def __init__(self, app: FastAPI, session_token: str | None) -> None:
+    def __init__(self, app: FastAPI, session_token: str | None, *, has_web_dist: bool = False) -> None:
         super().__init__(app)
         self._expected = (session_token or "").strip()
+        self._has_web_dist = has_web_dist
+
+    @staticmethod
+    def _forbidden(code: str, message: str) -> JSONResponse:
+        return JSONResponse(
+            status_code=403,
+            content={"code": code, "message": message},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @staticmethod
+    def _unauthorized(message: str = "Invalid studio session token") -> JSONResponse:
+        return JSONResponse(
+            status_code=401,
+            content={"code": "UNAUTHORIZED", "message": message},
+            headers={"Cache-Control": "no-store"},
+        )
 
     async def dispatch(self, request: Request, call_next):
+        from studio.backend.routers import auth as auth_router
+
         path = request.url.path
         if (
             request.method == "OPTIONS"
             or path == "/ping"
+            or path in _PUBLIC_AUTH_PATHS
             or (
                 request.method == "GET"
                 and path == "/api/studio/social/youtube/oauth/callback"
             )
+            or (
+                self._has_web_dist
+                and request.method in {"GET", "HEAD"}
+                and not path.startswith(("/api/", "/mcp", "/tasks/"))
+                and path != "/mcp"
+            )
         ):
             return await call_next(request)
 
-        if self._expected:
-            provided = request.headers.get("x-studio-token", "")
-            if not provided:
-                auth_values = (
-                    request.headers.getlist("authorization")
-                    if hasattr(request.headers, "getlist")
-                    else (
-                        [request.headers["authorization"]]
-                        if "authorization" in request.headers
-                        else []
+        # Reject duplicate Authorization headers deterministically.
+        auth_values = (
+            request.headers.getlist("authorization")
+            if hasattr(request.headers, "getlist")
+            else ([request.headers["authorization"]] if "authorization" in request.headers else [])
+        )
+        if len(auth_values) > 1:
+            return self._unauthorized("Duplicate authorization headers")
+
+        provided = request.headers.get("x-studio-token", "").strip()
+        if not provided and len(auth_values) == 1:
+            raw_auth = auth_values[0].strip()
+            if len(raw_auth) >= 7 and raw_auth[:7].lower() == "bearer ":
+                provided = raw_auth[7:].strip()
+        if (
+            not provided
+            and request.method in {"GET", "HEAD"}
+            and path.startswith(_MEDIA_QUERY_AUTH_PREFIXES)
+        ):
+            provided = request.query_params.get("studio_token", "").strip()
+
+        cookie_raw = request.cookies.get(auth_router.SESSION_COOKIE_NAME, "").strip()
+        worker_env_token = os.environ.get("STUDIO_WORKER_TOKEN", "").strip()
+
+        authenticated = False
+        if provided and self._expected and secrets.compare_digest(
+            provided.encode("utf-8"), self._expected.encode("utf-8")
+        ):
+            request.state.auth_kind = "session_token"
+            request.state.auth_user = None
+            authenticated = True
+        elif provided and worker_env_token and secrets.compare_digest(
+            provided.encode("utf-8"), worker_env_token.encode("utf-8")
+        ):
+            request.state.auth_kind = "worker"
+            request.state.auth_user = None
+            authenticated = True
+        elif provided:
+            token_user = auth_router.authenticate_api_token(provided)
+            if token_user is not None:
+                request.state.auth_kind = str(token_user.get("token_kind") or "mcp")
+                request.state.auth_user = token_user
+                authenticated = True
+            else:
+                return self._unauthorized()
+        elif cookie_raw:
+            sess_user = auth_router.authenticate_cookie_token(cookie_raw)
+            if sess_user is not None:
+                request.state.auth_kind = "session"
+                request.state.auth_user = sess_user
+                authenticated = True
+
+        if authenticated:
+            kind = getattr(request.state, "auth_kind", "")
+            user = getattr(request.state, "auth_user", None)
+            if kind == "worker" and not path.startswith(_WORKER_ALLOWED_PREFIXES):
+                return self._forbidden(
+                    "FORBIDDEN_TOKEN_SCOPE",
+                    "Token worker chỉ được truy cập API hàng đợi và lưu trữ",
+                )
+            if kind == "mcp" and path.startswith("/api/studio/auth/"):
+                return self._forbidden(
+                    "FORBIDDEN_TOKEN_SCOPE",
+                    "MCP token không có quyền thay đổi mật khẩu, 2FA hoặc API token",
+                )
+            if kind == "session" and isinstance(user, dict):
+                if user.get("must_change_password") and not path.startswith("/api/studio/auth/"):
+                    return self._forbidden(
+                        "PASSWORD_CHANGE_REQUIRED",
+                        "Bạn cần đổi mật khẩu trước khi tiếp tục sử dụng",
                     )
-                )
-                if len(auth_values) == 1:
-                    raw_auth = auth_values[0].strip()
-                    if len(raw_auth) >= 7 and raw_auth[:7].lower() == "bearer ":
-                        provided = raw_auth[7:].strip()
-            if (
-                not provided
-                and request.method in {"GET", "HEAD"}
-                and path.startswith(_MEDIA_QUERY_AUTH_PREFIXES)
-            ):
-                provided = request.query_params.get("studio_token", "")
-            if not provided or not secrets.compare_digest(
-                provided.encode("utf-8"), self._expected.encode("utf-8")
-            ):
-                return JSONResponse(
-                    status_code=401,
-                    content={
-                        "code": "UNAUTHORIZED",
-                        "message": "Invalid studio session token",
-                    },
-                    headers={"Cache-Control": "no-store"},
-                )
+                enforce_2fa = os.environ.get("STUDIO_ENFORCE_2FA", "").strip() == "1"
+                has_mfa = bool(user.get("totp_enabled_at")) or int(user.get("passkey_count") or 0) > 0
+                if (enforce_2fa or user.get("two_factor_required")) and not has_mfa and not path.startswith("/api/studio/auth/"):
+                    return self._forbidden(
+                        "TWO_FACTOR_SETUP_REQUIRED",
+                        "Tài khoản yêu cầu thiết lập xác thực 2FA hoặc Passkey trước khi dùng",
+                    )
+        else:
+            require_auth = (
+                bool(self._expected)
+                or auth_router.user_count() > 0
+                or os.environ.get("STUDIO_REQUIRE_AUTH", "").strip() == "1"
+            )
+            if require_auth:
+                return self._unauthorized()
 
         response = await call_next(request)
         if (
@@ -153,15 +257,22 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     """Build the FastAPI application before upstream Mount('/') shadows new routes."""
     from app.asgi import get_application
     from app.utils import utils
-    from studio.backend import hw_codec, whisper_http
+    from studio.backend import db_state, hw_codec, provider_registry, r2_storage, whisper_http
     from studio.backend.errors import StudioHttpError, studio_exception_handler
     from studio.backend.log_buffer import log_buffer
+    from studio.backend.routers import auth as auth_router
     from studio.backend.routers import studio_router
     from studio.backend.routers.mcp import create_mcp_router
 
+    db_state.install_sqlite_state()
+    auth_router.ensure_seed_admin()
     log_buffer.install()
     hw_codec.install()
     whisper_http.install()
+    provider_registry.install_provider_registry()
+
+    dist_dir = (REPO_ROOT / "studio" / "web" / "dist").resolve()
+    has_web_dist = (dist_dir / "index.html").is_file()
 
     application = get_application()
     application.title = "MoneyPrinterProMaxPlus Sidecar"
@@ -176,21 +287,68 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
         if session_token is not None
         else os.environ.get("STUDIO_SESSION_TOKEN", "")
     )
-    application.add_middleware(StudioAuthMiddleware, session_token=token)
+    application.add_middleware(StudioAuthMiddleware, session_token=token, has_web_dist=has_web_dist)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
-        allow_credentials=False,
+        allow_credentials=("*" not in allowed_origins),
         allow_methods=["*"],
         allow_headers=["*"],
         expose_headers=["Mcp-Session-Id"],
         allow_private_network="*" not in allowed_origins,
     )
+
+    @application.get("/tasks/{task_id}/{file_path:path}")
+    def serve_task_artifact(task_id: str, file_path: str):
+        base_dir = Path(utils.task_dir()).resolve()
+        candidate = (base_dir / task_id / file_path).resolve()
+        if not candidate.is_relative_to(base_dir):
+            return JSONResponse(status_code=403, content={"code": "FORBIDDEN_PATH", "message": "Forbidden"})
+        if candidate.is_file():
+            return FileResponse(candidate)
+        if r2_storage.is_r2_enabled():
+            clean_name = file_path.lstrip("/").split("/")[-1]
+            r2_key = r2_storage.build_r2_key("task", task_id, clean_name)
+            r2_url = r2_storage.presign_read_url(r2_key)
+            if r2_url:
+                return RedirectResponse(url=r2_url, status_code=307, headers={"Cache-Control": "private, max-age=300"})
+        return JSONResponse(status_code=404, content={"code": "NOT_FOUND", "message": "Task file not found"})
+
     application.mount(
         "/tasks",
         StaticFiles(directory=utils.task_dir(), html=False),
         name="studio-tasks",
     )
+
+    if has_web_dist:
+        if (dist_dir / "assets").is_dir():
+            application.mount("/assets", StaticFiles(directory=str(dist_dir / "assets")), name="pwa-assets")
+        if (dist_dir / "icons").is_dir():
+            application.mount("/icons", StaticFiles(directory=str(dist_dir / "icons")), name="pwa-icons")
+
+        @application.get("/manifest.webmanifest")
+        def serve_webmanifest():
+            mf = dist_dir / "manifest.webmanifest"
+            if not mf.is_file():
+                return JSONResponse(status_code=404, content={"message": "Not found"})
+            return FileResponse(mf, media_type="application/manifest+json")
+
+        @application.get("/sw.js")
+        def serve_service_worker():
+            sw = dist_dir / "sw.js"
+            if not sw.is_file():
+                return JSONResponse(status_code=404, content={"message": "Not found"})
+            return FileResponse(sw, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+        @application.get("/{full_path:path}")
+        def serve_pwa_spa(full_path: str):
+            if full_path.startswith(("api/", "mcp", "tasks/", "ping")):
+                return JSONResponse(status_code=404, content={"message": "Not found"})
+            candidate = (dist_dir / full_path).resolve() if full_path else (dist_dir / "index.html")
+            if full_path and candidate.is_relative_to(dist_dir) and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(dist_dir / "index.html", headers={"Cache-Control": "no-cache"})
+
     return application
 
 

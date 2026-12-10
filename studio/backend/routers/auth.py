@@ -1,0 +1,721 @@
+"""Web/PWA authentication routes: Username/Password (Argon2id), WebAuthn Passkeys, TOTP 2FA, and API tokens."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import time
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, Field
+
+from studio.backend import db, mfa_client, security
+from studio.backend.errors import StudioHttpError
+
+router = APIRouter()
+
+SESSION_COOKIE_NAME = "studio_session"
+_SESSION_TTL_SECONDS = 30 * 24 * 3600
+_MAX_FAILED_LOGIN_ATTEMPTS = 5
+_LOCKOUT_SECONDS = 15 * 60
+
+
+class SetupOwnerRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=64)
+    password: str = Field(min_length=8, max_length=256)
+    display_name: str = Field(default="", max_length=80)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class MfaTotpVerifyRequest(BaseModel):
+    mfa_token: str = Field(min_length=10, max_length=2048)
+    code: str = Field(min_length=4, max_length=32)
+    allow_recovery: bool = True
+
+
+class MfaPasskeyOptionsRequest(BaseModel):
+    mfa_token: str = Field(min_length=10, max_length=2048)
+
+
+class MfaPasskeyVerifyRequest(BaseModel):
+    mfa_token: str = Field(min_length=10, max_length=2048)
+    challenge_id: str = Field(min_length=1, max_length=256)
+    credential: dict[str, Any]
+
+
+class PasskeyLoginVerifyRequest(BaseModel):
+    challenge_id: str = Field(min_length=1, max_length=256)
+    credential: dict[str, Any]
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
+
+
+class CurrentPasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+
+
+class TotpEnableRequest(BaseModel):
+    setup_token: str = Field(min_length=1, max_length=1024)
+    code: str = Field(min_length=6, max_length=16)
+
+
+class TotpActionCodeRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    code: str = Field(min_length=4, max_length=32)
+
+
+class PasskeyRegisterVerifyRequest(BaseModel):
+    challenge_id: str = Field(min_length=1, max_length=256)
+    name: str = Field(default="Thiết bị của tôi", max_length=80)
+    credential: dict[str, Any]
+
+
+class PasskeyRenameRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class PasskeyDeleteRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+
+
+class CreateApiTokenRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    kind: str = Field(default="mcp", max_length=16)
+    current_password: str = Field(default="", max_length=256)
+    expires_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+def user_count() -> int:
+    with db.connect_db(write=False) as conn:
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+    return int(row["cnt"]) if row else 0
+
+
+def ensure_seed_admin() -> None:
+    """Seed the initial owner user when STUDIO_ADMIN_USERNAME + STUDIO_ADMIN_PASSWORD are set."""
+    username = os.environ.get("STUDIO_ADMIN_USERNAME", "").strip().lower()
+    password = os.environ.get("STUDIO_ADMIN_PASSWORD", "")
+    if not username or not password:
+        return
+    with db.connect_db(write=True) as conn:
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+        if row and int(row["cnt"]) > 0:
+            return
+        now = time.time()
+        uid = f"usr_{uuid.uuid4().hex[:12]}"
+        display_name = os.environ.get("STUDIO_ADMIN_DISPLAY_NAME", "").strip() or username
+        enforce_2fa = 1 if os.environ.get("STUDIO_ENFORCE_2FA", "").strip() == "1" else 0
+        conn.execute(
+            """
+            INSERT INTO users (
+                id, username, display_name, password_hash, role, active,
+                token_version, must_change_password, two_factor_required,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'owner', 1, 1, 0, ?, ?, ?)
+            """,
+            (uid, username, display_name, security.hash_password(password), enforce_2fa, now, now),
+        )
+
+
+def _public_user(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    return {
+        "id": d["id"],
+        "username": d["username"],
+        "display_name": d["display_name"],
+        "role": d["role"],
+        "must_change_password": bool(d["must_change_password"]),
+        "two_factor_required": bool(d["two_factor_required"]),
+        "totp_enabled": bool(d["totp_enabled_at"]),
+        "totp_enabled_at": d["totp_enabled_at"],
+        "passkey_count": int(d.get("passkey_count") or 0),
+    }
+
+
+def _set_session_cookie(response: Response, request: Request, raw_token: str) -> None:
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme).strip().lower()
+    is_https = proto == "https"
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_token,
+        max_age=_SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+
+
+def _issue_session(request: Request, response: Response, user_row: dict[str, Any]) -> dict[str, Any]:
+    raw_token = f"mppm_sess_{secrets.token_urlsafe(32)}"
+    token_hash = security.hash_token(raw_token)
+    now = time.time()
+    sid = f"sess_{uuid.uuid4().hex[:16]}"
+    ua = request.headers.get("user-agent", "")[:240]
+    ip = (
+        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or (request.client.host if request.client else "")
+    )[:64]
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO auth_sessions (
+                id, user_id, token_hash, user_agent, ip_address, expires_at, created_at, last_seen_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (sid, user_row["id"], token_hash, ua, ip, now + _SESSION_TTL_SECONDS, now, now),
+        )
+    _set_session_cookie(response, request, raw_token)
+    return _public_user(user_row)
+
+
+def authenticate_cookie_token(raw_token: str) -> dict[str, Any] | None:
+    """Validate an HttpOnly cookie session token and return joined user dict or None."""
+    if not raw_token:
+        return None
+    thash = security.hash_token(raw_token)
+    now = time.time()
+    with db.connect_db(write=False) as conn:
+        row = conn.execute(
+            """
+            SELECT u.*, s.id AS session_id, s.expires_at, s.revoked_at
+            FROM auth_sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = ?
+            """,
+            (thash,),
+        ).fetchone()
+    if row is None:
+        return None
+    if row["revoked_at"] is not None or float(row["expires_at"]) <= now or not bool(row["active"]):
+        return None
+    return dict(row)
+
+
+def authenticate_api_token(raw_token: str) -> dict[str, Any] | None:
+    """Validate a persistent bearer token (mppm_mcp_... / mppm_wrk_...) stored in api_tokens."""
+    if not raw_token:
+        return None
+    thash = security.hash_token(raw_token)
+    now = time.time()
+    with db.connect_db(write=False) as conn:
+        row = conn.execute(
+            """
+            SELECT t.id AS token_id, t.kind AS token_kind, t.expires_at, t.revoked_at, u.*
+            FROM api_tokens t
+            JOIN users u ON u.id = t.user_id
+            WHERE t.token_hash = ?
+            """,
+            (thash,),
+        ).fetchone()
+    if row is None:
+        return None
+    if row["revoked_at"] is not None or not bool(row["active"]):
+        return None
+    if row["expires_at"] is not None and float(row["expires_at"]) <= now:
+        return None
+    with db.connect_db(write=True) as conn:
+        conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (now, row["token_id"]))
+    return dict(row)
+
+
+def _require_web_session_user(request: Request) -> dict[str, Any]:
+    user = getattr(request.state, "auth_user", None)
+    auth_kind = getattr(request.state, "auth_kind", "")
+    if not isinstance(user, dict) or auth_kind != "session":
+        raise StudioHttpError(
+            403,
+            "Thao tác bảo mật yêu cầu đăng nhập phiên Web trực tiếp",
+            "WEB_SESSION_REQUIRED",
+        )
+    return user
+
+
+def _load_active_user(user_id: str) -> dict[str, Any]:
+    with db.connect_db(write=False) as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    if row is None or not bool(row["active"]):
+        raise StudioHttpError(401, "Tài khoản không tồn tại hoặc đã bị khóa", "UNAUTHORIZED")
+    return dict(row)
+
+
+@router.get("/auth/status")
+def get_auth_status(request: Request) -> dict[str, Any]:
+    """Return current authentication state, setup requirement, and MFA availability."""
+    ensure_seed_admin()
+    total_users = user_count()
+    env_session_token = bool(os.environ.get("STUDIO_SESSION_TOKEN", "").strip())
+    require_auth = os.environ.get("STUDIO_REQUIRE_AUTH", "").strip() == "1"
+    auth_enabled = total_users > 0 or env_session_token or require_auth
+    cookie_raw = request.cookies.get(SESSION_COOKIE_NAME, "")
+    session_user = authenticate_cookie_token(cookie_raw)
+    return {
+        "auth_enabled": auth_enabled,
+        "needs_setup": total_users == 0 and (require_auth or mfa_client.is_mfa_configured()),
+        "user_count": total_users,
+        "mfa_service_configured": mfa_client.is_mfa_configured(),
+        "enforce_2fa": os.environ.get("STUDIO_ENFORCE_2FA", "").strip() == "1",
+        "authenticated": session_user is not None,
+        "user": _public_user(session_user) if session_user else None,
+    }
+
+
+@router.post("/auth/setup")
+def setup_first_owner(body: SetupOwnerRequest, request: Request, response: Response) -> dict[str, Any]:
+    """Create the initial owner account when zero users exist."""
+    ensure_seed_admin()
+    clean_user = body.username.strip().lower()
+    if not clean_user:
+        raise StudioHttpError(400, "Tên đăng nhập không hợp lệ", "INVALID_USERNAME")
+    now = time.time()
+    uid = f"usr_{uuid.uuid4().hex[:12]}"
+    enforce_2fa = 1 if os.environ.get("STUDIO_ENFORCE_2FA", "").strip() == "1" else 0
+    with db.connect_db(write=True) as conn:
+        cnt = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+        if cnt and int(cnt["cnt"]) > 0:
+            raise StudioHttpError(409, "Hệ thống đã có tài khoản quản trị", "OWNER_ALREADY_EXISTS")
+        conn.execute(
+            """
+            INSERT INTO users (
+                id, username, display_name, password_hash, role, active,
+                token_version, must_change_password, two_factor_required,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'owner', 1, 1, 0, ?, ?, ?)
+            """,
+            (
+                uid,
+                clean_user,
+                body.display_name.strip() or clean_user,
+                security.hash_password(body.password),
+                enforce_2fa,
+                now,
+                now,
+            ),
+        )
+        user_row = dict(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
+    public_user = _issue_session(request, response, user_row)
+    return {"authenticated": True, "user": public_user}
+
+
+@router.post("/auth/login")
+def login_with_password(body: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
+    """Authenticate username/password (Argon2id), enforcing 5-attempt lockout and 2FA challenge."""
+    clean_user = body.username.strip().lower()
+    now = time.time()
+    with db.connect_db(write=True) as conn:
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (clean_user,)).fetchone()
+        if row is None or not bool(row["active"]):
+            raise StudioHttpError(401, "Sai tên đăng nhập hoặc mật khẩu", "INVALID_CREDENTIALS")
+        user_row = dict(row)
+        locked_until = float(user_row.get("locked_until") or 0.0)
+        if locked_until > now:
+            wait_min = max(1, int((locked_until - now + 59) // 60))
+            raise StudioHttpError(
+                429,
+                f"Tài khoản đang bị tạm khóa, vui lòng thử lại sau {wait_min} phút",
+                "ACCOUNT_LOCKED",
+            )
+        if not security.verify_password(body.password, str(user_row["password_hash"])):
+            attempts = int(user_row.get("failed_attempts") or 0) + 1
+            next_lock = (now + _LOCKOUT_SECONDS) if attempts >= _MAX_FAILED_LOGIN_ATTEMPTS else None
+            conn.execute(
+                "UPDATE users SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE id = ?",
+                (0 if next_lock else attempts, next_lock, now, user_row["id"]),
+            )
+            conn.commit()
+            raise StudioHttpError(401, "Sai tên đăng nhập hoặc mật khẩu", "INVALID_CREDENTIALS")
+        conn.execute(
+            "UPDATE users SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?",
+            (now, user_row["id"]),
+        )
+
+    has_totp = bool(user_row.get("totp_enabled_at"))
+    has_passkey = int(user_row.get("passkey_count") or 0) > 0
+    if (has_totp or has_passkey) and mfa_client.is_mfa_configured():
+        methods = []
+        if has_totp:
+            methods.append("totp")
+        if has_passkey:
+            methods.append("passkey")
+        mfa_token = security.issue_mfa_token(user_row["id"], int(user_row["token_version"]))
+        return {
+            "authenticated": False,
+            "mfa_required": True,
+            "mfa_token": mfa_token,
+            "methods": methods,
+            "user": _public_user(user_row),
+        }
+
+    public_user = _issue_session(request, response, user_row)
+    return {"authenticated": True, "mfa_required": False, "user": public_user}
+
+
+@router.post("/auth/logout")
+def logout_session(request: Request, response: Response) -> dict[str, bool]:
+    """Revoke current Web session cookie."""
+    cookie_raw = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if cookie_raw:
+        thash = security.hash_token(cookie_raw)
+        with db.connect_db(write=True) as conn:
+            conn.execute(
+                "UPDATE auth_sessions SET revoked_at = ? WHERE token_hash = ?",
+                (time.time(), thash),
+            )
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@router.post("/auth/mfa/totp")
+def verify_mfa_totp(body: MfaTotpVerifyRequest, request: Request, response: Response) -> dict[str, Any]:
+    """Complete step-2 login via TOTP code or 1-time recovery code on Pegacorn MFA."""
+    claims = security.verify_mfa_token(body.mfa_token)
+    user_row = _load_active_user(str(claims["sub"]))
+    if int(user_row["token_version"]) != int(claims.get("tv") or 0):
+        raise StudioHttpError(401, "Phiên đăng nhập không còn hợp lệ", "MFA_TOKEN_INVALID")
+
+    res = mfa_client.totp_verify(
+        user_row["id"], code=body.code.strip(), allow_recovery=body.allow_recovery
+    )
+    if not res.get("verified"):
+        raise StudioHttpError(400, "Mã xác thực không đúng", "INVALID_CODE")
+
+    public_user = _issue_session(request, response, user_row)
+    return {
+        "authenticated": True,
+        "method": res.get("method", "totp"),
+        "recoveryCodesRemaining": res.get("recoveryCodesRemaining"),
+        "user": public_user,
+    }
+
+
+@router.post("/auth/mfa/passkey/options")
+def mfa_passkey_step2_options(body: MfaPasskeyOptionsRequest) -> dict[str, Any]:
+    """Fetch WebAuthn assertion options bound strictly to the user from step-1 mfa_token."""
+    claims = security.verify_mfa_token(body.mfa_token)
+    user_row = _load_active_user(str(claims["sub"]))
+    if int(user_row["token_version"]) != int(claims.get("tv") or 0):
+        raise StudioHttpError(401, "Phiên đăng nhập không còn hợp lệ", "MFA_TOKEN_INVALID")
+    return mfa_client.passkey_login_options(user_id=user_row["id"], strict_subject=True)
+
+
+@router.post("/auth/mfa/passkey/verify")
+def mfa_passkey_step2_verify(
+    body: MfaPasskeyVerifyRequest, request: Request, response: Response
+) -> dict[str, Any]:
+    """Verify WebAuthn step-2 assertion against Pegacorn MFA and verify subject match."""
+    claims = security.verify_mfa_token(body.mfa_token)
+    user_row = _load_active_user(str(claims["sub"]))
+    if int(user_row["token_version"]) != int(claims.get("tv") or 0):
+        raise StudioHttpError(401, "Phiên đăng nhập không còn hợp lệ", "MFA_TOKEN_INVALID")
+
+    verified = mfa_client.passkey_login_verify(
+        challenge_id=body.challenge_id, credential=body.credential
+    )
+    if str(verified.get("externalUserId") or "") != user_row["id"]:
+        raise StudioHttpError(403, "Passkey không khớp tài khoản đang đăng nhập", "PASSKEY_SUBJECT_MISMATCH")
+
+    public_user = _issue_session(request, response, user_row)
+    return {"authenticated": True, "user": public_user}
+
+
+@router.post("/auth/passkey/login/options")
+def passkey_one_tap_options() -> dict[str, Any]:
+    """Fetch discoverable resident-key WebAuthn options for 1-tap login."""
+    return mfa_client.passkey_login_options(user_id=None, strict_subject=False)
+
+
+@router.post("/auth/passkey/login/verify")
+def passkey_one_tap_verify(
+    body: PasskeyLoginVerifyRequest, request: Request, response: Response
+) -> dict[str, Any]:
+    """Verify 1-tap Passkey signature and issue a Web session cookie."""
+    verified = mfa_client.passkey_login_verify(
+        challenge_id=body.challenge_id, credential=body.credential
+    )
+    user_id = str(verified.get("externalUserId") or "").strip()
+    if not user_id:
+        raise StudioHttpError(401, "Không xác định được tài khoản từ Passkey", "PASSKEY_INVALID")
+    user_row = _load_active_user(user_id)
+    public_user = _issue_session(request, response, user_row)
+    return {"authenticated": True, "user": public_user}
+
+
+@router.get("/auth/security")
+def get_security_overview(request: Request) -> dict[str, Any]:
+    """Fetch synchronized MFA status (TOTP + Passkeys) and API tokens for current Web user."""
+    user = _require_web_session_user(request)
+    uid = user["id"]
+    mfa_configured = mfa_client.is_mfa_configured()
+    subject: dict[str, Any] = {
+        "totpEnabled": bool(user.get("totp_enabled_at")),
+        "totpEnabledAt": user.get("totp_enabled_at"),
+        "recoveryCodesRemaining": 0,
+        "passkeyCount": int(user.get("passkey_count") or 0),
+        "passkeys": [],
+    }
+    if mfa_configured:
+        try:
+            remote_sub = mfa_client.get_subject(uid)
+            totp_enabled_at = remote_sub.get("totpEnabledAt") if remote_sub.get("totpEnabled") else None
+            pk_count = int(remote_sub.get("passkeyCount") or len(remote_sub.get("passkeys") or []))
+            with db.connect_db(write=True) as conn:
+                conn.execute(
+                    "UPDATE users SET totp_enabled_at = ?, passkey_count = ?, updated_at = ? WHERE id = ?",
+                    (
+                        time.time() if (totp_enabled_at or remote_sub.get("totpEnabled")) else None,
+                        pk_count,
+                        time.time(),
+                        uid,
+                    ),
+                )
+            subject = {
+                "totpEnabled": bool(remote_sub.get("totpEnabled")),
+                "totpEnabledAt": remote_sub.get("totpEnabledAt"),
+                "recoveryCodesRemaining": int(remote_sub.get("recoveryCodesRemaining") or 0),
+                "passkeyCount": pk_count,
+                "passkeys": remote_sub.get("passkeys") or [],
+                "lockedUntil": remote_sub.get("lockedUntil"),
+            }
+            user = _load_active_user(uid)
+        except StudioHttpError as exc:
+            subject["mfaError"] = exc.message
+
+    with db.connect_db(write=False) as conn:
+        tokens = [
+            {
+                "id": str(r["id"]),
+                "name": str(r["name"]),
+                "prefix": str(r["prefix"]),
+                "kind": str(r["kind"]),
+                "last_used_at": r["last_used_at"],
+                "expires_at": r["expires_at"],
+                "created_at": r["created_at"],
+            }
+            for r in conn.execute(
+                """
+                SELECT id, name, prefix, kind, last_used_at, expires_at, created_at
+                FROM api_tokens
+                WHERE user_id = ? AND revoked_at IS NULL
+                ORDER BY created_at DESC
+                """,
+                (uid,),
+            ).fetchall()
+        ]
+
+    return {
+        "user": _public_user(user),
+        "mfa_service_configured": mfa_configured,
+        "subject": subject,
+        "tokens": tokens,
+    }
+
+
+@router.post("/auth/password")
+def change_password(body: PasswordChangeRequest, request: Request, response: Response) -> dict[str, Any]:
+    """Change current user password, increment tokenVersion, revoke old sessions, and re-issue cookie."""
+    user = _require_web_session_user(request)
+    if not security.verify_password(body.current_password, str(user["password_hash"])):
+        raise StudioHttpError(400, "Mật khẩu hiện tại không đúng", "INVALID_CURRENT_PASSWORD")
+    now = time.time()
+    next_hash = security.hash_password(body.new_password)
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            """
+            UPDATE users
+            SET password_hash = ?, token_version = token_version + 1, must_change_password = 0, updated_at = ?
+            WHERE id = ?
+            """,
+            (next_hash, now, user["id"]),
+        )
+        conn.execute("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ?", (now, user["id"]))
+        fresh_user = dict(conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
+    public_user = _issue_session(request, response, fresh_user)
+    return {"ok": True, "user": public_user}
+
+
+@router.post("/auth/totp/setup")
+def setup_totp(body: CurrentPasswordRequest, request: Request) -> dict[str, Any]:
+    """Verify currentPassword and request a 10-minute TOTP secret/otpauthUrl from Pegacorn MFA."""
+    user = _require_web_session_user(request)
+    if not security.verify_password(body.current_password, str(user["password_hash"])):
+        raise StudioHttpError(400, "Mật khẩu hiện tại không đúng", "INVALID_CURRENT_PASSWORD")
+    return mfa_client.totp_setup(
+        user["id"], username_hint=user["username"], display_name_hint=user["display_name"]
+    )
+
+
+@router.post("/auth/totp/enable")
+def enable_totp(body: TotpEnableRequest, request: Request) -> dict[str, Any]:
+    """Confirm 6-digit TOTP code to activate 2FA and update local mirror column totp_enabled_at."""
+    user = _require_web_session_user(request)
+    res = mfa_client.totp_enable(user["id"], setup_token=body.setup_token, code=body.code.strip())
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            "UPDATE users SET totp_enabled_at = ?, updated_at = ? WHERE id = ?",
+            (time.time(), time.time(), user["id"]),
+        )
+    return res
+
+
+@router.post("/auth/totp/recovery/regenerate")
+def regenerate_recovery_codes(body: TotpActionCodeRequest, request: Request) -> dict[str, Any]:
+    """Verify currentPassword + 6-digit TOTP and generate a fresh set of 8 recovery codes."""
+    user = _require_web_session_user(request)
+    if not security.verify_password(body.current_password, str(user["password_hash"])):
+        raise StudioHttpError(400, "Mật khẩu hiện tại không đúng", "INVALID_CURRENT_PASSWORD")
+    return mfa_client.totp_regenerate_recovery(user["id"], code=body.code.strip())
+
+
+@router.post("/auth/totp/disable")
+def disable_totp(body: TotpActionCodeRequest, request: Request) -> dict[str, Any]:
+    """Verify currentPassword + TOTP/recovery code and disable TOTP (clears totp_enabled_at mirror)."""
+    user = _require_web_session_user(request)
+    if not security.verify_password(body.current_password, str(user["password_hash"])):
+        raise StudioHttpError(400, "Mật khẩu hiện tại không đúng", "INVALID_CURRENT_PASSWORD")
+    res = mfa_client.totp_disable(user["id"], code=body.code.strip())
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            "UPDATE users SET totp_enabled_at = NULL, updated_at = ? WHERE id = ?",
+            (time.time(), user["id"]),
+        )
+    return res
+
+
+@router.post("/auth/passkeys/register/options")
+def register_passkey_options(body: CurrentPasswordRequest, request: Request) -> dict[str, Any]:
+    """Verify currentPassword and request WebAuthn registration options from Pegacorn MFA."""
+    user = _require_web_session_user(request)
+    if not security.verify_password(body.current_password, str(user["password_hash"])):
+        raise StudioHttpError(400, "Mật khẩu hiện tại không đúng", "INVALID_CURRENT_PASSWORD")
+    return mfa_client.passkey_register_options(
+        user["id"], username_hint=user["username"], display_name_hint=user["display_name"]
+    )
+
+
+@router.post("/auth/passkeys/register/verify", status_code=201)
+def register_passkey_verify(body: PasskeyRegisterVerifyRequest, request: Request) -> dict[str, Any]:
+    """Store newly verified Passkey on Pegacorn MFA and update mirror passkey_count."""
+    user = _require_web_session_user(request)
+    res = mfa_client.passkey_register_verify(
+        user["id"],
+        challenge_id=body.challenge_id,
+        name=body.name.strip() or "Thiết bị của tôi",
+        credential=body.credential,
+    )
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            "UPDATE users SET passkey_count = passkey_count + 1, updated_at = ? WHERE id = ?",
+            (time.time(), user["id"]),
+        )
+    return res
+
+
+@router.patch("/auth/passkeys/{passkey_id}")
+def rename_passkey(passkey_id: str, body: PasskeyRenameRequest, request: Request) -> dict[str, Any]:
+    """Rename a registered Passkey."""
+    user = _require_web_session_user(request)
+    return mfa_client.passkey_rename(passkey_id, user_id=user["id"], name=body.name.strip())
+
+
+@router.delete("/auth/passkeys/{passkey_id}")
+def remove_passkey(
+    passkey_id: str,
+    request: Request,
+    body: PasskeyDeleteRequest | None = None,
+) -> dict[str, bool]:
+    """Verify currentPassword and remove a Passkey from Pegacorn MFA."""
+    user = _require_web_session_user(request)
+    pwd = (body.current_password if body else "") or request.headers.get("x-current-password", "")
+    if not pwd or not security.verify_password(pwd, str(user["password_hash"])):
+        raise StudioHttpError(400, "Mật khẩu hiện tại không đúng", "INVALID_CURRENT_PASSWORD")
+    mfa_client.passkey_delete(passkey_id, user_id=user["id"])
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            "UPDATE users SET passkey_count = MAX(0, passkey_count - 1), updated_at = ? WHERE id = ?",
+            (time.time(), user["id"]),
+        )
+    return {"ok": True}
+
+
+@router.get("/auth/tokens")
+def list_api_tokens(request: Request) -> dict[str, Any]:
+    """List non-revoked MCP and Windows Worker API tokens."""
+    user = _require_web_session_user(request)
+    with db.connect_db(write=False) as conn:
+        rows = conn.execute(
+            """
+            SELECT id, name, prefix, kind, last_used_at, expires_at, created_at
+            FROM api_tokens
+            WHERE user_id = ? AND revoked_at IS NULL
+            ORDER BY created_at DESC
+            """,
+            (user["id"],),
+        ).fetchall()
+    return {"tokens": [dict(r) for r in rows]}
+
+
+@router.post("/auth/tokens")
+def create_api_token(body: CreateApiTokenRequest, request: Request) -> dict[str, Any]:
+    """Issue a scoped persistent token for MCP Agents (kind='mcp') or Windows Worker (kind='worker')."""
+    user = _require_web_session_user(request)
+    kind = body.kind.strip().lower()
+    if kind not in {"mcp", "worker"}:
+        raise StudioHttpError(400, "Loại token phải là 'mcp' hoặc 'worker'", "INVALID_TOKEN_KIND")
+    prefix_tag = "mppm_wrk_" if kind == "worker" else "mppm_mcp_"
+    raw_token = f"{prefix_tag}{secrets.token_urlsafe(30)}"
+    token_hash = security.hash_token(raw_token)
+    now = time.time()
+    expires_at = (now + body.expires_days * 86400) if body.expires_days else None
+    tid = f"tok_{uuid.uuid4().hex[:12]}"
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO api_tokens (
+                id, user_id, name, prefix, token_hash, kind, expires_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tid,
+                user["id"],
+                body.name.strip()[:64],
+                raw_token[:16],
+                token_hash,
+                kind,
+                expires_at,
+                now,
+            ),
+        )
+    return {
+        "token": {
+            "id": tid,
+            "name": body.name.strip()[:64],
+            "prefix": raw_token[:16],
+            "kind": kind,
+            "expires_at": expires_at,
+            "created_at": now,
+        },
+        "raw_token": raw_token,
+    }
+
+
+@router.delete("/auth/tokens/{token_id}")
+def revoke_api_token(token_id: str, request: Request) -> dict[str, bool]:
+    """Revoke an existing MCP or Worker API token."""
+    user = _require_web_session_user(request)
+    with db.connect_db(write=True) as conn:
+        cur = conn.execute(
+            "UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+            (time.time(), token_id, user["id"]),
+        )
+    if cur.rowcount == 0:
+        raise StudioHttpError(404, "Không tìm thấy token cần thu hồi", "TOKEN_NOT_FOUND")
+    return {"ok": True}

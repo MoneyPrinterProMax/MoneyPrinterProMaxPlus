@@ -28,6 +28,21 @@ export interface BootstrapInfo {
   active_project_id?: string;
   project_count?: number;
   ingredient_count?: number;
+  studio_role?: "gateway" | "worker" | "all" | string;
+  auth_enabled?: boolean;
+  r2?: {
+    enabled: boolean;
+    bucket: string;
+    endpoint_configured?: boolean;
+    public_base_url?: string;
+  };
+  workers?: {
+    online_count: number;
+    total_count: number;
+    queued_jobs: number;
+    running_jobs: number;
+  };
+  custom_provider_count?: number;
   active_llm_provider: string;
   active_voice_name: string;
   video_codec_configured?: string;
@@ -305,6 +320,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
   const response = await fetch(`${base}${path}`, {
     ...init,
+    credentials: init.credentials ?? "include",
     cache: init.cache ?? "no-store",
     headers: buildHeaders(backend.token, Boolean(init.body) && !isFormData, init.headers),
   });
@@ -323,6 +339,7 @@ export async function probeBackendConnection(
     throw new ApiError(0, "Vui lòng nhập địa chỉ máy chủ", "BACKEND_UNCONFIGURED");
   }
   const response = await fetch(`${normalized}/api/studio/bootstrap`, {
+    credentials: "include",
     cache: "no-store",
     headers: buildHeaders(token.trim(), false),
   });
@@ -701,7 +718,8 @@ export type FlowGeneratorId =
   | "wavespeed"
   | "volcengine_seedance"
   | "metaso_minimax"
-  | "pexels";
+  | "pexels"
+  | (string & {});
 export type FlowExecutionMode = "parallel" | "chained";
 
 export interface FlowGeneratorInfo {
@@ -1466,6 +1484,105 @@ export const cancelFlowGeneration = (timelineId: string) =>
     { method: "POST" },
   );
 
+export interface StorageStatusResponse {
+  database: {
+    db_path: string;
+    size_bytes: number;
+    journal_mode: string;
+    counts?: Record<string, number>;
+  };
+  r2: {
+    enabled: boolean;
+    bucket: string;
+    endpoint_configured: boolean;
+    public_base_url: string;
+  };
+}
+
+export interface PresignUploadResponse {
+  filename: string;
+  mode: "r2_presigned_put" | "local_direct";
+  r2_key: string;
+  method: "PUT" | "POST";
+  upload_url: string;
+  content_type: string;
+  expires_in: number;
+}
+
+export const fetchStorageStatus = () =>
+  apiRequest<StorageStatusResponse>("/api/studio/storage/status");
+
+export const presignStorageUpload = (payload: {
+  category: "timeline" | "ingredient" | "material";
+  entity_id: string;
+  bucket?: string;
+  filename: string;
+  content_type?: string;
+  slot_index?: number;
+}) =>
+  apiRequest<PresignUploadResponse>("/api/studio/storage/presign-upload", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const commitStorageUpload = <T = FlowSyncResponse>(payload: {
+  r2_key: string;
+  category: "timeline" | "ingredient" | "material";
+  entity_id: string;
+  filename?: string;
+  content_type?: string;
+  slot_index?: number;
+  auto_sync?: boolean;
+  auto_synthesize_tts?: boolean;
+  stage_label?: string;
+  make_primary?: boolean;
+}) =>
+  apiRequest<T>("/api/studio/storage/commit-upload", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+async function putFileToPresignedUrl(
+  uploadUrl: string,
+  file: File,
+  contentType: string,
+  onProgress?: (loadedRatio: number) => void,
+): Promise<void> {
+  if (typeof XMLHttpRequest === "undefined") {
+    const res = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": contentType || "application/octet-stream" },
+      body: file,
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `Lỗi tải tệp lên R2 (HTTP ${res.status})`);
+    }
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", uploadUrl);
+    xhr.setRequestHeader("Content-Type", contentType || "application/octet-stream");
+    xhr.upload.onprogress = (ev) => {
+      if (onProgress && ev.lengthComputable && ev.total > 0) {
+        onProgress(Math.min(1, ev.loaded / ev.total));
+      }
+    };
+    xhr.onerror = () => {
+      reject(new ApiError(0, "Không thể tải tệp trực tiếp lên R2"));
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(1);
+        resolve();
+        return;
+      }
+      reject(new ApiError(xhr.status, `R2 trả về mã HTTP ${xhr.status}`));
+    };
+    xhr.send(file);
+  });
+}
+
 export const uploadFlowInboxFiles = async (
   timelineId: string,
   files: File[],
@@ -1473,6 +1590,59 @@ export const uploadFlowInboxFiles = async (
   slotIndex?: number,
   onProgress?: (percent: number) => void,
 ): Promise<FlowSyncResponse> => {
+  const firstFile = files[0];
+  if (firstFile) {
+    try {
+      const firstPresign = await presignStorageUpload({
+        category: "timeline",
+        entity_id: timelineId,
+        bucket: "inbox",
+        filename: firstFile.name,
+        content_type: firstFile.type || "video/mp4",
+        slot_index: files.length === 1 ? slotIndex : undefined,
+      });
+      if (firstPresign.mode === "r2_presigned_put") {
+        let lastSyncResult: FlowSyncResponse | null = null;
+        for (let idx = 0; idx < files.length; idx += 1) {
+          const current = files[idx];
+          if (!current) continue;
+          const signed =
+            idx === 0
+              ? firstPresign
+              : await presignStorageUpload({
+                  category: "timeline",
+                  entity_id: timelineId,
+                  bucket: "inbox",
+                  filename: current.name,
+                  content_type: current.type || "video/mp4",
+                });
+          await putFileToPresignedUrl(signed.upload_url, current, signed.content_type, (ratio) => {
+            if (onProgress) {
+              const overall = ((idx + ratio) / files.length) * 95;
+              onProgress(Math.min(95, Math.round(overall)));
+            }
+          });
+          const isLast = idx === files.length - 1;
+          lastSyncResult = await commitStorageUpload<FlowSyncResponse>({
+            r2_key: signed.r2_key,
+            category: "timeline",
+            entity_id: timelineId,
+            filename: signed.filename,
+            content_type: signed.content_type,
+            slot_index: files.length === 1 ? slotIndex : undefined,
+            auto_sync: isLast ? autoSync : false,
+          });
+        }
+        onProgress?.(100);
+        if (lastSyncResult) {
+          return lastSyncResult;
+        }
+      }
+    } catch {
+      // Fallback to gateway multipart upload when R2 is disabled or presign is unavailable.
+    }
+  }
+
   const form = new FormData();
   for (const file of files) {
     form.append("files", file);
@@ -1496,6 +1666,7 @@ export const uploadFlowInboxFiles = async (
   return new Promise<FlowSyncResponse>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${base}${path}`);
+    xhr.withCredentials = true;
     headers.forEach((value, key) => {
       xhr.setRequestHeader(key, value);
     });
@@ -1595,11 +1766,14 @@ export const synthesizeTimelineBeats = (
     { method: "POST", body: JSON.stringify(payload ?? {}) },
   );
 
+export type TimelineRenderTarget = "auto" | "cloud_fast" | "windows_worker";
+
 export const renderTimeline = (
   timelineId: string,
   payload?: {
     quality?: "preview" | "final";
     force_bypass_continuity?: boolean;
+    render_target?: TimelineRenderTarget;
     wait?: boolean;
   },
 ) =>
@@ -1607,12 +1781,26 @@ export const renderTimeline = (
     task_id: string;
     timeline_id: string;
     quality: string;
+    render_target?: TimelineRenderTarget;
     state: number;
     progress: number;
     overall_continuity_score: number;
   }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/render`, {
     method: "POST",
     body: JSON.stringify(payload ?? {}),
+  });
+
+export const concatTimelineCloud = (timelineId: string, wait = false) =>
+  apiRequest<{
+    task_id: string;
+    timeline_id: string;
+    render_target: "cloud_fast";
+    state: number;
+    progress: number;
+    overall_continuity_score: number;
+  }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/concat-cloud`, {
+    method: "POST",
+    body: JSON.stringify({ wait }),
   });
 
 export const fetchMediaLibrary = () =>
@@ -1652,6 +1840,340 @@ export const linkTaskToProject = (
   },
 ) =>
   apiRequest<{ link: TaskProjectLink }>(`/api/studio/tasks/${encodeURIComponent(taskId)}/link`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+// --- Auth & Pegacorn MFA ---
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: string;
+  must_change_password: boolean;
+  two_factor_required: boolean;
+  totp_enabled: boolean;
+  totp_enabled_at?: number | null;
+  passkey_count: number;
+}
+
+export interface AuthStatusResponse {
+  auth_enabled: boolean;
+  needs_setup: boolean;
+  user_count: number;
+  mfa_service_configured: boolean;
+  enforce_2fa: boolean;
+  authenticated: boolean;
+  user: AuthUser | null;
+}
+
+export interface AuthLoginResponse {
+  authenticated: boolean;
+  mfa_required?: boolean;
+  mfa_token?: string;
+  methods?: Array<"totp" | "passkey" | string>;
+  user: AuthUser | null;
+}
+
+export interface PasskeyItem {
+  id: string;
+  name: string;
+  deviceType?: string;
+  backedUp?: boolean;
+  lastUsedAt?: string | null;
+  createdAt?: string;
+}
+
+export interface ApiTokenItem {
+  id: string;
+  name: string;
+  prefix: string;
+  kind: "mcp" | "worker" | string;
+  last_used_at?: number | null;
+  expires_at?: number | null;
+  created_at: number;
+}
+
+export interface AuthSecurityResponse {
+  user: AuthUser;
+  mfa_service_configured: boolean;
+  subject: {
+    totpEnabled: boolean;
+    totpEnabledAt?: string | null;
+    recoveryCodesRemaining: number;
+    passkeyCount: number;
+    passkeys: PasskeyItem[];
+    lockedUntil?: string | null;
+  };
+  tokens: ApiTokenItem[];
+}
+
+export const fetchAuthStatus = () => apiRequest<AuthStatusResponse>("/api/studio/auth/status");
+
+export const setupOwnerAccount = (payload: {
+  username: string;
+  password: string;
+  display_name?: string;
+}) =>
+  apiRequest<{ authenticated: boolean; user: AuthUser }>("/api/studio/auth/setup", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const loginWithPassword = (payload: { username: string; password: string }) =>
+  apiRequest<AuthLoginResponse>("/api/studio/auth/login", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const logoutSession = () =>
+  apiRequest<{ ok: boolean }>("/api/studio/auth/logout", { method: "POST" });
+
+export const verifyMfaTotp = (payload: {
+  mfa_token: string;
+  code: string;
+  allow_recovery?: boolean;
+}) =>
+  apiRequest<{
+    authenticated: boolean;
+    method: string;
+    recoveryCodesRemaining?: number | null;
+    user: AuthUser;
+  }>("/api/studio/auth/mfa/totp", {
+    method: "POST",
+    body: JSON.stringify({ allow_recovery: true, ...payload }),
+  });
+
+export const startMfaPasskey = (mfaToken: string) =>
+  apiRequest<{ challengeId: string; options: Record<string, unknown> }>(
+    "/api/studio/auth/mfa/passkey/options",
+    { method: "POST", body: JSON.stringify({ mfa_token: mfaToken }) },
+  );
+
+export const finishMfaPasskey = (payload: {
+  mfa_token: string;
+  challenge_id: string;
+  credential: Record<string, unknown>;
+}) =>
+  apiRequest<{ authenticated: boolean; user: AuthUser }>("/api/studio/auth/mfa/passkey/verify", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const startPasskeyLogin = () =>
+  apiRequest<{ challengeId: string; options: Record<string, unknown> }>(
+    "/api/studio/auth/passkey/login/options",
+    { method: "POST", body: JSON.stringify({}) },
+  );
+
+export const finishPasskeyLogin = (payload: {
+  challenge_id: string;
+  credential: Record<string, unknown>;
+}) =>
+  apiRequest<{ authenticated: boolean; user: AuthUser }>("/api/studio/auth/passkey/login/verify", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const fetchSecurityProfile = () =>
+  apiRequest<AuthSecurityResponse>("/api/studio/auth/security");
+
+export const changeAccountPassword = (payload: {
+  current_password: string;
+  new_password: string;
+}) =>
+  apiRequest<{ ok: boolean; user: AuthUser }>("/api/studio/auth/password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const setupTotp2fa = (currentPassword: string) =>
+  apiRequest<{
+    setupToken: string;
+    manualKey: string;
+    otpauthUrl: string;
+    expiresAt?: string;
+  }>("/api/studio/auth/totp/setup", {
+    method: "POST",
+    body: JSON.stringify({ current_password: currentPassword }),
+  });
+
+export const enableTotp2fa = (payload: { setup_token: string; code: string }) =>
+  apiRequest<{ totpEnabledAt: string; recoveryCodes: string[] }>("/api/studio/auth/totp/enable", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const regenerateRecoveryCodes = (payload: { current_password: string; code: string }) =>
+  apiRequest<{ recoveryCodes: string[] }>("/api/studio/auth/totp/recovery/regenerate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const disableTotp2fa = (payload: { current_password: string; code: string }) =>
+  apiRequest<{ totpEnabled: boolean }>("/api/studio/auth/totp/disable", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const startPasskeyRegister = (currentPassword: string) =>
+  apiRequest<{ challengeId: string; options: Record<string, unknown> }>(
+    "/api/studio/auth/passkeys/register/options",
+    { method: "POST", body: JSON.stringify({ current_password: currentPassword }) },
+  );
+
+export const finishPasskeyRegister = (payload: {
+  challenge_id: string;
+  name: string;
+  credential: Record<string, unknown>;
+}) =>
+  apiRequest<{ passkey: PasskeyItem }>("/api/studio/auth/passkeys/register/verify", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const renamePasskey = (passkeyId: string, name: string) =>
+  apiRequest<{ passkey: PasskeyItem }>(
+    `/api/studio/auth/passkeys/${encodeURIComponent(passkeyId)}`,
+    { method: "PATCH", body: JSON.stringify({ name }) },
+  );
+
+export const deletePasskey = (passkeyId: string, currentPassword: string) =>
+  apiRequest<{ ok: boolean }>(`/api/studio/auth/passkeys/${encodeURIComponent(passkeyId)}`, {
+    method: "DELETE",
+    body: JSON.stringify({ current_password: currentPassword }),
+  });
+
+export const listApiTokens = () =>
+  apiRequest<{ tokens: ApiTokenItem[] }>("/api/studio/auth/tokens");
+
+export const createApiToken = (payload: {
+  name: string;
+  kind: "mcp" | "worker";
+  expires_days?: number;
+}) =>
+  apiRequest<{ token: ApiTokenItem; raw_token: string }>("/api/studio/auth/tokens", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const revokeApiToken = (tokenId: string) =>
+  apiRequest<{ ok: boolean }>(`/api/studio/auth/tokens/${encodeURIComponent(tokenId)}`, {
+    method: "DELETE",
+  });
+
+// --- Custom API Providers ---
+
+export type CustomProviderCategory = "llm" | "video" | "image" | "tts";
+
+export interface CustomProviderRecord {
+  id: string;
+  category: CustomProviderCategory;
+  label: string;
+  adapter: string;
+  config: Record<string, unknown>;
+  secrets: Record<string, string>;
+  has_api_key?: boolean;
+  enabled: boolean;
+  is_default: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export const fetchCustomProviders = (category = "") =>
+  apiRequest<{ providers: CustomProviderRecord[] }>(
+    `/api/studio/providers${category ? `?category=${encodeURIComponent(category)}` : ""}`,
+  );
+
+export const createCustomProvider = (payload: {
+  category: CustomProviderCategory;
+  label: string;
+  adapter: string;
+  config: Record<string, unknown>;
+  secrets: Record<string, string>;
+  enabled?: boolean;
+  set_default?: boolean;
+}) =>
+  apiRequest<{ provider: CustomProviderRecord }>("/api/studio/providers", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const updateCustomProvider = (
+  providerId: string,
+  payload: {
+    label?: string;
+    adapter?: string;
+    config?: Record<string, unknown>;
+    secrets?: Record<string, string>;
+    enabled?: boolean;
+    set_default?: boolean;
+  },
+) =>
+  apiRequest<{ provider: CustomProviderRecord }>(
+    `/api/studio/providers/${encodeURIComponent(providerId)}`,
+    { method: "PATCH", body: JSON.stringify(payload) },
+  );
+
+export const deleteCustomProvider = (providerId: string) =>
+  apiRequest<{ deleted_id: string }>(`/api/studio/providers/${encodeURIComponent(providerId)}`, {
+    method: "DELETE",
+  });
+
+export const testCustomProvider = (providerId: string) =>
+  apiRequest<{ ok: boolean; provider_id: string; latency_ms?: number; message?: string }>(
+    `/api/studio/providers/${encodeURIComponent(providerId)}/test`,
+    { method: "POST" },
+  );
+
+// --- Tailnet Windows Worker ---
+
+export interface WorkerNodeSummary {
+  worker_id: string;
+  hostname: string;
+  tailnet_ip: string;
+  capabilities: Record<string, unknown>;
+  status: "online" | "offline";
+  active_job_id: string;
+  last_heartbeat_at: number;
+}
+
+export interface WorkerStatusResponse {
+  online_count: number;
+  total_count: number;
+  queued_jobs: number;
+  running_jobs: number;
+  workers: WorkerNodeSummary[];
+}
+
+export interface WorkerJobRecord {
+  id: string;
+  task_id: string;
+  timeline_id: string;
+  job_type: string;
+  status: "queued" | "running" | "done" | "error";
+  worker_id: string;
+  progress: number;
+  error: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export const fetchWorkerStatus = () =>
+  apiRequest<WorkerStatusResponse>("/api/studio/worker/status");
+
+export const fetchWorkerJobs = (limit = 20) =>
+  apiRequest<{ jobs: WorkerJobRecord[] }>(`/api/studio/worker/jobs?limit=${limit}`);
+
+export const queueWorkerJob = (payload: {
+  job_type: string;
+  timeline_id?: string;
+  quality?: "preview" | "final";
+  force_bypass_continuity?: boolean;
+  payload?: Record<string, unknown>;
+}) =>
+  apiRequest<{ job_id: string; task_id: string; status: string }>("/api/studio/worker/jobs", {
     method: "POST",
     body: JSON.stringify(payload),
   });

@@ -24,6 +24,7 @@ import { AppTabs } from "../../components/ui/AppTabs";
 import {
   type CatalogsResponse,
   cancelFlowGeneration,
+  concatTimelineCloud,
   createTimeline,
   deleteTimeline,
   type FlowExecutionMode,
@@ -48,6 +49,7 @@ import {
   type TimelineA2Clip,
   type TimelineAspect,
   type TimelineFlowSlot,
+  type TimelineRenderTarget,
   type TimelineResolution,
   type TimelineSequence,
   type TimelineSubtitleItem,
@@ -55,6 +57,7 @@ import {
   type TimelineV2Clip,
   uploadFlowInboxFiles,
 } from "../../shared/api";
+import { VI } from "../../shared/i18n";
 import { type BackendInfo, getBackendInfo, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
@@ -62,6 +65,7 @@ import { CanvasBinPanel } from "./CanvasBinPanel";
 import { CanvasInspectorPanel } from "./CanvasInspectorPanel";
 import { FlowChatDock } from "./FlowChatDock";
 import { FlowFullPreviewDialog } from "./FlowFullPreviewDialog";
+import { FlowManualDeck } from "./FlowManualDeck";
 import { FlowNodeCanvas } from "./FlowNodeCanvas";
 import { planBatchSlotUploads } from "./flowInstructions";
 import { MultiTrackTimeline, type NleTool } from "./MultiTrackTimeline";
@@ -94,7 +98,7 @@ interface CanvasEditorPageProps {
 
 type MobilePane = "stage" | "bin" | "inspector";
 type MobileFlowPane = "nodes" | "chat";
-type CanvasWorkspaceMode = "nle" | "flow";
+type CanvasWorkspaceMode = "deck" | "flow" | "nle";
 
 function slotStatusSignature(slots?: TimelineFlowSlot[]): string {
   return (slots ?? [])
@@ -267,6 +271,9 @@ export function CanvasEditorPage({
         if ((remote.flow_slots?.length ?? 0) === 0 && remote.v1_clips.length === 0) {
           setMobileFlowPane("chat");
         }
+        const isSmallViewport = typeof window !== "undefined" && window.innerWidth < 768;
+        const isManual = (remote.flow_generator ?? "manual") === "manual";
+        setWorkspaceMode(isSmallViewport || isManual ? "deck" : "flow");
       }
     }
   }, [timelineQuery.data, draft?.id, draft?.flow_slots]);
@@ -794,7 +801,7 @@ export function CanvasEditorPage({
     }
   }
 
-  async function handleRender(quality: "preview" | "final") {
+  async function handleRender(quality: "preview" | "final", target: TimelineRenderTarget = "auto") {
     if (!draft) return;
     setRendering(true);
     try {
@@ -808,7 +815,23 @@ export function CanvasEditorPage({
         lastRemoteUpdatedAtRef.current = synced.timeline.updated_at;
         setDraft(synced.timeline);
       }
-      const res = await renderTimeline(renderTarget.id, { quality, wait: true });
+      if (target === "windows_worker") {
+        await renderTimeline(renderTarget.id, {
+          quality,
+          render_target: "windows_worker",
+          wait: false,
+        });
+        void queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
+        void queryClient.invalidateQueries({ queryKey: ["studio-worker-status"] });
+        void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+        toast.success("Đã đẩy lệnh sang Worker Windows");
+        return;
+      }
+      const res = await renderTimeline(renderTarget.id, {
+        quality,
+        render_target: target,
+        wait: true,
+      });
       const refreshed = await fetchTimeline(renderTarget.id, true);
       lastRemoteUpdatedAtRef.current = refreshed.timeline.updated_at;
       setDraft(refreshed.timeline);
@@ -823,6 +846,40 @@ export function CanvasEditorPage({
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Xuất video thất bại");
+    } finally {
+      setRendering(false);
+    }
+  }
+
+  async function handleConcatCloud() {
+    if (!draft) return;
+    setRendering(true);
+    try {
+      let renderTarget = draft;
+      if (renderTarget.v1_clips.length === 0 && (renderTarget.flow_slots?.length ?? 0) > 0) {
+        const synced = await syncFlowInbox(renderTarget.id, {
+          pace_mode: "smart_fit",
+          auto_harmonize: true,
+        });
+        renderTarget = synced.timeline;
+        lastRemoteUpdatedAtRef.current = synced.timeline.updated_at;
+        setDraft(synced.timeline);
+      }
+      const res = await concatTimelineCloud(renderTarget.id, true);
+      const refreshed = await fetchTimeline(renderTarget.id, true);
+      lastRemoteUpdatedAtRef.current = refreshed.timeline.updated_at;
+      setDraft(refreshed.timeline);
+      setLastRenderedTaskId(res.task_id);
+      void queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+      toast.success("Đã ghép nhanh MP4 trên Cloud");
+      if (backendInfo) {
+        setPreviewVideoUrl(
+          resolveMediaSrc(`/tasks/${encodeURIComponent(res.task_id)}/final-1.mp4`, backendInfo),
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Ghép nhanh Cloud thất bại");
     } finally {
       setRendering(false);
     }
@@ -1140,8 +1197,8 @@ export function CanvasEditorPage({
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       {/* Unified Command Bar */}
-      <div className="flex shrink-0 items-center justify-between gap-1.5 overflow-x-auto border-b border-border bg-sidebar px-2 py-1.5 whitespace-nowrap sm:px-3 xl:gap-2">
-        <div className="flex shrink-0 items-center gap-1 xl:gap-1.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border bg-sidebar px-2 py-1.5 whitespace-nowrap sm:px-3 md:flex-nowrap md:overflow-x-auto xl:gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-1 md:shrink-0 md:flex-nowrap xl:gap-1.5">
           {onBackToVideos && (
             <AppButton
               size="sm"
@@ -1188,7 +1245,7 @@ export function CanvasEditorPage({
             >
               <PanelLeft className="size-3.5" />
             </button>
-          ) : (
+          ) : workspaceMode === "flow" ? (
             <button
               type="button"
               aria-pressed={chatDockOpen}
@@ -1204,7 +1261,7 @@ export function CanvasEditorPage({
             >
               <PanelLeft className="size-3.5" />
             </button>
-          )}
+          ) : null}
 
           <div className="flex items-center gap-1">
             {editingVideoName ? (
@@ -1331,14 +1388,19 @@ export function CanvasEditorPage({
             onChange={setWorkspaceMode}
             aria-label="Chế độ dựng phim"
             items={[
+              {
+                key: "deck",
+                label:
+                  flowSlots.length > 0 ? `${VI.flowDeckTab} (${flowSlots.length})` : VI.flowDeckTab,
+              },
               { key: "flow", label: flowTabLabel },
               { key: "nle", label: nleTabLabel },
             ]}
           />
         </div>
 
-        <div className="flex shrink-0 items-center gap-1 xl:gap-1.5">
-          {workspaceMode === "flow" && (
+        <div className="flex max-w-full flex-wrap items-center gap-1 md:shrink-0 md:flex-nowrap xl:gap-1.5">
+          {(workspaceMode === "flow" || workspaceMode === "deck") && (
             <>
               <select
                 aria-label="Nguồn sinh video"
@@ -1347,7 +1409,7 @@ export function CanvasEditorPage({
                   const nextGen = e.target.value as FlowGeneratorId;
                   commitDraft((prev) => ({ ...prev, flow_generator: nextGen }));
                 }}
-                className="h-7 max-w-[125px] rounded-[7px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground xl:max-w-[185px] xl:px-2"
+                className="h-7 max-w-[165px] rounded-[7px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground xl:max-w-[195px] xl:px-2"
               >
                 {(generators.length > 0
                   ? generators
@@ -1447,7 +1509,7 @@ export function CanvasEditorPage({
             </button>
           )}
 
-          {workspaceMode === "flow" &&
+          {(workspaceMode === "flow" || workspaceMode === "deck") &&
             activeGeneratorId !== "manual" &&
             (isGeneratingAny ? (
               <AppButton
@@ -1499,17 +1561,17 @@ export function CanvasEditorPage({
             variant="secondary"
             loading={workspaceMode === "nle" && rendering}
             disabled={
-              workspaceMode === "flow" ? flowSlots.length === 0 : draft.v1_clips.length === 0
+              workspaceMode === "nle" ? draft.v1_clips.length === 0 : flowSlots.length === 0
             }
             onClick={() => {
-              if (workspaceMode === "flow") {
+              if (workspaceMode !== "nle") {
                 setFullPreviewOpen(true);
               } else {
                 void handleRender("preview");
               }
             }}
           >
-            {workspaceMode === "flow" ? "Xem Full" : "Xem thử"}
+            {workspaceMode !== "nle" ? "Xem Full" : "Xem thử"}
           </AppButton>
 
           <AppButton
@@ -1544,7 +1606,22 @@ export function CanvasEditorPage({
         </div>
       </div>
 
-      {workspaceMode === "flow" ? (
+      {workspaceMode === "deck" ? (
+        <FlowManualDeck
+          timeline={draft}
+          project={activeProject}
+          ingredients={ingredients}
+          backendInfo={backendInfo}
+          rendering={rendering}
+          slotUploadProgress={slotUploadProgress}
+          batchUploadStatus={batchUploadStatus}
+          onUploadSlotFile={handleUploadFlowSlotFile}
+          onBatchUploadFiles={handleBatchUploadFlowFiles}
+          onSwapTake={handleSwapTake}
+          onConcatCloud={handleConcatCloud}
+          onRenderWorker={() => handleRender("final", "windows_worker")}
+        />
+      ) : workspaceMode === "flow" ? (
         <div className="flex min-h-0 flex-1 flex-col md:flex-row md:overflow-hidden">
           <div className="shrink-0 border-b border-border bg-card px-2.5 py-1.5 md:hidden">
             <AppTabs

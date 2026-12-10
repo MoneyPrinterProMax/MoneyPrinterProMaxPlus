@@ -123,3 +123,39 @@ rclone copy r2:mppm-backup/bgm D:\MPPM-Data\storage\bgm
 docker compose -f studio\deploy\docker-compose.valkey.yml up -d
 .\studio\scripts\run-backend.ps1
 ```
+
+## 7. Triển khai VPS Cloud Gateway (Coolify) + SQLite WAL + Cloudflare R2 + Pegacorn MFA
+
+Mô hình tách 2 node: **VPS Gateway** (`STUDIO_ROLE=gateway`) chạy 24/7 phục vụ PWA Web, `/mcp` Streamable HTTP, điều phối AI API & lưu trữ SQLite + Cloudflare R2; **Windows RX 6600 Worker** chạy `studio/backend/worker_agent.py` kéo job nặng qua Tailnet/HTTPS.
+
+1. **Tạo Cloudflare R2 Bucket & CORS Policy:**
+   Mở **Cloudflare R2 -> Bucket Settings -> CORS Policy** và thêm rule cho phép browser mobile/desktop tải clip trực tiếp bằng Presigned URL:
+   ```json
+   [
+     {
+       "AllowedOrigins": ["https://studio.example.com"],
+       "AllowedMethods": ["GET", "HEAD", "PUT"],
+       "AllowedHeaders": ["*"],
+       "ExposeHeaders": ["ETag"],
+       "MaxAgeSeconds": 3600
+     }
+   ]
+   ```
+2. **Tạo Tenant trên Pegacorn MFA Service (`service.mfa`, port `23242`):**
+   ```bash
+   node scripts/create-tenant.mjs --slug mppmp --name "MPPMP Studio" --origins "https://studio.example.com"
+   ```
+   Lưu `MFA_SERVICE_URL`, `MFA_API_KEY` (với `MFA_CF_CLIENT_ID` / `MFA_CF_CLIENT_SECRET` nếu qua Cloudflare Access).
+3. **Deploy trên Coolify:**
+   - Chọn **Dockerfile** -> trỏ tới [studio/deploy/Dockerfile.gateway](Dockerfile.gateway) (hoặc dùng [docker-compose.vps.yml](docker-compose.vps.yml)).
+   - Gắn Persistent Storage tại `/data` (chứa `/data/studio.db` SQLite WAL và `.master.key`).
+   - Thiết lập biến môi trường dựa trên [studio/.env.vps.example](../.env.vps.example) (`STUDIO_ROLE=gateway`, `STUDIO_REQUIRE_AUTH=1`, `STUDIO_MASTER_KEY`, `STUDIO_MFA_JWT_SECRET`, R2 & MFA credentials).
+   - Đặt `--workers 1` để giữ SSE/task log buffer đồng bộ trên một tiến trình.
+4. **Kết nối Windows Worker (`STUDIO_ROLE=worker`, RX 6600 / Whisper):**
+   Tạo token loại `Worker Windows` (`mppm_wrk_...`) trong `Cài đặt -> Bảo mật & 2FA`, sau đó chạy trên máy Windows:
+   ```powershell
+   $env:STUDIO_GATEWAY_URL = "https://studio.example.com"
+   $env:STUDIO_WORKER_TOKEN = "mppm_wrk_..."
+   uv run --python 3.12 python studio/backend/worker_agent.py
+   ```
+

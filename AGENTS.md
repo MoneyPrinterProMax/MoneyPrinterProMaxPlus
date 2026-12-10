@@ -30,6 +30,8 @@ Desktop + Web studio (Tauri v2 thin-client + React 19 + standalone FastAPI backe
 - Run Windows Backend (Remote/Tailnet): `.\studio\scripts\run-backend.ps1`
 - Run Whisper Vulkan Server: `.\studio\scripts\run-whisper-vulkan.ps1 -ModelPath <ggml.bin>`
 - Run MCP Server (stdio): `uv run --python 3.12 python studio/mcp/server.py` (or `python studio/mcp/server.py`)
+- Run VPS Gateway (Docker / Coolify): `studio/deploy/Dockerfile.gateway` (`STUDIO_ROLE=gateway`, SQLite WAL `/data/studio.db`)
+- Run Windows Worker Pull Agent: `uv run --python 3.12 python studio/backend/worker_agent.py`
 - Backup State & Media to Cloudflare R2: `.\studio\scripts\backup-r2.ps1 -Bucket <name> [-DryRun]`
 - Sync Upstream: `.\studio\scripts\sync-upstream.ps1`
 - Build Tauri Thin-Client Installer (NSIS): `.\studio\scripts\build-windows.ps1 -Installer [-BackendOrigin <url>]`

@@ -1,4 +1,3 @@
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { STUDIO_ENV } from "./env";
 
 export const LOCAL_SERVER_ID = "local";
@@ -32,18 +31,12 @@ export interface ServerProfilesState {
   profiles: ServerProfile[];
 }
 
-interface NativeBackendConnection {
-  baseUrl?: string;
-  token?: string;
-  mode?: string;
-}
-
 const SERVER_PROFILES_STORAGE_KEY = "mppm-server-profiles";
 const REMOTE_BACKEND_STORAGE_KEY = "mppm-remote-backend";
 let cachedBackendInfo: Promise<BackendInfo> | null = null;
 
 export function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  return false;
 }
 
 export function normalizeBackendUrl(raw: string): string {
@@ -379,102 +372,41 @@ function sameOriginAsBackend(url: string, backendBaseUrl: string): boolean {
 
 export function getBackendInfo(): Promise<BackendInfo> {
   if (!cachedBackendInfo) {
-    if (isTauriRuntime()) {
-      cachedBackendInfo = invoke<NativeBackendConnection>("get_backend_info")
-        .then((native) => {
-          if (native.mode !== "remote") {
-            return {
-              serverId: LOCAL_SERVER_ID,
-              serverName: "Máy này",
-              baseUrl: (native.baseUrl ?? "").replace(/\/+$/, ""),
-              token: native.token ?? "",
-              mode: "local" as const,
-              isRemote: false,
-            };
-          }
-          const envFromNative = (native.baseUrl ?? "").trim();
-          if (envFromNative) {
-            const cleanUrl = envFromNative.replace(/\/+$/, "");
-            const remoteHost = !isLoopbackBackendUrl(cleanUrl);
-            return {
-              serverId: remoteHost ? "env" : LOCAL_SERVER_ID,
-              serverName: defaultServerName(cleanUrl),
-              baseUrl: cleanUrl,
-              token: (native.token ?? "").trim(),
-              mode: remoteHost ? ("remote" as const) : ("local" as const),
-              isRemote: remoteHost,
-              configuredByEnv: true,
-            };
-          }
-          const envFallback = resolveEnvBackendUrl();
-          if (!hasExplicitStoredConfig() && envFallback) {
-            const remoteHost = !isLoopbackBackendUrl(envFallback);
-            return {
-              serverId: remoteHost ? "env" : LOCAL_SERVER_ID,
-              serverName: defaultServerName(envFallback),
-              baseUrl: envFallback,
-              token: "",
-              mode: remoteHost ? ("remote" as const) : ("local" as const),
-              isRemote: remoteHost,
-              configuredByEnv: true,
-            };
-          }
-          const state = loadServerProfiles();
-          const active =
-            state.profiles.find((p) => p.id === state.activeId) ??
-            state.profiles[0] ??
-            defaultLocalProfile();
-          return buildInfoFromProfile(active);
-        })
-        .catch((err) => {
-          cachedBackendInfo = null;
-          return {
-            serverId: LOCAL_SERVER_ID,
-            serverName: "Máy này",
-            baseUrl: "",
-            token: "",
-            mode: "local" as const,
-            isRemote: false,
-            startupError: err instanceof Error ? err.message : String(err),
-          };
-        });
-    } else {
-      const explicitStored = hasExplicitStoredConfig();
-      const envUrl = resolveEnvBackendUrl();
-      const state = loadServerProfiles();
-      const active =
-        state.profiles.find((p) => p.id === state.activeId) ??
-        state.profiles[0] ??
-        defaultLocalProfile();
+    const explicitStored = hasExplicitStoredConfig();
+    const envUrl = resolveEnvBackendUrl();
+    const state = loadServerProfiles();
+    const active =
+      state.profiles.find((p) => p.id === state.activeId) ??
+      state.profiles[0] ??
+      defaultLocalProfile();
 
-      if (!explicitStored && envUrl) {
-        const remoteHost = !isLoopbackBackendUrl(envUrl);
-        cachedBackendInfo = Promise.resolve({
-          serverId: remoteHost ? "env" : LOCAL_SERVER_ID,
-          serverName: defaultServerName(envUrl),
-          baseUrl: envUrl,
-          token: "",
-          mode: remoteHost ? "remote" : "local",
-          isRemote: remoteHost,
-          configuredByEnv: true,
-        });
-      } else if (
-        explicitStored &&
-        (active.id !== LOCAL_SERVER_ID ||
-          active.baseUrl !== DEFAULT_LOCAL_BACKEND_URL ||
-          Boolean(active.token))
-      ) {
-        cachedBackendInfo = Promise.resolve(buildInfoFromProfile(active));
-      } else {
-        cachedBackendInfo = Promise.resolve({
-          serverId: LOCAL_SERVER_ID,
-          serverName: active.name,
-          baseUrl: "",
-          token: "",
-          mode: "local",
-          isRemote: false,
-        });
-      }
+    if (!explicitStored && envUrl) {
+      const remoteHost = !isLoopbackBackendUrl(envUrl);
+      cachedBackendInfo = Promise.resolve({
+        serverId: remoteHost ? "env" : LOCAL_SERVER_ID,
+        serverName: defaultServerName(envUrl),
+        baseUrl: envUrl,
+        token: "",
+        mode: remoteHost ? "remote" : "local",
+        isRemote: remoteHost,
+        configuredByEnv: true,
+      });
+    } else if (
+      explicitStored &&
+      (active.id !== LOCAL_SERVER_ID ||
+        active.baseUrl !== DEFAULT_LOCAL_BACKEND_URL ||
+        Boolean(active.token))
+    ) {
+      cachedBackendInfo = Promise.resolve(buildInfoFromProfile(active));
+    } else {
+      cachedBackendInfo = Promise.resolve({
+        serverId: LOCAL_SERVER_ID,
+        serverName: active.name,
+        baseUrl: "",
+        token: "",
+        mode: "local",
+        isRemote: false,
+      });
     }
   }
   return cachedBackendInfo;
@@ -492,10 +424,8 @@ export function resolveMediaSrc(pathOrUrl: string, backend: BackendInfo): string
     }
     return trimmed;
   }
-  const isApiOrTasksRoute =
-    trimmed.startsWith("/tasks/") || trimmed.startsWith("/api/") || trimmed.startsWith("tasks/");
-  if (!isApiOrTasksRoute && isTauriRuntime() && !backend.isRemote) {
-    return convertFileSrc(trimmed);
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) {
+    return "";
   }
   const normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
   const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
@@ -541,7 +471,7 @@ export async function downloadMediaFile(url: string, filename: string): Promise<
   if (!cleanUrl) {
     throw new Error("Không tìm thấy đường dẫn tệp để tải xuống");
   }
-  const response = await fetch(cleanUrl);
+  const response = await fetch(cleanUrl, { credentials: "include" });
   if (!response.ok) {
     throw new Error(`Không thể tải tệp (HTTP ${response.status})`);
   }
@@ -560,18 +490,10 @@ export async function downloadMediaFile(url: string, filename: string): Promise<
   }
 }
 
-export async function startWindowDrag(): Promise<void> {
-  if (!isTauriRuntime()) return;
-  await invoke("start_window_drag");
-}
+export async function startWindowDrag(): Promise<void> {}
 
-export async function pickStorageDirectory(currentPath?: string): Promise<string | null> {
-  if (!isTauriRuntime()) return null;
-  const backend = await getBackendInfo();
-  if (backend.isRemote) return null;
-  return invoke<string | null>("pick_storage_directory", {
-    current: currentPath ?? "",
-  });
+export async function pickStorageDirectory(_currentPath?: string): Promise<string | null> {
+  return null;
 }
 
 export async function openPathInExplorer(targetPath: string): Promise<void> {
@@ -579,15 +501,12 @@ export async function openPathInExplorer(targetPath: string): Promise<void> {
   if (backend.isRemote) {
     throw new Error("Không hỗ trợ mở thư mục trên máy chủ từ xa");
   }
-  if (isTauriRuntime()) {
-    await invoke("open_path_in_explorer", { path: targetPath });
-    return;
-  }
   const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (backend.token) headers["x-studio-token"] = backend.token;
   const response = await fetch(`${base}/api/studio/settings/storage/open`, {
     method: "POST",
+    credentials: "include",
     headers,
     body: JSON.stringify({ path: targetPath }),
   });
@@ -600,10 +519,6 @@ export async function openExternalUrl(url: string): Promise<void> {
   const trimmed = url.trim();
   if (!/^https?:\/\//i.test(trimmed)) {
     throw new Error("Liên kết không hợp lệ");
-  }
-  if (isTauriRuntime()) {
-    await invoke("open_external_url", { url: trimmed });
-    return;
   }
   window.open(trimmed, "_blank", "noopener,noreferrer");
 }

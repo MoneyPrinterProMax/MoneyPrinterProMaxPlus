@@ -1,9 +1,15 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { LogOut } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BackendConnectDialog } from "./components/layout/BackendConnectDialog";
 import { McpLiveBar } from "./components/layout/McpLiveBar";
 import { StudioShell, type StudioTab } from "./components/layout/StudioShell";
+import { AppButton } from "./components/ui/AppButton";
+import { AppLogo } from "./components/ui/AppLogo";
 import { Toaster } from "./components/ui/Toaster";
+import { AgentHubPage } from "./features/agent/AgentHubPage";
+import { AuthScreen } from "./features/auth/AuthScreen";
+import { SecurityMfaForm } from "./features/auth/SecurityMfaForm";
 import { CanvasEditorPage } from "./features/canvas/CanvasEditorPage";
 import { IngredientDialog } from "./features/ingredients/IngredientDialog";
 import { IngredientsPage } from "./features/ingredients/IngredientsPage";
@@ -11,15 +17,18 @@ import { ProjectDialog } from "./features/projects/ProjectDialog";
 import { ProjectHubPage } from "./features/projects/ProjectHubPage";
 import { ProjectVideosPage } from "./features/projects/ProjectVideosPage";
 import { SettingsPage, type SettingsSection } from "./features/settings/SettingsPage";
+import { PublishVideoDialog } from "./features/tasks/dialog/PublishVideoDialog";
 import { TasksPage } from "./features/tasks/TasksPage";
 import {
   ApiError,
+  fetchAuthStatus,
   fetchBootstrap,
   fetchCatalogs,
   fetchFlowGenerators,
   fetchIngredients,
   fetchProjects,
   fetchTimelines,
+  logoutSession,
   type McpActivityEvent,
   type StudioIngredient,
   setActiveProject,
@@ -54,6 +63,7 @@ function readInitialFollowAgent(): boolean {
 }
 
 const VALID_TABS: ReadonlySet<StudioTab> = new Set([
+  "agent",
   "projects",
   "studio",
   "canvas",
@@ -69,13 +79,13 @@ function readInitialRouteFromUrl(): {
 } {
   try {
     const params = new URLSearchParams(window.location.search);
-    const rawTab = (params.get("tab") ?? "projects") as StudioTab;
-    const tab: StudioTab = VALID_TABS.has(rawTab) ? rawTab : "projects";
+    const rawTab = (params.get("tab") ?? "agent") as StudioTab;
+    const tab: StudioTab = VALID_TABS.has(rawTab) ? rawTab : "agent";
     const projectId = params.get("project")?.trim() || null;
     const timelineId = params.get("video")?.trim() || null;
     return { tab, projectId, timelineId: projectId ? timelineId : null };
   } catch {
-    return { tab: "projects", projectId: null, timelineId: null };
+    return { tab: "agent", projectId: null, timelineId: null };
   }
 }
 
@@ -98,6 +108,10 @@ export function App() {
   const [connectionRevision, setConnectionRevision] = useState(0);
   const [connectOpen, setConnectOpen] = useState(false);
   const [quickIngredientOpen, setQuickIngredientOpen] = useState(false);
+  const [publishDialogTarget, setPublishDialogTarget] = useState<{
+    task: TaskStatusRecord;
+    link?: TaskProjectLink;
+  } | null>(null);
   const quickIngredientCallbackRef = useRef<((saved: StudioIngredient) => void) | null>(null);
 
   function handleOpenCreateIngredient(onCreated?: (saved: StudioIngredient) => void) {
@@ -143,61 +157,85 @@ export function App() {
     backendInfo && !backendInfo.startupError && (!backendInfo.isRemote || backendInfo.baseUrl),
   );
 
+  const authStatusQuery = useQuery({
+    queryKey: ["studio-auth-status", serverKey],
+    queryFn: fetchAuthStatus,
+    enabled: canQueryBackend,
+    retry: false,
+  });
+
+  const authNotFound =
+    authStatusQuery.error instanceof ApiError && authStatusQuery.error.status === 404;
+  const isAuthenticatedOrOpen = Boolean(
+    authNotFound ||
+      (authStatusQuery.data &&
+        (!authStatusQuery.data.auth_enabled || authStatusQuery.data.authenticated)),
+  );
+  const studioQueriesEnabled = canQueryBackend && isAuthenticatedOrOpen;
+
   const bootstrapQuery = useQuery({
     queryKey: ["studio-bootstrap", serverKey],
     queryFn: fetchBootstrap,
-    enabled: canQueryBackend,
+    enabled: studioQueriesEnabled,
     refetchInterval: (query) => {
       const data = query.state.data;
       if (data?.ffmpeg_ready && data.machine && !data.machine.codecs_probed) return 1_500;
       return (data?.active_task_count ?? 0) > 0 ? 5_000 : false;
     },
     retry: (failureCount, err) => {
-      if (err instanceof ApiError && (err.status === 401 || err.code === "BACKEND_UNCONFIGURED")) {
+      if (
+        err instanceof ApiError &&
+        (err.status === 401 || err.status === 403 || err.code === "BACKEND_UNCONFIGURED")
+      ) {
         return false;
       }
       return failureCount < 1;
     },
   });
 
+  const bootstrapApiErr = bootstrapQuery.error instanceof ApiError ? bootstrapQuery.error : null;
+  const isGateError = Boolean(
+    bootstrapApiErr && (bootstrapApiErr.status === 401 || bootstrapApiErr.status === 403),
+  );
+
   const hasBackendError = Boolean(
     backendInfo?.startupError ||
       (backendInfo?.isRemote && !backendInfo.baseUrl) ||
-      bootstrapQuery.isError,
+      (bootstrapQuery.isError && !isGateError),
   );
 
   const catalogsQuery = useQuery({
     queryKey: ["studio-catalogs", serverKey],
     queryFn: () => fetchCatalogs(false),
-    enabled: canQueryBackend,
+    enabled: studioQueriesEnabled && !isGateError,
     staleTime: 60_000,
   });
 
   const projectsQuery = useQuery({
     queryKey: ["studio-projects", serverKey],
     queryFn: fetchProjects,
-    enabled: canQueryBackend,
+    enabled: studioQueriesEnabled && !isGateError,
     staleTime: 30_000,
   });
 
   const ingredientsQuery = useQuery({
     queryKey: ["studio-ingredients", serverKey],
     queryFn: () => fetchIngredients({ include_global: true }),
-    enabled: canQueryBackend,
+    enabled: studioQueriesEnabled && !isGateError,
     staleTime: 30_000,
   });
 
   const generatorsQuery = useQuery({
     queryKey: ["flow-generators", serverKey],
     queryFn: fetchFlowGenerators,
-    enabled: canQueryBackend,
+    enabled: studioQueriesEnabled && !isGateError,
     staleTime: 30_000,
   });
 
   const allTimelinesQuery = useQuery({
     queryKey: ["studio-timelines-all", serverKey],
     queryFn: () => fetchTimelines(""),
-    enabled: canQueryBackend,
+    enabled: studioQueriesEnabled && !isGateError,
     staleTime: 15_000,
   });
 
@@ -301,11 +339,27 @@ export function App() {
 
   useEffect(() => {
     if (!bootstrapQuery.error) return;
+    if (
+      bootstrapQuery.error instanceof ApiError &&
+      (bootstrapQuery.error.status === 401 || bootstrapQuery.error.status === 403)
+    ) {
+      return;
+    }
     if (promptedRevisionRef.current !== connectionRevision) {
       promptedRevisionRef.current = connectionRevision;
       setConnectOpen(true);
     }
   }, [bootstrapQuery.error, connectionRevision]);
+
+  async function handleLogout() {
+    try {
+      await logoutSession();
+    } catch {
+      // Ignore network issues on logout.
+    }
+    queryClient.clear();
+    void authStatusQuery.refetch();
+  }
 
   function handleSettingsChanged() {
     void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
@@ -426,28 +480,130 @@ export function App() {
   const isProjectsWorkspace =
     activeTab === "projects" || activeTab === "studio" || activeTab === "canvas";
 
+  const authUser = authStatusQuery.data?.user;
+  const mandatoryReason: "CHANGE_PASSWORD_REQUIRED" | "SETUP_2FA_REQUIRED" | null =
+    bootstrapApiErr?.code === "PASSWORD_CHANGE_REQUIRED" ||
+    bootstrapApiErr?.code === "CHANGE_PASSWORD_REQUIRED" ||
+    authUser?.must_change_password
+      ? "CHANGE_PASSWORD_REQUIRED"
+      : bootstrapApiErr?.code === "TWO_FACTOR_SETUP_REQUIRED" ||
+          bootstrapApiErr?.code === "SETUP_2FA_REQUIRED" ||
+          (authStatusQuery.data?.auth_enabled &&
+            authStatusQuery.data?.authenticated &&
+            authStatusQuery.data?.enforce_2fa &&
+            authStatusQuery.data?.mfa_service_configured &&
+            !authUser?.totp_enabled &&
+            (authUser?.passkey_count ?? 0) === 0)
+        ? "SETUP_2FA_REQUIRED"
+        : null;
+
+  if (!backendInfo || (canQueryBackend && !authStatusQuery.data && !authStatusQuery.isError)) {
+    return (
+      <div className="min-h-screen w-full bg-background text-foreground flex items-center justify-center p-4">
+        <span className="text-xs text-muted-foreground">Đang kiểm tra phiên đăng nhập...</span>
+      </div>
+    );
+  }
+
+  if (
+    canQueryBackend &&
+    authStatusQuery.data?.auth_enabled &&
+    !authStatusQuery.data.authenticated
+  ) {
+    return (
+      <>
+        <AuthScreen
+          authStatus={authStatusQuery.data}
+          onAuthenticated={() => {
+            void authStatusQuery.refetch();
+            void queryClient.invalidateQueries();
+          }}
+        />
+        <Toaster />
+      </>
+    );
+  }
+
+  if (canQueryBackend && authStatusQuery.data?.authenticated && mandatoryReason) {
+    return (
+      <div className="min-h-dvh w-full bg-background p-4 sm:p-6">
+        <div className="mx-auto max-w-3xl space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <AppLogo size="md" appName="MPPMP" showText={false} />
+              <div>
+                <h1 className="m-0 text-base font-semibold tracking-[-0.01em] text-foreground">
+                  Hoàn tất bảo mật tài khoản
+                </h1>
+                <p className="m-0 text-xs text-muted-foreground">
+                  Thiết lập bắt buộc trước khi mở Studio
+                </p>
+              </div>
+            </div>
+            <AppButton
+              size="sm"
+              variant="outline"
+              iconLeft={<LogOut className="size-3.5" />}
+              onClick={() => void handleLogout()}
+            >
+              Đăng xuất
+            </AppButton>
+          </div>
+          <SecurityMfaForm
+            mandatoryReason={mandatoryReason}
+            onSecurityUpdated={() => {
+              void authStatusQuery.refetch();
+              void queryClient.invalidateQueries();
+            }}
+          />
+        </div>
+        <Toaster />
+      </div>
+    );
+  }
+
   return (
     <StudioShell
       activeTab={activeTab}
       onTabChange={handleTabChange}
-      edgeToEdge={isProjectsWorkspace}
+      edgeToEdge={isProjectsWorkspace || activeTab === "agent"}
       bootstrap={bootstrapQuery.data}
       serverName={backendInfo?.serverName}
       backendStarting={backendStarting}
       backendError={hasBackendError}
       isRemote={isRemote}
       onOpenConnection={handleOpenConnection}
+      onLogout={
+        authStatusQuery.data?.auth_enabled && authStatusQuery.data?.authenticated
+          ? () => void handleLogout()
+          : undefined
+      }
       headerRightSlot={
         <McpLiveBar
           key={serverKey}
           serverKey={serverKey}
-          enabled={canQueryBackend}
+          enabled={studioQueriesEnabled && !isGateError}
           followAgent={followAgent}
           onToggleFollow={handleToggleFollowAgent}
           onEvents={(events) => handleMcpEvents(events)}
         />
       }
     >
+      {activeTab === "agent" && (
+        <AgentHubPage
+          bootstrap={bootstrapQuery.data}
+          onOpenTimelineDeck={(tl) => {
+            void handleOpenProjectTimeline(tl.project_id, tl.id);
+          }}
+          onOpenPublishTask={(task, link) => {
+            setPublishDialogTarget({ task, link });
+          }}
+          onOpenSettingsSection={(sec) => {
+            setSettingsSection(sec);
+            setActiveTab("settings");
+          }}
+        />
+      )}
       {isProjectsWorkspace &&
         (openedProjectId === null || !activeProject ? (
           <ProjectHubPage
@@ -556,8 +712,36 @@ export function App() {
           onSettingsChanged={handleSettingsChanged}
           onOpenConnection={() => setConnectOpen(true)}
           onDisconnectRemote={handleDisconnectRemote}
+          securityMandatoryReason={mandatoryReason}
+          onSecurityUpdated={() => {
+            void authStatusQuery.refetch();
+            void queryClient.invalidateQueries();
+          }}
         />
       )}
+      <PublishVideoDialog
+        open={Boolean(publishDialogTarget)}
+        serverId={serverId}
+        taskId={publishDialogTarget?.task.task_id ?? null}
+        task={publishDialogTarget?.task ?? null}
+        paramsSnapshot={publishDialogTarget?.link?.params_snapshot ?? null}
+        publishDraft={publishDialogTarget?.link?.publish_draft ?? null}
+        projectSocialDefaults={
+          projects.find((p) => p.id === publishDialogTarget?.link?.project_id)?.social_defaults ??
+          activeProject?.social_defaults ??
+          null
+        }
+        onClose={() => setPublishDialogTarget(null)}
+        onOpenSocialSettings={() => {
+          setPublishDialogTarget(null);
+          setSettingsSection("social");
+          setActiveTab("settings");
+        }}
+        onPublished={() => {
+          void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
+          void queryClient.invalidateQueries({ queryKey: ["studio-tasks-recent-hub"] });
+        }}
+      />
       <BackendConnectDialog
         open={connectOpen}
         onClose={() => setConnectOpen(false)}

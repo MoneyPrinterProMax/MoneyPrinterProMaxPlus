@@ -1,4 +1,4 @@
-"""DPAPI-encrypted credential vault for official YouTube and Facebook Page publishing."""
+"""Encrypted credential vault (SQLite + AES-256-GCM across Windows & Linux) for YouTube and Facebook publishing."""
 
 from __future__ import annotations
 
@@ -13,11 +13,14 @@ from typing import Any
 from filelock import FileLock
 
 from app import paths
+from studio.backend import db, security
 from studio.backend.errors import StudioHttpError
 
 MASK_SENTINEL = "__MASKED__"
 VALID_YOUTUBE_PRIVACY = frozenset({"private", "unlisted", "public"})
 VALID_FACEBOOK_MODES = frozenset({"auto", "reels", "video"})
+_KV_NAMESPACE = "social"
+_KV_KEY = "publishers"
 
 
 def _default_store() -> dict[str, Any]:
@@ -154,36 +157,54 @@ def _merge_defaults(raw: Any) -> dict[str, Any]:
 
 
 def _read_locked(path: Path) -> dict[str, Any]:
+    raw_doc = db.kv_get(_KV_NAMESPACE, _KV_KEY)
+    if isinstance(raw_doc, dict) and isinstance(raw_doc.get("ciphertext"), str):
+        try:
+            plaintext = security.decrypt_secret(raw_doc["ciphertext"])
+            parsed = json.loads(plaintext)
+            return _merge_defaults(parsed)
+        except StudioHttpError:
+            raise
+        except Exception as exc:
+            raise StudioHttpError(
+                500, "Không thể đọc kho khóa đăng tải", "SOCIAL_STORE_ERROR"
+            ) from exc
+
     if not path.is_file():
         return _default_store()
     try:
         encrypted = path.read_bytes()
         if not encrypted:
             return _default_store()
-        plaintext = _protect_bytes(encrypted, decrypt=True)
-        parsed = json.loads(plaintext.decode("utf-8"))
+        if encrypted.startswith(b"k1:"):
+            parsed = json.loads(security.decrypt_secret(encrypted.decode("utf-8")))
+        else:
+            plaintext = _protect_bytes(encrypted, decrypt=True)
+            parsed = json.loads(plaintext.decode("utf-8"))
     except StudioHttpError:
         raise
     except Exception as exc:
         raise StudioHttpError(
             500, "Không thể đọc kho khóa đăng tải", "SOCIAL_STORE_ERROR"
         ) from exc
-    return _merge_defaults(parsed)
+    merged = _merge_defaults(parsed)
+    _write_locked(path, merged)
+    return merged
 
 
 def _write_locked(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     normalized = _merge_defaults(data)
-    raw = json.dumps(normalized, ensure_ascii=False, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    protected = _protect_bytes(raw, decrypt=False)
+    raw = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+    ciphertext = security.encrypt_secret(raw)
+    db.kv_set(_KV_NAMESPACE, _KV_KEY, {"version": 2, "ciphertext": ciphertext})
 
+    # Keep encrypted .bin mirror for local backup/compatibility without ever writing plaintext.
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".social-", dir=path.parent)
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as handle:
-            handle.write(protected)
+            handle.write(ciphertext.encode("utf-8"))
         if os.name != "nt":
             os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, path)

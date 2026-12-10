@@ -11,7 +11,6 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 import unicodedata
 import uuid
@@ -24,6 +23,7 @@ from PIL import Image, ImageEnhance, ImageOps, UnidentifiedImageError
 from app import paths
 from app.config import config
 from app.utils import utils
+from studio.backend import db
 from studio.backend.errors import StudioHttpError
 
 VALID_INGREDIENT_KINDS = frozenset({"character", "location", "product", "footage", "audio"})
@@ -240,9 +240,14 @@ def _sanitize_target_duration(raw: Any, fallback: int = 60) -> int:
     return max(10, min(600, val))
 
 
+_CUSTOM_FLOW_GEN_RE = re.compile(r"^custom_video_[a-z0-9][a-z0-9_-]{0,48}$")
+
+
 def _sanitize_flow_generator(raw: Any) -> str:
     val = str(raw or "manual").strip().lower()
-    return val if val in VALID_FLOW_GENERATORS else "manual"
+    if val in VALID_FLOW_GENERATORS or _CUSTOM_FLOW_GEN_RE.match(val):
+        return val
+    return "manual"
 
 
 def _sanitize_execution_mode(raw: Any, template_id: str = "blank") -> str:
@@ -666,14 +671,22 @@ def _sync_ingredient_asset_filenames_locked(ing: dict[str, Any]) -> bool:
 
 
 def _read_locked(db_path: Path) -> dict[str, Any]:
-    if not db_path.is_file():
-        return _default_db()
-    try:
-        raw = json.loads(db_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
-        return _default_db()
+    raw = db.kv_get("projects", "store")
+    from_legacy = False
+    if raw is None:
+        if db_path.is_file():
+            try:
+                raw = json.loads(db_path.read_text(encoding="utf-8"))
+                from_legacy = True
+            except (OSError, UnicodeError, ValueError):
+                raw = None
+        if raw is None:
+            default_data = _default_db()
+            db.kv_set("projects", "store", default_data)
+            return default_data
+
     store = _normalize_store(raw)
-    migrated = False
+    migrated = from_legacy
     for ing in store["ingredients"].values():
         if _sync_ingredient_asset_filenames_locked(ing):
             migrated = True
@@ -683,18 +696,7 @@ def _read_locked(db_path: Path) -> dict[str, Any]:
 
 
 def _write_locked(db_path: Path, data: dict[str, Any]) -> None:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".projects-", suffix=".tmp", dir=str(db_path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, db_path)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    db.kv_set("projects", "store", data)
 
 
 def _normalize_tag_slug(raw: str, existing_tags: set[str]) -> str:
@@ -1270,6 +1272,16 @@ def add_ingredient_reference_asset(
             (copy.deepcopy(a) for a in ing["reference_assets"] if a.get("id") == asset["id"]),
             copy.deepcopy(asset),
         )
+        from studio.backend import r2_storage
+
+        if r2_storage.is_r2_enabled():
+            asset_dir = (_ingredients_media_root() / iid).resolve()
+            for fname in (updated_asset.get("filename"), updated_asset.get("thumb_filename")):
+                if isinstance(fname, str) and fname:
+                    fpath = asset_dir / fname
+                    if fpath.is_file():
+                        r2_key = r2_storage.build_r2_key("ingredient", iid, fname)
+                        r2_storage.upload_file(fpath, r2_key, category="ingredient", entity_id=iid)
         result = {"ingredient": copy.deepcopy(ing), "asset": updated_asset}
 
     return result
@@ -1507,11 +1519,23 @@ def generate_gemini_reference_image(
     reference_image_bytes: bytes | None = None,
     reference_mime_type: str = "image/png",
 ) -> tuple[bytes, str, str]:
-    """Generate a clean ingredient reference image using the configured Gemini image model."""
+    """Generate a clean ingredient reference image using custom Image API (if default) or Gemini image model."""
+    from studio.backend import provider_registry
+
+    custom_imgs = [p for p in provider_registry.list_provider_profiles(category="image") if p.get("enabled")]
+    default_img = next((p for p in custom_imgs if p.get("is_default")), None)
+    api_key = str(config.app.get("gemini_api_key") or "").strip()
+    if default_img is not None or (not api_key and custom_imgs):
+        target_prof = default_img or custom_imgs[0]
+        return provider_registry.run_custom_image_provider(
+            target_prof["id"],
+            prompt=prompt,
+            aspect_ratio=aspect_ratio,
+        )
+
     from google import genai
     from google.genai import types
 
-    api_key = str(config.app.get("gemini_api_key") or "").strip()
     if not api_key:
         raise StudioHttpError(
             400, "Chưa cấu hình khóa Gemini API trong mục Cài đặt", "GENERATOR_KEY_MISSING"
@@ -1664,7 +1688,15 @@ def resolve_ingredient_media_file(ingredient_id: str, filename: str) -> Path:
         raise StudioHttpError(404, "Không tìm thấy tệp", "ASSET_NOT_FOUND")
     base_dir = (_ingredients_media_root() / ingredient_id).resolve()
     candidate = (base_dir / filename).resolve()
-    if not candidate.is_relative_to(base_dir) or not candidate.is_file():
+    if not candidate.is_relative_to(base_dir):
+        raise StudioHttpError(404, "Không tìm thấy tệp", "ASSET_NOT_FOUND")
+    if not candidate.is_file():
+        from studio.backend import r2_storage
+
+        if r2_storage.is_r2_enabled():
+            r2_key = r2_storage.build_r2_key("ingredient", ingredient_id, filename)
+            r2_storage.download_to_path(r2_key, candidate)
+    if not candidate.is_file():
         raise StudioHttpError(404, "Không tìm thấy tệp", "ASSET_NOT_FOUND")
     return candidate
 

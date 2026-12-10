@@ -1,37 +1,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@tauri-apps/api/core", () => ({
-  convertFileSrc: vi.fn((path: string) => path),
-  invoke: vi.fn().mockResolvedValue(undefined),
-}));
-
-vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: vi.fn(() => ({
-    isMaximized: vi.fn().mockResolvedValue(false),
-    onResized: vi.fn().mockResolvedValue(() => {}),
-    minimize: vi.fn().mockResolvedValue(undefined),
-    toggleMaximize: vi.fn().mockResolvedValue(undefined),
-    close: vi.fn().mockResolvedValue(undefined),
-  })),
-}));
-
-import { invoke } from "@tauri-apps/api/core";
 import { StudioShell } from "../../layout/StudioShell";
 import { AppDropdown } from "../AppDropdown";
 
-function setTauriFlag(enabled: boolean) {
-  const win = window as unknown as Record<string, unknown>;
-  if (enabled) {
-    win.__TAURI_INTERNALS__ = {};
-  } else {
-    delete win.__TAURI_INTERNALS__;
-  }
-}
-
 describe("AppDropdown", () => {
   afterEach(() => {
-    setTauriFlag(false);
     vi.clearAllMocks();
   });
 
@@ -59,31 +33,25 @@ describe("AppDropdown", () => {
   });
 });
 
-describe("StudioShell desktop drag and startup badge", () => {
-  afterEach(() => {
-    setTauriFlag(false);
-    vi.clearAllMocks();
-  });
-
-  it("invokes Win32 drag only on non-interactive header areas and renders starting pill", () => {
-    setTauriFlag(true);
-    const { container } = render(
-      <StudioShell activeTab="studio" onTabChange={vi.fn()} backendStarting>
+describe("StudioShell PWA navigation and status pills", () => {
+  it("renders desktop and mobile PWA navigation with starting pill and logout action", () => {
+    const onTabChange = vi.fn();
+    const onLogout = vi.fn();
+    render(
+      <StudioShell activeTab="agent" onTabChange={onTabChange} backendStarting onLogout={onLogout}>
         <div>Body</div>
       </StudioShell>,
     );
 
     expect(screen.getByText("Đang khởi động")).toBeInTheDocument();
 
-    const header = container.querySelector("header");
-    expect(header).not.toBeNull();
-    if (!header) return;
+    const projectBtns = screen.getAllByRole("button", { name: "Dự án" });
+    expect(projectBtns.length).toBeGreaterThanOrEqual(1);
+    const firstBtn = projectBtns[0];
+    if (firstBtn) fireEvent.click(firstBtn);
+    expect(onTabChange).toHaveBeenCalledWith("projects");
 
-    const tabButton = screen.getByRole("button", { name: "Dự án" });
-    fireEvent.mouseDown(tabButton, { button: 0, detail: 1 });
-    expect(invoke).not.toHaveBeenCalledWith("start_window_drag");
-
-    fireEvent.mouseDown(header, { button: 0, detail: 1 });
-    expect(invoke).toHaveBeenCalledWith("start_window_drag");
+    fireEvent.click(screen.getByRole("button", { name: "Đăng xuất" }));
+    expect(onLogout).toHaveBeenCalledTimes(1);
   });
 });

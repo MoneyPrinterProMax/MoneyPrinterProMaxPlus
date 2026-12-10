@@ -107,7 +107,14 @@ def get_task_live(task_id: str, after: int = Query(default=0, ge=0)) -> dict[str
                 if not isinstance(item, str):
                     continue
                 if item.startswith(("http://", "https://", "/tasks/")):
-                    video_urls.append(item)
+                    if item not in video_urls:
+                        video_urls.append(item)
+                    continue
+                if item.startswith("r2://"):
+                    fname = Path(item.removeprefix("r2://")).name
+                    url = f"/tasks/{quote(task_id, safe='')}/{quote(fname, safe='')}"
+                    if url not in video_urls:
+                        video_urls.append(url)
                     continue
                 try:
                     resolved = Path(item).resolve()
@@ -117,7 +124,15 @@ def get_task_live(task_id: str, after: int = Query(default=0, ge=0)) -> dict[str
                     local_files.append(item)
                     if resolved.is_relative_to(base_dir):
                         rel = resolved.relative_to(base_dir).as_posix()
-                        video_urls.append(f"/tasks/{quote(rel, safe='/')}")
+                        url = f"/tasks/{quote(rel, safe='/')}"
+                        if url not in video_urls:
+                            video_urls.append(url)
+                else:
+                    fname = Path(item.replace("\\", "/")).name
+                    if fname:
+                        url = f"/tasks/{quote(task_id, safe='')}/{quote(fname, safe='')}"
+                        if url not in video_urls:
+                            video_urls.append(url)
 
     link_record = project_store.get_task_link(task_id) if task_id != GLOBAL_LOG_KEY else None
     return {

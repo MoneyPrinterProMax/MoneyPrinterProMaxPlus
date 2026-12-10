@@ -46,11 +46,14 @@ export function McpAgentCard({ bootstrap, backendInfo }: McpAgentCardProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const isRemote = backendInfo?.isRemote ?? bootstrap?.remote_mode ?? false;
+  const browserOrigin = typeof window !== "undefined" ? window.location.origin : "";
   const httpOrigin =
     (backendInfo?.baseUrl ? backendInfo.baseUrl.replace(/\/+$/, "") : "") ||
+    browserOrigin ||
     DEFAULT_LOCAL_BACKEND_URL;
   const mcpHttpUrl = `${httpOrigin}/mcp`;
-  const needsToken = Boolean(backendInfo?.token) || Boolean(isRemote);
+  const needsToken =
+    Boolean(backendInfo?.token) || Boolean(isRemote) || Boolean(bootstrap?.auth_enabled);
 
   const rawRoot = (bootstrap?.runtime_root || "").replace(/\\/g, "/").replace(/\/+$/, "");
   const stdioScriptPath =

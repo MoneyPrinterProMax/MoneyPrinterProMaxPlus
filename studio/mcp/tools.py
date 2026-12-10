@@ -882,14 +882,15 @@ _BASE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_render_timeline",
         "description": (
-            "Compile and render a multi-track Canvas Timeline via FFmpeg. Refuses rendering if "
-            "strict_continuity=true and any broken (Red) seam remains unless scene_break is marked."
+            "Compile and render a multi-track Canvas Timeline via FFmpeg (cloud_fast on VPS, "
+            "windows_worker over Tailnet, or auto). Refuses rendering if strict_continuity=true and any broken seam remains."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "timeline_id": {"type": "string", "minLength": 1},
                 "quality": {"type": "string", "enum": ["preview", "final"], "default": "final"},
+                "render_target": {"type": "string", "enum": ["auto", "cloud_fast", "windows_worker"], "default": "auto"},
                 "force_bypass_continuity": {"type": "boolean", "default": False},
                 "wait": {"type": "boolean", "default": True},
                 "timeout_seconds": {"type": "integer", "minimum": 10, "maximum": 1200, "default": 600},
@@ -975,9 +976,9 @@ _BASE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_generate_flow_scenes",
         "description": (
-            "Generate videos for Flow Scene Nodes using the chosen engine (gemini_veo, useapi_flow, "
-            "wavespeed, volcengine_seedance, metaso_minimax, pexels) either in parallel or chained "
-            "End-Frame Relay order, then sync onto the Timeline."
+            "Generate videos for Flow Scene Nodes using a built-in engine (gemini_veo, useapi_flow, "
+            "wavespeed, volcengine_seedance, metaso_minimax, pexels) or any enabled custom_video_* provider "
+            "from studio_list_catalogs(kind='video_sources'), either parallel or chained End-Frame Relay."
         ),
         "inputSchema": {
             "type": "object",
@@ -985,15 +986,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "timeline_id": {"type": "string", "minLength": 1},
                 "generator": {
                     "type": "string",
-                    "enum": [
-                        "",
-                        "gemini_veo",
-                        "useapi_flow",
-                        "wavespeed",
-                        "volcengine_seedance",
-                        "metaso_minimax",
-                        "pexels",
-                    ],
+                    "description": "Built-in generator or custom_video_* provider ID.",
                     "default": "",
                 },
                 "execution_mode": {
@@ -1174,7 +1167,10 @@ async def _handle_get_status(requester: StudioRequester, _args: dict[str, Any]) 
     return {
         "app_name": bootstrap.get("app_name", "MoneyPrinterProMaxPlus"),
         "upstream_version": bootstrap.get("upstream_version", ""),
+        "studio_role": bootstrap.get("studio_role", "standalone"),
         "remote_mode": bool(bootstrap.get("remote_mode", False)),
+        "r2": bootstrap.get("r2") or {},
+        "workers": bootstrap.get("workers") or {},
         "ffmpeg_ready": bool(bootstrap.get("ffmpeg_ready", False)),
         "video_codec_configured": bootstrap.get("video_codec_configured", ""),
         "video_codec_effective": bootstrap.get("video_codec_effective", ""),
@@ -2078,6 +2074,7 @@ async def _handle_render_timeline(
         f"/api/studio/timelines/{quote(tid, safe='')}/render",
         json_body={
             "quality": str(args.get("quality") or "final").strip().lower(),
+            "render_target": str(args.get("render_target") or "auto").strip().lower(),
             "force_bypass_continuity": bool(args.get("force_bypass_continuity", False)),
             "wait": False,
         },
