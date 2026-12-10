@@ -710,4 +710,163 @@ def test_project_resolution_patch_propagates_to_inherited_timelines_preserving_o
     assert got_tl2["resolution"] == "4k"
 
 
+def test_flow_generation_failure_bumps_updated_at_and_omni_interactions_api(
+    flow_env: tuple[TestClient, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import base64
+    import io
+    from types import SimpleNamespace
+
+    from google import genai
+    from PIL import Image
+
+    from studio.backend import flow_generator
+
+    client, _ = flow_env
+
+    def _png_bytes(color: tuple[int, int, int]) -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", (360, 640), color=color).save(buf, format="PNG")
+        return buf.getvalue()
+
+    monkeypatch.setattr(
+        config,
+        "app",
+        {
+            **config.app,
+            "gemini_api_key": "test-gemini-key",
+            "gemini_model_name": "gemini-omni-1.2-flash",
+            "gemini_veo_model": "",
+        },
+    )
+
+    ing = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={"name": "Hồ đá", "tag": "ho_da", "kind": "location"},
+    ).json()["ingredient"]
+    k1 = client.post(
+        f"/api/studio/ingredients/{ing['id']}/assets?stage_label=K1",
+        headers=HEADERS,
+        files={"file": ("k1.png", _png_bytes((20, 40, 20)), "image/png")},
+    ).json()["asset"]
+    k2 = client.post(
+        f"/api/studio/ingredients/{ing['id']}/assets?stage_label=K2",
+        headers=HEADERS,
+        files={"file": ("k2.png", _png_bytes((150, 200, 220)), "image/png")},
+    ).json()["asset"]
+
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"name": "Omni Test", "aspect": "9:16"},
+    ).json()["timeline"]
+    tid = tl["id"]
+    client.post(
+        f"/api/studio/timelines/{tid}/flow/storyboard",
+        headers=HEADERS,
+        json={
+            "idea": "Dọn hồ @ho_da",
+            "scene_count": 1,
+            "ingredient_ids": [ing["id"]],
+            "slots": [
+                {
+                    "slot_index": 1,
+                    "title_vi": "Dọn sạch",
+                    "voiceover_vi": "",
+                    "veo_prompt_en": "Locked tripod timelapse cleanup, zero talking, no text",
+                    "flow_mode": "ingredients",
+                    "start_asset_id": k1["id"],
+                    "end_asset_id": k2["id"],
+                    "recommended_flow_seconds": 8,
+                    "target_speed": 1.6,
+                }
+            ],
+            "auto_synthesize_tts": False,
+        },
+    )
+
+    sample_mp4 = tmp_path / "omni_clip.mp4"
+    _make_solid_mp4(sample_mp4, duration=4.0, color="#336699")
+    b64_mp4 = base64.b64encode(sample_mp4.read_bytes()).decode("ascii")
+    captured: dict[str, object] = {}
+
+    class _FakeInteractions:
+        def create(self, **kwargs):
+            captured["create"] = kwargs
+            return SimpleNamespace(id="ix_test_1", status="in_progress", output_video=None)
+
+        def get(self, *, id: str):
+            captured["get_id"] = id
+            return SimpleNamespace(
+                id=id,
+                status="completed",
+                output_video=SimpleNamespace(data=b64_mp4, uri=None),
+            )
+
+        def cancel(self, *, id: str):
+            return SimpleNamespace(id=id, status="cancelled")
+
+    monkeypatch.setattr(
+        genai,
+        "Client",
+        lambda **_kw: SimpleNamespace(interactions=_FakeInteractions()),
+    )
+
+    import threading
+
+    out_path = flow_bridge.flow_inbox_dir(tid, create=True) / "S01_take01_omni.mp4"
+    tl_loaded = client.get(f"/api/studio/timelines/{tid}?audit=false", headers=HEADERS).json()["timeline"]
+    slot0 = tl_loaded["flow_slots"][0]
+    start_p = flow_generator._resolve_slot_start_image(tl_loaded, slot0, out_path.parent, "parallel")
+    end_p = flow_generator._resolve_slot_end_image(tl_loaded, slot0)
+
+    flow_generator._run_gemini_veo(
+        prompt=slot0["veo_prompt_en"],
+        duration_sec=8,
+        aspect="9:16",
+        resolution="720p",
+        start_image=start_p,
+        end_image=end_p,
+        dest_path=out_path,
+        cancel_event=threading.Event(),
+    )
+    assert out_path.is_file() and out_path.stat().st_size > 1000
+    create_kw = captured["create"]
+    assert create_kw["model"] == "gemini-omni-1.2-flash"
+    assert create_kw["response_modalities"] == ["video"]
+    assert create_kw["response_format"]["aspect_ratio"] == "9:16"
+    assert create_kw["response_format"]["duration"] == "8s"
+    assert isinstance(create_kw["input"], list) and len(create_kw["input"]) == 3
+    assert create_kw["input"][0]["type"] == "image" and create_kw["input"][1]["type"] == "image"
+    assert captured["get_id"] == "ix_test_1"
+
+    # Now verify _generate_one_slot_clip bumps timeline.updated_at when generation fails.
+    def _boom(**_kw):
+        raise RuntimeError("Omni upstream quota limit")
+
+    monkeypatch.setattr(flow_generator, "_run_gemini_veo", _boom)
+    tl_before = client.get(f"/api/studio/timelines/{tid}?audit=false", headers=HEADERS).json()["timeline"]
+    before_ts = float(tl_before["updated_at"])
+    client.patch(
+        f"/api/studio/timelines/{tid}",
+        headers=HEADERS,
+        json={"flow_slots": [{**slot0, "status": "missing", "matched_files": [], "selected_file": ""}]},
+    )
+
+    gen_res = client.post(
+        f"/api/studio/timelines/{tid}/flow/generate",
+        headers=HEADERS,
+        json={"generator": "gemini_veo", "execution_mode": "parallel", "force_regenerate": True, "wait": True},
+    )
+    assert gen_res.status_code == 500
+    tl_after = client.get(f"/api/studio/timelines/{tid}?audit=false", headers=HEADERS).json()["timeline"]
+    assert tl_after["flow_slots"][0]["status"] == "failed"
+    assert "Omni upstream quota limit" in tl_after["flow_slots"][0]["status_note"]
+    assert float(tl_after["updated_at"]) > before_ts
+
+
+
 

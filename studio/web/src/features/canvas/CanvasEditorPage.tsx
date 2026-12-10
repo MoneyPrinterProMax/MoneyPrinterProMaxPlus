@@ -96,6 +96,12 @@ type MobilePane = "stage" | "bin" | "inspector";
 type MobileFlowPane = "nodes" | "chat";
 type CanvasWorkspaceMode = "nle" | "flow";
 
+function slotStatusSignature(slots?: TimelineFlowSlot[]): string {
+  return (slots ?? [])
+    .map((s) => `${s.slot_index}:${s.status}:${s.status_note}:${s.selected_file}`)
+    .join("|");
+}
+
 function buildTimelinePersistPayload(seq: TimelineSequence) {
   return {
     name: seq.name,
@@ -229,15 +235,26 @@ export function CanvasEditorPage({
     queryFn: () => fetchTimeline(activeTimelineId, true),
     enabled: Boolean(activeTimelineId),
     refetchInterval: (query) => {
-      const slots = query.state.data?.timeline.flow_slots ?? [];
-      return slots.some((s) => s.status === "generating") ? 2_000 : false;
+      const querySlots = query.state.data?.timeline.flow_slots ?? [];
+      const curDraft = draftRef.current;
+      const draftSlots = curDraft?.id === activeTimelineId ? (curDraft.flow_slots ?? []) : [];
+      return querySlots.some((s) => s.status === "generating") ||
+        draftSlots.some((s) => s.status === "generating")
+        ? 2_000
+        : false;
     },
   });
 
   useEffect(() => {
     const remote = timelineQuery.data?.timeline;
     if (!remote) return;
-    if (draft?.id !== remote.id || remote.updated_at !== lastRemoteUpdatedAtRef.current) {
+    const statusChanged =
+      slotStatusSignature(draft?.flow_slots) !== slotStatusSignature(remote.flow_slots);
+    if (
+      draft?.id !== remote.id ||
+      remote.updated_at !== lastRemoteUpdatedAtRef.current ||
+      statusChanged
+    ) {
       if (draft?.id !== remote.id) {
         setEditingVideoName(false);
       }
@@ -252,7 +269,7 @@ export function CanvasEditorPage({
         }
       }
     }
-  }, [timelineQuery.data, draft?.id]);
+  }, [timelineQuery.data, draft?.id, draft?.flow_slots]);
 
   // Playback loop
   useEffect(() => {
@@ -816,6 +833,7 @@ export function CanvasEditorPage({
     setDraft(next);
     setHistory([next]);
     setHistoryIndex(0);
+    queryClient.setQueryData(["studio-timeline", serverId, next.id], { timeline: next });
     void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
     void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
   }

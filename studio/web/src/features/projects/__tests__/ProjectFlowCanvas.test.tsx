@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type {
   StudioIngredient,
@@ -730,5 +730,115 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     });
     expect(screen.getAllByText(/720P/).length).toBeGreaterThanOrEqual(1);
     vi.restoreAllMocks();
+  });
+
+  it("polls and renders failed slot status automatically after starting Flow generation", async () => {
+    const firstSlot = SAMPLE_TIMELINE.flow_slots?.[0];
+    if (!firstSlot) throw new Error("Missing sample slot");
+    const geminiTimeline: TimelineSequence = {
+      ...SAMPLE_TIMELINE,
+      flow_generator: "gemini_veo",
+    };
+    const tlSummary: TimelineSummary = {
+      id: geminiTimeline.id,
+      project_id: SAMPLE_PROJECT.id,
+      name: geminiTimeline.name,
+      aspect: "9:16",
+      resolution: "1080p",
+      target_duration_sec: 60,
+      v1_count: 0,
+      a1_count: 0,
+      flow_slots_count: 1,
+      flow_matched_count: 0,
+      total_duration: 4.5,
+      strict_continuity: true,
+      last_task_id: "",
+      created_at: 1,
+      updated_at: 2,
+    };
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+        serverId: "local",
+        baseUrl: "http://127.0.0.1:23262",
+        token: "",
+        mode: "local",
+        isRemote: false,
+      });
+      vi.spyOn(api, "fetchTimelines").mockResolvedValue({ timelines: [tlSummary] });
+      const fetchTlSpy = vi
+        .spyOn(api, "fetchTimeline")
+        .mockResolvedValueOnce({ timeline: geminiTimeline })
+        .mockResolvedValue({
+          timeline: {
+            ...geminiTimeline,
+            updated_at: 25,
+            flow_slots: [
+              {
+                ...firstSlot,
+                status: "failed",
+                status_note: "Omni model quota reached",
+              },
+            ],
+          },
+        });
+      vi.spyOn(api, "fetchMediaLibrary").mockResolvedValue({
+        local_materials: [],
+        bgm_files: [],
+      });
+      vi.spyOn(api, "startFlowGeneration").mockResolvedValue({
+        timeline: {
+          ...geminiTimeline,
+          updated_at: 20,
+          flow_slots: [{ ...firstSlot, status: "generating", status_note: "Đang chạy..." }],
+        },
+        started_slots: [1],
+        generator: "gemini_veo",
+        execution_mode: "parallel",
+      });
+
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={client}>
+          <CanvasEditorPage
+            serverId="local"
+            activeProject={{ ...SAMPLE_PROJECT, default_video_generator: "gemini_veo" }}
+            ingredients={[SAMPLE_INGREDIENT]}
+            generators={[
+              {
+                id: "gemini_veo",
+                label: "Gemini Video (Omni / Veo)",
+                requires_key: true,
+                configured: true,
+                supports_start_frame: true,
+                settings_section: "llm",
+                hint_vi: "Omni 1.2 Flash",
+              },
+            ]}
+            requestedTimelineId={geminiTimeline.id}
+          />
+        </QueryClientProvider>,
+      );
+
+      const runBtn = await screen.findByRole("button", { name: "Chạy Flow" });
+      fireEvent.click(runBtn);
+
+      await waitFor(() => {
+        expect(screen.getAllByText("Đang chạy...").length).toBeGreaterThanOrEqual(1);
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_100);
+      });
+
+      await waitFor(() => {
+        expect(fetchTlSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+        expect(screen.getAllByText("Omni model quota reached").length).toBeGreaterThanOrEqual(1);
+      });
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 });
