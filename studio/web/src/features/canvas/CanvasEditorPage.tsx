@@ -48,6 +48,7 @@ import {
   type TimelineA2Clip,
   type TimelineAspect,
   type TimelineFlowSlot,
+  type TimelineResolution,
   type TimelineSequence,
   type TimelineSubtitleItem,
   type TimelineV1Clip,
@@ -99,6 +100,7 @@ function buildTimelinePersistPayload(seq: TimelineSequence) {
   return {
     name: seq.name,
     aspect: seq.aspect,
+    resolution: seq.resolution,
     flow_generator: seq.flow_generator,
     flow_execution_mode: seq.flow_execution_mode,
     flow_ingredient_ids: seq.flow_ingredient_ids ?? undefined,
@@ -510,6 +512,40 @@ export function CanvasEditorPage({
       toast.error(err instanceof Error ? err.message : "Không thể đổi tên video");
     } finally {
       setSavingVideoName(false);
+    }
+  }
+
+  async function handleChangeResolution(nextResolution: TimelineResolution) {
+    const target = draftRef.current ?? draft;
+    if (!target) return;
+    const prevResolution = target.resolution;
+    if (prevResolution === nextResolution) return;
+    const hadPendingSave = saveTimerRef.current !== null;
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    setDraft((cur) => (cur && cur.id === target.id ? { ...cur, resolution: nextResolution } : cur));
+    const patchPayload = hadPendingSave
+      ? { ...buildTimelinePersistPayload(target), resolution: nextResolution }
+      : { resolution: nextResolution };
+    try {
+      const res = await patchTimeline(target.id, patchPayload);
+      lastRemoteUpdatedAtRef.current = res.timeline.updated_at;
+      setDraft((cur) =>
+        cur && cur.id === target.id ? { ...cur, resolution: res.timeline.resolution } : cur,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["studio-timelines"] }),
+        queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] }),
+        queryClient.invalidateQueries({ queryKey: ["studio-timeline", serverId, target.id] }),
+      ]);
+      toast.success(`Đã đổi độ phân giải sang ${nextResolution.toUpperCase()}`);
+    } catch (err) {
+      setDraft((cur) =>
+        cur && cur.id === target.id ? { ...cur, resolution: prevResolution } : cur,
+      );
+      toast.error(err instanceof Error ? err.message : "Không thể đổi độ phân giải");
     }
   }
 
@@ -1356,6 +1392,18 @@ export function CanvasEditorPage({
               ))}
             </div>
           )}
+
+          <select
+            aria-label="Độ phân giải video"
+            title="Độ phân giải video"
+            value={draft.resolution ?? activeProject?.resolution ?? "1080p"}
+            onChange={(e) => void handleChangeResolution(e.target.value as TimelineResolution)}
+            className="h-7 rounded-[7px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground xl:px-2"
+          >
+            <option value="720p">720p HD</option>
+            <option value="1080p">1080p FHD</option>
+            <option value="4k">4K UHD</option>
+          </select>
 
           {audit && workspaceMode === "nle" && (
             <button

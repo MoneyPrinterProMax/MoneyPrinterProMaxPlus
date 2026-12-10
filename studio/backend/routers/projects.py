@@ -9,7 +9,7 @@ from fastapi import APIRouter, File, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from studio.backend import project_store
+from studio.backend import project_store, timeline_store
 from studio.backend.errors import StudioHttpError
 
 router = APIRouter()
@@ -193,7 +193,25 @@ def set_active_project(body: ProjectActiveRequest) -> dict[str, Any]:
 def update_project(project_id: str, body: ProjectUpdateRequest) -> dict[str, Any]:
     """Partially update an existing project."""
     patch = body.model_dump(exclude_unset=True)
+    prev_resolution = ""
+    if "resolution" in patch and patch["resolution"] is not None:
+        prev_proj = next(
+            (
+                p
+                for p in project_store.list_projects_payload().get("projects", [])
+                if p.get("id") == project_id.strip()
+            ),
+            None,
+        )
+        if prev_proj:
+            prev_resolution = str(prev_proj.get("resolution") or "")
     updated = project_store.update_project(project_id, patch)
+    if prev_resolution and updated.get("resolution") and updated["resolution"] != prev_resolution:
+        timeline_store.sync_project_timelines_resolution(
+            updated["id"],
+            str(updated["resolution"]),
+            previous_resolution=prev_resolution,
+        )
     return {"project": updated}
 
 

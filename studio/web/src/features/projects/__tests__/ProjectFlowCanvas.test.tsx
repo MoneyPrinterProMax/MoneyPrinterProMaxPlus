@@ -9,6 +9,8 @@ import type {
   TimelineSummary,
 } from "../../../shared/api";
 import * as api from "../../../shared/api";
+import * as tauri from "../../../shared/tauri";
+import { CanvasEditorPage } from "../../canvas/CanvasEditorPage";
 import { FlowChatDock } from "../../canvas/FlowChatDock";
 import { FlowNodeCanvas } from "../../canvas/FlowNodeCanvas";
 import {
@@ -671,5 +673,62 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
         ]),
       );
     });
+  });
+
+  it("switches timeline resolution from CanvasEditorPage dropdown and persists via patchTimeline", async () => {
+    const tlSummary: TimelineSummary = {
+      id: SAMPLE_TIMELINE.id,
+      project_id: SAMPLE_PROJECT.id,
+      name: SAMPLE_TIMELINE.name,
+      aspect: "9:16",
+      resolution: "1080p",
+      target_duration_sec: 60,
+      v1_count: 0,
+      a1_count: 0,
+      flow_slots_count: 1,
+      flow_matched_count: 0,
+      total_duration: 4.5,
+      strict_continuity: true,
+      last_task_id: "",
+      created_at: 1,
+      updated_at: 2,
+    };
+
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchTimelines").mockResolvedValue({ timelines: [tlSummary] });
+    vi.spyOn(api, "fetchTimeline").mockResolvedValue({ timeline: SAMPLE_TIMELINE });
+    vi.spyOn(api, "fetchMediaLibrary").mockResolvedValue({ local_materials: [], bgm_files: [] });
+    const patchSpy = vi.spyOn(api, "patchTimeline").mockResolvedValue({
+      timeline: { ...SAMPLE_TIMELINE, resolution: "720p", updated_at: 10 },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <CanvasEditorPage
+          serverId="local"
+          activeProject={SAMPLE_PROJECT}
+          ingredients={[SAMPLE_INGREDIENT]}
+          requestedTimelineId={SAMPLE_TIMELINE.id}
+        />
+      </QueryClientProvider>,
+    );
+
+    const resSelect = (await screen.findByLabelText("Độ phân giải video")) as HTMLSelectElement;
+    expect(resSelect.value).toBe("1080p");
+
+    fireEvent.change(resSelect, { target: { value: "720p" } });
+
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith(SAMPLE_TIMELINE.id, { resolution: "720p" });
+    });
+    expect(screen.getAllByText(/720P/).length).toBeGreaterThanOrEqual(1);
+    vi.restoreAllMocks();
   });
 });

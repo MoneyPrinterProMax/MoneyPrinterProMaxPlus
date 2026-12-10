@@ -581,6 +581,9 @@ export function App() {
           void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
           void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
           void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+          void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+          void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
+          void queryClient.invalidateQueries({ queryKey: ["studio-timeline"] });
           if (projectDialogMode === "create" && savedId) {
             setOpenedTimelineId(null);
             setOpenedProjectId(savedId);

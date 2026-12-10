@@ -894,6 +894,40 @@ def delete_timeline(timeline_id: str) -> dict[str, Any]:
     return {"deleted_id": timeline_id}
 
 
+def sync_project_timelines_resolution(
+    project_id: str,
+    new_resolution: str,
+    *,
+    previous_resolution: str = "",
+) -> int:
+    """Propagate a project's resolution change to timelines still matching its prior default."""
+    root = continuity.timelines_root()
+    if not root.is_dir():
+        return 0
+    clean_pid = project_id.strip()
+    clean_new = project_store._sanitize_resolution(new_resolution)
+    clean_prev = project_store._sanitize_resolution(previous_resolution) if previous_resolution else ""
+    updated_count = 0
+
+    for entry in root.iterdir():
+        if not entry.is_dir() or not (entry / "timeline.json").is_file():
+            continue
+        try:
+            with _timeline_lock(entry.name):
+                tl = _read_timeline_locked(entry.name)
+                if tl["project_id"] != clean_pid or tl["resolution"] == clean_new:
+                    continue
+                if clean_prev and tl["resolution"] != clean_prev:
+                    continue
+                tl["resolution"] = clean_new
+                tl["updated_at"] = time.time()
+                _write_timeline_locked(entry.name, tl)
+                updated_count += 1
+        except Exception:
+            continue
+    return updated_count
+
+
 def harmonize_timeline(timeline_id: str) -> dict[str, Any]:
     """Auto-apply suggested exposure/color normalization and xfade transitions on non-seamless cuts."""
     with _timeline_lock(timeline_id):

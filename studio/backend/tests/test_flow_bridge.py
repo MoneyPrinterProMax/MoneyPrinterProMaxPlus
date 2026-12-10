@@ -658,3 +658,56 @@ def test_silent_timelapse_storyboard_preserves_clip_audio_and_full_clip_speed(
     assert abs(synced["v1_layout"][1]["effective_duration"] - 5.0) < 0.05
 
 
+def test_project_resolution_patch_propagates_to_inherited_timelines_preserving_overrides(
+    flow_env: tuple[TestClient, Path],
+):
+    client, _ = flow_env
+    proj = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={"name": "Resolution Sync", "resolution": "1080p"},
+    ).json()["project"]
+    pid = proj["id"]
+
+    tl1 = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": pid, "name": "Tập 1"},
+    ).json()["timeline"]
+    tl2 = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": pid, "name": "Tập 2"},
+    ).json()["timeline"]
+    assert tl1["resolution"] == "1080p"
+    assert tl2["resolution"] == "1080p"
+
+    # Override Tập 2 to 4k independently while leaving Tập 1 on inherited 1080p.
+    res_override = client.patch(
+        f"/api/studio/timelines/{tl2['id']}",
+        headers=HEADERS,
+        json={"resolution": "4k"},
+    )
+    assert res_override.status_code == 200
+    assert res_override.json()["timeline"]["resolution"] == "4k"
+
+    # Patch project resolution to 720p -> Tập 1 updates to 720p, Tập 2 keeps 4k.
+    res_patch = client.patch(
+        f"/api/studio/projects/{pid}",
+        headers=HEADERS,
+        json={"resolution": "720p"},
+    )
+    assert res_patch.status_code == 200
+    assert res_patch.json()["project"]["resolution"] == "720p"
+
+    got_tl1 = client.get(f"/api/studio/timelines/{tl1['id']}?audit=false", headers=HEADERS).json()[
+        "timeline"
+    ]
+    got_tl2 = client.get(f"/api/studio/timelines/{tl2['id']}?audit=false", headers=HEADERS).json()[
+        "timeline"
+    ]
+    assert got_tl1["resolution"] == "720p"
+    assert got_tl2["resolution"] == "4k"
+
+
+
