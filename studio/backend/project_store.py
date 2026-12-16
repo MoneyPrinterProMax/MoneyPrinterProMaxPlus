@@ -99,11 +99,28 @@ PROJECT_TEMPLATES: dict[str, dict[str, Any]] = {
     "timelapse_makeover": {
         "template_id": "timelapse_makeover",
         "name": "Timelapse Cải tạo 9:16",
-        "description": "Biến đổi 3 hồi: mở chậm & cận cảnh chi tiết nhỏ -> giữa Hyper-Timelapse 0-100% -> kết chậm soi chi tiết sạch bóng & toàn cảnh.",
+        "description": "Chuẩn Viral 8 cảnh ASMR không thoại (~30-32s): chớp 0.45s thành quả -> Hook sốc 2s + Macro nhát dọn đầu 2.8s -> Hyper-Timelapse 0-100% -> Macro thành quả + Loop.",
         "visual_style_prompt": (
-            "Photorealistic architectural makeover, slow macro close-ups of weathered-to-restored "
-            "small items bookending locked-tripod hyper-timelapse stages, consistent geometry, "
-            "natural daylight to warm dusk, vertical 9:16, zero text, zero watermarks"
+            "Photorealistic architectural makeover, crisp close-up first cleaning stroke and slow macro "
+            "payoff of weathered-to-restored small items bookending locked-tripod hyper-timelapse stages, "
+            "consistent geometry, overcast daylight to warm golden dusk, vertical 9:16, zero text, zero watermarks"
+        ),
+        "flow_instructions": (
+            "- AUDIO RULE (NO SPEECH): Strictly zero human talking, zero narration, zero voiceover. "
+            "Keep sharp real physical ASMR SFX on V1 (volume 1.0): wind/leaves in S01, close-mic first scrape/spray in S02, "
+            "fast tool/pressure-washer/scrubbing SFX in S03-S06, delicate gleaming water/light ambience in S07-S08.\n"
+            "- VIRAL 8-SCENE STRUCTURE (~30-32s, cross-post YT Shorts + FB Reels): "
+            "Auto 0.45s Flash-Forward from S08 prepended on Sync -> "
+            "S01 (2.0s, 1.0x, Visual Shock worst overgrown untouched state) -> "
+            "S02 (2.8s, 1.0x, scene_break, macro close-up first stroke on 2-3 small weathered items) -> "
+            "S03 (8s @ 1.9x, locked tripod clear & strip 0->100%) -> "
+            "S04 (8s @ 1.6x, scrape & pressure wash ASMR emphasis 0->100%) -> "
+            "S05 (8s @ 1.8x, restore surfaces & polish S02 small items 0->100%) -> "
+            "S06 (8s @ 1.7x, decor & warm golden lighting 0->100%) -> "
+            "S07 (3.2s, 0.9x, scene_break, slow macro payoff on exact S02 items gleaming spotless) -> "
+            "S08 (4.0s, 1.0x, scene_break, static locked tripod matching S01 framing at golden hour, hard cut seamless loop).\n"
+            "- EPISODE DIVERSITY (SWAP TEST): Keep this fixed pacing formula across episodes while rotating "
+            "setting, shuffled logical cleaning order, clean outcome goal, and small macro item pair."
         ),
         "default_params": {
             "video_aspect": "9:16",
@@ -111,32 +128,36 @@ PROJECT_TEMPLATES: dict[str, dict[str, Any]] = {
             "image_motion": "zoom",
             "video_concat_mode": "sequential",
             "video_transition_mode": None,
-            "video_clip_duration": 5,
-            "video_clip_speed": 1.0,
+            "video_clip_duration": 8,
+            "video_clip_speed": 1.8,
+            "flash_hook_sec": 0.45,
             "match_materials_to_script": True,
             "video_source": "local",
-            "video_language": "vi",
-            "voice_name": "vi-VN-NamMinhNeural-Male",
-            "voice_volume": 1.0,
-            "voice_rate": 1.08,
+            "video_language": "en",
+            "voice_name": "",
+            "voice_volume": 0.0,
+            "voice_rate": 1.0,
             "bgm_type": "random",
-            "bgm_volume": 0.18,
-            "subtitle_enabled": True,
-            "subtitle_position": "bottom",
-            "subtitle_display_mode": "word_by_word",
-            "subtitle_animation": "pop_spring",
+            "bgm_volume": 0.0,
+            "subtitle_enabled": False,
+            "subtitle_position": "center",
+            "subtitle_display_mode": "sentence",
+            "subtitle_animation": "none",
             "font_name": "BeVietnamPro-Bold.ttf",
-            "font_size": 60,
+            "font_size": 56,
             "paragraph_number": 1,
             "video_script_prompt": (
-                "Viết kịch bản cải tạo 3 hồi: mở đầu quay chậm toàn cảnh kèm cận cảnh macro soi chi tiết "
-                "các vật dụng nhỏ cũ bẩn, phần giữa tua nhanh liên tục từng bước thi công 0-100%, "
-                "phần cuối quay chậm cận cảnh lại các chi tiết nhỏ sạch bóng và mở rộng toàn cảnh thành quả."
+                "Viết kịch bản 8 cảnh ASMR không thoại (~30-32 giây, dọc 9:16) theo khung Viral chuẩn kênh top: "
+                "(S01) 2.0s góc rộng hiện trạng tệ nhất, (S02) 2.8s cận macro soi 2-3 món nhỏ cũ bẩn kèm nhát dọn đầu tiên, "
+                "(S03-S06) 4 đoạn Hyper-Timelapse khóa chân máy 0-100% ở tốc độ 1.9x/1.6x/1.8x/1.7x ưu tiên nhấn xịt áp lực ở S04, "
+                "(S07) 3.2s cận macro chậm 0.9x soi lại đúng các món ở S02 sạch bóng, "
+                "(S08) 4.0s góc rộng hoàng hôn khớp góc S01 cắt gọn để loop mượt."
             ),
             "custom_system_prompt": (
-                "Bạn là đạo diễn video cải tạo Timelapse. Luôn mở đầu chậm rãi soi cận cảnh chi tiết nhỏ xuống cấp, "
-                "đẩy nhịp tua nhanh dứt khoát ở các bước làm sạch giữa video, và khép lại chậm rãi soi cận cảnh "
-                "các chi tiết nhỏ tinh tươm cùng toàn cảnh hoàn thiện."
+                "Bạn là đạo diễn video AI Timelapse ASMR Viral không thoại (30-32 giây, dọc 9:16). "
+                "Giữ cố định nhịp 8 cảnh: Hook sốc + Macro nhát dọn đầu tiên -> 4 cảnh Hyper-Timelapse khóa chân máy 0-100% "
+                "(nhấn xịt áp lực S04) -> Macro đối xứng sạch bóng + Toàn cảnh vòng lặp không màn đen. "
+                "Không lời chào, không thoại, không phụ đề."
             ),
         },
     },

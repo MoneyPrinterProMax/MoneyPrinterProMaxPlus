@@ -521,17 +521,28 @@ export function FlowNodeCanvas({
   const matchedCount = slots.filter(
     (s) => s.status === "matched" || s.status === "duration_short",
   ).length;
+  const flashHookEstimate =
+    slots.length >= 6 &&
+    slots.every((s) => !s.voiceover_vi.trim()) &&
+    (timeline.flash_hook_sec ?? 0) >= 0.25
+      ? Number(timeline.flash_hook_sec ?? 0)
+      : 0;
   const totalSec =
     timeline.v1_clips.length > 0 && timeline.total_duration > 0
       ? timeline.total_duration
-      : slots.reduce((sum, s) => {
+      : flashHookEstimate +
+        slots.reduce((sum, s) => {
           const spd = s.target_speed && s.target_speed > 0 ? s.target_speed : 1;
-          const dur =
+          const rawEst =
             s.matched_duration_sec > 0
               ? s.matched_duration_sec / spd
               : s.tts_duration_sec > 0
                 ? s.tts_duration_sec
-                : s.recommended_flow_seconds;
+                : s.recommended_flow_seconds / spd;
+          const dur =
+            s.target_playback_sec != null && s.target_playback_sec >= 0.4
+              ? Math.min(rawEst, s.target_playback_sec)
+              : rawEst;
           return sum + dur;
         }, 0);
   const rootSummaryText = timeline.flow_idea || project?.description || "";

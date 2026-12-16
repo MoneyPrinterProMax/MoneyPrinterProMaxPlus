@@ -970,5 +970,85 @@ def test_flow_generation_failure_bumps_updated_at_and_omni_interactions_api(
     assert float(tl_after["updated_at"]) > before_ts
 
 
+def test_viral_8_scene_template_auto_flash_hook_and_trimmed_timings(
+    flow_env: tuple[TestClient, Path],
+):
+    client, tmp_path = flow_env
+    proj = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={
+            "name": "Dr. Cleaner Viral Test",
+            "template_id": "timelapse_makeover",
+            "target_duration_sec": 32,
+        },
+    ).json()["project"]
+    assert proj["default_params"]["voice_name"] == ""
+    assert proj["default_params"]["flash_hook_sec"] == 0.45
+
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": proj["id"], "name": "Viral Ep 1", "aspect": "9:16"},
+    ).json()["timeline"]
+    tid = tl["id"]
+    assert tl["flash_hook_sec"] == 0.45
+
+    chat_res = client.post(
+        f"/api/studio/timelines/{tid}/flow/chat",
+        headers=HEADERS,
+        json={"message": "Lên kịch bản dọn sân gạch cổ bỏ hoang", "auto_spawn": True, "auto_synthesize_tts": False},
+    )
+    assert chat_res.status_code == 200
+    slots = chat_res.json()["timeline"]["flow_slots"]
+    assert len(slots) == 8
+    assert all(s["voiceover_vi"] == "" for s in slots)
+    assert slots[0]["target_playback_sec"] == 2.0
+    assert slots[1]["target_playback_sec"] == 2.8
+    assert "first stroke" in slots[1]["camera_motion"] or "macro" in slots[1]["camera_motion"]
+    assert [s["target_playback_sec"] for s in slots[2:6]] == [None, None, None, None]
+    assert [s["target_speed"] for s in slots[2:6]] == [1.9, 1.6, 1.8, 1.7]
+    assert slots[6]["target_playback_sec"] == 3.2 and slots[6]["target_speed"] == 0.9
+    assert slots[7]["target_playback_sec"] == 4.0 and slots[7]["target_speed"] == 1.0
+
+    clip_dir = tmp_path / "viral_8_clips"
+    durations = (5.0, 5.0, 8.0, 8.0, 8.0, 8.0, 5.0, 5.0)
+    files_to_up = []
+    for idx, dur in enumerate(durations, start=1):
+        fpath = clip_dir / f"S{idx:02d}_clip.mp4"
+        _make_solid_mp4(fpath, duration=dur, color="#335544")
+        files_to_up.append(("files", (fpath.name, fpath.read_bytes(), "video/mp4")))
+
+    upload_res = client.post(
+        f"/api/studio/timelines/{tid}/flow/inbox/upload?auto_sync=true&auto_synthesize_tts=false",
+        headers=HEADERS,
+        files=files_to_up,
+    )
+    assert upload_res.status_code == 200
+    synced = upload_res.json()["timeline"]
+    v1 = synced["v1_clips"]
+    assert len(v1) == 9
+    assert v1[0]["label"].startswith("H0")
+    assert v1[0]["filename"].startswith("S08_")
+    assert abs((v1[0]["trim_end"] - v1[0]["trim_start"]) - 0.45) < 0.01
+    assert v1[0]["volume"] == 0.0
+    assert v1[1]["trim_end"] == 2.0
+    assert v1[1]["transition_in"] == "none"
+    assert v1[1]["intentional_scene_break"] is True
+    assert v1[2]["trim_end"] == 2.8
+    for mid in v1[3:7]:
+        assert mid["trim_start"] == 0.0
+        assert mid["trim_end"] == 8.0
+    assert abs(v1[7]["trim_end"] - 2.88) < 0.01
+    assert v1[7]["speed"] == 0.9
+    assert v1[8]["trim_end"] == 4.0
+    assert v1[8]["speed"] == 1.0
+    assert 28.5 <= synced["total_duration"] <= 32.0
+    assert synced["continuity"]["strict_gate_passed"] is True
+    assert synced["a1_clips"] == []
+    assert synced["t1_items"] == []
+
+
+
 
 

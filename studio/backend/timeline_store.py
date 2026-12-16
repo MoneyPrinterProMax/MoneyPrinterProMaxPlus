@@ -311,6 +311,12 @@ def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         if raw_target_speed is not None and str(raw_target_speed).strip() != ""
         else None
     )
+    raw_target_pb = raw.get("target_playback_sec")
+    target_playback_sec = (
+        round(_clamp_num(raw_target_pb, 0.0, 0.4, 30.0), 2)
+        if raw_target_pb is not None and str(raw_target_pb).strip() != ""
+        else None
+    )
     default_tts = 4.2 if str(raw.get("voiceover_vi") or "").strip() else 0.0
 
     return {
@@ -329,6 +335,7 @@ def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         "tts_duration_sec": round(_clamp_num(raw.get("tts_duration_sec"), default_tts, 0.0, 120.0), 2),
         "recommended_flow_seconds": rec_sec,
         "target_speed": target_speed,
+        "target_playback_sec": target_playback_sec,
         "extend_needed": bool(raw.get("extend_needed", False)),
         "status": status,
         "status_note": str(raw.get("status_note") or "").strip()[:240],
@@ -431,6 +438,11 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
     raw_flow_ings = raw.get("flow_ingredient_ids")
     flow_ingredient_ids = _sanitize_id_list(raw_flow_ings) if isinstance(raw_flow_ings, list) else None
 
+    raw_flash = raw.get("flash_hook_sec")
+    if raw_flash is None:
+        raw_flash = (project_defaults or {}).get("flash_hook_sec", 0.0)
+    flash_hook_sec = round(_clamp_num(raw_flash, 0.0, 0.0, 1.5), 2)
+
     return {
         "id": tl_id,
         "project_id": str(raw.get("project_id") or "default").strip()[:64] or "default",
@@ -440,6 +452,7 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         "target_duration_sec": project_store._sanitize_target_duration(
             raw.get("target_duration_sec"), 60
         ),
+        "flash_hook_sec": flash_hook_sec,
         "fps": 30,
         "strict_continuity": bool(raw.get("strict_continuity", True)),
         "auto_duck_bgm": bool(raw.get("auto_duck_bgm", True)),
@@ -810,6 +823,11 @@ def create_timeline(payload: dict[str, Any]) -> dict[str, Any]:
         "aspect": str(payload.get("aspect") or proj_defaults.get("video_aspect") or "9:16"),
         "resolution": str(payload.get("resolution") or project.get("resolution") or "1080p"),
         "target_duration_sec": payload.get("target_duration_sec") or project.get("target_duration_sec") or 60,
+        "flash_hook_sec": (
+            proj_defaults.get("flash_hook_sec", 0.0)
+            if payload.get("flash_hook_sec") is None
+            else payload.get("flash_hook_sec")
+        ),
         "flow_generator": str(payload.get("flow_generator") or project.get("default_video_generator") or "manual"),
         "flow_execution_mode": str(payload.get("flow_execution_mode") or project.get("default_execution_mode") or "parallel"),
         "flow_ingredient_ids": initial_flow_ings,
@@ -863,6 +881,8 @@ def update_timeline(timeline_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         for bfield in ("strict_continuity", "auto_duck_bgm"):
             if bfield in patch and patch[bfield] is not None:
                 tl[bfield] = bool(patch[bfield])
+        if "flash_hook_sec" in patch and patch["flash_hook_sec"] is not None:
+            tl["flash_hook_sec"] = round(_clamp_num(patch["flash_hook_sec"], 0.0, 0.0, 1.5), 2)
         if isinstance(patch.get("subtitle_style"), dict):
             tl["subtitle_style"] = _normalize_subtitle_style(
                 {**tl["subtitle_style"], **patch["subtitle_style"]}

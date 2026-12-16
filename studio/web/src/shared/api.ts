@@ -1097,6 +1097,7 @@ export interface TimelineFlowSlot {
   tts_duration_sec: number;
   recommended_flow_seconds: number;
   target_speed?: number | null;
+  target_playback_sec?: number | null;
   extend_needed: boolean;
   status: FlowSlotStatus;
   status_note: string;
@@ -1285,6 +1286,7 @@ export interface TimelineSequence {
   aspect: TimelineAspect;
   resolution?: TimelineResolution;
   target_duration_sec?: number;
+  flash_hook_sec?: number;
   fps: number;
   strict_continuity: boolean;
   auto_duck_bgm: boolean;

@@ -47,6 +47,7 @@ class TimelineCreateRequest(BaseModel):
     aspect: str = Field(default="", max_length=16)
     resolution: str = Field(default="", max_length=16)
     target_duration_sec: int | None = Field(default=None, ge=10, le=600)
+    flash_hook_sec: float | None = Field(default=None, ge=0.0, le=1.5)
     flow_generator: str = Field(default="", max_length=32)
     flow_execution_mode: str = Field(default="", max_length=16)
     flow_ingredient_ids: list[str] | None = Field(default=None, max_length=32)
@@ -72,6 +73,7 @@ class TimelinePatchRequest(BaseModel):
     aspect: str | None = Field(default=None, max_length=16)
     resolution: str | None = Field(default=None, max_length=16)
     target_duration_sec: int | None = Field(default=None, ge=10, le=600)
+    flash_hook_sec: float | None = Field(default=None, ge=0.0, le=1.5)
     strict_continuity: bool | None = None
     auto_duck_bgm: bool | None = None
     subtitle_style: dict[str, Any] | None = None
