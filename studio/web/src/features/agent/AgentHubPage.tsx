@@ -26,6 +26,7 @@ import {
   type TaskStatusRecord,
   type TimelineSummary,
 } from "../../shared/api";
+import { formatDateTime, resolveTaskTimestamp } from "../../shared/dateTime";
 import { VI } from "../../shared/i18n";
 import { formatPlatformFullLabel } from "../tasks/utils/publishPlatforms";
 
@@ -249,6 +250,7 @@ export function AgentHubPage({
                         <span className="truncate font-medium text-foreground">{tl.name}</span>
                         <span className="shrink-0 text-muted-foreground tabular-nums">
                           {done}/{total} cảnh · {tl.aspect} · {tl.resolution || "1080p"}
+                          {tl.updated_at > 0 ? ` · ${formatDateTime(tl.updated_at)}` : ""}
                         </span>
                       </div>
                       <AppButton
@@ -267,6 +269,7 @@ export function AgentHubPage({
                 draftTasks.map((task) => {
                   const link = linksByTask[task.task_id];
                   const draft = link?.publish_draft;
+                  const draftTime = formatDateTime(resolveTaskTimestamp(task, link));
                   return (
                     <div
                       key={`draft-${task.task_id}`}
@@ -275,11 +278,15 @@ export function AgentHubPage({
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <Share2 className="size-3.5 shrink-0 text-accent-fg" />
                         <span className="truncate font-medium text-foreground">
-                          {draft?.title || task.task_id}
+                          {draft?.title ||
+                            link?.params_snapshot?.video_subject ||
+                            task.params?.video_subject ||
+                            "Video chờ đăng"}
                         </span>
-                        <span className="truncate text-muted-foreground">
+                        <span className="truncate text-muted-foreground tabular-nums">
                           {(draft?.platforms || []).map(formatPlatformFullLabel).join(" · ") ||
                             "Kênh đã liên kết"}
+                          {draftTime !== "-" ? ` · ${draftTime}` : ""}
                         </span>
                       </div>
                       <AppButton

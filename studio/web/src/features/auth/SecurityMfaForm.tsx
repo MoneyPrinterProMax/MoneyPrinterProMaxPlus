@@ -31,6 +31,7 @@ import {
   setupTotp2fa,
   startPasskeyRegister,
 } from "../../shared/api";
+import { formatDateTime } from "../../shared/dateTime";
 import { VI } from "../../shared/i18n";
 import { createPasskeyCredential, isWebAuthnSupported } from "./webauthn";
 
@@ -583,8 +584,13 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
                       ) : (
                         <div>
                           <div className="text-[13px] font-medium text-foreground">{pk.name}</div>
-                          <div className="text-xs text-muted-foreground">
+                          <div className="text-xs text-muted-foreground tabular-nums">
                             {pk.deviceType || "Passkey"}
+                            {pk.lastUsedAt
+                              ? ` · Dùng ${formatDateTime(pk.lastUsedAt)}`
+                              : pk.createdAt
+                                ? ` · Tạo ${formatDateTime(pk.createdAt)}`
+                                : ""}
                           </div>
                         </div>
                       )}
@@ -731,6 +737,11 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
                       <span className="font-medium text-foreground">{tok.name}</span>
                       <AppBadge size="sm" variant="neutral" label={tok.kind} />
                       <span className="font-mono text-muted-foreground">{tok.prefix}...</span>
+                      <span className="text-muted-foreground tabular-nums">
+                        {tok.last_used_at
+                          ? `Dùng ${formatDateTime(tok.last_used_at)}`
+                          : `Tạo ${formatDateTime(tok.created_at)}`}
+                      </span>
                     </div>
                     <AppButton
                       size="sm"

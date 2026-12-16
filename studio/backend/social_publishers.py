@@ -1104,6 +1104,8 @@ def schedule_task_publish(
                                 mode=fb_mode,
                                 on_progress=_log_pct,
                             )
+                        if isinstance(res, dict) and res.get("success"):
+                            res["published_at"] = time.time()
                         run_results.append(res)
                         log_buffer.append(
                             task_id, "INFO", f"[Publish] {plat} hoàn tất: {res.get('url', '')}"
@@ -1135,6 +1137,7 @@ def schedule_task_publish(
                         cross_post_state="complete",
                         cross_post_results=merged_results,
                         cross_post_error=None,
+                        cross_post_published_at=time.time(),
                     )
             finally:
                 with _publish_lock:

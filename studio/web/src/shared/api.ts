@@ -248,6 +248,9 @@ export interface TaskStatusRecord {
   cross_post_state?: "pending" | "processing" | "complete" | "failed";
   cross_post_results?: CrossPostPlatformResult[];
   cross_post_error?: string;
+  cross_post_published_at?: number;
+  created_at?: number;
+  updated_at?: number;
   params?: Partial<TaskVideoPayload>;
   generation_activity?: {
     phase?: string;

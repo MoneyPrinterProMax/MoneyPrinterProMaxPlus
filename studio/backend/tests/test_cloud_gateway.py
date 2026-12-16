@@ -119,6 +119,13 @@ def test_sqlite_task_state_and_log_buffer_survival(tmp_path: Path, monkeypatch: 
     assert rec is not None
     assert rec["progress"] == 42
     assert rec["step"] == "render"
+    assert isinstance(rec.get("created_at"), float) and rec["created_at"] > 0
+    assert isinstance(rec.get("updated_at"), float) and rec["updated_at"] >= rec["created_at"]
+
+    all_tasks, total = st2.get_all_tasks(1, 10)
+    assert total >= 1
+    assert isinstance(all_tasks[0].get("created_at"), float)
+    assert isinstance(all_tasks[0].get("updated_at"), float)
 
     _, lines = log_buffer.get_since("task-db-1", 0)
     assert any("hello sqlite log" in item["text"] for item in lines)

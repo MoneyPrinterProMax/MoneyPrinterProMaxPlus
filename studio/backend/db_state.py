@@ -33,7 +33,7 @@ class SqliteTaskState(BaseState):
             total_row = conn.execute("SELECT COUNT(*) AS cnt FROM tasks").fetchone()
             total = int(total_row["cnt"]) if total_row else 0
             rows = conn.execute(
-                "SELECT payload_json FROM tasks ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+                "SELECT payload_json, created_at, updated_at FROM tasks ORDER BY updated_at DESC LIMIT ? OFFSET ?",
                 (safe_size, offset),
             ).fetchall()
         tasks: list[dict[str, Any]] = []
@@ -41,6 +41,8 @@ class SqliteTaskState(BaseState):
             try:
                 parsed = json.loads(row["payload_json"])
                 if isinstance(parsed, dict):
+                    parsed["created_at"] = parsed.get("created_at") or row["created_at"]
+                    parsed["updated_at"] = row["updated_at"]
                     tasks.append(parsed)
             except ValueError:
                 continue
@@ -119,14 +121,18 @@ class SqliteTaskState(BaseState):
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         with db.connect_db(write=False) as conn:
             row = conn.execute(
-                "SELECT payload_json FROM tasks WHERE task_id = ?",
+                "SELECT payload_json, created_at, updated_at FROM tasks WHERE task_id = ?",
                 (task_id,),
             ).fetchone()
         if row is None:
             return None
         try:
             decoded = json.loads(row["payload_json"])
-            return decoded if isinstance(decoded, dict) else None
+            if not isinstance(decoded, dict):
+                return None
+            decoded["created_at"] = decoded.get("created_at") or row["created_at"]
+            decoded["updated_at"] = row["updated_at"]
+            return decoded
         except ValueError:
             return None
 

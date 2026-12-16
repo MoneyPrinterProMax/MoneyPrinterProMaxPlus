@@ -25,6 +25,7 @@ import {
   type TaskProjectLink,
   type TaskStatusRecord,
 } from "../../shared/api";
+import { formatDateTime, resolveTaskTimestamp } from "../../shared/dateTime";
 import { CROSS_POST_STATE_VI, VI } from "../../shared/i18n";
 import {
   type BackendInfo,
@@ -68,7 +69,11 @@ export function TasksPage({
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<FilterKey>("all");
   const [projectScope, setProjectScope] = useState<ProjectScopeKey>("all");
-  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    taskId: string;
+    title: string;
+    publishedAt: number | null;
+  } | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [promotingId, setPromotingId] = useState<string | null>(null);
   const [publishTask, setPublishTask] = useState<TaskStatusRecord | null>(null);
@@ -238,8 +243,8 @@ export function TasksPage({
             <table className="block w-full border-collapse text-xs tabular-nums md:table">
               <thead className="hidden md:table-header-group">
                 <tr className="border-b border-border bg-muted text-left text-xs font-medium text-muted-foreground">
-                  <th scope="col" className="px-3 py-2">
-                    Mã
+                  <th scope="col" className="px-3 py-2 whitespace-nowrap">
+                    Thời gian xuất bản
                   </th>
                   <th scope="col" className="px-3 py-2">
                     {VI.subjectLabel}
@@ -288,13 +293,14 @@ export function TasksPage({
                   const crossLinks = (task.cross_post_results ?? []).filter(
                     (item) => item.success && Boolean(item.url),
                   );
+                  const publishedAt = resolveTaskTimestamp(task, link);
                   return (
                     <tr
                       key={task.task_id}
                       className="ui-transition flex flex-col gap-2 p-3 hover:bg-muted/60 md:table-row md:p-0"
                     >
-                      <td className="block p-0 font-mono text-[11px] text-muted-foreground md:table-cell md:px-3 md:py-2 md:text-xs">
-                        {task.task_id.slice(0, 12)}
+                      <td className="block p-0 whitespace-nowrap text-[11px] text-muted-foreground tabular-nums md:table-cell md:px-3 md:py-2 md:text-xs">
+                        {formatDateTime(publishedAt)}
                       </td>
                       <td className="block p-0 font-semibold text-foreground md:table-cell md:max-w-xs md:truncate md:px-3 md:py-2 md:font-medium">
                         {subject}
@@ -414,7 +420,13 @@ export function TasksPage({
                             disabled={isBusy}
                             iconLeft={<Trash2 className="size-3.5" />}
                             aria-label={VI.deleteBtn}
-                            onClick={() => setDeleteTarget(task.task_id)}
+                            onClick={() =>
+                              setDeleteTarget({
+                                taskId: task.task_id,
+                                title: subject,
+                                publishedAt,
+                              })
+                            }
                           />
                         </div>
                       </td>
@@ -429,7 +441,9 @@ export function TasksPage({
 
       <TaskDeleteDialog
         open={Boolean(deleteTarget)}
-        taskId={deleteTarget}
+        taskId={deleteTarget?.taskId ?? null}
+        taskTitle={deleteTarget?.title}
+        publishedAt={deleteTarget?.publishedAt}
         busy={deleteBusy}
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
@@ -456,7 +470,9 @@ export function TasksPage({
         open={Boolean(previewTask)}
         onClose={() => setPreviewTask(null)}
         size="md"
-        title={previewTask?.subject || previewTask?.task.task_id || ""}
+        title={
+          previewTask?.subject && previewTask.subject !== "-" ? previewTask.subject : "Xem video"
+        }
         footer={
           <>
             {previewTask?.downloadUrl && (

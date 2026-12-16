@@ -35,6 +35,7 @@ import {
   type TaskStatusRecord,
   type TimelineSummary,
 } from "../../shared/api";
+import { formatDateTime, resolveTaskTimestamp } from "../../shared/dateTime";
 import { type BackendInfo, openExternalUrl, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { FlowIngredientPicker } from "../canvas/FlowIngredientPicker";
@@ -169,7 +170,10 @@ function buildVideoRow(
 
   const fallbackSubject =
     String(link?.params_snapshot?.video_subject || task?.params?.video_subject || "").trim() ||
-    (task ? `Video ${task.task_id.slice(0, 8)}` : "Video mới");
+    (task ? "Video không tiêu đề" : "Video mới");
+
+  const updatedAt = tl?.updated_at || resolveTaskTimestamp(task, link) || 0;
+  const formattedUpdatedAt = updatedAt > 0 ? formatDateTime(updatedAt) : "";
 
   return {
     key: tl ? `tl:${tl.id}` : `task:${task?.task_id ?? "unknown"}`,
@@ -177,7 +181,7 @@ function buildVideoRow(
     task,
     link,
     title: tl?.name || fallbackSubject,
-    subtitle: `${aspect} · ${resolution}${duration > 0 ? ` · ~${duration}s` : ""}`,
+    subtitle: `${aspect} · ${resolution}${duration > 0 ? ` · ~${duration}s` : ""}${formattedUpdatedAt && formattedUpdatedAt !== "-" ? ` · ${formattedUpdatedAt}` : ""}`,
     scenesText:
       slotsCount > 0 ? `${matchedCount}/${slotsCount}` : v1Count > 0 ? `${v1Count} clip` : "-",
     statusLabel,
@@ -189,7 +193,7 @@ function buildVideoRow(
     publishVariant,
     publishLinks: successLinks,
     videoSrc,
-    updatedAt: tl?.updated_at ?? 0,
+    updatedAt,
   };
 }
 
