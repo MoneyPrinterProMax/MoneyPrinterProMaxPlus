@@ -469,219 +469,88 @@ def test_worker_queue_claim_progress_and_complete(gateway_env: tuple[TestClient,
     assert task_rec["progress"] == 100
 
 
-def test_flowkit_video_provider_status_and_generation_modes(
-    gateway_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+def test_flowkit_and_useapi_removed_and_custom_video_key_optional(
+    gateway_env: tuple[TestClient, Path],
 ) -> None:
-    import base64
+    import json
+    import time
 
-    client, tmp_path = gateway_env
+    from studio.backend import db
+
+    client, _ = gateway_env
     client.post("/api/studio/auth/setup", json={"username": "owner", "password": "StrongPassword!123"})
 
-    fk_res = client.post(
+    # 1. Rejected adapter: flowkit must return 400 INVALID_PROVIDER_ADAPTER
+    bad_res = client.post(
         "/api/studio/providers",
         json={
             "category": "video",
-            "label": "Flow Kit Local",
+            "label": "Flow Kit Legacy",
             "adapter": "flowkit",
+            "config": {"base_url": "http://127.0.0.1:8100"},
+        },
+    )
+    assert bad_res.status_code == 400
+    assert bad_res.json().get("code") == "INVALID_PROVIDER_ADAPTER"
+
+    # 2. Keyless custom video API is immediately ready; UseAPI is hidden from generators & catalogs
+    keyless_res = client.post(
+        "/api/studio/providers",
+        json={
+            "category": "video",
+            "label": "Local Video REST",
+            "adapter": "async_rest_poll",
             "config": {
-                "base_url": "http://flowkit.test:8100",
-                "model_family": "omni_flash",
+                "submit_url": "http://127.0.0.1:9000/v1/videos",
+                "poll_url_template": "http://127.0.0.1:9000/v1/videos/{{job_id}}",
             },
         },
     )
-    assert fk_res.status_code == 200
-    fk_id = fk_res.json()["provider"]["id"]
+    assert keyless_res.status_code == 200
+    keyless_id = keyless_res.json()["provider"]["id"]
 
     gens = client.get("/api/studio/timelines/flow/generators").json()["generators"]
-    fk_gen = next((g for g in gens if g["id"] == fk_id), None)
-    assert fk_gen is not None
-    assert fk_gen["configured"] is True
-    assert fk_gen["supports_start_frame"] is True
+    gen_ids = {g["id"] for g in gens}
+    assert "useapi_flow" not in gen_ids
+    keyless_gen = next((g for g in gens if g["id"] == keyless_id), None)
+    assert keyless_gen is not None
+    assert keyless_gen["configured"] is True
+    assert keyless_gen["requires_key"] is False
 
-    class _MockResp:
-        def __init__(self, json_data: Any = None, content: bytes = b"", status_code: int = 200) -> None:
-            self._json = json_data
-            self._content = content
-            self.status_code = status_code
-            self.headers: dict[str, str] = {}
-            self.text = ""
+    sources = client.get("/api/studio/catalogs").json()["video_sources"]
+    source_ids = {s["id"] for s in sources}
+    assert "useapi" not in source_ids
+    assert "useapi_image" not in source_ids
 
-        def raise_for_status(self) -> None:
-            if self.status_code >= 400:
-                raise RuntimeError(f"HTTP {self.status_code}")
-
-        def json(self) -> Any:
-            return self._json
-
-        def iter_content(self, chunk_size: int = 8192):
-            yield self._content
-
-    status_payload: dict[str, Any] = {
-        "connected": True,
-        "transport": "batch",
-        "generation_throttle": {"cooldown_active": False, "cooldown_remaining_s": 0.0},
-    }
-    upload_calls: list[dict[str, Any]] = []
-    submitted: list[tuple[str, dict[str, Any]]] = []
-    poll_count = 0
-
-    def _mock_get(url: str, **kw):
-        if url == "http://flowkit.test:8100/api/flow/status":
-            return _MockResp(status_payload)
-        if url == "http://flowkit.test:8100/api/flow/media/m-wf-1":
-            return _MockResp({"video": {"encodedVideo": base64.b64encode(b"r2v-mp4-bytes").decode("ascii")}})
-        if url == "https://flow.cdn.test/clip.mp4":
-            return _MockResp(content=b"first-last-mp4")
-        if url == "https://flow.cdn.test/t2v.mp4":
-            return _MockResp(content=b"t2v-mp4")
-        raise AssertionError(f"Unexpected GET {url}")
-
-    def _mock_post(url: str, **kw):
-        nonlocal poll_count
-        body = dict(kw.get("json") or {})
-        if url == "http://flowkit.test:8100/api/flow/upload-image":
-            upload_calls.append(body)
-            idx = len(upload_calls)
-            return _MockResp({"media_id": f"mid_img_{idx}", "project_id": "proj_sess_1"})
-        if url == "http://flowkit.test:8100/api/flow/generate-video-refs":
-            submitted.append(("refs", body))
-            return _MockResp(
-                {
-                    "flowkitPolling": {
-                        "workflows": [{"workflowId": "wf-1", "primaryMediaId": "m-wf-1"}],
-                        "project_id": "proj_sess_1",
-                    }
-                }
-            )
-        if url == "http://flowkit.test:8100/api/flow/generate-video":
-            submitted.append(("frames", body))
-            return _MockResp({"operations": [{"name": "op-1"}]})
-        if url == "http://flowkit.test:8100/api/flow/generate-video-omni-text":
-            submitted.append(("text", body))
-            return _MockResp({"operations": [{"name": "op-t2v"}]})
-        if url == "http://flowkit.test:8100/api/flow/check-status":
-            poll_count += 1
-            if body.get("workflows"):
-                return _MockResp({"workflows": [{"status": "MEDIA_GENERATION_STATUS_SUCCEEDED", "primaryMediaId": "m-wf-1"}]})
-            op_name = (body.get("operations") or [{}])[0].get("name")
-            if op_name == "op-1":
-                if poll_count == 2:
-                    return _MockResp({"operations": [{"done": False, "status": "MEDIA_GENERATION_STATUS_PENDING"}]})
-                return _MockResp(
-                    {"operations": [{"done": True, "media": [{"mediaGenerationId": "m-op-1", "video": {"fifeUrl": "https://flow.cdn.test/clip.mp4"}}]}]}
-                )
-            return _MockResp(
-                {"operations": [{"done": True, "media": [{"mediaGenerationId": "m-t2v", "video": {"fifeUrl": "https://flow.cdn.test/t2v.mp4"}}]}]}
-            )
-        raise AssertionError(f"Unexpected POST {url}")
-
-    monkeypatch.setattr(provider_registry.requests, "get", _mock_get)
-    monkeypatch.setattr(provider_registry.requests, "post", _mock_post)
-    monkeypatch.setattr(provider_registry.time, "sleep", lambda _sec: None)
-    provider_registry._FLOWKIT_MEDIA_CACHE.clear()
-    provider_registry._FLOWKIT_LAST_SUBMIT_TS.clear()
-
-    # Read-only status checks (healthy vs cooldown)
-    ok_res = client.post(f"/api/studio/providers/{fk_id}/test")
-    assert ok_res.status_code == 200
-    assert ok_res.json()["ok"] is True
-
-    status_payload["generation_throttle"] = {"cooldown_active": True, "cooldown_remaining_s": 120.0}
-    cool_res = client.post(f"/api/studio/providers/{fk_id}/test")
-    assert cool_res.status_code == 200
-    assert cool_res.json()["ok"] is False
-
-    img1 = tmp_path / "ref1.png"
-    img2 = tmp_path / "ref2.png"
-    img1.write_bytes(b"png-bytes-1")
-    img2.write_bytes(b"png-bytes-2")
-
-    # Mode A: Multi-ingredient R2V
-    out_r2v = tmp_path / "r2v.mp4"
-    provider_registry.run_custom_video_provider(
-        fk_id,
-        prompt="room cleaning @nhahoang",
-        duration_sec=8,
-        aspect="9:16",
-        resolution="720p",
-        start_image=img1,
-        reference_images=[img1, img2],
-        use_frame_conditioning=False,
-        scene_id="scene_s01",
-        dest_path=out_r2v,
-    )
-    assert out_r2v.read_bytes() == b"r2v-mp4-bytes"
-    assert len(upload_calls) == 2
-    assert submitted[0][0] == "refs"
-    assert submitted[0][1]["reference_media_ids"] == ["mid_img_1", "mid_img_2"]
-
-    # Mode B: Frame-conditioned First + Last (reuses SHA-256 upload cache)
-    out_frames = tmp_path / "frames.mp4"
-    provider_registry.run_custom_video_provider(
-        fk_id,
-        prompt="continue smoothly",
-        duration_sec=6,
-        aspect="16:9",
-        resolution="720p",
-        start_image=img1,
-        end_image=img2,
-        use_frame_conditioning=True,
-        scene_id="scene_s02",
-        dest_path=out_frames,
-    )
-    assert out_frames.read_bytes() == b"first-last-mp4"
-    assert len(upload_calls) == 2
-    assert submitted[1][0] == "frames"
-    assert submitted[1][1]["start_image_media_id"] == "mid_img_1"
-    assert submitted[1][1]["end_image_media_id"] == "mid_img_2"
-    assert submitted[1][1]["aspect_ratio"] == "VIDEO_ASPECT_RATIO_LANDSCAPE"
-
-    # Mode C: Text-to-Video fallback when no images attached
-    out_t2v = tmp_path / "t2v.mp4"
-    provider_registry.run_custom_video_provider(
-        fk_id,
-        prompt="cinematic aerial villa",
-        duration_sec=10,
-        aspect="9:16",
-        resolution="720p",
-        start_image=None,
-        reference_images=[],
-        use_frame_conditioning=False,
-        scene_id="scene_s03",
-        dest_path=out_t2v,
-    )
-    assert out_t2v.read_bytes() == b"t2v-mp4"
-    assert submitted[2][0] == "text"
-    assert submitted[2][1]["duration_s"] == 10
-
-    # Upload HTTP 502 must surface Flow Kit JSON `detail` and browser-tab hint on CAPTCHA_FAILED
-    img3 = tmp_path / "ref3.png"
-    img3.write_bytes(b"png-bytes-3")
-
-    def _mock_post_502(url: str, **kw):
-        if url == "http://flowkit.test:8100/api/flow/upload-image":
-            return _MockResp(
-                {"detail": "FlowBatchError: maseQ: CAPTCHA_FAILED: CONTENT_TIMEOUT"},
-                status_code=502,
-            )
-        return _mock_post(url, **kw)
-
-    monkeypatch.setattr(provider_registry.requests, "post", _mock_post_502)
-    with pytest.raises(provider_registry.StudioHttpError) as err_info:
-        provider_registry.run_custom_video_provider(
-            fk_id,
-            prompt="room closeup",
-            duration_sec=5,
-            aspect="9:16",
-            resolution="720p",
-            start_image=img3,
-            reference_images=[img3],
-            use_frame_conditioning=False,
-            scene_id="scene_s04",
-            dest_path=tmp_path / "fail.mp4",
+    # 3. Legacy purge deletes flowkit profile rows and resets stale timeline/project refs to manual
+    tl_fk = client.post("/api/studio/timelines", json={"name": "Legacy FK"}).json()["timeline"]["id"]
+    tl_ua = client.post("/api/studio/timelines", json={"name": "Legacy UA"}).json()["timeline"]["id"]
+    now = time.time()
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO provider_profiles (
+                id, category, adapter, label, is_custom, enabled, is_default,
+                config_json, secret_ciphertext, created_at, updated_at
+            ) VALUES ('custom_video_flow_kit', 'video', 'flowkit', 'Flow Kit', 1, 1, 1, '{}', '', ?, ?)
+            """,
+            (now, now),
         )
-    assert err_info.value.code == "FLOWKIT_UPLOAD_FAILED"
-    assert "CAPTCHA_FAILED: CONTENT_TIMEOUT" in err_info.value.message
-    assert "flow.google.com" in err_info.value.message
+        for tid, stale_gen in ((tl_fk, "custom_video_flow_kit"), (tl_ua, "useapi_flow")):
+            row = conn.execute(
+                "SELECT payload_json FROM kv_documents WHERE namespace = 'timelines' AND doc_key = ?",
+                (tid,),
+            ).fetchone()
+            doc = json.loads(row["payload_json"])
+            doc["flow_generator"] = stale_gen
+            conn.execute(
+                "UPDATE kv_documents SET payload_json = ? WHERE namespace = 'timelines' AND doc_key = ?",
+                (json.dumps(doc), tid),
+            )
 
-    assert client.delete(f"/api/studio/providers/{fk_id}").status_code == 200
+    purged = provider_registry.purge_legacy_flowkit_providers()
+    assert purged == 1
+    assert provider_registry.get_provider_profile("custom_video_flow_kit") is None
+    assert client.get(f"/api/studio/timelines/{tl_fk}").json()["timeline"]["flow_generator"] == "manual"
+    assert client.get(f"/api/studio/timelines/{tl_ua}").json()["timeline"]["flow_generator"] == "manual"
+    assert client.delete(f"/api/studio/providers/{keyless_id}").status_code == 200

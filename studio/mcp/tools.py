@@ -555,7 +555,6 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "enum": [
                         "manual",
                         "gemini_veo",
-                        "useapi_flow",
                         "wavespeed",
                         "volcengine_seedance",
                         "metaso_minimax",
@@ -976,7 +975,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_generate_flow_scenes",
         "description": (
-            "Generate videos for Flow Scene Nodes using a built-in engine (gemini_veo, useapi_flow, "
+            "Generate videos for Flow Scene Nodes using a built-in engine (gemini_veo, "
             "wavespeed, volcengine_seedance, metaso_minimax, pexels) or any enabled custom_video_* provider "
             "from studio_list_catalogs(kind='video_sources'), either parallel or chained End-Frame Relay."
         ),

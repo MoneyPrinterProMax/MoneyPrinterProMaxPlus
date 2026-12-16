@@ -757,7 +757,7 @@ def test_slot_ingredient_isolation_prevents_cross_episode_image_leakage(
         "ingredient_tags": ["hien_go_tra"],
     }
     assert flow_generator._resolve_slot_start_image(tl, slot_only_hien, inbox_dir, "chained") is None
-    assert flow_generator._resolve_slot_reference_images(tl, slot_only_hien) == []
+    assert flow_generator._candidate_ingredient_ids(tl, slot_only_hien)[1] == [hien["id"]]
 
 
 def test_project_resolution_patch_propagates_to_inherited_timelines_preserving_overrides(

@@ -714,7 +714,6 @@ export type TimelineResolution = "720p" | "1080p" | "4k";
 export type FlowGeneratorId =
   | "manual"
   | "gemini_veo"
-  | "useapi_flow"
   | "wavespeed"
   | "volcengine_seedance"
   | "metaso_minimax"

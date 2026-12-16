@@ -41,14 +41,6 @@ FLOW_GENERATOR_SPECS: tuple[dict[str, Any], ...] = (
         "hint_vi": "Dùng khóa Gemini API (hỗ trợ gemini-omni-1.2-flash & Veo), nhận khung đầu 0% và cuối 100%",
     },
     {
-        "id": "useapi_flow",
-        "label": "UseAPI (Google Flow)",
-        "requires_key": True,
-        "supports_start_frame": True,
-        "settings_section": "system",
-        "hint_vi": "Chạy Veo qua tài khoản Google Flow kết nối trên UseAPI",
-    },
-    {
         "id": "wavespeed",
         "label": "WaveSpeed AI Video",
         "requires_key": True,
@@ -100,13 +92,6 @@ def _is_generator_configured(generator_id: str) -> bool:
         return _has_list_key("wavespeed_api_keys")
     if gid == "pexels":
         return _has_list_key("pexels_api_keys")
-    if gid == "useapi_flow":
-        try:
-            from app.services import useapi
-
-            return bool(str(useapi.get_api_key() or "").strip())
-        except Exception:
-            return False
     if gid == "volcengine_seedance":
         try:
             from app.services import volcengine_seedance
@@ -135,12 +120,14 @@ def list_flow_generators() -> list[dict[str, Any]]:
     for prof in provider_registry.list_provider_profiles(category="video"):
         if not prof.get("enabled"):
             continue
+        if prof.get("adapter") not in provider_registry.VALID_PROVIDER_ADAPTERS["video"]:
+            continue
         cfg = prof.get("config") or {}
         rows.append(
             {
                 "id": prof["id"],
                 "label": prof["label"],
-                "requires_key": bool(cfg.get("requires_api_key", True)),
+                "requires_key": bool(cfg.get("requires_api_key", False)),
                 "configured": provider_registry.is_custom_provider_ready(prof["id"]),
                 "supports_start_frame": bool(cfg.get("supports_start_frame", False)),
                 "settings_section": "providers",
@@ -287,53 +274,6 @@ def _resolve_slot_end_image(tl: dict[str, Any], slot: dict[str, Any]) -> Path | 
         return None
     all_ing, candidate_ing_ids = _candidate_ingredient_ids(tl, slot)
     return _find_asset_path_across_ingredients(all_ing, end_id, candidate_ing_ids)
-
-
-def _resolve_slot_reference_images(tl: dict[str, Any], slot: dict[str, Any]) -> list[Path]:
-    all_ing, candidate_ing_ids = _candidate_ingredient_ids(tl, slot)
-    by_id = {str(ing.get("id") or ""): ing for ing in all_ing}
-    out: list[Path] = []
-    seen: set[str] = set()
-    for iid in candidate_ing_ids:
-        ing = by_id.get(iid)
-        if not ing:
-            continue
-        assets = ing.get("reference_assets") or []
-        primary = next((a for a in assets if a.get("is_primary")), assets[0] if assets else None)
-        if not primary or not primary.get("id"):
-            continue
-        try:
-            _, _, asset_path = project_store.resolve_ingredient_asset_file(iid, str(primary["id"]))
-        except Exception:
-            continue
-        if not asset_path.is_file():
-            continue
-        key = str(asset_path.resolve())
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(asset_path)
-        if len(out) >= 3:
-            break
-    return out
-
-
-def _slot_uses_explicit_frames(
-    slot: dict[str, Any],
-    inbox_dir: Path,
-    execution_mode: str,
-    end_img: Path | None,
-) -> bool:
-    if end_img is not None or str(slot.get("start_asset_id") or "").strip():
-        return True
-    if str(slot.get("flow_mode") or "").strip().lower() in {"frames", "first_frame", "first_last"}:
-        return True
-    sidx = int(slot["slot_index"])
-    if execution_mode == "chained" and sidx > 1 and slot.get("flow_mode") != "scene_break":
-        prev_end = (inbox_dir / "end_frames" / f"S{sidx - 1:02d}_end_frame.png").resolve()
-        if prev_end.is_file() and prev_end.stat().st_size > 0:
-            return True
-    return False
 
 
 def _resolve_gemini_video_model() -> str:
@@ -578,11 +518,7 @@ def _run_material_adapter(
     aspect_enum = _aspect_enum(aspect)
     search_term = prompt if generator_id != "pexels" else flow_bridge.fold_vi_ascii(title_vi or prompt[:60])
 
-    if generator_id == "useapi_flow":
-        from app.services import useapi
-
-        items = useapi.generate_videos(search_term, duration_sec, aspect_enum)
-    elif generator_id == "wavespeed":
+    if generator_id == "wavespeed":
         items = material_service.generate_videos_wavespeed(search_term, duration_sec, aspect_enum)
     elif generator_id == "volcengine_seedance":
         from app.services import volcengine_seedance
@@ -626,8 +562,6 @@ def _generate_one_slot_clip(
     inbox_dir = flow_bridge.flow_inbox_dir(timeline_id, create=True)
     start_img = _resolve_slot_start_image(tl, slot, inbox_dir, execution_mode)
     end_img = _resolve_slot_end_image(tl, slot)
-    ref_imgs = _resolve_slot_reference_images(tl, slot)
-    use_frames = _slot_uses_explicit_frames(slot, inbox_dir, execution_mode, end_img)
     prompt = str(slot.get("veo_prompt_en") or slot.get("title_vi") or f"Scene {slot_index}").strip()
     if start_img and execution_mode == "chained" and "continue seamlessly" not in prompt.lower():
         prompt = f"Continue seamlessly from the reference start frame. {prompt}"
@@ -643,10 +577,6 @@ def _generate_one_slot_clip(
                 aspect=tl["aspect"],
                 resolution=tl["resolution"],
                 start_image=start_img,
-                end_image=end_img,
-                reference_images=ref_imgs,
-                use_frame_conditioning=use_frames,
-                scene_id=f"{timeline_id}_S{slot_index:02d}",
                 dest_path=dest_path,
                 cancel_event=cancel_event,
             )
@@ -789,11 +719,9 @@ def start_flow_generation(
     with _JOBS_LOCK:
         _ACTIVE_JOBS[timeline_id] = cancel_event
 
-    serialize_slots = use_mode != "parallel" or provider_registry.is_flowkit_provider(use_gen)
-
     def _run_job() -> None:
         try:
-            if not serialize_slots and len(target_indices) > 1:
+            if use_mode == "parallel" and len(target_indices) > 1:
                 with ThreadPoolExecutor(max_workers=min(3, len(target_indices))) as pool:
                     futures = [
                         pool.submit(

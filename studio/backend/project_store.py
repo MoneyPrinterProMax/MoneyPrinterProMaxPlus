@@ -32,7 +32,7 @@ VALID_YOUTUBE_PRIVACY = frozenset({"private", "unlisted", "public"})
 VALID_FACEBOOK_MODES = frozenset({"auto", "reels", "video"})
 VALID_RESOLUTIONS = frozenset({"720p", "1080p", "4k"})
 VALID_FLOW_GENERATORS = frozenset(
-    {"manual", "gemini_veo", "useapi_flow", "wavespeed", "volcengine_seedance", "metaso_minimax", "pexels"}
+    {"manual", "gemini_veo", "wavespeed", "volcengine_seedance", "metaso_minimax", "pexels"}
 )
 VALID_EXECUTION_MODES = frozenset({"parallel", "chained"})
 VALID_IMAGE_ASPECTS = frozenset({"9:16", "16:9", "1:1"})

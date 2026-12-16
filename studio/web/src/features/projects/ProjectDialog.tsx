@@ -65,7 +65,6 @@ const DURATION_PRESETS = [30, 45, 60, 90, 120] as const;
 const FALLBACK_GENERATORS: Array<{ value: FlowGeneratorId; label: string }> = [
   { value: "manual", label: "Thủ công (Google Flow web)" },
   { value: "gemini_veo", label: "Gemini Veo API" },
-  { value: "useapi_flow", label: "UseAPI (Google Flow)" },
   { value: "wavespeed", label: "WaveSpeed AI Video" },
   { value: "volcengine_seedance", label: "Volcano Seedance" },
   { value: "metaso_minimax", label: "MiniMax Hailuo" },

@@ -36,7 +36,6 @@ _SOURCE_CATEGORIES = {
     "local": "local",
     "openai_image": "ai_image",
     "codex_image": "ai_image",
-    "useapi_image": "ai_image",
 }
 
 _CATALOG_TTL_SECONDS = 300.0
@@ -319,6 +318,7 @@ def _serialize_video_sources() -> list[dict[str, Any]]:
         "_SUPPORTED_VIDEO_SOURCES",
         frozenset({"pexels", "pixabay", "coverr", "local"}),
     )
+    filtered_sources = [s for s in raw_sources if s not in {"useapi", "useapi_image"}]
     preferred_order = [
         "pexels",
         "pixabay",
@@ -334,14 +334,12 @@ def _serialize_video_sources() -> list[dict[str, Any]]:
         "jalapeno",
         "wavespeed",
         "muapi",
-        "useapi",
         "openai_image",
         "codex_image",
-        "useapi_image",
     ]
     order_rank = {name: idx for idx, name in enumerate(preferred_order)}
     sorted_sources = sorted(
-        raw_sources, key=lambda name: (order_rank.get(name, 999), name)
+        filtered_sources, key=lambda name: (order_rank.get(name, 999), name)
     )
     return [
         {

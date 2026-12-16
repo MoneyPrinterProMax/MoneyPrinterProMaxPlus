@@ -136,6 +136,7 @@ describe("Web/PWA Cloud Gateway UI flows", () => {
 
     withQuery(<CustomProvidersForm />);
     fireEvent.click(screen.getByRole("button", { name: /Thêm API/ }));
+    expect(screen.queryByRole("button", { name: /Mẫu Flow Kit/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Chèn mẫu Video/ }));
     fireEvent.change(screen.getByPlaceholderText("Ví dụ: OpenRouter / Kling"), {
       target: { value: "Kling Custom" },
@@ -147,38 +148,7 @@ describe("Web/PWA Cloud Gateway UI flows", () => {
       category: "video",
       label: "Kling Custom",
       adapter: "async_rest_poll",
-    });
-  });
-
-  it("renders CustomProvidersForm and submits Flow Kit preset provider", async () => {
-    vi.spyOn(api, "fetchCustomProviders").mockResolvedValue({ providers: [] });
-    const createSpy = vi.spyOn(api, "createCustomProvider").mockResolvedValue({
-      provider: {
-        id: "custom_video_flow_kit",
-        category: "video",
-        label: "Flow Kit",
-        adapter: "flowkit",
-        config: { base_url: "http://127.0.0.1:8100" },
-        secrets: {},
-        enabled: true,
-        is_default: false,
-        created_at: 1,
-        updated_at: 1,
-      },
-    });
-
-    withQuery(<CustomProvidersForm />);
-    fireEvent.click(screen.getByRole("button", { name: /Thêm API/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Mẫu Flow Kit/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Lưu API/ }));
-
-    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
-    expect(createSpy.mock.calls[0]?.[0]).toMatchObject({
-      category: "video",
-      label: "Flow Kit",
-      adapter: "flowkit",
       config: expect.objectContaining({
-        base_url: "http://127.0.0.1:8100",
         requires_api_key: false,
       }),
     });

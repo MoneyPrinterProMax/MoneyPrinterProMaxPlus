@@ -44,7 +44,6 @@ const ADAPTER_OPTIONS: Record<CustomProviderCategory, ReadonlyArray<DropdownOpti
   llm: [{ value: "openai_compatible", label: "Chuẩn OpenAI" }],
   video: [
     { value: "async_rest_poll", label: "REST bất đồng bộ" },
-    { value: "flowkit", label: "Flow Kit (Google Flow)" },
     { value: "sync_json", label: "REST đồng bộ JSON" },
   ],
   image: [
@@ -53,11 +52,6 @@ const ADAPTER_OPTIONS: Record<CustomProviderCategory, ReadonlyArray<DropdownOpti
   ],
   tts: [{ value: "openai_speech", label: "Giọng chuẩn OpenAI" }],
 };
-
-const FLOWKIT_MODEL_OPTIONS: ReadonlyArray<DropdownOption<"omni_flash" | "veo">> = [
-  { value: "omni_flash", label: "Omni 1.2 Flash" },
-  { value: "veo", label: "Veo 3.1" },
-];
 
 export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
   const [filterCat, setFilterCat] = useState<"all" | CustomProviderCategory>("all");
@@ -71,8 +65,6 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
   const [submitUrl, setSubmitUrl] = useState("");
   const [pollUrlTemplate, setPollUrlTemplate] = useState("");
   const [modelName, setModelName] = useState("");
-  const [flowModelFamily, setFlowModelFamily] = useState<"omni_flash" | "veo">("omni_flash");
-  const [flowProjectId, setFlowProjectId] = useState("");
   const [voiceName, setVoiceName] = useState("alloy");
   const [jobIdExpr, setJobIdExpr] = useState("id || task_id || data.id");
   const [statusExpr, setStatusExpr] = useState("status || data.status");
@@ -104,8 +96,6 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
     setSubmitUrl("");
     setPollUrlTemplate("");
     setModelName("");
-    setFlowModelFamily("omni_flash");
-    setFlowProjectId("");
     setVoiceName("alloy");
     setJobIdExpr("id || task_id || data.id");
     setStatusExpr("status || data.status");
@@ -134,10 +124,6 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
     setSubmitUrl(String(cfg.submit_url ?? ""));
     setPollUrlTemplate(String(cfg.poll_url_template ?? ""));
     setModelName(String(cfg.default_model ?? cfg.model ?? ""));
-    setFlowModelFamily(
-      String(cfg.model_family ?? "").toLowerCase() === "veo" ? "veo" : "omni_flash",
-    );
-    setFlowProjectId(String(cfg.flow_project_id ?? ""));
     const rawVoices = Array.isArray(cfg.voices)
       ? cfg.voices.join(", ")
       : String(cfg.voices ?? "alloy, nova");
@@ -171,16 +157,6 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
     setErrorValues("failed, error");
   };
 
-  const applyFlowKitPreset = () => {
-    setCategory("video");
-    setAdapter("flowkit");
-    if (!label.trim()) setLabel("Flow Kit");
-    setBaseUrl("http://127.0.0.1:8100");
-    setSubmitUrl("http://127.0.0.1:8100");
-    setFlowModelFamily("omni_flash");
-    setFlowProjectId("");
-  };
-
   const buildConfigPayload = (): Record<string, unknown> => {
     const splitList = (raw: string) =>
       raw
@@ -207,16 +183,6 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
         image_url_expr: imageUrlExpr.trim(),
       };
     }
-    if (category === "video" && adapter === "flowkit") {
-      return {
-        base_url: baseUrl.trim() || submitUrl.trim() || "http://127.0.0.1:8100",
-        model_family: flowModelFamily,
-        omni_version: "1.2",
-        flow_project_id: flowProjectId.trim(),
-        requires_api_key: false,
-        supports_start_frame: true,
-      };
-    }
     return {
       submit_url: submitUrl.trim(),
       poll_url_template: pollUrlTemplate.trim(),
@@ -226,6 +192,7 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
       video_url_expr: videoUrlExpr.trim(),
       success_statuses: splitList(doneValues),
       failure_statuses: splitList(errorValues),
+      requires_api_key: false,
     };
   };
 
@@ -334,22 +301,13 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
             title={editingId ? "Sửa nguồn API" : "Thêm API mới"}
             actions={
               category === "video" ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <AppButton
-                    size="sm"
-                    iconLeft={<Sparkles className="size-3.5" />}
-                    onClick={applyFlowKitPreset}
-                  >
-                    Mẫu Flow Kit
-                  </AppButton>
-                  <AppButton
-                    size="sm"
-                    iconLeft={<Sparkles className="size-3.5" />}
-                    onClick={applyAsyncVideoPreset}
-                  >
-                    Chèn mẫu Video
-                  </AppButton>
-                </div>
+                <AppButton
+                  size="sm"
+                  iconLeft={<Sparkles className="size-3.5" />}
+                  onClick={applyAsyncVideoPreset}
+                >
+                  Chèn mẫu Video
+                </AppButton>
               ) : undefined
             }
           >
@@ -380,13 +338,7 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
                   options={ADAPTER_OPTIONS[category]}
                   value={adapter}
                   onChange={(next) => {
-                    if (!next) return;
-                    setAdapter(next);
-                    if (next === "flowkit" && !baseUrl.trim() && !submitUrl.trim()) {
-                      setBaseUrl("http://127.0.0.1:8100");
-                      setSubmitUrl("http://127.0.0.1:8100");
-                      if (!label.trim()) setLabel("Flow Kit");
-                    }
+                    if (next) setAdapter(next);
                   }}
                 />
               </div>
@@ -449,35 +401,6 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
                     value={imageUrlExpr}
                     onChange={setImageUrlExpr}
                     placeholder="data[0].url"
-                  />
-                </div>
-              ) : adapter === "flowkit" ? (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                  <AppInput
-                    type="url"
-                    label="Địa chỉ Flow Kit"
-                    required
-                    value={baseUrl || submitUrl}
-                    onChange={(next) => {
-                      setBaseUrl(next);
-                      setSubmitUrl(next);
-                    }}
-                    placeholder="http://127.0.0.1:8100"
-                  />
-                  <AppDropdown
-                    label="Dòng mô hình"
-                    searchable={false}
-                    options={FLOWKIT_MODEL_OPTIONS}
-                    value={flowModelFamily}
-                    onChange={(next) => {
-                      if (next) setFlowModelFamily(next);
-                    }}
-                  />
-                  <AppInput
-                    label="Mã dự án Flow"
-                    value={flowProjectId}
-                    onChange={setFlowProjectId}
-                    placeholder="Mặc định phiên"
                   />
                 </div>
               ) : (
@@ -548,7 +471,7 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
                   placeholder={
                     editingId
                       ? MASKED_PLACEHOLDER
-                      : adapter === "flowkit"
+                      : category === "video"
                         ? "Không bắt buộc"
                         : "sk-..."
                   }
@@ -584,11 +507,7 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
             <div className="divide-y divide-border">
               {providers.map((item) => {
                 const endpoint = String(
-                  item.config?.base_url ||
-                    item.config?.submit_url ||
-                    item.config?.model_family ||
-                    item.config?.model ||
-                    "",
+                  item.config?.submit_url || item.config?.base_url || item.config?.model || "",
                 );
                 const categoryBadge =
                   CATEGORY_TABS.find((t) => t.key === item.category)?.label ??

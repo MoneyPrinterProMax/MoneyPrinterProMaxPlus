@@ -1088,7 +1088,9 @@ export function CanvasEditorPage({
 
   async function handleRunFlowGeneration(slotIndices?: number[]) {
     if (!draft) return;
-    const activeGen = draft.flow_generator ?? activeProject?.default_video_generator ?? "manual";
+    const rawGen = draft.flow_generator ?? activeProject?.default_video_generator ?? "manual";
+    const activeGen =
+      generators.length > 0 && !generators.some((g) => g.id === rawGen) ? "manual" : rawGen;
     const activeExecMode =
       draft.flow_execution_mode ?? activeProject?.default_execution_mode ?? "parallel";
     try {
@@ -1180,8 +1182,12 @@ export function CanvasEditorPage({
   const flowSlots = draft.flow_slots ?? [];
   const selectedFlowIngredientIds =
     draft.flow_ingredient_ids ?? activeProject?.pinned_ingredient_ids ?? [];
-  const activeGeneratorId: FlowGeneratorId =
+  const rawGeneratorId: FlowGeneratorId =
     draft.flow_generator ?? activeProject?.default_video_generator ?? "manual";
+  const activeGeneratorId: FlowGeneratorId =
+    generators.length > 0 && !generators.some((g) => g.id === rawGeneratorId)
+      ? "manual"
+      : rawGeneratorId;
   const activeExecutionMode: FlowExecutionMode =
     draft.flow_execution_mode ?? activeProject?.default_execution_mode ?? "parallel";
   const generatorInfo = generators.find((g) => g.id === activeGeneratorId);
