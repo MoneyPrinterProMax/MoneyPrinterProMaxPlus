@@ -184,6 +184,7 @@ export function CanvasEditorPage({
 
   const saveTimerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
+  const editVersionRef = useRef(0);
   const inflightPersistRef = useRef<Promise<void> | null>(null);
   const videoNameInputRef = useRef<HTMLInputElement | null>(null);
   const lastRemoteUpdatedAtRef = useRef<number>(0);
@@ -307,6 +308,7 @@ export function CanvasEditorPage({
       if (!isSameTimeline) {
         setEditingVideoName(false);
         dirtyRef.current = false;
+        editVersionRef.current = 0;
         setHistory([remote]);
         setHistoryIndex(0);
       }
@@ -347,31 +349,34 @@ export function CanvasEditorPage({
   }, [isPlaying, draft?.total_duration, draft]);
 
   const runPersistSequence = useCallback(
-    (seq: TimelineSequence): Promise<void> => {
-      const promise = patchTimeline(seq.id, buildTimelinePersistPayload(seq))
+    (seq: TimelineSequence, version: number): Promise<void> => {
+      const prev = inflightPersistRef.current ?? Promise.resolve();
+      const promise = prev
+        .catch(() => {})
+        .then(() => patchTimeline(seq.id, buildTimelinePersistPayload(seq)))
         .then((res) => {
           lastRemoteUpdatedAtRef.current = res.timeline.updated_at;
-          if (draftRef.current?.id === seq.id && draftRef.current === seq) {
+          if (draftRef.current?.id === seq.id && editVersionRef.current === version) {
             dirtyRef.current = false;
+            const byId = new Map(res.timeline.v1_clips.map((c) => [c.id, c]));
+            setDraft((cur) => {
+              if (!cur || cur.id !== res.timeline.id) return cur;
+              return {
+                ...cur,
+                continuity: res.timeline.continuity,
+                v1_clips: cur.v1_clips.map((c) => {
+                  const synced = byId.get(c.id);
+                  return synced
+                    ? {
+                        ...c,
+                        first_frame_url: synced.first_frame_url,
+                        last_frame_url: synced.last_frame_url,
+                      }
+                    : c;
+                }),
+              };
+            });
           }
-          const byId = new Map(res.timeline.v1_clips.map((c) => [c.id, c]));
-          setDraft((cur) => {
-            if (!cur || cur.id !== res.timeline.id) return cur;
-            return {
-              ...cur,
-              continuity: res.timeline.continuity,
-              v1_clips: cur.v1_clips.map((c) => {
-                const synced = byId.get(c.id);
-                return synced
-                  ? {
-                      ...c,
-                      first_frame_url: synced.first_frame_url,
-                      last_frame_url: synced.last_frame_url,
-                    }
-                  : c;
-              }),
-            };
-          });
           void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
         })
         .catch(() => {})
@@ -389,10 +394,12 @@ export function CanvasEditorPage({
   const schedulePersist = useCallback(
     (nextSeq: TimelineSequence) => {
       dirtyRef.current = true;
+      editVersionRef.current += 1;
+      const version = editVersionRef.current;
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
-        void runPersistSequence(nextSeq);
+        void runPersistSequence(nextSeq, version);
       }, 450);
     },
     [runPersistSequence],
@@ -404,10 +411,10 @@ export function CanvasEditorPage({
       saveTimerRef.current = null;
       const latest = draftRef.current;
       if (latest && dirtyRef.current) {
-        await runPersistSequence(latest);
+        await runPersistSequence(latest, editVersionRef.current);
       }
     } else if (dirtyRef.current && draftRef.current && !inflightPersistRef.current) {
-      await runPersistSequence(draftRef.current);
+      await runPersistSequence(draftRef.current, editVersionRef.current);
     }
     if (inflightPersistRef.current) {
       await inflightPersistRef.current;

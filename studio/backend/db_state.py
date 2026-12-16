@@ -169,17 +169,11 @@ class SqliteTaskState(BaseState):
 
     def delete_task(self, task_id: str) -> None:
         with db.connect_db(write=True) as conn:
-            rows = conn.execute(
-                "SELECT r2_key FROM media_objects WHERE category = 'task' AND entity_id = ?",
-                (task_id,),
-            ).fetchall()
             conn.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
             conn.execute("DELETE FROM task_logs WHERE task_id = ?", (task_id,))
-        if rows:
-            from studio.backend import r2_storage
+        from studio.backend import r2_storage
 
-            for row in rows:
-                r2_storage.delete_object(str(row["r2_key"] or ""))
+        r2_storage.delete_entity_objects("task", task_id)
 
 
 def install_sqlite_state() -> BaseState:

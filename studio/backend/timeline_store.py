@@ -966,6 +966,9 @@ def delete_timeline(timeline_id: str) -> dict[str, Any]:
         had_file = (tdir / "timeline.json").is_file()
         if not deleted_kv and not had_file:
             raise StudioHttpError(404, "Không tìm thấy Timeline", "TIMELINE_NOT_FOUND")
+    from studio.backend import r2_storage
+
+    r2_storage.delete_entity_objects("timeline", tid)
     shutil.rmtree(tdir, ignore_errors=True)
     return {"deleted_id": tid}
 

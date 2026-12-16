@@ -153,6 +153,31 @@ def _safe_get_response(
     raise StudioHttpError(502, "Quá nhiều bước chuyển hướng khi tải media", "CUSTOM_PROVIDER_REDIRECT")
 
 
+def _safe_post_response(
+    url: str,
+    *,
+    json_body: Any,
+    headers: dict[str, str] | None = None,
+    timeout: Any = 30,
+) -> Any:
+    clean_url = _validate_outbound_url(url, untrusted_hop=False)
+    resp = requests.post(
+        clean_url,
+        json=json_body,
+        headers=headers,
+        timeout=timeout,
+        proxies=config.proxy,
+        allow_redirects=False,
+    )
+    status = int(getattr(resp, "status_code", 200))
+    if 300 <= status < 400:
+        if hasattr(resp, "close"):
+            resp.close()
+        raise StudioHttpError(502, "Provider endpoint không được phép chuyển hướng (3xx)", "CUSTOM_PROVIDER_REDIRECT")
+    resp.raise_for_status()
+    return resp
+
+
 def _sync_settings_snapshot_best_effort() -> None:
     try:
         from studio.backend.routers.settings import persist_builtin_settings_snapshot
@@ -272,8 +297,12 @@ def _sanitize_provider_config(category: str, adapter: str, raw: dict[str, Any]) 
         if not submit_url:
             raise StudioHttpError(400, "Custom Video API bắt buộc có Submit URL", "MISSING_SUBMIT_URL")
         poll_tpl = str(cfg.get("poll_url_template") or "").strip()
-        if poll_tpl and not poll_tpl.startswith(("http://", "https://")):
-            raise StudioHttpError(400, "Poll URL template phải bắt đầu bằng http:// hoặc https://", "INVALID_PROVIDER_URL")
+        if poll_tpl:
+            _validate_outbound_url(
+                poll_tpl.replace("{{job_id}}", "job_probe"),
+                "Poll URL template",
+                untrusted_hop=False,
+            )
         extra_headers = cfg.get("extra_headers") if isinstance(cfg.get("extra_headers"), dict) else {}
         return {
             "submit_url": submit_url,
@@ -602,16 +631,15 @@ def run_custom_video_provider(
 
     try:
         try:
-            submit_url = _validate_outbound_url(str(cfg["submit_url"]), untrusted_hop=False)
-            submit_resp = requests.post(
-                submit_url,
-                json=body,
+            submit_resp = _safe_post_response(
+                str(cfg["submit_url"]),
+                json_body=body,
                 headers=headers,
                 timeout=30,
-                proxies=config.proxy,
             )
-            submit_resp.raise_for_status()
             submit_json = submit_resp.json()
+        except StudioHttpError:
+            raise
         except Exception as exc:
             raise StudioHttpError(502, f"Gửi lệnh tới '{prof['label']}' thất bại: {exc}", "CUSTOM_VIDEO_SUBMIT_FAILED") from exc
 
@@ -674,6 +702,9 @@ def run_custom_video_provider(
         except Exception:
             tmp.unlink(missing_ok=True)
             raise
+        finally:
+            if hasattr(dl, "close"):
+                dl.close()
     finally:
         if tmp_r2_key:
             r2_storage.delete_object(tmp_r2_key)
@@ -696,14 +727,12 @@ def run_custom_image_provider(
     endpoint = str(cfg["base_url"]).rstrip("/")
     if not endpoint.endswith("/images/generations"):
         endpoint = f"{endpoint}/images/generations"
-    resp = requests.post(
+    resp = _safe_post_response(
         endpoint,
-        json={"model": str(cfg.get("model") or "gpt-image-1"), "prompt": prompt, "size": size, "n": 1},
+        json_body={"model": str(cfg.get("model") or "gpt-image-1"), "prompt": prompt, "size": size, "n": 1},
         headers=headers,
         timeout=float(cfg.get("timeout_sec") or 120),
-        proxies=config.proxy,
     )
-    resp.raise_for_status()
     payload = resp.json()
     b64_val = jmespath.search(str(cfg.get("image_b64_expr") or "data[0].b64_json"), payload)
     if isinstance(b64_val, str) and b64_val.strip():
@@ -711,17 +740,21 @@ def run_custom_image_provider(
     url_val = jmespath.search(str(cfg.get("image_url_expr") or "data[0].url"), payload)
     if isinstance(url_val, str) and url_val.strip():
         img_resp = _safe_get_response(url_val.strip(), stream=True, timeout=30, untrusted_hop=True)
-        chunks: list[bytes] = []
-        total = 0
-        for chunk in img_resp.iter_content(chunk_size=65536):
-            if chunk:
-                total += len(chunk)
-                if total > _MAX_IMAGE_DOWNLOAD_BYTES:
-                    raise StudioHttpError(502, "Ảnh tải về vượt quá giới hạn 32 MB", "DOWNLOAD_TOO_LARGE")
-                chunks.append(chunk)
-        ctype = img_resp.headers.get("content-type", "image/png").split(";", 1)[0].strip().lower()
-        ext = ".jpg" if "jpeg" in ctype or "jpg" in ctype else ".png"
-        return b"".join(chunks), ctype, ext
+        try:
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in img_resp.iter_content(chunk_size=65536):
+                if chunk:
+                    total += len(chunk)
+                    if total > _MAX_IMAGE_DOWNLOAD_BYTES:
+                        raise StudioHttpError(502, "Ảnh tải về vượt quá giới hạn 32 MB", "DOWNLOAD_TOO_LARGE")
+                    chunks.append(chunk)
+            ctype = img_resp.headers.get("content-type", "image/png").split(";", 1)[0].strip().lower()
+            ext = ".jpg" if "jpeg" in ctype or "jpg" in ctype else ".png"
+            return b"".join(chunks), ctype, ext
+        finally:
+            if hasattr(img_resp, "close"):
+                img_resp.close()
     raise StudioHttpError(502, f"'{prof['label']}' không trả về dữ liệu ảnh", "CUSTOM_IMAGE_EMPTY")
 
 
@@ -743,9 +776,9 @@ def run_custom_tts(
     endpoint = str(cfg["base_url"]).rstrip("/")
     if not endpoint.endswith("/audio/speech"):
         endpoint = f"{endpoint}/audio/speech"
-    resp = requests.post(
+    resp = _safe_post_response(
         endpoint,
-        json={
+        json_body={
             "model": str(cfg.get("model") or "tts-1"),
             "input": text,
             "voice": voice or (cfg.get("voices") or ["alloy"])[0],
@@ -754,9 +787,7 @@ def run_custom_tts(
         },
         headers=headers,
         timeout=float(cfg.get("timeout_sec") or 60),
-        proxies=config.proxy,
     )
-    resp.raise_for_status()
     dest = Path(voice_file)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(resp.content)
@@ -791,15 +822,31 @@ def test_custom_provider(provider_id: str) -> dict[str, Any]:
     target_url = str(cfg.get("base_url") or cfg.get("submit_url") or "")
     headers = _build_custom_auth_headers(cfg, prof.get("_raw_secrets") or {})
     try:
-        resp = requests.head(target_url, headers=headers, timeout=10, proxies=config.proxy)
-        elapsed_ms = round((time.perf_counter() - started) * 1000)
-        reachable = resp.status_code < 500
-        return {
-            "ok": reachable,
-            "provider_id": provider_id,
-            "latency_ms": elapsed_ms,
-            "message": f"HTTP {resp.status_code}" if reachable else f"Lỗi máy chủ HTTP {resp.status_code}",
-        }
+        clean_url = _validate_outbound_url(target_url, untrusted_hop=False)
+        resp = requests.head(
+            clean_url,
+            headers=headers,
+            timeout=10,
+            proxies=config.proxy,
+            allow_redirects=False,
+        )
+        try:
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
+            status = int(resp.status_code)
+            reachable = not (300 <= status < 400) and status < 500
+            return {
+                "ok": reachable,
+                "provider_id": provider_id,
+                "latency_ms": elapsed_ms,
+                "message": (
+                    f"HTTP {status} (không cho phép chuyển hướng)"
+                    if 300 <= status < 400
+                    else (f"HTTP {status}" if reachable else f"Lỗi máy chủ HTTP {status}")
+                ),
+            }
+        finally:
+            if hasattr(resp, "close"):
+                resp.close()
     except Exception as exc:
         return {
             "ok": False,

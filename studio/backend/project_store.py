@@ -1042,6 +1042,10 @@ def delete_project(project_id: str) -> dict[str, Any]:
         _write_locked(path, store)
         active_id = store["active_project_id"]
 
+    from studio.backend import r2_storage
+
+    for iid in removed_ing_ids:
+        r2_storage.delete_entity_objects("ingredient", iid)
     for target_dir in dirs_to_remove:
         shutil.rmtree(target_dir, ignore_errors=True)
     return {"deleted_id": pid, "active_project_id": active_id}
@@ -1279,13 +1283,7 @@ def delete_ingredient(ingredient_id: str) -> dict[str, Any]:
 
     from studio.backend import r2_storage
 
-    with db.connect_db(write=False) as conn:
-        rows = conn.execute(
-            "SELECT r2_key FROM media_objects WHERE category = 'ingredient' AND entity_id = ?",
-            (iid,),
-        ).fetchall()
-    for row in rows:
-        r2_storage.delete_object(str(row["r2_key"] or ""))
+    r2_storage.delete_entity_objects("ingredient", iid)
     shutil.rmtree(_ingredients_media_root() / iid, ignore_errors=True)
     return {"deleted_id": iid}
 

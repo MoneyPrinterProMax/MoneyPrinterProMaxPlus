@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -55,10 +56,10 @@ def create_presigned_upload(body: PresignUploadRequest) -> dict[str, Any]:
         timeline_store.get_timeline(body.entity_id, run_audit=False)
         safe_name = flow_bridge.sanitize_inbox_filename(raw_name)
         if body.slot_index is not None:
-            stem = Path(safe_name).stem
-            ext = Path(safe_name).suffix.lower()
-            if not flow_bridge.parse_flow_filename(safe_name):
-                safe_name = f"S{int(body.slot_index):02d}_{stem[:64]}{ext}"
+            inbox_dir = flow_bridge.flow_inbox_dir(body.entity_id, create=True)
+            safe_name = flow_bridge.reserve_slot_take_path(
+                inbox_dir, body.slot_index, Path(safe_name).stem, Path(safe_name).suffix.lower()
+            ).name
         r2_key = r2_storage.build_r2_key("timeline", body.entity_id, safe_name, bucket=body.bucket)
         fallback_url = (
             f"/api/studio/timelines/{body.entity_id}/flow/inbox/upload"
@@ -66,7 +67,8 @@ def create_presigned_upload(body: PresignUploadRequest) -> dict[str, Any]:
         )
     elif cat == "ingredient":
         project_store.get_ingredient(body.entity_id)
-        r2_key = r2_storage.build_r2_key("ingredient", body.entity_id, raw_name)
+        staged_name = f"raw_{uuid.uuid4().hex[:8]}_{raw_name}"
+        r2_key = r2_storage.build_r2_key("ingredient", body.entity_id, staged_name)
         fallback_url = f"/api/studio/ingredients/{body.entity_id}/assets"
     elif cat == "material":
         r2_key = r2_storage.build_r2_key("material", body.entity_id or "local_videos", raw_name)

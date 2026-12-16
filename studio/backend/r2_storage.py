@@ -226,16 +226,6 @@ def get_media_object(r2_key: str) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
-def delete_media_object(r2_key: str) -> None:
-    if is_r2_enabled():
-        try:
-            get_s3_client().delete_object(Bucket=_r2_config()["bucket"], Key=r2_key)
-        except Exception:
-            pass
-    with db.connect_db(write=True) as conn:
-        conn.execute("DELETE FROM media_objects WHERE r2_key = ?", (r2_key,))
-
-
 def presign_upload(r2_key: str, *, content_type: str = "") -> dict[str, Any]:
     """Generate a presigned R2 PUT URL, or direct_post fallback URL when R2 is disabled."""
     ctype = content_type.strip() or mimetypes.guess_type(r2_key)[0] or "application/octet-stream"
@@ -385,3 +375,19 @@ def delete_object(r2_key: str) -> None:
             conn.execute("DELETE FROM media_objects WHERE r2_key = ?", (clean_key,))
     except Exception:
         pass
+
+
+def delete_entity_objects(category: str, entity_id: str) -> int:
+    """Best-effort delete of all R2 objects and media_objects rows for an entity."""
+    cat = str(category or "").strip().lower()
+    eid = str(entity_id or "").strip()
+    if not cat or not eid:
+        return 0
+    with db.connect_db(write=False) as conn:
+        rows = conn.execute(
+            "SELECT r2_key FROM media_objects WHERE category = ? AND entity_id = ?",
+            (cat, eid),
+        ).fetchall()
+    for row in rows:
+        delete_object(str(row["r2_key"] or ""))
+    return len(rows)

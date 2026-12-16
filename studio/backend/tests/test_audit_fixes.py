@@ -295,6 +295,67 @@ def test_storage_r2_presign_commit_prefix_guard_and_tag_rename_cleanup(
     assert f"ingredients/{iid}/nha_moi.png" in fake_r2.objects
     assert f"ingredients/{iid}/nha_cu.png" in fake_r2.deleted
 
+    # Uploading a 2nd asset with the same filename as primary must never delete or overwrite primary.
+    presign_dup = client.post(
+        "/api/studio/storage/presign-upload",
+        json={"category": "ingredient", "entity_id": iid, "filename": "nha_moi.png", "content_type": "image/png"},
+    )
+    assert presign_dup.status_code == 200
+    dup_raw_key = presign_dup.json()["r2_key"]
+    assert dup_raw_key != f"ingredients/{iid}/nha_moi.png"
+    fake_r2.objects[dup_raw_key] = _png_bytes((20, 90, 200))
+    ok_dup = client.post(
+        "/api/studio/storage/commit-upload",
+        json={
+            "r2_key": dup_raw_key,
+            "category": "ingredient",
+            "entity_id": iid,
+            "filename": "nha_moi.png",
+            "stage_label": "sau_don",
+            "make_primary": False,
+        },
+    )
+    assert ok_dup.status_code == 200
+    assert f"ingredients/{iid}/nha_moi.png" in fake_r2.objects
+    assert f"ingredients/{iid}/nha_moi_sau_don.png" in fake_r2.objects
+    assert dup_raw_key in fake_r2.deleted
+    assert r2_storage.local_path_for_key(f"ingredients/{iid}/nha_moi.png").is_file()
+
+    # Flow inbox presign onto slot 2 reserves S02_take01_ even when filename contains Scene_1, and delete_timeline cleans R2.
+    tl_res = client.post("/api/studio/timelines", json={"name": "Slot Reserve Test"})
+    assert tl_res.status_code == 200
+    tl_id = tl_res.json()["timeline"]["id"]
+    tl_presign = client.post(
+        "/api/studio/storage/presign-upload",
+        json={
+            "category": "timeline",
+            "entity_id": tl_id,
+            "bucket": "inbox",
+            "filename": "Scene_1_clip.mp4",
+            "content_type": "video/mp4",
+            "slot_index": 2,
+        },
+    )
+    assert tl_presign.status_code == 200
+    tl_pdata = tl_presign.json()
+    assert tl_pdata["filename"].startswith("S02_take01_")
+    fake_r2.objects[tl_pdata["r2_key"]] = b"fake-video"
+    tl_commit = client.post(
+        "/api/studio/storage/commit-upload",
+        json={
+            "r2_key": tl_pdata["r2_key"],
+            "category": "timeline",
+            "entity_id": tl_id,
+            "filename": tl_pdata["filename"],
+            "content_type": "video/mp4",
+            "slot_index": 2,
+            "auto_sync": False,
+        },
+    )
+    assert tl_commit.status_code == 200
+    assert client.delete(f"/api/studio/timelines/{tl_id}").status_code == 200
+    assert tl_pdata["r2_key"] in fake_r2.deleted
+
     # Material commit pulls BGM file locally.
     mat_key = "materials/bgm/calm_track.mp3"
     fake_r2.objects[mat_key] = b"fake-mp3"
@@ -355,6 +416,35 @@ def test_ssrf_guard_and_cross_host_redirect_auth_strip(monkeypatch: pytest.Monke
     assert len(seen_headers) == 2
     assert seen_headers[0].get("Authorization") == "Bearer secret-key"
     assert "Authorization" not in seen_headers[1]
+
+    # poll_url_template is validated at config save time.
+    with pytest.raises(StudioHttpError) as bad_poll:
+        provider_registry._sanitize_provider_config(
+            "video",
+            "async_rest_poll",
+            {
+                "submit_url": "https://vid.example.com/jobs",
+                "poll_url_template": "http://169.254.169.254/latest/{{job_id}}",
+            },
+        )
+    assert bad_poll.value.code == "INVALID_PROVIDER_URL"
+
+    # _safe_post_response disables redirects and rejects 3xx responses.
+    post_flags: list[bool] = []
+
+    def _fake_post(url: str, *, allow_redirects: bool = True, **kw: Any):
+        post_flags.append(allow_redirects)
+        return _Resp(307, {"Location": "http://127.0.0.1:23262/internal"})
+
+    monkeypatch.setattr(provider_registry.requests, "post", _fake_post)
+    with pytest.raises(StudioHttpError) as bad_redirect:
+        provider_registry._safe_post_response(
+            "https://vid.example.com/jobs",
+            json_body={"prompt": "test"},
+            headers={"Authorization": "Bearer secret"},
+        )
+    assert post_flags == [False]
+    assert bad_redirect.value.code == "CUSTOM_PROVIDER_REDIRECT"
 
 
 def test_social_publish_preserves_task_state_skips_prior_success_and_vi_hashtags(
@@ -425,3 +515,78 @@ def test_social_publish_preserves_task_state_skips_prior_success_and_vi_hashtags
     by_plat = {r["platform"]: r for r in final_task["cross_post_results"]}
     assert by_plat["youtube"]["url"] == "https://youtu.be/done1"
     assert by_plat["facebook"]["success"] is True
+
+
+def test_worker_stale_lease_reaping_retry_cap_and_ownership_fencing(
+    audit_env: tuple[TestClient, Path],
+) -> None:
+    client, _ = audit_env
+    tl = client.post("/api/studio/timelines", json={"name": "Lease Test"}).json()["timeline"]
+    tid = tl["id"]
+    client.patch(
+        f"/api/studio/timelines/{tid}",
+        json={
+            "v1_clips": [
+                {
+                    "id": "c1",
+                    "source_type": "flow_inbox",
+                    "filename": "S01.mp4",
+                    "media_kind": "video",
+                    "natural_duration": 4.0,
+                    "trim_start": 0.0,
+                    "trim_end": 4.0,
+                }
+            ]
+        },
+    )
+    queued = client.post(
+        f"/api/studio/timelines/{tid}/render",
+        json={"render_target": "windows_worker"},
+    )
+    assert queued.status_code == 200
+    job_id = queued.json()["job_id"]
+    task_id = queued.json()["task_id"]
+
+    def _backdate_lease(worker_id: str) -> None:
+        stale = time.time() - 305.0
+        with db.connect_db(write=True) as conn:
+            conn.execute("UPDATE worker_jobs SET claimed_at = ? WHERE job_id = ?", (stale, job_id))
+            conn.execute(
+                "UPDATE worker_nodes SET last_heartbeat_at = ? WHERE worker_id = ?",
+                (stale, worker_id),
+            )
+
+    claim_a = client.post("/api/studio/worker/jobs/claim", json={"worker_id": "worker-a"}).json()
+    assert claim_a["job"]["job_id"] == job_id
+
+    # 1st expiry: re-queued and claimed by worker-b; stale worker-a fenced with 409.
+    _backdate_lease("worker-a")
+    claim_b = client.post("/api/studio/worker/jobs/claim", json={"worker_id": "worker-b"}).json()
+    assert claim_b["job"]["job_id"] == job_id
+    prog_a = client.post(
+        f"/api/studio/worker/jobs/{job_id}/progress",
+        json={"worker_id": "worker-a", "progress": 50, "logs": []},
+    )
+    assert prog_a.status_code == 409
+    assert prog_a.json()["code"] == "WORKER_JOB_NOT_OWNED"
+    comp_a = client.post(
+        f"/api/studio/worker/jobs/{job_id}/complete",
+        json={"worker_id": "worker-a", "success": True, "output_r2_keys": []},
+    )
+    assert comp_a.status_code == 409
+    assert comp_a.json()["code"] == "WORKER_JOB_NOT_OWNED"
+
+    # 2nd expiry (_retries == 2): still re-queued and claimed.
+    _backdate_lease("worker-b")
+    claim_c = client.post("/api/studio/worker/jobs/claim", json={"worker_id": "worker-c"}).json()
+    assert claim_c["job"]["job_id"] == job_id
+
+    # 3rd expiry (_retries == 3 > _MAX_WORKER_RETRIES): marked failed and task set to -1.
+    _backdate_lease("worker-c")
+    claim_none = client.post("/api/studio/worker/jobs/claim", json={"worker_id": "worker-d"}).json()
+    assert claim_none["job"] is None
+    with db.connect_db(write=False) as conn:
+        row = conn.execute("SELECT status FROM worker_jobs WHERE job_id = ?", (job_id,)).fetchone()
+    assert row is not None and row["status"] == "failed"
+    final_task = sm.state.get_task(task_id)
+    assert final_task is not None and final_task["state"] == -1
