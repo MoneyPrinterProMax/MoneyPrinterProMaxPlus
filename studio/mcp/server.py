@@ -28,6 +28,7 @@ from studio.mcp.tools import McpToolError  # noqa: E402
 
 _HTTP_TIMEOUT_SECONDS = 120.0
 _AUTO_START_WAIT_SECONDS = 25.0
+_USER_AGENT = "MoneyPrinterProMaxPlus-MCP/1.0"
 
 
 def _load_dotenv_defaults(env_path: Path) -> None:
@@ -60,7 +61,11 @@ def _is_loopback_hostname(host: str) -> bool:
 
 
 def _ping_backend(base_url: str, timeout: float = 1.0) -> bool:
-    req = urllib.request.Request(f"{base_url.rstrip('/')}/ping", method="GET")
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/ping",
+        headers={"User-Agent": _USER_AGENT},
+        method="GET",
+    )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status == 200
@@ -204,12 +209,12 @@ class StdlibHttpRequester:
         self._auto_start = auto_start
 
     def _auth_headers(self) -> dict[str, str]:
-        if not self._token:
-            return {}
-        return {
-            "x-studio-token": self._token,
-            "Authorization": f"Bearer {self._token}",
-        }
+        # Explicit User-Agent avoids Cloudflare WAF rejecting default Python-urllib with HTTP 403.
+        headers = {"User-Agent": _USER_AGENT}
+        if self._token:
+            headers["x-studio-token"] = self._token
+            headers["Authorization"] = f"Bearer {self._token}"
+        return headers
 
     def _build_url(self, path: str, query: dict[str, Any] | None) -> str:
         target = f"{self._base_url}{path}"
@@ -332,7 +337,7 @@ class StdioSessionReporter:
         self._protocol_version = ""
 
     def _post_json_sync(self, url: str, payload: dict[str, Any], timeout: float = 0.8) -> None:
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "User-Agent": _USER_AGENT}
         if self._token:
             headers["x-studio-token"] = self._token
             headers["Authorization"] = f"Bearer {self._token}"

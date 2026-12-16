@@ -723,3 +723,17 @@ def test_mcp_security_guardrails_publish_draft_and_live_events(mcp_client: TestC
     assert seqs == sorted(seqs)
     assert any(ev["tool_name"] == "studio_stage_publish_draft" and ev["phase"] == "completed" for ev in events_payload["events"])
     assert any(ev["tool_name"] == "studio_update_settings" and ev["phase"] == "error" for ev in events_payload["events"])
+
+
+def test_stdio_http_requester_sets_explicit_user_agent():
+    from studio.mcp.server import StdlibHttpRequester
+
+    anon = StdlibHttpRequester("https://example.com")._auth_headers()
+    assert anon.get("User-Agent")
+    assert not anon["User-Agent"].startswith("Python-urllib")
+    assert "Authorization" not in anon
+
+    authed = StdlibHttpRequester("https://example.com", token="tok_test")._auth_headers()
+    assert authed["User-Agent"] == anon["User-Agent"]
+    assert authed["Authorization"] == "Bearer tok_test"
+    assert authed["x-studio-token"] == "tok_test"
