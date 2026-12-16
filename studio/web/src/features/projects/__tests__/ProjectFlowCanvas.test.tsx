@@ -950,4 +950,130 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
 
     vi.restoreAllMocks();
   });
+
+  it("opens CanvasEditorPage in Node mode by default even for manual flow_generator", async () => {
+    const manualSummary: TimelineSummary = {
+      id: SAMPLE_TIMELINE.id,
+      project_id: SAMPLE_PROJECT.id,
+      name: SAMPLE_TIMELINE.name,
+      aspect: "9:16",
+      resolution: "1080p",
+      target_duration_sec: 60,
+      v1_count: 0,
+      a1_count: 0,
+      flow_slots_count: 1,
+      flow_matched_count: 0,
+      total_duration: 4.5,
+      strict_continuity: true,
+      last_task_id: "",
+      created_at: 1,
+      updated_at: 2,
+    };
+
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchTimelines").mockResolvedValue({ timelines: [manualSummary] });
+    vi.spyOn(api, "fetchTimeline").mockResolvedValue({
+      timeline: { ...SAMPLE_TIMELINE, flow_generator: "manual" },
+    });
+    vi.spyOn(api, "fetchMediaLibrary").mockResolvedValue({ local_materials: [], bgm_files: [] });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <CanvasEditorPage
+          serverId="local"
+          activeProject={SAMPLE_PROJECT}
+          ingredients={[SAMPLE_INGREDIENT]}
+          requestedTimelineId={SAMPLE_TIMELINE.id}
+        />
+      </QueryClientProvider>,
+    );
+
+    const canvasRegion = await screen.findByLabelText("Sơ đồ phân cảnh");
+    expect(canvasRegion).toBeInTheDocument();
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs[0]?.textContent).toBe("Node");
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    vi.restoreAllMocks();
+  });
+
+  it("matches Scene Node media aspect ratio without cropping and scales row spacing", () => {
+    const baseSlot = SAMPLE_TIMELINE.flow_slots?.[0];
+    if (!baseSlot) throw new Error("Missing sample slot");
+    const fourSlots = [1, 2, 3, 4].map((idx) => ({
+      ...baseSlot,
+      id: `flow_s0${idx}`,
+      slot_index: idx,
+      title_vi: `Cảnh ${idx}`,
+      status: "matched" as const,
+      selected_file: `S0${idx}.mp4`,
+      video_url: `/api/studio/timelines/media/tl_flow_1/inbox/S0${idx}.mp4`,
+      matched_duration_sec: 5,
+    }));
+    const localBackend = {
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local" as const,
+      isRemote: false,
+    };
+
+    const commonProps = {
+      project: SAMPLE_PROJECT,
+      ingredients: [SAMPLE_INGREDIENT],
+      selectedIngredientIds: ["ing_villa"],
+      backendInfo: localBackend,
+      generatorId: "manual" as const,
+      generatorHasKey: false,
+      executionMode: "chained" as const,
+      rendering: false,
+      onChangeIngredientIds: vi.fn(),
+      onOpenIngredients: vi.fn(),
+      onPatchSlots: vi.fn(async () => {}),
+      onUploadSlotFile: vi.fn(async () => {}),
+      onGenerateSlot: vi.fn(async () => {}),
+      onCancelGeneration: vi.fn(async () => {}),
+      onSwapTake: vi.fn(async () => {}),
+      onOpenFullPreview: vi.fn(),
+      onExportFinal: vi.fn(),
+      onOpenNle: vi.fn(),
+    };
+
+    const { container, rerender } = render(
+      <FlowNodeCanvas
+        {...commonProps}
+        timeline={{ ...SAMPLE_TIMELINE, aspect: "9:16", flow_slots: fourSlots }}
+      />,
+    );
+
+    const portraitFrames = container.querySelectorAll('[data-media-aspect="9:16"]');
+    expect(portraitFrames.length).toBeGreaterThanOrEqual(1);
+    expect(portraitFrames[0]?.className).toContain("aspect-[9/16]");
+    const portraitVideo = portraitFrames[0]?.querySelector("video");
+    expect(portraitVideo?.className).toContain("object-contain");
+    expect(portraitVideo).toHaveAttribute("preload", "metadata");
+    const s04Portrait = container.querySelector('article[data-slot-index="4"]') as HTMLElement;
+    expect(s04Portrait?.style.top).toBe("524px");
+
+    rerender(
+      <FlowNodeCanvas
+        {...commonProps}
+        timeline={{ ...SAMPLE_TIMELINE, aspect: "16:9", flow_slots: fourSlots }}
+      />,
+    );
+
+    const landscapeFrames = container.querySelectorAll('[data-media-aspect="16:9"]');
+    expect(landscapeFrames.length).toBeGreaterThanOrEqual(1);
+    expect(landscapeFrames[0]?.className).toContain("aspect-video");
+    const landscapeVideo = landscapeFrames[0]?.querySelector("video");
+    expect(landscapeVideo?.className).toContain("object-contain");
+    const s04Landscape = container.querySelector('article[data-slot-index="4"]') as HTMLElement;
+    expect(s04Landscape?.style.top).toBe("384px");
+  });
 });

@@ -3,7 +3,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { IngredientAsset, StudioIngredient, TaskStatusRecord } from "../../../shared/api";
 import * as api from "../../../shared/api";
+import * as tauri from "../../../shared/tauri";
 import { IngredientDialog } from "../../ingredients/IngredientDialog";
+import { IngredientsPage } from "../../ingredients/IngredientsPage";
 import {
   buildRemixPayload,
   replaceTagMentions,
@@ -160,6 +162,102 @@ describe("Projects and Ingredients helpers", () => {
       await waitFor(() => {
         expect(screen.getByDisplayValue("Hiện trạng cỏ ngập")).toBeInTheDocument();
       });
+    } finally {
+      HTMLDialogElement.prototype.showModal = origShowModal;
+      HTMLDialogElement.prototype.close = origClose;
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("renders uncropped IngredientsPage grid images and opens multi-step preview dialog", async () => {
+    const origShowModal = HTMLDialogElement.prototype.showModal;
+    const origClose = HTMLDialogElement.prototype.close;
+    HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    };
+    HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    };
+
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+
+    const baseIng = SAMPLE_INGREDIENTS[0];
+    if (!baseIng) throw new Error("Missing ingredient fixture");
+
+    const multiStepIng: StudioIngredient = {
+      ...baseIng,
+      id: "ing_tho",
+      tag: "tho_don_dep",
+      name: "Thợ dọn dẹp",
+      reference_assets: [
+        {
+          id: "asset_1",
+          filename: "step1.png",
+          thumb_filename: "thumb_1.jpg",
+          stage_label: "Mặt trước",
+          media_url: "/api/studio/ingredients/media/ing_tho/step1.png",
+          thumb_url: "/api/studio/ingredients/media/ing_tho/thumb_1.jpg",
+          width: 720,
+          height: 1280,
+          is_primary: true,
+          warnings: [],
+        },
+        {
+          id: "asset_2",
+          filename: "step2.png",
+          thumb_filename: "thumb_2.jpg",
+          stage_label: "Góc nghiêng",
+          media_url: "/api/studio/ingredients/media/ing_tho/step2.png",
+          thumb_url: "/api/studio/ingredients/media/ing_tho/thumb_2.jpg",
+          width: 720,
+          height: 1280,
+          is_primary: false,
+          warnings: [],
+        },
+      ],
+    };
+
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={client}>
+          <IngredientsPage activeProject={null} ingredients={[multiStepIng]} />
+        </QueryClientProvider>,
+      );
+
+      const previewTrigger = await screen.findByRole("button", { name: "Xem ảnh Thợ dọn dẹp" });
+      const cardImg = previewTrigger.querySelector("img");
+      expect(cardImg?.className).toContain("object-contain");
+      expect(cardImg?.className).not.toContain("object-cover");
+
+      fireEvent.click(previewTrigger);
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveAttribute("open");
+      const mainPreviewImg = dialog.querySelector('img[alt="Mặt trước"]');
+      expect(mainPreviewImg).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:23262/api/studio/ingredients/media/ing_tho/step1.png",
+      );
+      expect(mainPreviewImg?.className).toContain("object-contain");
+
+      fireEvent.click(screen.getByRole("button", { name: "Bước 2: Góc nghiêng" }));
+      const switchedImg = dialog.querySelector('img[alt="Góc nghiêng"]');
+      expect(switchedImg).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:23262/api/studio/ingredients/media/ing_tho/step2.png",
+      );
+
+      const closeBtns = screen.getAllByRole("button", { name: "Đóng" });
+      const lastCloseBtn = closeBtns[closeBtns.length - 1];
+      if (!lastCloseBtn) throw new Error("Missing close button");
+      fireEvent.click(lastCloseBtn);
+      expect(dialog).not.toHaveAttribute("open");
     } finally {
       HTMLDialogElement.prototype.showModal = origShowModal;
       HTMLDialogElement.prototype.close = origClose;

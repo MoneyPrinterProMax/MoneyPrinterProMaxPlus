@@ -718,15 +718,13 @@ export function IngredientDialog({
                         asset.is_primary ? "border-accent ring-1 ring-accent" : "border-border",
                       ].join(" ")}
                     >
-                      <div className="relative aspect-square w-full overflow-hidden">
+                      <div className="relative flex aspect-square w-full items-center justify-center overflow-hidden bg-stage p-1">
                         {backendInfo && (
                           <img
                             src={resolveMediaSrc(asset.thumb_url, backendInfo)}
                             alt={asset.stage_label || asset.filename}
-                            width={160}
-                            height={160}
                             loading="lazy"
-                            className="h-full w-full object-cover"
+                            className="h-full w-full object-contain"
                           />
                         )}
                         {asset.is_primary && (
@@ -824,15 +822,13 @@ export function IngredientDialog({
                 {pendingImages.map((item) => (
                   <div
                     key={item.id}
-                    className="relative aspect-square overflow-hidden rounded-[8px] border border-dashed border-border-strong bg-stage"
+                    className="relative flex aspect-square items-center justify-center overflow-hidden rounded-[8px] border border-dashed border-border-strong bg-stage p-1"
                   >
                     <img
                       src={item.previewUrl}
                       alt={item.stageLabel || item.file.name}
-                      width={160}
-                      height={160}
                       loading="lazy"
-                      className="h-full w-full object-cover"
+                      className="h-full w-full object-contain"
                     />
                     {item.stageLabel && (
                       <span className="absolute right-1 bottom-1 left-1 truncate rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-white">

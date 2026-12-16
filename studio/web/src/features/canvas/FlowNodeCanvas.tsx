@@ -83,14 +83,30 @@ const ROOT_W = 256;
 const OUT_W = 256;
 const PORT_Y = 24;
 
-function defaultNodePos(slotIndex: number): { x: number; y: number } {
+function defaultNodePos(
+  slotIndex: number,
+  aspect: TimelineSequence["aspect"] = "9:16",
+): { x: number; y: number } {
   const zero = Math.max(0, slotIndex - 1);
   const col = zero % 3;
   const row = Math.floor(zero / 3);
+  const rowStep = aspect === "16:9" ? 340 : aspect === "1:1" ? 400 : 480;
   return {
-    x: 348 + col * 344,
-    y: 44 + row * 316,
+    x: 348 + col * 376,
+    y: 44 + row * rowStep,
   };
+}
+
+function mediaFrameClass(aspect: TimelineSequence["aspect"], positioned: boolean): string {
+  if (aspect === "16:9") return "aspect-video w-full";
+  if (aspect === "1:1") {
+    return positioned
+      ? "mx-auto aspect-square w-[210px]"
+      : "mx-auto aspect-square w-full max-w-[240px]";
+  }
+  return positioned
+    ? "mx-auto aspect-[9/16] w-[156px]"
+    : "mx-auto aspect-[9/16] w-full max-w-[220px]";
 }
 
 function buildWireGeometry(
@@ -275,7 +291,7 @@ export function FlowNodeCanvas({
     if (typeof slot.node_x === "number" && typeof slot.node_y === "number") {
       return { x: slot.node_x, y: slot.node_y };
     }
-    return defaultNodePos(slot.slot_index);
+    return defaultNodePos(slot.slot_index, timeline.aspect);
   }
 
   function playVoiceover(slot: TimelineFlowSlot) {
@@ -405,7 +421,7 @@ export function FlowNodeCanvas({
 
   async function handleAddSceneNode() {
     const nextIdx = slots.length > 0 ? Math.max(...slots.map((s) => s.slot_index)) + 1 : 1;
-    const pos = defaultNodePos(nextIdx);
+    const pos = defaultNodePos(nextIdx, timeline.aspect);
     const activeTags = ingredients
       .filter((ing) => selectedIngredientIds.includes(ing.id) && ing.kind !== "audio")
       .map((ing) => ing.tag)
@@ -454,7 +470,7 @@ export function FlowNodeCanvas({
     if (slots.length > 0) {
       await onPatchSlots(
         slots.map((s) => {
-          const p = defaultNodePos(s.slot_index);
+          const p = defaultNodePos(s.slot_index, timeline.aspect);
           return { ...s, node_x: p.x, node_y: p.y };
         }),
       );
@@ -522,6 +538,15 @@ export function FlowNodeCanvas({
     x: slots.length > 0 ? lastSlotPos.x + NODE_W + 64 : rootPos.x + ROOT_W + 80,
     y: slots.length > 0 ? lastSlotPos.y : rootPos.y,
   };
+  let maxNodeRight = outputPos.x + OUT_W;
+  let maxNodeBottom = outputPos.y;
+  for (const s of slots) {
+    const p = getPos(s);
+    if (p.x + NODE_W > maxNodeRight) maxNodeRight = p.x + NODE_W;
+    if (p.y > maxNodeBottom) maxNodeBottom = p.y;
+  }
+  const canvasW = Math.max(2600, maxNodeRight + 400);
+  const canvasH = Math.max(2200, maxNodeBottom + 600);
 
   const matchedCount = slots.filter(
     (s) => s.status === "matched" || s.status === "duration_short",
@@ -733,15 +758,16 @@ export function FlowNodeCanvas({
             </AppButton>
           </div>
         ) : videoSrc ? (
-          <div className="relative h-28 overflow-hidden rounded-[8px] border border-border bg-black">
+          <div
+            data-media-aspect={timeline.aspect}
+            className={`relative overflow-hidden rounded-[8px] border border-border bg-black ${mediaFrameClass(timeline.aspect, positioned)}`}
+          >
             {isImageClip ? (
               <img
                 src={videoSrc}
                 alt={slot.title_vi}
-                width={260}
-                height={112}
                 loading="lazy"
-                className="h-full w-full object-cover"
+                className="h-full w-full object-contain"
               />
             ) : (
               <video
@@ -750,6 +776,7 @@ export function FlowNodeCanvas({
                 loop={playingPreviewIdx === slot.slot_index}
                 muted={Boolean(slot.audio_url)}
                 playsInline
+                preload="metadata"
                 onLoadedMetadata={(e) => {
                   e.currentTarget.playbackRate = slotSpeed;
                 }}
@@ -757,7 +784,7 @@ export function FlowNodeCanvas({
                   e.currentTarget.muted = Boolean(slot.audio_url);
                   e.currentTarget.playbackRate = slotSpeed;
                 }}
-                className="h-full w-full object-cover"
+                className="h-full w-full object-contain"
               >
                 <track kind="captions" />
               </video>
@@ -839,7 +866,7 @@ export function FlowNodeCanvas({
                     width={24}
                     height={24}
                     loading="lazy"
-                    className="size-6 shrink-0 rounded-[4px] object-cover"
+                    className="size-6 shrink-0 rounded-[4px] bg-black object-contain"
                   />
                   <span className="truncate text-[10px] text-muted-foreground">
                     Start từ cuối S{String(slot.slot_index - 1).padStart(2, "0")}
@@ -896,7 +923,7 @@ export function FlowNodeCanvas({
                   width={20}
                   height={20}
                   loading="lazy"
-                  className="size-5 shrink-0 rounded-[4px] object-cover"
+                  className="size-5 shrink-0 rounded-[4px] bg-black object-contain"
                 />
                 <span className="truncate">Đầu 0%</span>
                 <Download className="size-2.5 shrink-0 text-primary" />
@@ -934,7 +961,7 @@ export function FlowNodeCanvas({
                   width={20}
                   height={20}
                   loading="lazy"
-                  className="size-5 shrink-0 rounded-[4px] object-cover"
+                  className="size-5 shrink-0 rounded-[4px] bg-black object-contain"
                 />
                 <span className="truncate">Cuối 100%</span>
                 <Download className="size-2.5 shrink-0 text-primary" />
@@ -1178,10 +1205,12 @@ export function FlowNodeCanvas({
         )}
         <div
           style={{
+            width: canvasW,
+            height: canvasH,
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: "0 0",
           }}
-          className="relative h-[2200px] w-[2600px]"
+          className="relative"
         >
           {/* SVG Wires Layer */}
           <svg

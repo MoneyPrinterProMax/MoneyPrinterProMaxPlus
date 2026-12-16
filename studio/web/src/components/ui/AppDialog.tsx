@@ -8,17 +8,18 @@ interface AppDialogProps {
   footer?: ReactNode;
   onClose?: () => void;
   onOpenChange?: (open: boolean) => void;
-  size?: "sm" | "md" | "lg";
+  size?: "sm" | "md" | "lg" | "xl";
   showClose?: boolean;
   closeLabel?: string;
   fullscreen?: boolean;
   children?: ReactNode;
 }
 
-const WIDTH_CLASS: Record<"sm" | "md" | "lg", string> = {
+const WIDTH_CLASS: Record<"sm" | "md" | "lg" | "xl", string> = {
   sm: "w-[420px]",
   md: "w-[560px]",
   lg: "w-[760px]",
+  xl: "w-[960px]",
 };
 
 export function AppDialog({

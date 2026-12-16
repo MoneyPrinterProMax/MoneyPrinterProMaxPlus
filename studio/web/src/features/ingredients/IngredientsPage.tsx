@@ -17,6 +17,7 @@ import { useEffect, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
+import { AppDialog } from "../../components/ui/AppDialog";
 import { AppInput } from "../../components/ui/AppInput";
 import { AppTabs } from "../../components/ui/AppTabs";
 import {
@@ -69,11 +70,73 @@ export function IngredientsPage({
   const [searchText, setSearchText] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<StudioIngredient | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    ingredient: StudioIngredient;
+    assetIndex: number;
+  } | null>(null);
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
 
   useEffect(() => {
     void getBackendInfo().then(setBackendInfo);
   }, []);
+
+  const previewAssets = previewState?.ingredient.reference_assets ?? [];
+  const previewAssetCount = previewAssets.length;
+  const safePreviewIdx = Math.min(
+    previewState?.assetIndex ?? 0,
+    Math.max(0, previewAssetCount - 1),
+  );
+  const activePreviewAsset = previewAssets[safePreviewIdx];
+  const previewFullSrc =
+    activePreviewAsset && backendInfo
+      ? resolveMediaSrc(activePreviewAsset.media_url || activePreviewAsset.thumb_url, backendInfo)
+      : "";
+  const previewDownloadHref =
+    previewState && activePreviewAsset
+      ? ingredientDownloadUrl(activePreviewAsset.media_url, backendInfo)
+      : "";
+  const previewDownloadName =
+    previewState && activePreviewAsset
+      ? ingredientDownloadFilename(previewState.ingredient, activePreviewAsset)
+      : "";
+  const previewSubtitleParts: string[] = [];
+  if (previewState?.ingredient.tag) previewSubtitleParts.push(`@${previewState.ingredient.tag}`);
+  if (activePreviewAsset?.stage_label) previewSubtitleParts.push(activePreviewAsset.stage_label);
+  if (activePreviewAsset && activePreviewAsset.width > 0 && activePreviewAsset.height > 0) {
+    previewSubtitleParts.push(`${activePreviewAsset.width}x${activePreviewAsset.height}`);
+  }
+  if (previewAssetCount > 1) {
+    previewSubtitleParts.push(`${safePreviewIdx + 1}/${previewAssetCount}`);
+  }
+
+  useEffect(() => {
+    if (!previewState || previewAssetCount <= 1) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setPreviewState((cur) =>
+          cur
+            ? {
+                ...cur,
+                assetIndex: (cur.assetIndex - 1 + previewAssetCount) % previewAssetCount,
+              }
+            : cur,
+        );
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setPreviewState((cur) =>
+          cur
+            ? {
+                ...cur,
+                assetIndex: (cur.assetIndex + 1) % previewAssetCount,
+              }
+            : cur,
+        );
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewState, previewAssetCount]);
 
   const pinnedSet = new Set(activeProject?.pinned_ingredient_ids ?? []);
   const q = searchText.trim().toLowerCase();
@@ -213,10 +276,13 @@ export function IngredientsPage({
           </div>
         </AppCard>
       ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
           {visibleItems.map((ing) => {
-            const firstAsset =
-              ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
+            const primaryIdx = Math.max(
+              0,
+              ing.reference_assets.findIndex((a) => a.is_primary),
+            );
+            const firstAsset = ing.reference_assets[primaryIdx] ?? ing.reference_assets[0];
             const thumbSrc =
               firstAsset && backendInfo ? resolveMediaSrc(firstAsset.thumb_url, backendInfo) : "";
             const downloadHref = firstAsset
@@ -240,61 +306,60 @@ export function IngredientsPage({
                 noPadding
                 className={isHighlighted ? "ring-2 ring-accent" : undefined}
               >
-                <div className="relative flex aspect-[16/9] items-center justify-center overflow-hidden rounded-t-[10px] border-b border-border bg-stage">
-                  {thumbSrc ? (
-                    <img
-                      src={thumbSrc}
-                      alt={ing.name}
-                      width={320}
-                      height={180}
-                      loading="lazy"
-                      decoding="async"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <KindPlaceholderIcon kind={ing.kind} />
-                  )}
-                  <div className="absolute left-2.5 top-2.5 flex items-center gap-1.5">
-                    <AppBadge
-                      size="sm"
-                      variant="default"
-                      label={`@${ing.tag}`}
-                      className="font-mono"
-                    />
-                    {ing.reference_assets.length > 1 && (
-                      <AppBadge
-                        size="sm"
-                        variant="soft"
-                        label={`${ing.reference_assets.length} bước`}
-                      />
+                <div className="flex flex-col overflow-hidden rounded-t-[10px] border-b border-border bg-stage">
+                  <div className="flex min-h-7 flex-wrap items-center justify-between gap-1 px-2 pt-1.5 pb-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
+                      <span className="truncate rounded-full bg-card px-2 py-0.5 font-mono text-[10px] font-medium text-foreground border border-border">
+                        @{ing.tag}
+                      </span>
+                      {ing.reference_assets.length > 1 && (
+                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {ing.reference_assets.length} bước
+                        </span>
+                      )}
+                    </div>
+                    {ing.quality_warnings.length > 0 && (
+                      <span title={ing.quality_warnings.join(" | ")} className="shrink-0">
+                        <AppBadge
+                          size="sm"
+                          variant="warning"
+                          iconLeft={<AlertTriangle className="size-3" />}
+                          label="Cần lưu ý"
+                        />
+                      </span>
                     )}
                   </div>
-                  {ing.quality_warnings.length > 0 && (
-                    <span
-                      title={ing.quality_warnings.join(" | ")}
-                      className="absolute right-2.5 top-2.5"
-                    >
-                      <AppBadge
-                        size="sm"
-                        variant="warning"
-                        iconLeft={<AlertTriangle className="size-3" />}
-                        label="Cần lưu ý"
-                      />
-                    </span>
-                  )}
+                  <div className="flex h-36 w-full items-center justify-center p-1.5 pt-0.5">
+                    {thumbSrc ? (
+                      <button
+                        type="button"
+                        aria-label={`Xem ảnh ${ing.name}`}
+                        onClick={() => setPreviewState({ ingredient: ing, assetIndex: primaryIdx })}
+                        className="group flex h-full w-full cursor-zoom-in items-center justify-center rounded-[6px] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <img
+                          src={thumbSrc}
+                          alt={ing.name}
+                          loading="lazy"
+                          decoding="async"
+                          className="max-h-full max-w-full rounded-[6px] object-contain transition-transform duration-150 group-hover:scale-[1.02]"
+                        />
+                      </button>
+                    ) : (
+                      <KindPlaceholderIcon kind={ing.kind} />
+                    )}
+                  </div>
                 </div>
 
-                <div className="flex flex-col gap-2 p-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h2 className="m-0 truncate text-[13px] font-semibold text-foreground">
-                        {ing.name}
-                      </h2>
-                      <p className="m-0 mt-0.5 truncate text-xs text-muted-foreground">
-                        {summaryParts.join(" · ") || ing.anchor_prompt || "Chưa gắn mô tả"}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
+                <div className="flex flex-col gap-2 p-2.5">
+                  <div className="flex flex-col gap-1">
+                    <h2 className="m-0 truncate text-[13px] font-semibold text-foreground">
+                      {ing.name}
+                    </h2>
+                    <p className="m-0 truncate text-[11px] text-muted-foreground">
+                      {summaryParts.join(" · ") || ing.anchor_prompt || "Chưa gắn mô tả"}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1">
                       <AppBadge size="sm" variant="soft" label={INGREDIENT_KIND_VI[ing.kind]} />
                       <AppBadge
                         size="sm"
@@ -304,7 +369,7 @@ export function IngredientsPage({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-1.5 border-t border-border pt-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1 border-t border-border pt-2">
                     <AppButton
                       size="sm"
                       variant={isPinned ? "primary" : "secondary"}
@@ -327,6 +392,8 @@ export function IngredientsPage({
                       <AppButton
                         size="sm"
                         variant="outline"
+                        aria-label={`${VI.serverEditBtn} ${ing.name}`}
+                        title={VI.serverEditBtn}
                         iconLeft={<Pencil className="size-3" />}
                         onClick={() => {
                           setEditing(ing);
@@ -350,6 +417,81 @@ export function IngredientsPage({
           })}
         </div>
       )}
+
+      <AppDialog
+        open={Boolean(previewState)}
+        onClose={() => setPreviewState(null)}
+        size="xl"
+        title={previewState?.ingredient.name ?? ""}
+        subtitle={previewSubtitleParts.join(" · ") || undefined}
+        footer={
+          <>
+            {previewDownloadHref && (
+              <AppButton
+                size="sm"
+                variant="secondary"
+                iconLeft={<Download className="size-3.5" />}
+                onClick={() => void handleDownloadAsset(previewDownloadHref, previewDownloadName)}
+              >
+                Tải ảnh
+              </AppButton>
+            )}
+            <AppButton size="sm" variant="primary" onClick={() => setPreviewState(null)}>
+              Đóng
+            </AppButton>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <div className="flex min-h-[240px] items-center justify-center rounded-[10px] border border-border bg-stage p-2">
+            {previewFullSrc ? (
+              <img
+                src={previewFullSrc}
+                alt={activePreviewAsset?.stage_label || previewState?.ingredient.name || ""}
+                className="max-h-[65vh] max-w-full rounded-[6px] object-contain"
+              />
+            ) : (
+              <span className="text-xs text-muted-foreground">Không có ảnh</span>
+            )}
+          </div>
+
+          {previewAssetCount > 1 && previewState && (
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {previewAssets.map((asset, idx) => {
+                const stepThumb = backendInfo
+                  ? resolveMediaSrc(asset.thumb_url || asset.media_url, backendInfo)
+                  : "";
+                const active = idx === safePreviewIdx;
+                return (
+                  <button
+                    key={asset.id}
+                    type="button"
+                    aria-label={`Bước ${idx + 1}: ${asset.stage_label || asset.filename}`}
+                    aria-pressed={active}
+                    onClick={() =>
+                      setPreviewState({ ingredient: previewState.ingredient, assetIndex: idx })
+                    }
+                    className={[
+                      "ui-transition h-14 w-14 shrink-0 overflow-hidden rounded-[7px] border bg-stage p-0.5",
+                      active
+                        ? "border-primary ring-1 ring-primary"
+                        : "border-border hover:border-border-strong",
+                    ].join(" ")}
+                  >
+                    {stepThumb && (
+                      <img
+                        src={stepThumb}
+                        alt={asset.stage_label || asset.filename}
+                        className="h-full w-full rounded-[4px] object-contain"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </AppDialog>
 
       <IngredientDialog
         open={dialogOpen}

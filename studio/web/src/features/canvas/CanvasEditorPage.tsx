@@ -277,9 +277,7 @@ export function CanvasEditorPage({
         if ((remote.flow_slots?.length ?? 0) === 0 && remote.v1_clips.length === 0) {
           setMobileFlowPane("chat");
         }
-        const isSmallViewport = typeof window !== "undefined" && window.innerWidth < 768;
-        const isManual = (remote.flow_generator ?? "manual") === "manual";
-        setWorkspaceMode(isSmallViewport || isManual ? "deck" : "flow");
+        setWorkspaceMode("flow");
       }
     }
   }, [timelineQuery.data, draft?.id, draft?.flow_slots]);
@@ -1419,8 +1417,8 @@ export function CanvasEditorPage({
             onChange={setWorkspaceMode}
             aria-label="Chế độ dựng phim"
             items={[
-              { key: "deck", label: "Thẻ" },
               { key: "flow", label: "Node" },
+              { key: "deck", label: "Thẻ" },
               { key: "nle", label: "NLE" },
             ]}
           />
