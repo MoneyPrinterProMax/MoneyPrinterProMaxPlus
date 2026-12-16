@@ -273,26 +273,28 @@ def resolve_clip_source_path(clip: dict[str, Any], *, timeline_id: str = "") -> 
         fname = validate_safe_id(Path(str(clip.get("filename") or "")).name, "filename")
         task_base = (Path(utils.task_dir()).resolve() / tid).resolve()
         candidate = (task_base / fname).resolve()
-        if not candidate.is_relative_to(task_base) or not candidate.is_file():
+        if not candidate.is_relative_to(task_base):
+            raise StudioHttpError(404, "Không tìm thấy video tác vụ", "TASK_MEDIA_NOT_FOUND")
+        if not candidate.is_file():
+            from studio.backend import r2_storage
+
+            if r2_storage.is_r2_enabled():
+                r2_key = r2_storage.build_r2_key("task", tid, fname)
+                r2_storage.download_to_path(r2_key, candidate)
+        if not candidate.is_file():
             raise StudioHttpError(404, "Không tìm thấy video tác vụ", "TASK_MEDIA_NOT_FOUND")
         return candidate, _classify_path(candidate)
 
     if source_type == "timeline_media":
         tl_id = validate_safe_id(str(clip.get("timeline_id") or timeline_id), "timeline_id")
         fname = validate_safe_id(Path(str(clip.get("filename") or "")).name, "filename")
-        media_dir = (timeline_dir(tl_id) / "media").resolve()
-        candidate = (media_dir / fname).resolve()
-        if not candidate.is_relative_to(media_dir) or not candidate.is_file():
-            raise StudioHttpError(404, f"Không tìm thấy tệp '{fname}' trong Timeline", "MEDIA_NOT_FOUND")
+        candidate = resolve_timeline_media_file(tl_id, "media", fname)
         return candidate, _classify_path(candidate)
 
     if source_type == "flow_inbox":
         tl_id = validate_safe_id(str(clip.get("timeline_id") or timeline_id), "timeline_id")
         fname = validate_safe_id(Path(str(clip.get("filename") or "")).name, "filename")
-        inbox_dir = (timeline_dir(tl_id) / "inbox").resolve()
-        candidate = (inbox_dir / fname).resolve()
-        if not candidate.is_relative_to(inbox_dir) or not candidate.is_file():
-            raise StudioHttpError(404, f"Không tìm thấy tệp '{fname}' trong Flow Inbox", "MEDIA_NOT_FOUND")
+        candidate = resolve_timeline_media_file(tl_id, "inbox", fname)
         return candidate, _classify_path(candidate)
 
     if source_type == "bgm":

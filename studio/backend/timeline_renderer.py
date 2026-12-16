@@ -623,12 +623,18 @@ def start_timeline_render(
     )
 
     if wait:
-        res = _execute_timeline_render(
-            timeline_id=timeline_id,
-            task_id=task_id,
-            quality=norm_quality,
-            audit_snapshot=audit,
-        )
+        try:
+            res = _execute_timeline_render(
+                timeline_id=timeline_id,
+                task_id=task_id,
+                quality=norm_quality,
+                audit_snapshot=audit,
+            )
+        except Exception as exc:
+            msg = getattr(exc, "message", str(exc))
+            sm.state.update_task(task_id, state=-1, progress=0, error=msg, failed_stage="timeline_render")
+            log_buffer.append(task_id, "ERROR", f"Lỗi xuất Timeline: {msg}")
+            raise
         return {"state": 1, "progress": 100, **res}
 
     def _worker() -> None:

@@ -14,7 +14,7 @@ from PIL import Image
 from app.config import config
 from app.services import state as sm
 from app.utils import utils
-from studio.backend import continuity, export_bundle, project_store, r2_storage, timeline_store
+from studio.backend import continuity, db, export_bundle, project_store, r2_storage, timeline_store
 from studio.backend.server import create_studio_app
 
 
@@ -258,3 +258,73 @@ def test_export_zip_endpoint_with_platform_copy_and_r2_fallback(
     assert "#reels" in fb_section
     assert "#shorts" not in fb_section
     assert "reelsviral" not in fb_section
+
+
+def test_r2_custom_thumbnail_query_uses_created_at_and_handles_empty(
+    export_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db.ensure_schema()
+    monkeypatch.setattr(r2_storage, "is_r2_enabled", lambda: True)
+    uploaded: list[str] = []
+    sample_jpg_bytes = _make_sample_jpeg(export_env / "r2_src_thumb.jpg", (20, 180, 90)).read_bytes()
+
+    def _fake_download(r2_key: str, dest: Path) -> Path:
+        if r2_key.endswith("thumbnail-cover.jpg"):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(sample_jpg_bytes)
+            return dest
+        from studio.backend.errors import StudioHttpError
+
+        raise StudioHttpError(404, "missing", "MEDIA_NOT_FOUND")
+
+    def _fake_upload(local_path: Path, r2_key: str, **_kw):
+        uploaded.append(r2_key)
+        return {"r2_key": r2_key, "storage_backend": "r2", "size_bytes": local_path.stat().st_size}
+
+    monkeypatch.setattr(r2_storage, "download_to_path", _fake_download)
+    monkeypatch.setattr(r2_storage, "upload_file", _fake_upload)
+
+    fake_video = export_env / "nonexistent.mp4"
+    assert export_bundle.ensure_task_thumbnail("task-r2-empty", fake_video, timeline_id="tl-empty") is None
+
+    r2_storage.record_media_object(
+        r2_key="timelines/tl-r2/media/thumbnail-cover.jpg",
+        category="timeline",
+        entity_id="tl-r2",
+        filename="thumbnail-cover.jpg",
+        mime_type="image/jpeg",
+        size_bytes=len(sample_jpg_bytes),
+        storage_backend="r2",
+    )
+    thumb = export_bundle.ensure_task_thumbnail("task-r2-thumb", fake_video, timeline_id="tl-r2")
+    assert thumb is not None and thumb.is_file() and thumb.name == "thumbnail-1.jpg"
+    assert "tasks/task-r2-thumb/thumbnail-1.jpg" in uploaded
+
+
+def test_resolve_clip_source_path_downloads_flow_inbox_from_r2(
+    export_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ = export_env
+    monkeypatch.setattr(r2_storage, "is_r2_enabled", lambda: True)
+    requested_keys: list[str] = []
+
+    def _fake_download(r2_key: str, dest: Path) -> Path:
+        requested_keys.append(r2_key)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"fake-mp4-data")
+        return dest
+
+    monkeypatch.setattr(r2_storage, "download_to_path", _fake_download)
+
+    resolved, kind = continuity.resolve_clip_source_path(
+        {
+            "source_type": "flow_inbox",
+            "timeline_id": "tl-r2-clip",
+            "filename": "S01_clip.mp4",
+        }
+    )
+    assert kind == "video"
+    assert resolved.is_file() and resolved.name == "S01_clip.mp4"
+    assert requested_keys == ["timelines/tl-r2-clip/inbox/S01_clip.mp4"]

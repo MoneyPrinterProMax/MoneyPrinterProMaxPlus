@@ -93,7 +93,7 @@ def _find_timeline_custom_thumbnail(timeline_id: str) -> Path | None:
             """
             SELECT r2_key, filename FROM media_objects
             WHERE category = 'timeline' AND entity_id = ?
-            ORDER BY updated_at DESC
+            ORDER BY created_at DESC
             """,
             (timeline_id,),
         ).fetchall()

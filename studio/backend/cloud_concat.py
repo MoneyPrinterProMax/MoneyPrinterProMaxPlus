@@ -291,7 +291,13 @@ def start_cloud_fast_concat(
     )
 
     if wait:
-        res = _run_cloud_concat(timeline_id, task_id, norm_quality)
+        try:
+            res = _run_cloud_concat(timeline_id, task_id, norm_quality)
+        except Exception as exc:
+            msg = getattr(exc, "message", str(exc))
+            sm.state.update_task(task_id, state=-1, progress=0, error=msg, failed_stage="cloud_concat")
+            log_buffer.append(task_id, "ERROR", f"Lỗi ghép nhanh Cloud: {msg}")
+            raise
         return {"state": 1, "progress": 100, **res}
 
     def _worker() -> None:
