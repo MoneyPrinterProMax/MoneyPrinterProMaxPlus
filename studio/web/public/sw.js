@@ -1,4 +1,4 @@
-const SHELL_CACHE = "mppm-shell-v1";
+const SHELL_CACHE = "mppm-shell-v2";
 const SHELL_ASSETS = ["/", "/manifest.webmanifest", "/favicon.png", "/icons/icon-192.png"];
 
 self.addEventListener("install", (event) => {
@@ -30,6 +30,8 @@ function shouldBypass(request, url) {
     p === "/mcp" ||
     p.startsWith("/mcp/") ||
     p === "/ping" ||
+    p === "/privacy" ||
+    p === "/privacy.html" ||
     p.startsWith("/tasks/")
   );
 }

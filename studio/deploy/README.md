@@ -133,7 +133,7 @@ Mô hình tách 2 node: **VPS Gateway** (`STUDIO_ROLE=gateway`) chạy 24/7 ph�
    ```json
    [
      {
-       "AllowedOrigins": ["https://mppm.pegacorn.dev"],
+       "AllowedOrigins": ["https://mppmp.pegacorn.dev"],
        "AllowedMethods": ["GET", "HEAD", "PUT"],
        "AllowedHeaders": ["*"],
        "ExposeHeaders": ["ETag"],
@@ -147,15 +147,15 @@ Mô hình tách 2 node: **VPS Gateway** (`STUDIO_ROLE=gateway`) chạy 24/7 ph�
      --id mppmp \
      --name "MoneyPrinterProMaxPlus" \
      --issuer "MPPMP Studio" \
-     --rp-id mppm.pegacorn.dev \
+     --rp-id mppmp.pegacorn.dev \
      --rp-name "MPPMP Studio" \
-     --origins "https://mppm.pegacorn.dev"
+     --origins "https://mppmp.pegacorn.dev"
    ```
    Lưu `MFA_API_KEY` (in một lần) và đặt `MFA_SERVICE_URL=http://pegacorn-mfa:23242` khi chạy chung VPS trên mạng Docker `coolify` (nếu gọi ngoài VPS dùng `https://mfa.pegacorn.dev` kèm `MFA_CF_CLIENT_ID` và `MFA_CF_CLIENT_SECRET`).
-3. **Deploy trên Coolify (`https://mppm.pegacorn.dev`):**
+3. **Deploy trên Coolify (`https://mppmp.pegacorn.dev`):**
    - Chọn **Dockerfile** -> trỏ tới [studio/deploy/Dockerfile.gateway](Dockerfile.gateway) (hoặc dùng [docker-compose.vps.yml](docker-compose.vps.yml)) và gắn container vào mạng Docker `coolify`.
    - Gắn Persistent Storage tại `/data` (chứa `/data/studio.db` SQLite WAL và `.master.key`).
-   - Thiết lập biến môi trường dựa trên [studio/.env.vps.example](../.env.vps.example): `STUDIO_ENV=production`, `STUDIO_ROLE=gateway`, `STUDIO_REQUIRE_AUTH=1`, `STUDIO_ENFORCE_2FA=1`, `STUDIO_COOKIE_SECURE=true`, `STUDIO_CORS_ORIGINS=https://mppm.pegacorn.dev`, `STUDIO_MASTER_KEY`, `STUDIO_MFA_JWT_SECRET`, `STUDIO_ADMIN_USERNAME=admin`, `STUDIO_ADMIN_PASSWORD` (chỉ đặt trong Coolify, không commit Git), cùng R2 & MFA credentials.
+   - Thiết lập biến môi trường dựa trên [studio/.env.vps.example](../.env.vps.example): `STUDIO_ENV=production`, `STUDIO_ROLE=gateway`, `STUDIO_REQUIRE_AUTH=1`, `STUDIO_ENFORCE_2FA=1`, `STUDIO_COOKIE_SECURE=true`, `STUDIO_CORS_ORIGINS=https://mppmp.pegacorn.dev`, `STUDIO_MASTER_KEY`, `STUDIO_MFA_JWT_SECRET`, `STUDIO_ADMIN_USERNAME=admin`, `STUDIO_ADMIN_PASSWORD` (chỉ đặt trong Coolify, không commit Git), cùng R2 & MFA credentials.
    - Đặt `--workers 1` để giữ SSE/task log buffer đồng bộ trên một tiến trình.
 4. **Seed / xoay mật khẩu admin & reset 2FA khẩn cấp (`auth_cli.py`):**
    Không có chức năng tự đăng ký trên web. Tài khoản admin đầu tiên được tự động seed khi khởi động nếu đặt `STUDIO_ADMIN_USERNAME` + `STUDIO_ADMIN_PASSWORD`, hoặc thao tác thủ công trên container:
@@ -171,7 +171,7 @@ Mô hình tách 2 node: **VPS Gateway** (`STUDIO_ROLE=gateway`) chạy 24/7 ph�
 5. **Kết nối Windows Worker (`STUDIO_ROLE=worker`, RX 6600 / Whisper):**
    Tạo token loại `Worker Windows` (`mppm_wrk_...`) trong `Cài đặt -> Bảo mật & 2FA`, sau đó chạy trên máy Windows:
    ```powershell
-   $env:STUDIO_GATEWAY_URL = "https://mppm.pegacorn.dev"
+   $env:STUDIO_GATEWAY_URL = "https://mppmp.pegacorn.dev"
    $env:STUDIO_WORKER_TOKEN = "mppm_wrk_..."
    uv run --python 3.12 python studio/backend/worker_agent.py
    ```

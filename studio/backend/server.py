@@ -19,7 +19,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -55,6 +55,7 @@ _PUBLIC_AUTH_PATHS = frozenset(
         "/api/studio/auth/passkey/login/verify",
     }
 )
+_PUBLIC_DOC_PATHS = frozenset({"/privacy", "/privacy.html"})
 _ALLOW_PASSWORD_CHANGE_PATHS = frozenset(
     {
         "/api/studio/auth/status",
@@ -203,6 +204,7 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
             request.method == "OPTIONS"
             or path == "/ping"
             or path in _PUBLIC_AUTH_PATHS
+            or (request.method in {"GET", "HEAD"} and path in _PUBLIC_DOC_PATHS)
             or (
                 request.method == "GET"
                 and path == "/api/studio/social/youtube/oauth/callback"
@@ -324,6 +326,82 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
         return self._apply_security_headers(response)
 
 
+def _privacy_policy_html(method: str = "GET") -> HTMLResponse:
+    body = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy - MoneyPrinterProMaxPlus Studio</title>
+  <style>
+    body {
+      margin: 0; font-family: system-ui, -apple-system, sans-serif;
+      background: #0e1013; color: #f1f3f5; line-height: 1.6;
+      padding: 32px 16px;
+    }
+    main {
+      max-width: 720px; margin: 0 auto;
+      background: #171a20; border: 1px solid #242933; border-radius: 12px;
+      padding: 28px 32px;
+    }
+    h1 { font-size: 22px; margin: 0 0 8px; }
+    h2 { font-size: 16px; margin: 22px 0 8px; color: #e2e8f0; }
+    p, li { font-size: 14px; color: #cbd5e1; margin: 0 0 10px; }
+    ul { padding-left: 20px; margin: 0 0 12px; }
+    .meta { font-size: 13px; color: #94a3b8; margin-bottom: 18px; }
+    code {
+      background: #0e1013; border: 1px solid #2a3140; border-radius: 4px;
+      padding: 1px 5px; font-size: 13px;
+    }
+    hr { border: 0; border-top: 1px solid #242933; margin: 24px 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Privacy Policy</h1>
+    <p class="meta">MoneyPrinterProMaxPlus Studio (<code>mppmp.pegacorn.dev</code>) - Effective: December 16, 2026</p>
+
+    <h2>1. Overview</h2>
+    <p>MoneyPrinterProMaxPlus Studio is a private, self-hosted video production and publishing tool operated solely by its owner to prepare and publish video content to the owner's YouTube channels and Facebook Pages (including Dr. Cleaner ASMR). Public user registration is disabled.</p>
+
+    <h2>2. Data We Access and Use</h2>
+    <ul>
+      <li><strong>YouTube Data API v3:</strong> With explicit OAuth 2.0 consent, the app requests <code>youtube.upload</code> and <code>youtube.readonly</code> scopes strictly to read the connected channel name/ID and upload videos initiated by the owner.</li>
+      <li><strong>Meta Graph API (Facebook Pages):</strong> The app uses <code>pages_show_list</code>, <code>pages_read_engagement</code>, and <code>pages_manage_posts</code> permissions solely to list authorized Pages and publish owner-approved Reels or videos.</li>
+      <li>No personal data from third-party users is collected, sold, rented, or shared with external advertisers or data brokers.</li>
+    </ul>
+
+    <h2>3. Storage and Security</h2>
+    <p>OAuth credentials, refresh tokens, and Page access tokens are encrypted at rest using AES-256-GCM inside the operator's private database and are used only when the owner initiates a publishing action. This application complies with the Google API Services User Data Policy, including the Limited Use requirements.</p>
+
+    <section id="data-deletion">
+      <h2>4. Data Deletion Instructions</h2>
+      <p>You can revoke access and delete all stored tokens at any time:</p>
+      <ul>
+        <li>Inside the studio: open <strong>Settings -&gt; Publishing</strong> and click <strong>Disconnect</strong> for YouTube or Facebook. This immediately removes stored tokens from the database.</li>
+        <li>Via Google: remove access for <strong>Dr Cleaner Studio</strong> at Google Account -&gt; Security -&gt; Third-party apps &amp; services.</li>
+        <li>Via Facebook: remove <strong>Dr Cleaner Publisher</strong> at Facebook Settings -&gt; Business Integrations.</li>
+      </ul>
+      <p>For any additional deletion request, contact the site operator of <code>mppmp.pegacorn.dev</code>.</p>
+    </section>
+
+    <hr />
+
+    <h2>Tom tat tieng Viet</h2>
+    <p>MoneyPrinterProMaxPlus Studio (<code>mppmp.pegacorn.dev</code>) la cong cu noi bo, khong mo dang ky cong khai, chi dung de san xuat va dang video len kenh YouTube va Facebook Page do chu so huu quan ly (bao gom Dr. Cleaner ASMR). Token OAuth duoc ma hoa AES-256-GCM, chi dung khi chu so huu bam dang video, khong thu thap hay chia se du lieu nguoi dung ben thu ba. De xoa du lieu, vao <strong>Cai dat -&gt; Dang tai</strong> bam Ngat ket noi hoac thu hoi quyen ung dung trong Google Account / Facebook Business Integrations.</p>
+  </main>
+</body>
+</html>"""
+    return HTMLResponse(
+        content="" if method == "HEAD" else body,
+        status_code=200,
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+        },
+    )
+
+
 def create_studio_app(session_token: str | None = None) -> FastAPI:
     """Build the FastAPI application before upstream Mount('/') shadows new routes."""
     from app.asgi import get_application
@@ -419,6 +497,11 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
         StaticFiles(directory=utils.task_dir(), html=False),
         name="studio-tasks",
     )
+
+    @application.api_route("/privacy", methods=["GET", "HEAD"], include_in_schema=False)
+    @application.api_route("/privacy.html", methods=["GET", "HEAD"], include_in_schema=False)
+    def serve_privacy_policy(request: Request) -> HTMLResponse:
+        return _privacy_policy_html(request.method)
 
     if has_web_dist:
         if (dist_dir / "assets").is_dir():

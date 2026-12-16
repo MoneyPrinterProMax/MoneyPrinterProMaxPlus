@@ -715,7 +715,7 @@ def test_security_gates_csrf_headers_cli_and_production_failfast(
 
     # 6. Production startup fail-fast checks
     monkeypatch.setenv("STUDIO_ENV", "production")
-    monkeypatch.setenv("STUDIO_CORS_ORIGINS", "https://mppm.pegacorn.dev")
+    monkeypatch.setenv("STUDIO_CORS_ORIGINS", "https://mppmp.pegacorn.dev")
     monkeypatch.setenv("STUDIO_MASTER_KEY", "short")
     with pytest.raises(RuntimeError, match="STUDIO_MASTER_KEY"):
         create_studio_app(session_token="")
@@ -725,7 +725,7 @@ def test_security_gates_csrf_headers_cli_and_production_failfast(
     with pytest.raises(RuntimeError, match="STUDIO_CORS_ORIGINS"):
         create_studio_app(session_token="")
 
-    monkeypatch.setenv("STUDIO_CORS_ORIGINS", "https://mppm.pegacorn.dev")
+    monkeypatch.setenv("STUDIO_CORS_ORIGINS", "https://mppmp.pegacorn.dev")
     monkeypatch.setenv("STUDIO_ENFORCE_2FA", "1")
     monkeypatch.delenv("MFA_SERVICE_URL", raising=False)
     monkeypatch.delenv("MFA_API_KEY", raising=False)
@@ -757,3 +757,23 @@ def test_security_gates_csrf_headers_cli_and_production_failfast(
     cols = {r[1] for r in conn.execute("PRAGMA table_info(auth_sessions)").fetchall()}
     conn.close()
     assert "token_version" in cols
+
+
+def test_public_privacy_policy_endpoints(gateway_env: Path) -> None:
+    """Ensure GET/HEAD /privacy and /privacy.html stay public even with auth required."""
+    app = create_studio_app(session_token="")
+    client = TestClient(app)
+
+    for path in ("/privacy", "/privacy.html"):
+        get_resp = client.get(path)
+        assert get_resp.status_code == 200
+        assert "text/html" in get_resp.headers.get("content-type", "")
+        assert 'id="data-deletion"' in get_resp.text
+        assert "MoneyPrinterProMaxPlus" in get_resp.text
+
+        head_resp = client.head(path)
+        assert head_resp.status_code == 200
+        assert "text/html" in head_resp.headers.get("content-type", "")
+        assert head_resp.content == b""
+
+    assert client.get("/api/studio/bootstrap").status_code == 401
