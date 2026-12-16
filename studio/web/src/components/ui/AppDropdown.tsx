@@ -1,5 +1,15 @@
 import { Check, ChevronDown, Search, X } from "lucide-react";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { VI } from "../../shared/i18n";
 
 const PAGE_SIZE = 80;
@@ -28,6 +38,9 @@ interface AppDropdownProps<T = string> {
   clearable?: boolean;
   disabled?: boolean;
   fullWidth?: boolean;
+  placement?: "bottom-start" | "bottom-end" | "top-start" | "top-end";
+  usePortal?: boolean;
+  showCheck?: boolean;
 }
 
 function normalizeSearch(value: string): string {
@@ -53,15 +66,22 @@ export function AppDropdown<T extends string = string>({
   clearable = false,
   disabled = false,
   fullWidth = true,
+  placement = "bottom-start",
+  usePortal = true,
+  showCheck = true,
 }: AppDropdownProps<T>) {
   const triggerId = useId();
   const listboxId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const [panelStyle, setPanelStyle] = useState<CSSProperties>({});
+  const [listMaxHeight, setListMaxHeight] = useState(240);
 
   const selectedOption = useMemo(
     () => options.find((opt) => opt.value === value),
@@ -87,20 +107,70 @@ export function AppDropdown<T extends string = string>({
   const visibleOptions = useMemo(() => filtered.slice(0, visibleLimit), [filtered, visibleLimit]);
   const hasMore = filtered.length > visibleLimit;
 
+  const updatePanelPosition = useCallback(() => {
+    if (!usePortal || typeof window === "undefined") return;
+    const triggerEl = triggerRef.current;
+    if (!triggerEl) return;
+    const rect = triggerEl.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 800;
+    const margin = 8;
+    const width = Math.min(Math.max(rect.width, 220), Math.max(200, vw - margin * 2));
+    const alignEnd = placement.endsWith("end");
+    const rawLeft = alignEnd ? rect.right - width : rect.left;
+    const left = Math.max(margin, Math.min(rawLeft, vw - width - margin));
+
+    const spaceBelow = vh - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const openUp = placement.startsWith("top") || (spaceBelow < 210 && spaceAbove > spaceBelow);
+
+    if (openUp) {
+      setListMaxHeight(Math.max(140, Math.min(260, spaceAbove - (searchable ? 46 : 12))));
+      setPanelStyle({
+        position: "fixed",
+        left: `${Math.round(left)}px`,
+        bottom: `${Math.round(vh - rect.top + 6)}px`,
+        width: `${Math.round(width)}px`,
+      });
+    } else {
+      setListMaxHeight(Math.max(140, Math.min(260, spaceBelow - (searchable ? 46 : 12))));
+      setPanelStyle({
+        position: "fixed",
+        left: `${Math.round(left)}px`,
+        top: `${Math.round(rect.bottom + 6)}px`,
+        width: `${Math.round(width)}px`,
+      });
+    }
+  }, [placement, searchable, usePortal]);
+
   useEffect(() => {
     if (!open) return;
     setActiveIndex(0);
+    updatePanelPosition();
     if (searchable) {
-      setTimeout(() => searchRef.current?.focus(), 0);
+      window.setTimeout(() => searchRef.current?.focus(), 0);
     }
-    const handleOutside = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
+    const handleOutside = (event: Event) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (containerRef.current?.contains(target) || panelRef.current?.contains(target)) {
+        return;
       }
+      setOpen(false);
     };
+    document.addEventListener("pointerdown", handleOutside);
     document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
-  }, [open, searchable]);
+    window.addEventListener("resize", updatePanelPosition);
+    window.addEventListener("scroll", updatePanelPosition, true);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutside);
+      document.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("resize", updatePanelPosition);
+      window.removeEventListener("scroll", updatePanelPosition, true);
+    };
+  }, [open, searchable, updatePanelPosition]);
 
   function selectOption(option: DropdownOption<T>) {
     if (option.disabled) return;
@@ -116,6 +186,7 @@ export function AppDropdown<T extends string = string>({
       if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         setVisibleLimit(PAGE_SIZE);
+        updatePanelPosition();
         setOpen(true);
       }
       return;
@@ -123,6 +194,7 @@ export function AppDropdown<T extends string = string>({
     if (event.key === "Escape") {
       event.preventDefault();
       setOpen(false);
+      triggerRef.current?.focus();
       return;
     }
     if (event.key === "ArrowDown") {
@@ -145,7 +217,109 @@ export function AppDropdown<T extends string = string>({
     }
   }
 
-  const heightClass = size === "sm" ? "h-7" : size === "lg" ? "h-9" : "h-8";
+  const heightClass = size === "sm" ? "h-9 md:h-7" : size === "lg" ? "h-11 md:h-9" : "h-10 md:h-8";
+  // Top-layer <dialog> covers document.body, so portal into the enclosing <dialog> when inside one.
+  const portalTarget =
+    usePortal && typeof document !== "undefined"
+      ? (containerRef.current?.closest("dialog") ?? document.body)
+      : null;
+
+  const panelNode = open ? (
+    <div
+      ref={panelRef}
+      style={usePortal ? panelStyle : undefined}
+      className={[
+        "z-50 rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_32px_rgba(0,0,0,0.32)]",
+        usePortal
+          ? ""
+          : [
+              "absolute w-full min-w-[220px] max-w-[calc(100vw-16px)]",
+              placement.startsWith("top") ? "bottom-full mb-1.5" : "top-full mt-1.5",
+              placement.endsWith("end") ? "right-0" : "left-0",
+            ].join(" "),
+      ].join(" ")}
+      role="presentation"
+    >
+      {searchable && (
+        <div className="flex items-center gap-2 border-b border-border px-2.5 py-2 md:py-1.5">
+          <Search className="size-3.5 shrink-0 text-muted-foreground" />
+          <input
+            ref={searchRef}
+            type="search"
+            value={query}
+            placeholder={searchPlaceholder}
+            onKeyDown={handleKeyDown}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setActiveIndex(0);
+              setVisibleLimit(PAGE_SIZE);
+            }}
+            className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none md:text-xs"
+          />
+        </div>
+      )}
+      <div
+        id={listboxId}
+        role="listbox"
+        onKeyDown={handleKeyDown}
+        style={usePortal ? { maxHeight: `${listMaxHeight}px` } : undefined}
+        className="m-0 max-h-60 overflow-y-auto overscroll-contain p-1"
+      >
+        {visibleOptions.length === 0 ? (
+          <div className="px-2.5 py-2 text-xs text-muted-foreground">{emptyLabel}</div>
+        ) : (
+          <>
+            {visibleOptions.map((opt, idx) => {
+              const isSelected = opt.value === value;
+              const isActive = idx === activeIndex;
+              return (
+                <button
+                  key={String(opt.value)}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  disabled={opt.disabled}
+                  onClick={() => selectOption(opt)}
+                  className={[
+                    "ui-transition flex min-h-10 w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-left text-xs md:min-h-0 md:px-2 md:py-1.5",
+                    isActive
+                      ? "bg-secondary text-foreground"
+                      : "text-popover-foreground hover:bg-secondary hover:text-foreground",
+                    opt.disabled ? "opacity-45 cursor-not-allowed" : "",
+                  ].join(" ")}
+                >
+                  <span className="flex min-w-0 flex-col">
+                    <span className="flex items-center gap-1.5 truncate font-medium">
+                      {opt.iconLeft}
+                      <span className="truncate">{opt.label}</span>
+                    </span>
+                    {opt.description && (
+                      <span className="truncate text-[11px] text-muted-foreground">
+                        {opt.description}
+                      </span>
+                    )}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {opt.iconRight}
+                    {showCheck && isSelected && <Check className="size-3.5 text-accent-fg" />}
+                  </span>
+                </button>
+              );
+            })}
+            {hasMore && (
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+                className="ui-transition mt-1 flex min-h-10 w-full items-center justify-center rounded-[6px] border border-border px-2.5 py-2 text-xs font-medium text-muted-foreground hover:bg-secondary hover:text-foreground md:min-h-0 md:py-1.5"
+              >
+                {VI.loadMoreBtn} ({filtered.length - visibleLimit})
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  ) : null;
 
   return (
     <div
@@ -162,6 +336,7 @@ export function AppDropdown<T extends string = string>({
       )}
       <div className="relative flex items-center gap-1.5">
         <button
+          ref={triggerRef}
           id={triggerId}
           type="button"
           role="combobox"
@@ -171,13 +346,16 @@ export function AppDropdown<T extends string = string>({
           aria-haspopup="listbox"
           onClick={() => {
             setOpen((prev) => {
-              if (!prev) setVisibleLimit(PAGE_SIZE);
+              if (!prev) {
+                setVisibleLimit(PAGE_SIZE);
+                updatePanelPosition();
+              }
               return !prev;
             });
           }}
           onKeyDown={handleKeyDown}
           className={[
-            "ui-transition flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[7px] border bg-input-bg px-2.5 text-left text-xs text-foreground hover:border-input-hover",
+            "ui-transition flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[8px] border bg-input-bg px-2.5 text-left text-xs text-foreground hover:border-input-hover md:rounded-[7px]",
             heightClass,
             error ? "border-destructive" : open ? "border-ring" : "border-input",
             disabled ? "opacity-45 cursor-not-allowed" : "",
@@ -198,96 +376,13 @@ export function AppDropdown<T extends string = string>({
             type="button"
             aria-label="Xóa lựa chọn"
             onClick={() => onChange(null)}
-            className="ui-transition inline-flex size-8 shrink-0 items-center justify-center rounded-[7px] border border-input bg-input-bg text-muted-foreground hover:border-input-hover hover:text-foreground"
+            className="ui-transition inline-flex size-10 shrink-0 items-center justify-center rounded-[8px] border border-input bg-input-bg text-muted-foreground hover:border-input-hover hover:text-foreground md:size-8 md:rounded-[7px]"
           >
             <X className="size-3.5" />
           </button>
         )}
 
-        {open && (
-          <div
-            className="absolute left-0 top-full z-40 mt-1.5 w-full min-w-[220px] rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_32px_rgba(0,0,0,0.32)]"
-            role="presentation"
-          >
-            {searchable && (
-              <div className="flex items-center gap-2 border-b border-border px-2.5 py-1.5">
-                <Search className="size-3.5 shrink-0 text-muted-foreground" />
-                <input
-                  ref={searchRef}
-                  type="search"
-                  value={query}
-                  placeholder={searchPlaceholder}
-                  onKeyDown={handleKeyDown}
-                  onChange={(event) => {
-                    setQuery(event.target.value);
-                    setActiveIndex(0);
-                    setVisibleLimit(PAGE_SIZE);
-                  }}
-                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
-                />
-              </div>
-            )}
-            <div
-              id={listboxId}
-              role="listbox"
-              onKeyDown={handleKeyDown}
-              className="m-0 max-h-60 overflow-y-auto p-1"
-            >
-              {visibleOptions.length === 0 ? (
-                <div className="px-2.5 py-2 text-xs text-muted-foreground">{emptyLabel}</div>
-              ) : (
-                <>
-                  {visibleOptions.map((opt, idx) => {
-                    const isSelected = opt.value === value;
-                    const isActive = idx === activeIndex;
-                    return (
-                      <button
-                        key={String(opt.value)}
-                        type="button"
-                        role="option"
-                        aria-selected={isSelected}
-                        disabled={opt.disabled}
-                        onClick={() => selectOption(opt)}
-                        className={[
-                          "ui-transition flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs",
-                          isActive
-                            ? "bg-secondary text-foreground"
-                            : "text-popover-foreground hover:bg-secondary hover:text-foreground",
-                          opt.disabled ? "opacity-45 cursor-not-allowed" : "",
-                        ].join(" ")}
-                      >
-                        <span className="flex min-w-0 flex-col">
-                          <span className="flex items-center gap-1.5 truncate font-medium">
-                            {opt.iconLeft}
-                            <span className="truncate">{opt.label}</span>
-                          </span>
-                          {opt.description && (
-                            <span className="truncate text-[11px] text-muted-foreground">
-                              {opt.description}
-                            </span>
-                          )}
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1.5">
-                          {opt.iconRight}
-                          {isSelected && <Check className="size-3.5 text-accent-fg" />}
-                        </span>
-                      </button>
-                    );
-                  })}
-                  {hasMore && (
-                    <button
-                      type="button"
-                      onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
-                      className="ui-transition mt-1 flex w-full items-center justify-center rounded-[6px] border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
-                    >
-                      {VI.loadMoreBtn} ({filtered.length - visibleLimit})
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-        )}
+        {panelNode && (portalTarget ? createPortal(panelNode, portalTarget) : panelNode)}
       </div>
       {error && (
         <p role="alert" className="m-0 text-xs font-medium text-destructive">

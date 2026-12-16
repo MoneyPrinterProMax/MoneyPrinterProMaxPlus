@@ -113,7 +113,7 @@ export function FlowChatDock({
                 void handleSubmit(true);
               }
             }}
-            className="ui-transition w-full resize-none rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+            className="ui-transition w-full resize-none rounded-[8px] border border-input bg-input-bg p-2.5 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[13px]"
           />
 
           <AppButton
@@ -222,7 +222,7 @@ export function FlowChatDock({
                   void handleSubmit(false);
                 }
               }}
-              className="ui-transition w-full resize-none rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+              className="ui-transition w-full resize-none rounded-[8px] border border-input bg-input-bg p-2.5 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[13px]"
             />
             <div className="flex items-center justify-between gap-2">
               <AppButton

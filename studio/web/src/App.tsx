@@ -17,6 +17,7 @@ import { ProjectDialog } from "./features/projects/ProjectDialog";
 import { ProjectHubPage } from "./features/projects/ProjectHubPage";
 import { ProjectVideosPage } from "./features/projects/ProjectVideosPage";
 import { SettingsPage, type SettingsSection } from "./features/settings/SettingsPage";
+import { StudioPage } from "./features/studio/StudioPage";
 import { PublishVideoDialog } from "./features/tasks/dialog/PublishVideoDialog";
 import { TasksPage } from "./features/tasks/TasksPage";
 import {
@@ -34,6 +35,7 @@ import {
   setActiveProject,
   type TaskProjectLink,
   type TaskStatusRecord,
+  type TaskVideoPayload,
   type TimelineAspect,
 } from "./shared/api";
 import {
@@ -111,6 +113,11 @@ export function App() {
   const [publishDialogTarget, setPublishDialogTarget] = useState<{
     task: TaskStatusRecord;
     link?: TaskProjectLink;
+  } | null>(null);
+  const [remixSeed, setRemixSeed] = useState<{
+    seq: number;
+    params: TaskVideoPayload;
+    ingredientIds: string[];
   } | null>(null);
   const quickIngredientCallbackRef = useRef<((saved: StudioIngredient) => void) | null>(null);
 
@@ -328,13 +335,24 @@ export function App() {
     }
   }
 
-  async function handleRemixTask(_task: TaskStatusRecord, link?: TaskProjectLink | null) {
+  async function handleRemixTask(task: TaskStatusRecord, link?: TaskProjectLink | null) {
     const targetProject =
       (link?.project_id ? projects.find((p) => p.id === link.project_id) : null) ?? activeProject;
     if (targetProject) {
-      await handleOpenProject(targetProject.id);
-      toast.success(`Đã mở lại dự án ${targetProject.name}`);
+      setOpenedTimelineId(null);
+      setOpenedProjectId(targetProject.id);
+      if (targetProject.id !== projectsQuery.data?.active_project_id) {
+        await handleSelectProject(targetProject.id);
+      }
     }
+    const rawParams = (link?.params_snapshot ?? task.params ?? {}) as TaskVideoPayload;
+    setRemixSeed({
+      seq: Date.now(),
+      params: rawParams,
+      ingredientIds: link?.ingredient_ids ?? targetProject?.pinned_ingredient_ids ?? [],
+    });
+    setActiveTab("studio");
+    toast.success("Đã nạp thông số vào màn dựng nhanh");
   }
 
   useEffect(() => {
@@ -477,8 +495,7 @@ export function App() {
     setConnectOpen(true);
   }
 
-  const isProjectsWorkspace =
-    activeTab === "projects" || activeTab === "studio" || activeTab === "canvas";
+  const isProjectsWorkspace = activeTab === "projects" || activeTab === "canvas";
 
   const authUser = authStatusQuery.data?.user;
   const mandatoryReason: "CHANGE_PASSWORD_REQUIRED" | "SETUP_2FA_REQUIRED" | null =
@@ -637,6 +654,7 @@ export function App() {
             }}
             onCreateIngredient={handleOpenCreateIngredient}
             onOpenIngredients={() => setActiveTab("ingredients")}
+            onOpenQuickStudio={() => setActiveTab("studio")}
             onOpenSocialSettings={() => {
               setSettingsSection("social");
               setActiveTab("settings");
@@ -665,6 +683,30 @@ export function App() {
             }}
           />
         ))}
+
+      {activeTab === "studio" && (
+        <StudioPage
+          key={`${serverKey}:studio:${activeProject?.id ?? "default"}`}
+          serverId={serverId}
+          catalogs={catalogsQuery.data}
+          bootstrap={bootstrapQuery.data}
+          isRemote={isRemote}
+          activeProject={activeProject}
+          ingredients={ingredients}
+          remixSeed={remixSeed}
+          onBackToVideos={() => {
+            if (activeProject) {
+              setOpenedTimelineId(null);
+              setOpenedProjectId(activeProject.id);
+            }
+            setActiveTab("projects");
+          }}
+          onOpenSocialSettings={() => {
+            setSettingsSection("social");
+            setActiveTab("settings");
+          }}
+        />
+      )}
 
       {activeTab === "ingredients" && (
         <IngredientsPage

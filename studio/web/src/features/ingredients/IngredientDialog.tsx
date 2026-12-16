@@ -774,36 +774,36 @@ export function IngredientDialog({
                               onClick={() =>
                                 void handleDownloadAsset(assetDownloadHref, asset.filename)
                               }
-                              className="ui-transition inline-flex size-5 shrink-0 items-center justify-center rounded border border-border bg-secondary text-foreground hover:bg-secondary-hover"
+                              className="ui-transition inline-flex size-7 shrink-0 items-center justify-center rounded border border-border bg-secondary text-foreground hover:bg-secondary-hover md:size-6"
                             >
-                              <Download className="size-2.5" />
+                              <Download className="size-3" />
                             </button>
                           )}
                         </div>
-                        <div className="flex items-center justify-between gap-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1">
                           {!asset.is_primary ? (
                             <button
                               type="button"
                               disabled={busy || generatingAi}
                               title="Đặt làm ảnh chính"
                               onClick={() => void handleSetPrimaryAsset(asset.id)}
-                              className="inline-flex items-center gap-0.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-secondary-hover disabled:opacity-50"
+                              className="inline-flex min-h-7 items-center gap-1 rounded bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-secondary-hover disabled:opacity-50 md:min-h-6 md:px-1.5 md:text-[10px]"
                             >
-                              <Star className="size-2.5" />
+                              <Star className="size-3 md:size-2.5" />
                               <span>Chính</span>
                             </button>
                           ) : (
                             <span className="text-[10px] text-muted-foreground">Đang dùng</span>
                           )}
-                          <div className="flex items-center gap-0.5">
+                          <div className="flex items-center gap-1">
                             <button
                               type="button"
                               disabled={busy || generatingAi}
                               title="Cắt khung 9:16"
                               onClick={() => void handleCropAsset(asset.id, "9:16")}
-                              className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"
+                              className="inline-flex min-h-7 items-center gap-0.5 rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50 md:min-h-6 md:px-1.5 md:text-[10px]"
                             >
-                              <Crop className="size-2.5" />
+                              <Crop className="size-3 md:size-2.5" />
                               <span>9:16</span>
                             </button>
                             <button
@@ -811,7 +811,7 @@ export function IngredientDialog({
                               disabled={busy || generatingAi}
                               title="Cắt khung 16:9"
                               onClick={() => void handleCropAsset(asset.id, "16:9")}
-                              className="inline-flex items-center gap-0.5 rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"
+                              className="inline-flex min-h-7 items-center gap-0.5 rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50 md:min-h-6 md:px-1.5 md:text-[10px]"
                             >
                               <span>16:9</span>
                             </button>

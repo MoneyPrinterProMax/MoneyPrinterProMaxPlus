@@ -130,7 +130,7 @@ export function ProjectDialog({
   const socialQuery = useQuery({
     queryKey: ["social-accounts-project-dialog"],
     queryFn: fetchSocialAccounts,
-    enabled: open && mode === "edit",
+    enabled: open,
     staleTime: 60_000,
   });
 
@@ -293,6 +293,10 @@ export function ProjectDialog({
       return;
     }
     const parsedDur = Math.max(10, Math.min(600, Math.round(Number(targetDurationSec) || 60)));
+    const parsedTags = hashtagsText
+      .split(/[,\s]+/)
+      .map((t) => t.trim().replace(/^#/, ""))
+      .filter(Boolean);
     setBusy(true);
     try {
       if (mode === "create") {
@@ -308,18 +312,21 @@ export function ProjectDialog({
           default_execution_mode: defaultExecMode,
           pinned_ingredient_ids: pinnedIds,
           default_params: { video_aspect: aspect },
+          social_defaults: {
+            youtube_privacy: ytPrivacy,
+            facebook_page_id: fbPageId,
+            facebook_mode: fbMode,
+            default_hashtags: parsedTags,
+          },
           set_active: true,
         });
         toast.success("Đã tạo dự án mới");
         onSaved(res.project.id);
         onClose();
       } else if (project) {
-        const parsedTags = hashtagsText
-          .split(/[,\s]+/)
-          .map((t) => t.trim().replace(/^#/, ""))
-          .filter(Boolean);
         await patchProject(project.id, {
           name: name.trim(),
+          template_id: templateId,
           description: description.trim(),
           visual_style_prompt: visualStylePrompt.trim(),
           flow_instructions: flowInstructions.trim(),
@@ -436,12 +443,13 @@ export function ProjectDialog({
           />
         </div>
 
-        {mode === "create" && templates.length > 0 && (
+        {templates.length > 0 && (
           <div className="flex flex-col gap-1.5">
-            <span className="text-[13px] font-medium text-foreground">Mẫu dự án</span>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <span className="text-[13px] font-medium text-foreground">Loại video & mẫu dự án</span>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {templates.map((tpl) => {
                 const selected = templateId === tpl.template_id;
+                const tplAspect = String(tpl.default_params?.video_aspect ?? "9:16");
                 return (
                   <button
                     key={tpl.template_id}
@@ -449,13 +457,23 @@ export function ProjectDialog({
                     aria-pressed={selected}
                     onClick={() => handleSelectTemplate(tpl.template_id)}
                     className={[
-                      "ui-transition flex items-center justify-between gap-2 rounded-[8px] border px-2.5 py-2 text-left text-xs font-medium",
+                      "ui-transition flex flex-col items-start gap-1 rounded-[8px] border px-3 py-2.5 text-left",
                       selected
                         ? "border-primary bg-accent-soft text-accent-fg"
                         : "border-border bg-muted text-foreground hover:border-input-hover",
                     ].join(" ")}
                   >
-                    <span className="truncate">{tpl.name}</span>
+                    <div className="flex w-full items-center justify-between gap-2 text-xs font-semibold">
+                      <span className="truncate">{tpl.name}</span>
+                      <span className="shrink-0 rounded bg-card/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {tplAspect}
+                      </span>
+                    </div>
+                    {tpl.description && (
+                      <span className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">
+                        {tpl.description}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -494,7 +512,7 @@ export function ProjectDialog({
                   type="button"
                   onClick={() => setTargetDurationSec(String(sec))}
                   className={[
-                    "rounded-[6px] border px-1.5 py-0.5 text-[11px] tabular-nums",
+                    "min-h-8 rounded-[6px] border px-2.5 py-1 text-xs tabular-nums md:min-h-0 md:px-1.5 md:py-0.5 md:text-[11px]",
                     Number(targetDurationSec) === sec
                       ? "border-primary bg-accent-soft font-semibold text-accent-fg"
                       : "border-border bg-muted text-muted-foreground hover:text-foreground",
@@ -532,7 +550,7 @@ export function ProjectDialog({
                     aria-pressed={active}
                     onClick={() => setDefaultExecMode(opt.value)}
                     className={[
-                      "ui-transition h-7 rounded-[6px] px-2 text-xs",
+                      "ui-transition h-9 rounded-[6px] px-2 text-xs md:h-7",
                       active
                         ? "border border-border bg-card font-semibold text-foreground"
                         : "border border-transparent font-medium text-muted-foreground hover:text-foreground",
@@ -561,7 +579,7 @@ export function ProjectDialog({
               setConfirmDiscard(false);
               setVisualStylePrompt(e.target.value);
             }}
-            className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+            className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[13px]"
           />
         </div>
 
@@ -580,7 +598,7 @@ export function ProjectDialog({
               setConfirmDiscard(false);
               setFlowInstructions(e.target.value);
             }}
-            className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+            className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[13px]"
           />
         </div>
 
@@ -631,80 +649,81 @@ export function ProjectDialog({
         </div>
 
         {mode === "edit" && (
-          <>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="mppm-proj-sys" className="text-[13px] font-medium text-foreground">
-                  Vai trò AI
-                </label>
-                <textarea
-                  id="mppm-proj-sys"
-                  name="project-system-prompt"
-                  autoComplete="off"
-                  rows={2}
-                  value={systemPrompt}
-                  onChange={(e) => {
-                    setConfirmDiscard(false);
-                    setSystemPrompt(e.target.value);
-                  }}
-                  className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="mppm-proj-scr" className="text-[13px] font-medium text-foreground">
-                  Khuôn kịch bản
-                </label>
-                <textarea
-                  id="mppm-proj-scr"
-                  name="project-script-prompt"
-                  autoComplete="off"
-                  rows={2}
-                  value={scriptPrompt}
-                  onChange={(e) => {
-                    setConfirmDiscard(false);
-                    setScriptPrompt(e.target.value);
-                  }}
-                  className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 border-t border-border pt-3 sm:grid-cols-3">
-              <AppDropdown
-                label={VI.youtubePrivacyLabel}
-                searchable={false}
-                options={PRIVACY_OPTIONS}
-                value={ytPrivacy}
-                onChange={(next) =>
-                  setYtPrivacy((next ?? "private") as ProjectSocialDefaults["youtube_privacy"])
-                }
-              />
-              <AppDropdown
-                label={VI.facebookPageLabel}
-                searchable={false}
-                options={fbPageOptions}
-                value={fbPageId}
-                onChange={(next) => setFbPageId(next ?? "")}
-              />
-              <AppDropdown
-                label={VI.facebookModeLabel}
-                searchable={false}
-                options={FACEBOOK_MODE_OPTIONS}
-                value={fbMode}
-                onChange={(next) =>
-                  setFbMode((next ?? "auto") as ProjectSocialDefaults["facebook_mode"])
-                }
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="mppm-proj-sys" className="text-[13px] font-medium text-foreground">
+                Vai trò AI
+              </label>
+              <textarea
+                id="mppm-proj-sys"
+                name="project-system-prompt"
+                autoComplete="off"
+                rows={2}
+                value={systemPrompt}
+                onChange={(e) => {
+                  setConfirmDiscard(false);
+                  setSystemPrompt(e.target.value);
+                }}
+                className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[13px]"
               />
             </div>
-
-            <AppInput
-              label="Hashtag mặc định"
-              placeholder="koc, review"
-              value={hashtagsText}
-              onChange={setHashtagsText}
-            />
-          </>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="mppm-proj-scr" className="text-[13px] font-medium text-foreground">
+                Khuôn kịch bản
+              </label>
+              <textarea
+                id="mppm-proj-scr"
+                name="project-script-prompt"
+                autoComplete="off"
+                rows={2}
+                value={scriptPrompt}
+                onChange={(e) => {
+                  setConfirmDiscard(false);
+                  setScriptPrompt(e.target.value);
+                }}
+                className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[13px]"
+              />
+            </div>
+          </div>
         )}
+
+        <div className="flex flex-col gap-3 border-t border-border pt-3">
+          <span className="text-[13px] font-medium text-foreground">Kênh đăng mặc định</span>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <AppDropdown
+              label={VI.youtubePrivacyLabel}
+              searchable={false}
+              options={PRIVACY_OPTIONS}
+              value={ytPrivacy}
+              onChange={(next) =>
+                setYtPrivacy((next ?? "private") as ProjectSocialDefaults["youtube_privacy"])
+              }
+            />
+            <AppDropdown
+              label={VI.facebookPageLabel}
+              searchable={false}
+              options={fbPageOptions}
+              value={fbPageId}
+              onChange={(next) => setFbPageId(next ?? "")}
+            />
+            <AppDropdown
+              label={VI.facebookModeLabel}
+              searchable={false}
+              options={FACEBOOK_MODE_OPTIONS}
+              value={fbMode}
+              onChange={(next) =>
+                setFbMode((next ?? "auto") as ProjectSocialDefaults["facebook_mode"])
+              }
+            />
+          </div>
+
+          <AppInput
+            label="Hashtag mặc định"
+            placeholder="koc, review, shorts, reels"
+            value={hashtagsText}
+            onChange={setHashtagsText}
+          />
+        </div>
       </div>
     </AppDialog>
   );

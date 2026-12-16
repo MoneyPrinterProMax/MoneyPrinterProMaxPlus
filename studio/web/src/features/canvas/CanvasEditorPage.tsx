@@ -1246,7 +1246,7 @@ export function CanvasEditorPage({
             </button>
           ) : null}
 
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-1 md:gap-0.5">
             {editingVideoName ? (
               <form
                 className="flex items-center gap-1"
@@ -1271,14 +1271,14 @@ export function CanvasEditorPage({
                       setEditingVideoName(false);
                     }
                   }}
-                  className="h-7 w-32 rounded-[6px] border border-input bg-input-bg px-2 text-xs font-medium text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none xl:w-44"
+                  className="h-9 w-36 rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-7 md:w-32 md:rounded-[6px] md:text-xs xl:w-44"
                 />
                 <button
                   type="submit"
                   disabled={savingVideoName}
                   aria-label="Lưu tên video"
                   title="Lưu tên video"
-                  className="ui-transition inline-flex size-6 items-center justify-center rounded-[5px] bg-primary text-primary-foreground hover:bg-primary-hover disabled:opacity-45"
+                  className="ui-transition inline-flex size-8 items-center justify-center rounded-[6px] bg-primary text-primary-foreground hover:bg-primary-hover disabled:opacity-45 md:size-6 md:rounded-[5px]"
                 >
                   <Check className="size-3.5" />
                 </button>
@@ -1288,7 +1288,7 @@ export function CanvasEditorPage({
                   aria-label="Hủy đổi tên"
                   title="Hủy đổi tên"
                   onClick={() => setEditingVideoName(false)}
-                  className="ui-transition inline-flex size-6 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-45"
+                  className="ui-transition inline-flex size-8 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-45 md:size-6 md:rounded-[5px]"
                 >
                   <X className="size-3.5" />
                 </button>
@@ -1305,7 +1305,7 @@ export function CanvasEditorPage({
                     onSelectTimeline?.(e.target.value);
                     setSelection(null);
                   }}
-                  className="h-7 max-w-[128px] truncate rounded-[6px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground xl:max-w-[160px]"
+                  className="h-9 max-w-[136px] truncate rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-7 md:max-w-[128px] md:rounded-[6px] md:px-1.5 md:text-xs xl:max-w-[160px]"
                 >
                   {timelines.map((tl) => (
                     <option key={tl.id} value={tl.id}>
@@ -1322,7 +1322,7 @@ export function CanvasEditorPage({
                     setVideoNameDraft(draft.name);
                     setEditingVideoName(true);
                   }}
-                  className="ui-transition inline-flex size-6 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  className="ui-transition inline-flex size-8 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground md:size-6 md:rounded-[5px]"
                 >
                   <Pencil className="size-3.5" />
                 </button>
@@ -1333,7 +1333,7 @@ export function CanvasEditorPage({
               aria-label="Tạo video mới"
               title="Tạo video mới"
               onClick={() => void handleCreateNewTimeline()}
-              className="ui-transition inline-flex size-6 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+              className="ui-transition inline-flex size-8 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground md:size-6 md:rounded-[5px]"
             >
               <Plus className="size-3.5" />
             </button>
@@ -1351,10 +1351,10 @@ export function CanvasEditorPage({
                   void handleDeleteTimeline(draft.id);
                 }}
                 className={[
-                  "ui-transition inline-flex items-center justify-center rounded-[5px] text-xs font-medium",
+                  "ui-transition inline-flex items-center justify-center rounded-[6px] text-xs font-medium md:rounded-[5px]",
                   confirmDeleteVideo
-                    ? "h-6 gap-1 bg-destructive px-2 text-[11px] text-destructive-foreground"
-                    : "size-6 text-muted-foreground hover:bg-destructive-soft hover:text-destructive-fg",
+                    ? "h-8 gap-1 bg-destructive px-2 text-[11px] text-destructive-foreground md:h-6"
+                    : "size-8 text-muted-foreground hover:bg-destructive-soft hover:text-destructive-fg md:size-6",
                 ].join(" ")}
               >
                 <Trash2 className="size-3.5" />
@@ -1367,7 +1367,7 @@ export function CanvasEditorPage({
                 aria-label="Cấu hình dự án"
                 title={`Dự án: ${activeProject.name}`}
                 onClick={onEditProject}
-                className="ui-transition inline-flex size-6 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                className="ui-transition inline-flex size-8 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground md:size-6 md:rounded-[5px]"
               >
                 <Settings className="size-3.5" />
               </button>
@@ -1389,7 +1389,7 @@ export function CanvasEditorPage({
           />
         </div>
 
-        <div className="flex max-w-full flex-wrap items-center gap-1 md:shrink-0 md:flex-nowrap">
+        <div className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:shrink-0 md:flex-nowrap md:pb-0">
           {(workspaceMode === "flow" || workspaceMode === "deck") && (
             <>
               <select
@@ -1399,7 +1399,7 @@ export function CanvasEditorPage({
                   const nextGen = e.target.value as FlowGeneratorId;
                   commitDraft((prev) => ({ ...prev, flow_generator: nextGen }));
                 }}
-                className="h-7 max-w-[132px] truncate rounded-[6px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground xl:max-w-[156px]"
+                className="h-9 max-w-[140px] shrink-0 truncate rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-7 md:max-w-[132px] md:rounded-[6px] md:px-1.5 md:text-xs xl:max-w-[156px]"
               >
                 {(generators.length > 0
                   ? generators
@@ -1415,52 +1415,46 @@ export function CanvasEditorPage({
                 ))}
               </select>
 
-              <span className="hidden shrink-0 items-center md:inline-flex">
-                <select
-                  aria-label="Chế độ chạy"
-                  title="Chế độ chạy"
-                  value={activeExecutionMode}
-                  onChange={(e) =>
-                    commitDraft((prev) => ({
-                      ...prev,
-                      flow_execution_mode: e.target.value as FlowExecutionMode,
-                    }))
-                  }
-                  className="h-7 rounded-[6px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground"
-                >
-                  <option value="parallel">Đồng loạt</option>
-                  <option value="chained">Nối khung</option>
-                </select>
-              </span>
+              <select
+                aria-label="Chế độ chạy"
+                title="Chế độ chạy"
+                value={activeExecutionMode}
+                onChange={(e) =>
+                  commitDraft((prev) => ({
+                    ...prev,
+                    flow_execution_mode: e.target.value as FlowExecutionMode,
+                  }))
+                }
+                className="h-9 shrink-0 rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-7 md:rounded-[6px] md:px-1.5 md:text-xs"
+              >
+                <option value="parallel">Đồng loạt</option>
+                <option value="chained">Nối khung</option>
+              </select>
             </>
           )}
 
-          {workspaceMode === "nle" && (
-            <span className="hidden shrink-0 items-center sm:inline-flex">
-              <select
-                aria-label="Tỷ lệ khung hình"
-                title="Tỷ lệ khung hình"
-                value={draft.aspect}
-                onChange={(e) =>
-                  commitDraft((prev) => ({ ...prev, aspect: e.target.value as TimelineAspect }))
-                }
-                className="h-7 rounded-[6px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground"
-              >
-                {(["9:16", "16:9", "1:1"] as TimelineAspect[]).map((asp) => (
-                  <option key={asp} value={asp}>
-                    {asp}
-                  </option>
-                ))}
-              </select>
-            </span>
-          )}
+          <select
+            aria-label="Tỷ lệ khung hình"
+            title="Tỷ lệ khung hình"
+            value={draft.aspect}
+            onChange={(e) =>
+              commitDraft((prev) => ({ ...prev, aspect: e.target.value as TimelineAspect }))
+            }
+            className="h-9 shrink-0 rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-7 md:rounded-[6px] md:px-1.5 md:text-xs"
+          >
+            {(["9:16", "16:9", "1:1"] as TimelineAspect[]).map((asp) => (
+              <option key={asp} value={asp}>
+                {asp}
+              </option>
+            ))}
+          </select>
 
           <select
             aria-label="Độ phân giải video"
             title="Độ phân giải video"
             value={draft.resolution ?? activeProject?.resolution ?? "1080p"}
             onChange={(e) => void handleChangeResolution(e.target.value as TimelineResolution)}
-            className="h-7 shrink-0 rounded-[6px] border border-input bg-input-bg px-1.5 text-xs font-medium text-foreground"
+            className="h-9 shrink-0 rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-7 md:rounded-[6px] md:px-1.5 md:text-xs"
           >
             <option value="720p">720P</option>
             <option value="1080p">1080P</option>
@@ -1470,11 +1464,13 @@ export function CanvasEditorPage({
           {audit && workspaceMode === "nle" && (
             <button
               type="button"
+              aria-label={`Kiểm tra điểm nối ${audit.overall_score}%`}
               onClick={() => {
                 setSeamViewMode((v) => !v);
                 setSelection(null);
               }}
               title="Kiểm tra điểm nối"
+              className="inline-flex min-h-9 shrink-0 items-center md:min-h-0"
             >
               <AppBadge
                 size="sm"
@@ -1688,7 +1684,7 @@ export function CanvasEditorPage({
           </div>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col md:overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:overflow-hidden">
           {/* Mobile Pane Switcher */}
           <div className="shrink-0 border-b border-border bg-card px-2.5 py-1.5 md:hidden">
             <AppTabs
@@ -1705,7 +1701,7 @@ export function CanvasEditorPage({
           </div>
 
           {/* Upper Docked 3-Zone NLE Workstation */}
-          <div className="flex min-h-0 flex-1 flex-col md:flex-row md:overflow-hidden">
+          <div className="flex shrink-0 flex-col md:min-h-0 md:flex-1 md:flex-row md:overflow-hidden">
             <aside
               className={[
                 "min-h-0 shrink-0 flex-col border-border bg-card md:w-[244px] md:border-b-0 md:border-r xl:w-[304px]",
@@ -1733,7 +1729,7 @@ export function CanvasEditorPage({
             <section
               aria-label="Màn hình xem trước"
               className={[
-                "min-h-[300px] min-w-0 flex-1 flex-col md:min-h-0",
+                "min-w-0 shrink-0 flex-col md:min-h-0 md:flex-1",
                 mobilePane === "stage" ? "flex" : "hidden md:flex",
               ].join(" ")}
             >

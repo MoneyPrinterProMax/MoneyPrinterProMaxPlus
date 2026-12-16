@@ -960,6 +960,7 @@ def schedule_task_publish(
     facebook_page_id: str = "",
     facebook_mode: str = "",
     video_file: str = "",
+    platform_overrides: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Validate target platforms & video path and start a background publish job."""
     task = sm.state.get_task(task_id)
@@ -1056,13 +1057,37 @@ def schedule_task_publish(
                                 f"[Publish] {platform_name}: {pct}%",
                             )
 
+                    ovr = (
+                        platform_overrides.get(plat)
+                        if isinstance(platform_overrides, dict)
+                        else None
+                    ) or {}
+                    ovr_title = ovr.get("title")
+                    ovr_desc = ovr.get("description")
+                    ovr_tags = ovr.get("tags")
+                    plat_title = (
+                        str(ovr_title).strip()
+                        if ovr_title is not None and str(ovr_title).strip()
+                        else title
+                    )
+                    plat_desc = (
+                        str(ovr_desc).strip()
+                        if ovr_desc is not None and str(ovr_desc).strip()
+                        else description
+                    )
+                    plat_tags = (
+                        [str(t) for t in ovr_tags]
+                        if isinstance(ovr_tags, list)
+                        else (tags or [])
+                    )
+
                     try:
                         if plat == "youtube":
                             res = upload_to_youtube(
                                 target_file,
-                                title=title,
-                                description=description,
-                                tags=tags or [],
+                                title=plat_title,
+                                description=plat_desc,
+                                tags=plat_tags,
                                 privacy_status=yt_privacy,
                                 made_for_kids=yt_kids,
                                 on_progress=_log_pct,
@@ -1074,8 +1099,8 @@ def schedule_task_publish(
                                 page_id=chosen_fb_page["id"],
                                 page_name=chosen_fb_page["name"],
                                 page_token=chosen_fb_page["access_token"],
-                                title=title,
-                                description=description,
+                                title=plat_title,
+                                description=plat_desc,
                                 mode=fb_mode,
                                 on_progress=_log_pct,
                             )

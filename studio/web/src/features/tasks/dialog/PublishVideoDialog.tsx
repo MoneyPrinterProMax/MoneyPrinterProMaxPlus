@@ -1,11 +1,21 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, Share2, Sparkles } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  RefreshCw,
+  Share2,
+  Sparkles,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppBadge } from "../../../components/ui/AppBadge";
 import { AppButton } from "../../../components/ui/AppButton";
 import { AppDialog } from "../../../components/ui/AppDialog";
 import { AppDropdown } from "../../../components/ui/AppDropdown";
 import { AppInput } from "../../../components/ui/AppInput";
+import { AppTabs } from "../../../components/ui/AppTabs";
 import { AppToggle } from "../../../components/ui/AppToggle";
 import {
   fetchSocialAccounts,
@@ -18,8 +28,23 @@ import {
   type TaskVideoPayload,
 } from "../../../shared/api";
 import { CROSS_POST_STATE_VI, VI } from "../../../shared/i18n";
-import { openExternalUrl } from "../../../shared/tauri";
+import {
+  type BackendInfo,
+  getBackendInfo,
+  openExternalUrl,
+  resolveDownloadUrl,
+  resolveMediaSrc,
+} from "../../../shared/tauri";
 import { toast } from "../../../shared/toastStore";
+import {
+  type AiCopyPlatform,
+  type DirectPublishPlatform,
+  evaluatePublishPreflight,
+  formatPlatformFullLabel,
+  formatTagsInput,
+  parseTagsInput,
+  type QuickSharePlatform,
+} from "../utils/publishPlatforms";
 
 interface PublishVideoDialogProps {
   open: boolean;
@@ -46,6 +71,13 @@ const FACEBOOK_MODE_OPTIONS = [
   { label: "Video Fanpage", value: "video" },
 ];
 
+const AI_COPY_PLATFORM_OPTIONS: Array<{ label: string; value: AiCopyPlatform }> = [
+  { label: "YouTube Shorts", value: "youtube_shorts" },
+  { label: "Facebook Reels", value: "facebook_reels" },
+  { label: "TikTok", value: "tiktok" },
+  { label: "Instagram Reels", value: "instagram_reels" },
+];
+
 function extractFileName(raw: string): string {
   const withoutQuery = raw.split("?")[0] ?? raw;
   const parts = withoutQuery.split(/[/\\]/);
@@ -65,9 +97,12 @@ export function PublishVideoDialog({
   onPublished,
 }: PublishVideoDialogProps) {
   const queryClient = useQueryClient();
+  const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [submittedPoll, setSubmittedPoll] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [copiedQuick, setCopiedQuick] = useState(false);
 
   const [useYoutube, setUseYoutube] = useState(false);
   const [useFacebook, setUseFacebook] = useState(false);
@@ -77,10 +112,29 @@ export function PublishVideoDialog({
   const [videoFile, setVideoFile] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [tags, setTags] = useState<string[]>([]);
+  const [tagsText, setTagsText] = useState("");
+  const [aiPlatform, setAiPlatform] = useState<AiCopyPlatform>("youtube_shorts");
+  const [useCustomFbCopy, setUseCustomFbCopy] = useState(false);
+  const [fbDescriptionOverride, setFbDescriptionOverride] = useState("");
+  const [quickPlatform, setQuickPlatform] = useState<QuickSharePlatform>("tiktok");
+  const [quickCaption, setQuickCaption] = useState("");
+  const [probedDurationSec, setProbedDurationSec] = useState(0);
+  const [probedAspect, setProbedAspect] = useState<string>("");
 
   const defaultsSeededRef = useRef<string | null>(null);
+  const socialSeededRef = useRef<string | null>(null);
   const terminalNotifiedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let mounted = true;
+    void getBackendInfo().then((info) => {
+      if (mounted) setBackendInfo(info);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [open]);
 
   const socialQuery = useQuery({
     queryKey: ["social-accounts", serverId],
@@ -123,8 +177,11 @@ export function PublishVideoDialog({
   useEffect(() => {
     if (!open || !taskId) {
       defaultsSeededRef.current = null;
+      socialSeededRef.current = null;
       terminalNotifiedRef.current = null;
       setSubmittedPoll(false);
+      setProbedDurationSec(0);
+      setProbedAspect("");
       return;
     }
     const seedKey = `${serverId}:${taskId}:${activeDraft ? "draft" : "base"}`;
@@ -133,20 +190,28 @@ export function PublishVideoDialog({
       const initialSubject = String(
         paramsSnapshot?.video_subject ?? task?.params?.video_subject ?? "",
       ).trim();
+      setUseCustomFbCopy(false);
+      setFbDescriptionOverride("");
+      setQuickCaption("");
       if (activeDraft) {
+        const draftTags = activeDraft.tags ?? projectSocialDefaults?.default_hashtags ?? [];
+        const hasYt = activeDraft.platforms.includes("youtube");
+        const hasFb = activeDraft.platforms.includes("facebook");
         setTitle((activeDraft.title || initialSubject).slice(0, 100));
         setDescription(activeDraft.description || "");
-        setTags(activeDraft.tags ?? projectSocialDefaults?.default_hashtags ?? []);
-        setUseYoutube(activeDraft.platforms.includes("youtube"));
-        setUseFacebook(activeDraft.platforms.includes("facebook"));
+        setTagsText(formatTagsInput(draftTags));
+        setUseYoutube(hasYt);
+        setUseFacebook(hasFb);
         setYtPrivacy(activeDraft.youtube_privacy ?? "private");
         setFbPageId(activeDraft.facebook_page_id ?? "");
         setFbMode(activeDraft.facebook_mode ?? "auto");
         setVideoFile(activeDraft.video_file || videoOptions[0]?.value || "");
+        setAiPlatform(hasFb && !hasYt ? "facebook_reels" : "youtube_shorts");
       } else {
+        const defaultTags = projectSocialDefaults?.default_hashtags ?? [];
         setTitle(initialSubject.slice(0, 100));
         setDescription("");
-        setTags(projectSocialDefaults?.default_hashtags ?? []);
+        setTagsText(formatTagsInput(defaultTags));
         setVideoFile(videoOptions[0]?.value ?? "");
       }
     }
@@ -162,15 +227,28 @@ export function PublishVideoDialog({
   ]);
 
   useEffect(() => {
-    if (!open || !socialQuery.data) return;
+    if (!open || !taskId || !socialQuery.data) return;
     const yt = socialQuery.data.youtube;
     const fb = socialQuery.data.facebook;
-    setUseYoutube((prev) => prev || yt.connected);
-    setUseFacebook((prev) => prev || fb.connected);
+    const seedKey = `${serverId}:${taskId}:${activeDraft ? "draft" : "base"}`;
+    if (socialSeededRef.current === seedKey) return;
+    socialSeededRef.current = seedKey;
+
+    if (activeDraft) {
+      // Preserve MCP publish_draft platform choices & privacy; only fill fallback Fanpage ID if blank.
+      if (!activeDraft.facebook_page_id) {
+        setFbPageId(projectSocialDefaults?.facebook_page_id || fb.default_page_id || "");
+      }
+      return;
+    }
+
+    setUseYoutube(yt.connected);
+    setUseFacebook(fb.connected);
     setYtPrivacy(projectSocialDefaults?.youtube_privacy ?? yt.default_privacy);
     setFbPageId((prev) => prev || projectSocialDefaults?.facebook_page_id || fb.default_page_id);
     setFbMode(projectSocialDefaults?.facebook_mode ?? fb.default_mode);
-  }, [open, socialQuery.data, projectSocialDefaults]);
+    setAiPlatform(fb.connected && !yt.connected ? "facebook_reels" : "youtube_shorts");
+  }, [open, taskId, serverId, socialQuery.data, projectSocialDefaults, activeDraft]);
 
   useEffect(() => {
     if (!open || !taskId) return;
@@ -191,7 +269,44 @@ export function PublishVideoDialog({
   const busyPublish =
     submitting || submittedPoll || crossState === "pending" || crossState === "processing";
 
-  async function handleGenerateAiCopy() {
+  const selectedRawVideo = videoFile || videoOptions[0]?.value || "";
+  const previewSrc =
+    selectedRawVideo && backendInfo ? resolveMediaSrc(selectedRawVideo, backendInfo) : "";
+  const downloadHref =
+    selectedRawVideo && backendInfo ? resolveDownloadUrl(selectedRawVideo, backendInfo) : "";
+
+  const effectiveAspect = String(
+    probedAspect || paramsSnapshot?.video_aspect || activeTask?.params?.video_aspect || "9:16",
+  );
+  const parsedTags = useMemo(() => parseTagsInput(tagsText), [tagsText]);
+  const preflight = useMemo(
+    () =>
+      evaluatePublishPreflight({
+        aspect: effectiveAspect,
+        durationSec: probedDurationSec,
+        useYoutube: useYoutube && ytConnected,
+        useFacebook: useFacebook && fbConnected,
+        facebookMode: fbMode,
+        title,
+        description:
+          useCustomFbCopy && fbDescriptionOverride.trim() ? fbDescriptionOverride : description,
+      }),
+    [
+      effectiveAspect,
+      probedDurationSec,
+      useYoutube,
+      ytConnected,
+      useFacebook,
+      fbConnected,
+      fbMode,
+      title,
+      description,
+      useCustomFbCopy,
+      fbDescriptionOverride,
+    ],
+  );
+
+  function readSubjectAndScript() {
     const subject =
       String(activeTask?.params?.video_subject ?? paramsSnapshot?.video_subject ?? title).trim() ||
       "Video ngắn";
@@ -201,7 +316,13 @@ export function PublishVideoDialog({
     const language =
       String(activeTask?.params?.video_language ?? paramsSnapshot?.video_language ?? "").trim() ||
       "auto";
-    const platform = useFacebook && !useYoutube ? "facebook_reels" : "youtube_shorts";
+    return { subject, script, language };
+  }
+
+  async function handleGenerateAiCopy(targetOverride?: "facebook_only") {
+    const { subject, script, language } = readSubjectAndScript();
+    const targetPlatform: AiCopyPlatform =
+      targetOverride === "facebook_only" ? "facebook_reels" : aiPlatform;
 
     setAiBusy(true);
     try {
@@ -209,14 +330,18 @@ export function PublishVideoDialog({
         video_subject: subject,
         video_script: script,
         language,
-        platform,
+        platform: targetPlatform,
       });
-      setTitle(meta.title.slice(0, 100));
-      setTags(meta.hashtags);
       const combined = [meta.caption.trim(), meta.hashtags.join(" ").trim()]
         .filter(Boolean)
         .join("\n\n");
-      setDescription(combined);
+      if (targetOverride === "facebook_only") {
+        setFbDescriptionOverride(combined);
+      } else {
+        setTitle(meta.title.slice(0, 100));
+        setTagsText(formatTagsInput(meta.hashtags));
+        setDescription(combined);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể tạo mô tả AI");
     } finally {
@@ -224,29 +349,106 @@ export function PublishVideoDialog({
     }
   }
 
-  async function handleSubmit() {
+  async function handleGenerateQuickShareCopy(target: QuickSharePlatform = quickPlatform) {
+    const { subject, script, language } = readSubjectAndScript();
+    setQuickBusy(true);
+    try {
+      const meta = await generateSocialMetadata({
+        video_subject: subject,
+        video_script: script,
+        language,
+        platform: target,
+      });
+      const combined = [meta.title.trim(), meta.caption.trim(), meta.hashtags.join(" ").trim()]
+        .filter(Boolean)
+        .join("\n\n");
+      setQuickCaption(combined);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tạo caption");
+    } finally {
+      setQuickBusy(false);
+    }
+  }
+
+  async function handleCopyQuickShare() {
+    const fallbackText = [
+      title.trim(),
+      description.trim(),
+      parsedTags.map((t) => `#${t}`).join(" "),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const textToCopy = (quickCaption.trim() || fallbackText).trim();
+    if (!textToCopy) {
+      toast.error("Chưa có nội dung để sao chép");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setCopiedQuick(true);
+      toast.success(`Đã chép nội dung ${formatPlatformFullLabel(quickPlatform)}`);
+      window.setTimeout(() => setCopiedQuick(false), 1800);
+    } catch {
+      toast.error("Không thể sao chép vào bộ nhớ tạm");
+    }
+  }
+
+  async function handleMobileShare() {
+    const shareText = (quickCaption.trim() || description.trim() || title.trim()).trim();
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({
+          title: title.trim() || "Video MPPMP",
+          text: shareText,
+          url: downloadHref || undefined,
+        });
+        return;
+      } catch {
+        // User cancelled or browser rejected share payload.
+      }
+    }
+    await handleCopyQuickShare();
+    if (downloadHref) {
+      void openExternalUrl(downloadHref);
+    }
+  }
+
+  async function handleSubmit(onlyPlatforms?: DirectPublishPlatform[]) {
     if (!taskId) return;
-    const platforms: Array<"youtube" | "facebook"> = [];
-    if (useYoutube && ytConnected) platforms.push("youtube");
-    if (useFacebook && fbConnected) platforms.push("facebook");
+    const platforms: DirectPublishPlatform[] = [];
+    if (onlyPlatforms && onlyPlatforms.length > 0) {
+      for (const p of onlyPlatforms) {
+        if (p === "youtube" && ytConnected) platforms.push("youtube");
+        if (p === "facebook" && fbConnected) platforms.push("facebook");
+      }
+    } else {
+      if (useYoutube && ytConnected) platforms.push("youtube");
+      if (useFacebook && fbConnected) platforms.push("facebook");
+    }
     if (platforms.length === 0) {
       toast.error("Vui lòng chọn ít nhất một kênh đã kết nối");
       return;
     }
+
+    const platformOverrides =
+      useCustomFbCopy && fbDescriptionOverride.trim()
+        ? { facebook: { description: fbDescriptionOverride.trim() } }
+        : undefined;
 
     setSubmitting(true);
     try {
       terminalNotifiedRef.current = null;
       await publishTaskVideo(taskId, {
         platforms,
-        title: title.trim(),
+        title: title.trim().slice(0, 100),
         description: description.trim(),
-        tags,
+        tags: parsedTags,
         youtube_privacy: ytPrivacy,
         youtube_made_for_kids: socialQuery.data?.youtube.made_for_kids,
         facebook_page_id: fbPageId,
         facebook_mode: fbMode,
         video_file: videoFile,
+        platform_overrides: platformOverrides,
       });
       setSubmittedPoll(true);
       await liveQuery.refetch();
@@ -294,10 +496,82 @@ export function PublishVideoDialog({
             <span>Bản nháp do MCP chuẩn bị - kiểm tra trước khi đăng</span>
           </div>
         )}
+
+        {/* Video Preflight Summary */}
+        {(selectedRawVideo || effectiveAspect) && (
+          <div className="flex items-center gap-3 rounded-[10px] border border-border bg-muted/60 p-2.5">
+            {previewSrc && (
+              <video
+                src={previewSrc}
+                muted
+                playsInline
+                preload="metadata"
+                onLoadedMetadata={(e) => {
+                  const vid = e.currentTarget;
+                  if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                    setProbedDurationSec(vid.duration);
+                  }
+                  if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+                    const ratio = vid.videoWidth / vid.videoHeight;
+                    setProbedAspect(ratio > 1.2 ? "16:9" : ratio > 0.85 ? "1:1" : "9:16");
+                  }
+                }}
+                className={[
+                  "shrink-0 rounded-[6px] border border-border bg-black object-cover",
+                  effectiveAspect === "16:9" ? "h-12 w-20" : "h-16 w-10",
+                ].join(" ")}
+              >
+                <track kind="captions" />
+              </video>
+            )}
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="truncate text-xs font-semibold text-foreground">
+                {selectedRawVideo ? extractFileName(selectedRawVideo) : "Video xuất bản"}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <AppBadge size="sm" variant="outline" label={effectiveAspect} />
+                {probedDurationSec > 0 && (
+                  <AppBadge
+                    size="sm"
+                    variant="neutral"
+                    label={`${Math.round(probedDurationSec)}s`}
+                  />
+                )}
+                {useFacebook && fbConnected && (
+                  <AppBadge
+                    size="sm"
+                    variant="soft"
+                    label={
+                      preflight.effectiveFacebookMode === "reels"
+                        ? "FB: Đăng Reels"
+                        : "FB: Video Fanpage"
+                    }
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {preflight.warnings.length > 0 && (
+          <div
+            role="alert"
+            className="flex flex-col gap-1 rounded-[8px] border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+          >
+            {preflight.warnings.map((warn) => (
+              <div key={warn} className="flex items-start gap-1.5">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                <span>{warn}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {neitherConnected && (
-          <div className="flex flex-col items-start gap-3 rounded-[10px] border border-border bg-muted p-4">
+          <div className="flex flex-col items-start gap-3 rounded-[10px] border border-border bg-muted p-3.5">
             <p className="m-0 text-xs text-muted-foreground">
-              Chưa kết nối tài khoản YouTube hoặc Facebook Fanpage nào
+              Chưa kết nối API YouTube hoặc Facebook Fanpage (vẫn có thể chép caption & tải video
+              đăng TikTok / Reels bên dưới)
             </p>
             {onOpenSocialSettings && (
               <AppButton
@@ -397,25 +671,52 @@ export function PublishVideoDialog({
             )}
 
             <div className="flex flex-col gap-3">
-              <div className="flex items-end gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                 <div className="min-w-0 flex-1">
                   <AppInput
                     label={VI.publishTitleLabel}
+                    labelAction={
+                      <span
+                        className={[
+                          "tabular-nums text-[11px]",
+                          title.length > 100
+                            ? "font-semibold text-destructive"
+                            : "text-muted-foreground",
+                        ].join(" ")}
+                      >
+                        {title.length}/100
+                      </span>
+                    }
                     placeholder="Nhập tiêu đề video..."
                     disabled={busyPublish}
                     value={title}
-                    onChange={setTitle}
+                    onChange={(val) => setTitle(val.slice(0, 100))}
                   />
                 </div>
-                <AppButton
-                  variant="outline"
-                  loading={aiBusy}
-                  disabled={busyPublish}
-                  iconLeft={<Sparkles className="size-3.5 text-accent-fg" />}
-                  onClick={() => void handleGenerateAiCopy()}
-                >
-                  {VI.publishAiMetaBtn}
-                </AppButton>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="Chuẩn gợi ý AI"
+                    disabled={busyPublish || aiBusy}
+                    value={aiPlatform}
+                    onChange={(e) => setAiPlatform(e.target.value as AiCopyPlatform)}
+                    className="h-10 rounded-[8px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-8 md:rounded-[7px] md:text-xs"
+                  >
+                    {AI_COPY_PLATFORM_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <AppButton
+                    variant="outline"
+                    loading={aiBusy}
+                    disabled={busyPublish}
+                    iconLeft={<Sparkles className="size-3.5 text-accent-fg" />}
+                    onClick={() => void handleGenerateAiCopy()}
+                  >
+                    {VI.publishAiMetaBtn}
+                  </AppButton>
+                </div>
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -427,17 +728,144 @@ export function PublishVideoDialog({
                 </label>
                 <textarea
                   id="mppm-publish-desc"
-                  rows={4}
+                  rows={3}
                   disabled={busyPublish}
                   placeholder="Mô tả nội dung và #hashtag..."
                   value={description}
                   onChange={(event) => setDescription(event.target.value)}
-                  className="ui-transition w-full resize-y rounded-[8px] border border-input bg-input-bg p-3 text-[13px] leading-relaxed text-foreground placeholder:text-muted-foreground hover:border-input-hover focus:border-ring focus:outline-none disabled:opacity-50"
+                  className="ui-transition w-full resize-y rounded-[8px] border border-input bg-input-bg p-3 text-base leading-relaxed text-foreground placeholder:text-muted-foreground hover:border-input-hover focus:border-ring focus:outline-none disabled:opacity-50 md:text-[13px]"
                 />
               </div>
+
+              <AppInput
+                label="Thẻ tag YouTube"
+                placeholder="shorts, timelapse, dondep"
+                disabled={busyPublish}
+                value={tagsText}
+                onChange={setTagsText}
+              />
+
+              {useYoutube && ytConnected && useFacebook && fbConnected && (
+                <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-muted/50 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-foreground">
+                      Caption riêng cho Facebook
+                    </span>
+                    <AppToggle
+                      aria-label="Caption riêng cho Facebook"
+                      disabled={busyPublish}
+                      checked={useCustomFbCopy}
+                      onChange={setUseCustomFbCopy}
+                    />
+                  </div>
+                  {useCustomFbCopy && (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="mppm-publish-fb-desc"
+                          className="text-xs text-muted-foreground"
+                        >
+                          Nội dung đăng Facebook Reels / Fanpage
+                        </label>
+                        <AppButton
+                          size="sm"
+                          variant="ghost"
+                          loading={aiBusy}
+                          disabled={busyPublish}
+                          iconLeft={<Sparkles className="size-3 text-accent-fg" />}
+                          onClick={() => void handleGenerateAiCopy("facebook_only")}
+                        >
+                          Gợi ý FB
+                        </AppButton>
+                      </div>
+                      <textarea
+                        id="mppm-publish-fb-desc"
+                        rows={3}
+                        disabled={busyPublish}
+                        placeholder="Caption ngắn riêng cho Facebook Reels..."
+                        value={fbDescriptionOverride}
+                        onChange={(e) => setFbDescriptionOverride(e.target.value)}
+                        className="ui-transition w-full resize-y rounded-[8px] border border-input bg-input-bg p-2.5 text-base leading-relaxed text-foreground focus:border-ring focus:outline-none md:text-[13px]"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </>
         )}
+
+        {/* Mobile & Cross-Platform Quick Share Pack (TikTok / Instagram Reels) */}
+        <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-muted/40 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              Chia sẻ nhanh TikTok · IG Reels
+            </span>
+            <AppTabs<QuickSharePlatform>
+              size="sm"
+              aria-label="Kênh chia sẻ nhanh"
+              value={quickPlatform}
+              onChange={(next) => {
+                setQuickPlatform(next);
+              }}
+              items={[
+                { key: "tiktok", label: "TikTok" },
+                { key: "instagram_reels", label: "IG Reels" },
+              ]}
+            />
+          </div>
+          {quickCaption && (
+            <textarea
+              rows={2}
+              aria-label="Caption chia sẻ nhanh"
+              value={quickCaption}
+              onChange={(e) => setQuickCaption(e.target.value)}
+              className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2 text-base text-foreground focus:border-ring focus:outline-none md:text-xs"
+            />
+          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <AppButton
+              size="sm"
+              variant="outline"
+              loading={quickBusy}
+              iconLeft={<Sparkles className="size-3.5 text-accent-fg" />}
+              onClick={() => void handleGenerateQuickShareCopy(quickPlatform)}
+            >
+              Tạo caption
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant="secondary"
+              iconLeft={
+                copiedQuick ? <Check className="size-3.5" /> : <Copy className="size-3.5" />
+              }
+              onClick={() => void handleCopyQuickShare()}
+            >
+              {copiedQuick ? "Đã chép" : "Chép nội dung"}
+            </AppButton>
+            {downloadHref && (
+              <AppButton
+                size="sm"
+                variant="outline"
+                href={downloadHref}
+                download
+                iconLeft={<Download className="size-3.5" />}
+              >
+                Tải MP4
+              </AppButton>
+            )}
+            {typeof navigator !== "undefined" && typeof navigator.share === "function" && (
+              <AppButton
+                size="sm"
+                variant="primary"
+                iconLeft={<Share2 className="size-3.5" />}
+                onClick={() => void handleMobileShare()}
+              >
+                Chia sẻ App
+              </AppButton>
+            )}
+          </div>
+        </div>
 
         {(crossState || crossResults.length > 0) && (
           <div className="flex flex-col gap-2 rounded-[10px] border border-border bg-muted p-3">
@@ -455,34 +883,54 @@ export function PublishVideoDialog({
                 label={CROSS_POST_STATE_VI[crossState ?? ""] ?? crossState ?? "-"}
               />
             </div>
-            {crossResults.map((item) => (
-              <div
-                key={item.platform}
-                className="flex flex-wrap items-center justify-between gap-2 text-xs"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold uppercase text-foreground">{item.platform}</span>
-                  <AppBadge
-                    size="sm"
-                    variant={item.success ? "success" : "danger"}
-                    label={item.success ? "Hoàn tất" : "Thất bại"}
-                  />
-                  {item.mode && <span className="text-muted-foreground">({item.mode})</span>}
+            {crossResults.map((item) => {
+              const canRetryPlatform =
+                !item.success &&
+                !busyPublish &&
+                (item.platform === "youtube" || item.platform === "facebook");
+              return (
+                <div
+                  key={item.platform}
+                  className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-foreground">
+                      {formatPlatformFullLabel(item.platform)}
+                    </span>
+                    <AppBadge
+                      size="sm"
+                      variant={item.success ? "success" : "danger"}
+                      label={item.success ? "Hoàn tất" : "Thất bại"}
+                    />
+                    {item.mode && <span className="text-muted-foreground">({item.mode})</span>}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {item.url ? (
+                      <AppButton
+                        size="sm"
+                        variant="outline"
+                        iconLeft={<ExternalLink className="size-3.5" />}
+                        onClick={() => void openExternalUrl(item.url ?? "")}
+                      >
+                        {VI.publishPostLink}
+                      </AppButton>
+                    ) : item.error ? (
+                      <span className="text-destructive">{item.error}</span>
+                    ) : null}
+                    {canRetryPlatform && (
+                      <AppButton
+                        size="sm"
+                        variant="secondary"
+                        iconLeft={<RefreshCw className="size-3" />}
+                        onClick={() => void handleSubmit([item.platform as DirectPublishPlatform])}
+                      >
+                        Thử lại
+                      </AppButton>
+                    )}
+                  </div>
                 </div>
-                {item.url ? (
-                  <AppButton
-                    size="sm"
-                    variant="outline"
-                    iconLeft={<ExternalLink className="size-3.5" />}
-                    onClick={() => void openExternalUrl(item.url ?? "")}
-                  >
-                    {VI.publishPostLink}
-                  </AppButton>
-                ) : item.error ? (
-                  <span className="text-destructive">{item.error}</span>
-                ) : null}
-              </div>
-            ))}
+              );
+            })}
             {crossError && !crossResults.some((item) => Boolean(item.error)) && (
               <p role="alert" className="m-0 text-xs font-medium text-destructive">
                 {crossError}

@@ -36,9 +36,15 @@ const VARIANT_CLASSES: Record<AppButtonVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<AppButtonSize, string> = {
-  sm: "h-7 px-2.5 text-xs rounded-[6px]",
-  md: "h-8 px-3 text-xs rounded-[7px]",
-  lg: "h-9 px-3.5 text-[13px] rounded-[8px]",
+  sm: "h-9 px-3 text-xs rounded-[7px] md:h-7 md:px-2.5 md:rounded-[6px]",
+  md: "h-10 px-3.5 text-xs rounded-[8px] md:h-8 md:px-3 md:rounded-[7px]",
+  lg: "h-11 px-4 text-[13px] rounded-[8px] md:h-9 md:px-3.5",
+};
+
+const ICON_ONLY_SIZE_CLASSES: Record<AppButtonSize, string> = {
+  sm: "size-9 p-0 text-xs rounded-[7px] md:size-7 md:rounded-[6px]",
+  md: "size-10 p-0 text-xs rounded-[8px] md:size-8 md:rounded-[7px]",
+  lg: "size-11 p-0 text-[13px] rounded-[8px] md:size-9",
 };
 
 export function AppButton({
@@ -63,11 +69,12 @@ export function AppButton({
 }: AppButtonProps) {
   const isDisabled = disabled || loading;
   const content = children ?? label;
+  const hasLabel = content !== undefined && content !== null && content !== false && content !== "";
   const leadingIcon = loading ? <Loader2 className="size-3.5 animate-spin" /> : iconLeft;
   const classes = [
     "ui-transition inline-flex items-center justify-center gap-1.5 font-medium leading-none whitespace-nowrap select-none",
     VARIANT_CLASSES[variant],
-    SIZE_CLASSES[size],
+    hasLabel ? SIZE_CLASSES[size] : ICON_ONLY_SIZE_CLASSES[size],
     fullWidth ? "w-full" : "",
     isDisabled ? "opacity-45 cursor-not-allowed pointer-events-none" : "",
     className,

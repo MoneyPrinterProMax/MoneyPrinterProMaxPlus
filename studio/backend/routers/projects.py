@@ -37,6 +37,7 @@ class ProjectActiveRequest(BaseModel):
 
 class ProjectUpdateRequest(BaseModel):
     name: str | None = Field(default=None, max_length=80)
+    template_id: str | None = Field(default=None, max_length=40)
     description: str | None = Field(default=None, max_length=240)
     visual_style_prompt: str | None = Field(default=None, max_length=1000)
     flow_instructions: str | None = Field(default=None, max_length=4000)

@@ -267,6 +267,10 @@ export function FlowManualDeck({
                               <img
                                 src={thumbUrl}
                                 alt={ing.name}
+                                width={32}
+                                height={32}
+                                loading="lazy"
+                                decoding="async"
                                 className="size-8 rounded-[5px] object-cover outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
                               />
                             ) : null}
@@ -292,24 +296,48 @@ export function FlowManualDeck({
                       })}
 
                       {prevEndUrl ? (
-                        <AppButton
-                          size="sm"
-                          iconLeft={<Download className="size-3.5" />}
-                          onClick={() =>
-                            void downloadMediaFile(prevEndUrl, `${slotCode}_start.jpg`)
-                          }
-                        >
-                          Khung đầu
-                        </AppButton>
+                        <div className="inline-flex items-center gap-1.5 rounded-[7px] bg-muted p-1">
+                          <img
+                            src={prevEndUrl}
+                            alt={`Khung đầu ${slotCode}`}
+                            width={36}
+                            height={36}
+                            loading="lazy"
+                            decoding="async"
+                            className="size-9 rounded-[5px] object-cover"
+                          />
+                          <AppButton
+                            size="sm"
+                            iconLeft={<Download className="size-3.5" />}
+                            onClick={() =>
+                              void downloadMediaFile(prevEndUrl, `${slotCode}_start.jpg`)
+                            }
+                          >
+                            Khung đầu
+                          </AppButton>
+                        </div>
                       ) : null}
                       {endFrameUrl ? (
-                        <AppButton
-                          size="sm"
-                          iconLeft={<Download className="size-3.5" />}
-                          onClick={() => void downloadMediaFile(endFrameUrl, `${slotCode}_end.jpg`)}
-                        >
-                          Khung cuối
-                        </AppButton>
+                        <div className="inline-flex items-center gap-1.5 rounded-[7px] bg-muted p-1">
+                          <img
+                            src={endFrameUrl}
+                            alt={`Khung cuối ${slotCode}`}
+                            width={36}
+                            height={36}
+                            loading="lazy"
+                            decoding="async"
+                            className="size-9 rounded-[5px] object-cover"
+                          />
+                          <AppButton
+                            size="sm"
+                            iconLeft={<Download className="size-3.5" />}
+                            onClick={() =>
+                              void downloadMediaFile(endFrameUrl, `${slotCode}_end.jpg`)
+                            }
+                          >
+                            Khung cuối
+                          </AppButton>
+                        </div>
                       ) : null}
                     </div>
                   ) : null}
@@ -389,7 +417,14 @@ export function FlowManualDeck({
                         controls
                         playsInline
                         preload="metadata"
-                        className="max-h-72 w-full rounded-[8px] border border-border bg-black"
+                        className={[
+                          "rounded-[8px] border border-border bg-black object-contain",
+                          timeline.aspect === "16:9"
+                            ? "aspect-video max-h-72 w-full"
+                            : timeline.aspect === "1:1"
+                              ? "mx-auto aspect-square max-h-72 w-full max-w-[288px]"
+                              : "mx-auto aspect-[9/16] max-h-80 w-full max-w-[220px]",
+                        ].join(" ")}
                       >
                         <track kind="captions" />
                       </video>

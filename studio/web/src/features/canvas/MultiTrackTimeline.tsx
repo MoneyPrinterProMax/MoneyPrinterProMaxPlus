@@ -1,5 +1,5 @@
 import { Magnet, Mic, MousePointer2, Redo2, Scissors, Undo2, Volume2, VolumeX } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppButton } from "../../components/ui/AppButton";
 import type { TimelineSequence } from "../../shared/api";
 import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
@@ -97,7 +97,22 @@ export function MultiTrackTimeline({
   onSynthesizeAllBeats,
 }: MultiTrackTimelineProps) {
   const lanesRef = useRef<HTMLDivElement | null>(null);
+  const labelColRef = useRef<HTMLDivElement | null>(null);
+  const [labelColPx, setLabelColPx] = useState(112);
   const [drag, setDrag] = useState<ActiveDrag | null>(null);
+
+  useEffect(() => {
+    const el = labelColRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.offsetWidth > 0) setLabelColPx(el.offsetWidth);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
 
   const displaySeconds = Math.max(15, Math.ceil(timeline.total_duration + 6));
   const laneWidthPx = Math.round(displaySeconds * zoomPxPerSec);
@@ -134,7 +149,8 @@ export function MultiTrackTimeline({
   function clientXToSec(clientX: number): number {
     if (!lanesRef.current) return 0;
     const rect = lanesRef.current.getBoundingClientRect();
-    const relX = Math.max(0, clientX - rect.left + lanesRef.current.scrollLeft - 112);
+    const offset = labelColRef.current?.offsetWidth || labelColPx;
+    const relX = Math.max(0, clientX - rect.left + lanesRef.current.scrollLeft - offset);
     return Number((relX / zoomPxPerSec).toFixed(3));
   }
 
@@ -216,24 +232,25 @@ export function MultiTrackTimeline({
   const trackMeta: Array<{
     key: NleTrackName;
     label: string;
+    shortLabel: string;
     heightClass: string;
   }> = [
-    { key: "v2", label: "V2 Phủ", heightClass: "h-9" },
-    { key: "v1", label: "V1 Chính", heightClass: "h-14" },
-    { key: "t1", label: "T1 Phụ đề", heightClass: "h-8" },
-    { key: "a1", label: "A1 Thoại", heightClass: "h-9" },
-    { key: "a2", label: "A2 Nhạc", heightClass: "h-8" },
+    { key: "v2", label: "V2 Phủ", shortLabel: "V2", heightClass: "h-10 md:h-9" },
+    { key: "v1", label: "V1 Chính", shortLabel: "V1", heightClass: "h-14" },
+    { key: "t1", label: "T1 Phụ đề", shortLabel: "T1", heightClass: "h-9 md:h-8" },
+    { key: "a1", label: "A1 Thoại", shortLabel: "A1", heightClass: "h-10 md:h-9" },
+    { key: "a2", label: "A2 Nhạc", shortLabel: "A2", heightClass: "h-9 md:h-8" },
   ];
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-card select-none">
-      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-sidebar px-3 py-1">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-sidebar px-2.5 py-1 sm:px-3">
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => onToolChange("select")}
             className={[
-              "ui-transition inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-xs font-medium",
+              "ui-transition inline-flex h-8 items-center gap-1 rounded-[7px] px-2.5 text-xs font-medium md:h-7 md:px-2",
               activeTool === "select"
                 ? "bg-primary text-primary-foreground"
                 : "border border-border bg-secondary text-foreground hover:bg-secondary-hover",
@@ -246,7 +263,7 @@ export function MultiTrackTimeline({
             type="button"
             onClick={() => onToolChange("razor")}
             className={[
-              "ui-transition inline-flex h-7 items-center gap-1 rounded-[7px] px-2 text-xs font-medium",
+              "ui-transition inline-flex h-8 items-center gap-1 rounded-[7px] px-2.5 text-xs font-medium md:h-7 md:px-2",
               activeTool === "razor"
                 ? "bg-primary text-primary-foreground"
                 : "border border-border bg-secondary text-foreground hover:bg-secondary-hover",
@@ -259,7 +276,7 @@ export function MultiTrackTimeline({
             type="button"
             onClick={onSplitAtPlayhead}
             disabled={!selection || selection.kind === "seam"}
-            className="ui-transition inline-flex h-7 items-center gap-1 rounded-[7px] border border-border bg-secondary px-2 text-xs font-medium text-foreground hover:bg-secondary-hover disabled:opacity-40"
+            className="ui-transition inline-flex h-8 items-center gap-1 rounded-[7px] border border-border bg-secondary px-2.5 text-xs font-medium text-foreground hover:bg-secondary-hover disabled:opacity-40 md:h-7 md:px-2"
           >
             <span>Tách tại kim</span>
           </button>
@@ -268,7 +285,7 @@ export function MultiTrackTimeline({
             aria-pressed={snapEnabled}
             onClick={onToggleSnap}
             className={[
-              "ui-transition inline-flex h-7 items-center gap-1 rounded-[7px] border px-2 text-xs font-medium",
+              "ui-transition inline-flex h-8 items-center gap-1 rounded-[7px] border px-2.5 text-xs font-medium md:h-7 md:px-2",
               snapEnabled
                 ? "border-accent bg-accent-soft text-accent-fg"
                 : "border-border bg-secondary text-muted-foreground",
@@ -283,7 +300,7 @@ export function MultiTrackTimeline({
             aria-label="Hoàn tác"
             title="Hoàn tác (Ctrl+Z)"
             onClick={onUndo}
-            className="inline-flex size-7 items-center justify-center rounded-[7px] border border-border bg-secondary text-foreground hover:bg-secondary-hover disabled:opacity-35"
+            className="inline-flex size-8 items-center justify-center rounded-[7px] border border-border bg-secondary text-foreground hover:bg-secondary-hover disabled:opacity-35 md:size-7"
           >
             <Undo2 className="size-3.5" />
           </button>
@@ -293,7 +310,7 @@ export function MultiTrackTimeline({
             aria-label="Làm lại"
             title="Làm lại (Ctrl+Y)"
             onClick={onRedo}
-            className="inline-flex size-7 items-center justify-center rounded-[7px] border border-border bg-secondary text-foreground hover:bg-secondary-hover disabled:opacity-35"
+            className="inline-flex size-8 items-center justify-center rounded-[7px] border border-border bg-secondary text-foreground hover:bg-secondary-hover disabled:opacity-35 md:size-7"
           >
             <Redo2 className="size-3.5" />
           </button>
@@ -334,10 +351,13 @@ export function MultiTrackTimeline({
         onPointerCancel={() => setDrag(null)}
         className="relative min-h-0 flex-1 overflow-auto overscroll-contain bg-stage/40"
       >
-        <div className="relative min-h-full" style={{ width: `${laneWidthPx + 112}px` }}>
+        <div className="relative min-h-full" style={{ width: `${laneWidthPx + labelColPx}px` }}>
           {/* Ruler Row */}
-          <div className="sticky top-0 z-25 flex h-6 border-b border-border bg-sidebar">
-            <div className="sticky left-0 z-30 flex w-28 shrink-0 items-center border-r border-border bg-sidebar px-2 text-[10px] font-semibold text-muted-foreground">
+          <div className="sticky top-0 z-25 flex h-7 border-b border-border bg-sidebar md:h-6">
+            <div
+              ref={labelColRef}
+              className="sticky left-0 z-30 flex w-[76px] shrink-0 items-center border-r border-border bg-sidebar px-2 text-[10px] font-semibold text-muted-foreground sm:w-28"
+            >
               Track
             </div>
             <div
@@ -346,7 +366,7 @@ export function MultiTrackTimeline({
                 onSeek(Math.min(displaySeconds, clientXToSec(e.clientX)));
                 setDrag({ kind: "playhead" });
               }}
-              className="relative flex-1 cursor-ew-resize"
+              className="relative flex-1 touch-none cursor-ew-resize"
             >
               {ticks.map((sec) => (
                 <div
@@ -374,20 +394,21 @@ export function MultiTrackTimeline({
                   meta.heightClass,
                 ].join(" ")}
               >
-                <div className="sticky left-0 z-20 flex w-28 shrink-0 items-center justify-between border-r border-border bg-sidebar px-2">
+                <div className="sticky left-0 z-20 flex w-[76px] shrink-0 items-center justify-between gap-1 border-r border-border bg-sidebar px-1.5 sm:w-28 sm:px-2">
                   <span className="truncate text-[11px] font-semibold text-foreground">
-                    {meta.label}
+                    <span className="sm:hidden">{meta.shortLabel}</span>
+                    <span className="hidden sm:inline">{meta.label}</span>
                   </span>
                   <button
                     type="button"
                     aria-label={`Tắt tiếng ${meta.label}`}
                     onClick={() => onToggleTrackMute(meta.key)}
                     className={[
-                      "rounded p-0.5 hover:bg-secondary",
+                      "inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] hover:bg-secondary md:size-6",
                       muted ? "text-destructive" : "text-muted-foreground",
                     ].join(" ")}
                   >
-                    {muted ? <VolumeX className="size-3" /> : <Volume2 className="size-3" />}
+                    {muted ? <VolumeX className="size-3.5" /> : <Volume2 className="size-3.5" />}
                   </button>
                 </div>
 
@@ -424,7 +445,7 @@ export function MultiTrackTimeline({
                             }}
                             style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
                             className={[
-                              "group absolute top-1 bottom-1 flex items-center overflow-hidden rounded-[6px] border bg-card px-1.5 text-[11px] shadow-xs",
+                              "group absolute top-1 bottom-1 flex touch-none items-center overflow-hidden rounded-[6px] border bg-card px-1.5 text-[11px] shadow-xs",
                               activeTool === "razor" ? "cursor-crosshair" : "cursor-grab",
                               isSelected
                                 ? "border-accent ring-2 ring-accent/40"
@@ -435,6 +456,10 @@ export function MultiTrackTimeline({
                               <img
                                 src={thumbUrl}
                                 alt=""
+                                width={32}
+                                height={40}
+                                loading="lazy"
+                                decoding="async"
                                 className="mr-1.5 h-10 w-8 shrink-0 rounded-[4px] object-cover"
                               />
                             )}
@@ -464,7 +489,12 @@ export function MultiTrackTimeline({
                                   speed: clip.speed,
                                 });
                               }}
-                              className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-accent/0 group-hover:bg-accent/70"
+                              className={[
+                                "absolute top-0 bottom-0 left-0 w-3 touch-none cursor-ew-resize md:w-1.5",
+                                isSelected
+                                  ? "bg-primary/65"
+                                  : "bg-accent/0 group-hover:bg-accent/70",
+                              ].join(" ")}
                             />
                             <span
                               onPointerDown={(e) => {
@@ -482,28 +512,34 @@ export function MultiTrackTimeline({
                                   speed: clip.speed,
                                 });
                               }}
-                              className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-accent/0 group-hover:bg-accent/70"
+                              className={[
+                                "absolute top-0 right-0 bottom-0 w-3 touch-none cursor-ew-resize md:w-1.5",
+                                isSelected
+                                  ? "bg-primary/65"
+                                  : "bg-accent/0 group-hover:bg-accent/70",
+                              ].join(" ")}
                             />
                           </div>
 
                           {seam && (
                             <button
                               type="button"
+                              aria-label={`Điểm nối ${seam.score} trên 100`}
                               title={`Điểm nối: ${seam.score}/100 - ${seam.recommended_fix}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onSelectSeam(seam.seam_id);
                               }}
-                              style={{ left: `${Math.max(4, leftPx - 10)}px` }}
+                              style={{ left: `${Math.max(4, leftPx - 12)}px` }}
                               className={[
-                                "absolute top-1/2 z-20 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded-full border border-white px-1 text-[9px] font-bold text-white shadow",
+                                "absolute top-1/2 z-20 flex h-7 min-w-7 -translate-y-1/2 items-center justify-center rounded-full border border-white px-1 text-[10px] font-bold text-white shadow md:h-6 md:min-w-6 md:text-[9px]",
                                 seam.status === "seamless"
-                                  ? "bg-emerald-600"
+                                  ? "bg-success"
                                   : seam.status === "warning"
-                                    ? "bg-amber-500"
+                                    ? "bg-warning"
                                     : seam.status === "scene_break"
-                                      ? "bg-slate-500"
-                                      : "bg-rose-600 animate-pulse",
+                                      ? "bg-muted-foreground"
+                                      : "bg-destructive animate-pulse",
                               ].join(" ")}
                             >
                               {seam.score}
@@ -542,7 +578,7 @@ export function MultiTrackTimeline({
                             width: `${Math.max(28, clip.duration * zoomPxPerSec)}px`,
                           }}
                           className={[
-                            "group absolute top-1 bottom-1 flex items-center truncate rounded bg-sky-600/20 px-2 text-[10px] font-semibold text-foreground border",
+                            "group absolute top-1 bottom-1 flex touch-none items-center truncate rounded bg-sky-600/20 px-2 text-[10px] font-semibold text-foreground border",
                             isSel ? "border-sky-500 ring-1 ring-sky-500" : "border-sky-500/50",
                           ].join(" ")}
                         >
@@ -561,7 +597,10 @@ export function MultiTrackTimeline({
                                 origDuration: clip.duration,
                               });
                             }}
-                            className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-sky-500/0 group-hover:bg-sky-500/60"
+                            className={[
+                              "absolute top-0 right-0 bottom-0 w-3 touch-none cursor-ew-resize md:w-1.5",
+                              isSel ? "bg-sky-500/65" : "bg-sky-500/0 group-hover:bg-sky-500/60",
+                            ].join(" ")}
                           />
                         </div>
                       );
@@ -597,7 +636,7 @@ export function MultiTrackTimeline({
                             width: `${Math.max(24, dur * zoomPxPerSec)}px`,
                           }}
                           className={[
-                            "group absolute top-1 bottom-1 flex items-center truncate rounded bg-amber-500/20 px-2 text-[10px] font-medium text-foreground border",
+                            "group absolute top-1 bottom-1 flex touch-none items-center truncate rounded bg-amber-500/20 px-2 text-[10px] font-medium text-foreground border",
                             isSel
                               ? "border-amber-500 ring-1 ring-amber-500"
                               : "border-amber-500/50",
@@ -618,7 +657,12 @@ export function MultiTrackTimeline({
                                 origDuration: dur,
                               });
                             }}
-                            className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-amber-500/0 group-hover:bg-amber-500/60"
+                            className={[
+                              "absolute top-0 right-0 bottom-0 w-3 touch-none cursor-ew-resize md:w-1.5",
+                              isSel
+                                ? "bg-amber-500/65"
+                                : "bg-amber-500/0 group-hover:bg-amber-500/60",
+                            ].join(" ")}
                           />
                         </div>
                       );
@@ -653,7 +697,7 @@ export function MultiTrackTimeline({
                             width: `${Math.max(28, beat.duration * zoomPxPerSec)}px`,
                           }}
                           className={[
-                            "group absolute top-1 bottom-1 flex items-center truncate rounded bg-emerald-500/20 px-2 text-[10px] font-medium text-foreground border",
+                            "group absolute top-1 bottom-1 flex touch-none items-center truncate rounded bg-emerald-500/20 px-2 text-[10px] font-medium text-foreground border",
                             isSel
                               ? "border-emerald-500 ring-1 ring-emerald-500"
                               : "border-emerald-500/50",
@@ -696,7 +740,7 @@ export function MultiTrackTimeline({
                             width: `${Math.max(32, spanDur * zoomPxPerSec)}px`,
                           }}
                           className={[
-                            "absolute top-1 bottom-1 flex items-center truncate rounded bg-violet-500/20 px-2 text-[10px] font-medium text-foreground border",
+                            "absolute top-1 bottom-1 flex touch-none items-center truncate rounded bg-violet-500/20 px-2 text-[10px] font-medium text-foreground border",
                             isSel
                               ? "border-violet-500 ring-1 ring-violet-500"
                               : "border-violet-500/50",
@@ -713,10 +757,10 @@ export function MultiTrackTimeline({
 
           {/* Continuous Playhead Line */}
           <div
-            style={{ left: `${112 + currentTimeSec * zoomPxPerSec}px` }}
-            className="pointer-events-none absolute top-0 bottom-0 z-30 w-px bg-rose-500"
+            style={{ left: `${labelColPx + currentTimeSec * zoomPxPerSec}px` }}
+            className="pointer-events-none absolute top-0 bottom-0 z-30 w-px bg-destructive"
           >
-            <div className="-ml-1 h-2 w-2 rounded-b-sm bg-rose-500" />
+            <div className="-ml-1 h-2 w-2 rounded-b-sm bg-destructive" />
           </div>
         </div>
       </div>

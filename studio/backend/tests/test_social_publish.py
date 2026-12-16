@@ -436,3 +436,84 @@ def test_task_publish_endpoint_merges_results_and_blocks_traversal(
         platforms = {r["platform"]: r for r in updated_task["cross_post_results"]}
         assert platforms["youtube"]["url"] == "https://youtu.be/prior_yt"
         assert platforms["facebook"]["url"] == "https://www.facebook.com/reel/fb_99"
+
+
+def test_task_publish_supports_per_platform_copy_overrides(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    task_id = "task-publish-overrides"
+    task_dir = Path(utils.task_dir(task_id))
+    task_dir.mkdir(parents=True, exist_ok=True)
+    out_file = task_dir / "final-1.mp4"
+    out_file.write_bytes(b"mp4bytes")
+
+    sm.state.update_task(task_id, state=1, progress=100, videos=[str(out_file)])
+    social_store.update_youtube_config(
+        client_id="yt-cid",
+        client_secret="yt-secret",
+        default_privacy="private",
+        made_for_kids=False,
+    )
+    social_store.save_youtube_tokens(
+        access_token="yt-acc",
+        refresh_token="yt-ref",
+        expires_at=9999999999.0,
+        channel_id="ch-1",
+        channel_title="YT Channel",
+    )
+    social_store.save_facebook_connection(
+        app_id="app1",
+        app_secret="",
+        pages=[{"id": "pg1", "name": "Page 1", "access_token": "tok1"}],
+        default_page_id="pg1",
+        default_mode="reels",
+    )
+
+    captured: dict[str, dict[str, object]] = {}
+
+    def fake_yt(_path, *, title, description, tags, **_kwargs):
+        captured["youtube"] = {"title": title, "description": description, "tags": tags}
+        return {"platform": "youtube", "success": True, "url": "https://youtu.be/yt_ovr"}
+
+    def fake_fb(_path, *, title, description, **_kwargs):
+        captured["facebook"] = {"title": title, "description": description}
+        return {"platform": "facebook", "success": True, "url": "https://www.facebook.com/reel/fb_ovr"}
+
+    monkeypatch.setattr(social_publishers, "upload_to_youtube", fake_yt)
+    monkeypatch.setattr(social_publishers, "upload_to_facebook", fake_fb)
+
+    app = server.create_studio_app(session_token=TEST_TOKEN)
+    headers = {"x-studio-token": TEST_TOKEN}
+
+    with TestClient(app) as client:
+        res = client.post(
+            f"/api/studio/tasks/{task_id}/publish",
+            headers=headers,
+            json={
+                "platforms": ["youtube", "facebook"],
+                "title": "Shared Title",
+                "description": "Shared Desc",
+                "tags": ["base"],
+                "platform_overrides": {
+                    "youtube": {
+                        "title": "YouTube SEO Title #shorts",
+                        "tags": ["yt_only", "asmr"],
+                    },
+                    "facebook": {
+                        "description": "Caption riêng cho Facebook Reels #reels",
+                    },
+                },
+            },
+        )
+        assert res.status_code == 200
+        social_publishers.wait_for_publish(task_id)
+
+    assert captured["youtube"] == {
+        "title": "YouTube SEO Title #shorts",
+        "description": "Shared Desc",
+        "tags": ["yt_only", "asmr"],
+    }
+    assert captured["facebook"] == {
+        "title": "Shared Title",
+        "description": "Caption riêng cho Facebook Reels #reels",
+    }

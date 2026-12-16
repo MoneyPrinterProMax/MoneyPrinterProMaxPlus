@@ -7,7 +7,7 @@ export function Toaster() {
 
   return (
     <section
-      className="fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2"
+      className="fixed inset-x-3 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-50 flex flex-col gap-2 md:inset-x-auto md:right-4 md:bottom-4 md:w-full md:max-w-sm"
       aria-label="Thông báo"
     >
       {items.map((item) => {
@@ -34,9 +34,9 @@ export function Toaster() {
               type="button"
               aria-label="Đóng"
               onClick={() => dismissToast(item.id)}
-              className="shrink-0 rounded-[6px] p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground md:size-6"
             >
-              <X className="size-3.5" />
+              <X className="size-4 md:size-3.5" />
             </button>
           </div>
         );

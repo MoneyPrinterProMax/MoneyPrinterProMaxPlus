@@ -117,19 +117,20 @@ function buildWireGeometry(
 
 function slotStatusMeta(status: TimelineFlowSlot["status"]) {
   if (status === "matched")
-    return { label: "Sẵn sàng", variant: "success" as const, dot: "bg-emerald-500" };
+    return { label: "Sẵn sàng", variant: "success" as const, dot: "bg-success" };
   if (status === "duration_short") {
-    return { label: "Hụt giờ", variant: "warning" as const, dot: "bg-amber-500" };
+    return { label: "Hụt giờ", variant: "warning" as const, dot: "bg-warning" };
   }
   if (status === "generating") {
     return {
       label: "Đang gen",
       variant: "default" as const,
-      dot: "bg-sky-500 motion-safe:animate-pulse",
+      dot: "bg-primary motion-safe:animate-pulse",
     };
   }
-  if (status === "failed") return { label: "Lỗi", variant: "danger" as const, dot: "bg-red-500" };
-  return { label: "Chờ clip", variant: "soft" as const, dot: "bg-zinc-500" };
+  if (status === "failed")
+    return { label: "Lỗi", variant: "danger" as const, dot: "bg-destructive" };
+  return { label: "Chờ clip", variant: "soft" as const, dot: "bg-muted-foreground" };
 }
 
 export function FlowNodeCanvas({
@@ -660,6 +661,20 @@ export function FlowNodeCanvas({
                 }
               : undefined
           }
+          onPointerCancel={
+            positioned
+              ? () => {
+                  nodeDragRef.current = null;
+                }
+              : undefined
+          }
+          onLostPointerCapture={
+            positioned
+              ? () => {
+                  nodeDragRef.current = null;
+                }
+              : undefined
+          }
           className={[
             "flex min-h-6 items-center justify-between gap-2 select-none",
             positioned ? "cursor-grab active:cursor-grabbing" : "",
@@ -695,7 +710,7 @@ export function FlowNodeCanvas({
                 setConfirmDeleteSlot(false);
                 setSelectedSlotIdx((cur) => (cur === slot.slot_index ? null : slot.slot_index));
               }}
-              className="ui-transition inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+              className="ui-transition inline-flex size-8 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground md:size-6"
             >
               <SlidersHorizontal className="size-3.5" />
             </button>
@@ -1123,6 +1138,12 @@ export function FlowNodeCanvas({
         onPointerUp={() => {
           panDragRef.current = null;
         }}
+        onPointerCancel={() => {
+          panDragRef.current = null;
+        }}
+        onLostPointerCapture={() => {
+          panDragRef.current = null;
+        }}
         onWheel={(e) => {
           if (e.ctrlKey || e.metaKey) {
             e.preventDefault();
@@ -1137,7 +1158,7 @@ export function FlowNodeCanvas({
           backgroundSize: "20px 20px",
           backgroundPosition: `${pan.x}px ${pan.y}px`,
         }}
-        className="relative hidden min-h-0 flex-1 cursor-grab overflow-hidden bg-background select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing md:block"
+        className="relative hidden min-h-0 flex-1 touch-none cursor-grab overflow-hidden bg-background select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing md:block"
       >
         {!chatDockOpen && onOpenChatDock && (
           <div className="absolute top-3 left-3 z-20">
@@ -1549,215 +1570,225 @@ export function FlowNodeCanvas({
 
       {/* Right Scene Node Inspector Drawer */}
       {selectedSlot && (
-        <aside className="absolute top-0 right-0 bottom-0 z-30 flex w-80 max-w-full flex-col border-l border-border bg-card shadow-lg xl:static xl:shadow-none">
-          <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3">
-            <span className="text-xs font-semibold text-foreground">
-              Cảnh S{String(selectedSlot.slot_index).padStart(2, "0")}
-            </span>
-            <button
-              type="button"
-              aria-label="Đóng chi tiết cảnh"
-              onClick={() => setSelectedSlotIdx(null)}
-              className="inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
-            >
-              <X className="size-3.5" />
-            </button>
-          </div>
-
-          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-xs">
-            <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Tiêu đề</span>
-              <input
-                type="text"
-                name="slot-title"
-                autoComplete="off"
-                value={editTitle}
-                onChange={(e) => setEditTitle(e.target.value)}
-                className="h-8 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Lời thoại</span>
-              <textarea
-                rows={3}
-                name="slot-voiceover"
-                autoComplete="off"
-                value={editVo}
-                onChange={(e) => setEditVo(e.target.value)}
-                className="rounded-[8px] border border-input bg-input-bg p-2 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Prompt video</span>
-              <textarea
-                rows={5}
-                name="slot-prompt"
-                autoComplete="off"
-                value={editPrompt}
-                onChange={(e) => setEditPrompt(e.target.value)}
-                className="rounded-[8px] border border-input bg-input-bg p-2 font-mono text-[11px] leading-relaxed text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-              />
-            </label>
-
-            {(ingredients.length > 0 || Boolean(onCreateIngredient)) && (
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-foreground">Nguyên liệu</span>
-                  {editTags.length > 3 && (
-                    <AppBadge size="sm" variant="warning" label="Tối đa 3 @tag/cảnh" />
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {ingredients.map((ing) => {
-                    const active = editTags.includes(ing.tag);
-                    return (
-                      <button
-                        key={ing.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() =>
-                          setEditTags((cur) =>
-                            cur.includes(ing.tag)
-                              ? cur.filter((t) => t !== ing.tag)
-                              : [...cur, ing.tag],
-                          )
-                        }
-                        className={[
-                          "ui-transition inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]",
-                          active
-                            ? "border-primary bg-accent-soft font-semibold text-accent-fg"
-                            : "border-border bg-muted text-muted-foreground hover:text-foreground",
-                        ].join(" ")}
-                      >
-                        {active && <Check className="size-2.5" />}
-                        <span>@{ing.tag}</span>
-                      </button>
-                    );
-                  })}
-                  {onCreateIngredient && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onCreateIngredient((saved) => {
-                          setEditTags((cur) =>
-                            cur.includes(saved.tag) ? cur : [...cur, saved.tag],
-                          );
-                        })
-                      }
-                      className="ui-transition inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-foreground hover:border-primary hover:bg-secondary"
-                    >
-                      <Plus className="size-2.5" />
-                      <span>Thêm</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Nối cảnh</span>
-              <select
-                name="slot-flow-mode"
-                value={editFlowMode}
-                onChange={(e) => setEditFlowMode(e.target.value as FlowMode)}
-                className="h-8 rounded-[8px] border border-input bg-input-bg px-2 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setSelectedSlotIdx(null)}
+            className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[1px] xl:hidden"
+          />
+          <aside
+            aria-label={`Chi tiết cảnh S${String(selectedSlot.slot_index).padStart(2, "0")}`}
+            className="fixed inset-y-0 right-0 z-50 flex w-full max-w-full flex-col border-l border-border bg-card pb-[env(safe-area-inset-bottom)] shadow-lg sm:w-96 md:absolute md:w-80 md:pb-0 xl:static xl:z-auto xl:shadow-none"
+          >
+            <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3 md:h-10">
+              <span className="text-xs font-semibold text-foreground">
+                Cảnh S{String(selectedSlot.slot_index).padStart(2, "0")}
+              </span>
+              <button
+                type="button"
+                aria-label="Đóng chi tiết cảnh"
+                onClick={() => setSelectedSlotIdx(null)}
+                className="inline-flex size-9 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground md:size-6"
               >
-                <option value="ingredients">Theo nguyên liệu</option>
-                <option value="frame_relay">Nối End-Frame</option>
-                <option value="scene_break">Cắt cảnh</option>
-              </select>
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Góc máy</span>
-              <input
-                type="text"
-                name="slot-camera-motion"
-                autoComplete="off"
-                value={editCamera}
-                onChange={(e) => setEditCamera(e.target.value)}
-                className="h-8 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Tốc độ phát</span>
-              <input
-                type="number"
-                name="slot-target-speed"
-                step="0.1"
-                min="0.25"
-                max="4"
-                placeholder="Tự động"
-                value={editTargetSpeed}
-                onChange={(e) => setEditTargetSpeed(e.target.value)}
-                className="h-8 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Khung đầu (0%)</span>
-              <select
-                name="slot-start-asset"
-                value={editStartAssetId}
-                onChange={(e) => setEditStartAssetId(e.target.value)}
-                className="h-8 rounded-[8px] border border-input bg-input-bg px-2 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-              >
-                <option value="">Tự động</option>
-                {visualAssetOptions.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">Khung cuối (100%)</span>
-              <select
-                name="slot-end-asset"
-                value={editEndAssetId}
-                onChange={(e) => setEditEndAssetId(e.target.value)}
-                className="h-8 rounded-[8px] border border-input bg-input-bg px-2 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-              >
-                <option value="">Không dùng</option>
-                {visualAssetOptions.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
-              <AppButton
-                size="sm"
-                variant="danger"
-                iconLeft={<Trash2 className="size-3.5" />}
-                onClick={() => {
-                  if (!confirmDeleteSlot) {
-                    setConfirmDeleteSlot(true);
-                    return;
-                  }
-                  setConfirmDeleteSlot(false);
-                  void handleDeleteSelectedSlot();
-                }}
-              >
-                {confirmDeleteSlot ? "Xác nhận xóa" : "Xóa"}
-              </AppButton>
-              <AppButton
-                size="sm"
-                variant="primary"
-                loading={savingInspector}
-                onClick={() => void handleSaveInspector()}
-              >
-                Lưu cảnh
-              </AppButton>
+                <X className="size-4 md:size-3.5" />
+              </button>
             </div>
-          </div>
-        </aside>
+
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-xs">
+              <label className="flex flex-col gap-1">
+                <span className="font-medium text-foreground">Tiêu đề</span>
+                <input
+                  type="text"
+                  name="slot-title"
+                  autoComplete="off"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-medium text-foreground">Lời thoại</span>
+                <textarea
+                  rows={3}
+                  name="slot-voiceover"
+                  autoComplete="off"
+                  value={editVo}
+                  onChange={(e) => setEditVo(e.target.value)}
+                  className="rounded-[8px] border border-input bg-input-bg p-2 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-xs"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-medium text-foreground">Prompt video</span>
+                <textarea
+                  rows={5}
+                  name="slot-prompt"
+                  autoComplete="off"
+                  value={editPrompt}
+                  onChange={(e) => setEditPrompt(e.target.value)}
+                  className="rounded-[8px] border border-input bg-input-bg p-2 font-mono text-base leading-relaxed text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[11px]"
+                />
+              </label>
+
+              {(ingredients.length > 0 || Boolean(onCreateIngredient)) && (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">Nguyên liệu</span>
+                    {editTags.length > 3 && (
+                      <AppBadge size="sm" variant="warning" label="Tối đa 3 @tag/cảnh" />
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {ingredients.map((ing) => {
+                      const active = editTags.includes(ing.tag);
+                      return (
+                        <button
+                          key={ing.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            setEditTags((cur) =>
+                              cur.includes(ing.tag)
+                                ? cur.filter((t) => t !== ing.tag)
+                                : [...cur, ing.tag],
+                            )
+                          }
+                          className={[
+                            "ui-transition inline-flex min-h-8 items-center gap-1 rounded-full border px-2.5 py-1 text-xs md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]",
+                            active
+                              ? "border-primary bg-accent-soft font-semibold text-accent-fg"
+                              : "border-border bg-muted text-muted-foreground hover:text-foreground",
+                          ].join(" ")}
+                        >
+                          {active && <Check className="size-2.5" />}
+                          <span>@{ing.tag}</span>
+                        </button>
+                      );
+                    })}
+                    {onCreateIngredient && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onCreateIngredient((saved) => {
+                            setEditTags((cur) =>
+                              cur.includes(saved.tag) ? cur : [...cur, saved.tag],
+                            );
+                          })
+                        }
+                        className="ui-transition inline-flex min-h-8 items-center gap-1 rounded-full border border-dashed border-border-strong bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground hover:border-primary hover:bg-secondary md:min-h-0 md:px-2 md:py-0.5 md:text-[11px]"
+                      >
+                        <Plus className="size-2.5" />
+                        <span>Thêm</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <label className="flex flex-col gap-1">
+                <span className="font-medium text-foreground">Nối cảnh</span>
+                <select
+                  name="slot-flow-mode"
+                  value={editFlowMode}
+                  onChange={(e) => setEditFlowMode(e.target.value as FlowMode)}
+                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
+                >
+                  <option value="ingredients">Theo nguyên liệu</option>
+                  <option value="frame_relay">Nối End-Frame</option>
+                  <option value="scene_break">Cắt cảnh</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-medium text-foreground">Góc máy</span>
+                <input
+                  type="text"
+                  name="slot-camera-motion"
+                  autoComplete="off"
+                  value={editCamera}
+                  onChange={(e) => setEditCamera(e.target.value)}
+                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-medium text-foreground">Tốc độ phát</span>
+                <input
+                  type="number"
+                  name="slot-target-speed"
+                  step="0.1"
+                  min="0.25"
+                  max="4"
+                  placeholder="Tự động"
+                  value={editTargetSpeed}
+                  onChange={(e) => setEditTargetSpeed(e.target.value)}
+                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-medium text-foreground">Khung đầu (0%)</span>
+                <select
+                  name="slot-start-asset"
+                  value={editStartAssetId}
+                  onChange={(e) => setEditStartAssetId(e.target.value)}
+                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
+                >
+                  <option value="">Tự động</option>
+                  {visualAssetOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-medium text-foreground">Khung cuối (100%)</span>
+                <select
+                  name="slot-end-asset"
+                  value={editEndAssetId}
+                  onChange={(e) => setEditEndAssetId(e.target.value)}
+                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
+                >
+                  <option value="">Không dùng</option>
+                  {visualAssetOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
+                <AppButton
+                  size="sm"
+                  variant="danger"
+                  iconLeft={<Trash2 className="size-3.5" />}
+                  onClick={() => {
+                    if (!confirmDeleteSlot) {
+                      setConfirmDeleteSlot(true);
+                      return;
+                    }
+                    setConfirmDeleteSlot(false);
+                    void handleDeleteSelectedSlot();
+                  }}
+                >
+                  {confirmDeleteSlot ? "Xác nhận xóa" : "Xóa"}
+                </AppButton>
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  loading={savingInspector}
+                  onClick={() => void handleSaveInspector()}
+                >
+                  Lưu cảnh
+                </AppButton>
+              </div>
+            </div>
+          </aside>
+        </>
       )}
 
       <AppDialog

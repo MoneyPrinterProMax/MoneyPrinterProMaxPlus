@@ -149,53 +149,66 @@ export function FlowFullPreviewDialog({
         </p>
       ) : (
         <div className="flex flex-col gap-3">
-          <div className="relative flex h-[420px] w-full items-center justify-center overflow-hidden rounded-[10px] border border-border bg-black">
-            {videoSrc ? (
-              isImageClip ? (
-                <img
-                  src={videoSrc}
-                  alt={activeSlot.title_vi}
-                  className="h-full w-full object-contain"
-                />
+          <div className="flex w-full items-center justify-center rounded-[10px] border border-border bg-stage p-2">
+            <div
+              className={[
+                "relative flex items-center justify-center overflow-hidden rounded-[8px] bg-black",
+                timeline.aspect === "16:9"
+                  ? "aspect-video max-h-[50dvh] w-full sm:max-h-[400px]"
+                  : timeline.aspect === "1:1"
+                    ? "aspect-square max-h-[48dvh] w-full max-w-[380px]"
+                    : "aspect-[9/16] h-[50dvh] max-h-[420px] max-w-full",
+              ].join(" ")}
+            >
+              {videoSrc ? (
+                isImageClip ? (
+                  <img
+                    src={videoSrc}
+                    alt={activeSlot.title_vi}
+                    className="h-full w-full object-contain"
+                  />
+                ) : (
+                  <video
+                    ref={videoRef}
+                    src={videoSrc}
+                    muted={Boolean(audioSrc)}
+                    playsInline
+                    onLoadedMetadata={(e) => {
+                      e.currentTarget.muted = Boolean(audioSrc);
+                      e.currentTarget.playbackRate = activeSpeed;
+                    }}
+                    onEnded={advanceNext}
+                    className="h-full w-full object-contain"
+                  >
+                    <track kind="captions" />
+                  </video>
+                )
               ) : (
-                <video
-                  ref={videoRef}
-                  src={videoSrc}
-                  muted={Boolean(audioSrc)}
-                  playsInline
-                  onLoadedMetadata={(e) => {
-                    e.currentTarget.muted = Boolean(audioSrc);
-                    e.currentTarget.playbackRate = activeSpeed;
-                  }}
-                  onEnded={advanceNext}
-                  className="h-full w-full object-contain"
-                >
+                <div className="flex flex-col items-center gap-2 px-4 text-center">
+                  <AppBadge
+                    variant="warning"
+                    label={`S${String(activeSlot.slot_index).padStart(2, "0")} chưa có clip`}
+                  />
+                  <p className="m-0 line-clamp-5 max-w-md text-xs text-white/80">
+                    {activeSlot.veo_prompt_en}
+                  </p>
+                </div>
+              )}
+
+              {activeSlot.voiceover_vi && (
+                <div className="pointer-events-none absolute right-3 bottom-3 left-3 flex justify-center">
+                  <span className="rounded-[8px] bg-black/75 px-2.5 py-1 text-center text-xs font-medium text-white sm:text-sm">
+                    {activeSlot.voiceover_vi}
+                  </span>
+                </div>
+              )}
+
+              {audioSrc && (
+                <audio ref={audioRef} src={audioSrc}>
                   <track kind="captions" />
-                </video>
-              )
-            ) : (
-              <div className="flex flex-col items-center gap-2 px-6 text-center">
-                <AppBadge
-                  variant="warning"
-                  label={`S${String(activeSlot.slot_index).padStart(2, "0")} chưa có clip`}
-                />
-                <p className="m-0 max-w-md text-xs text-zinc-300">{activeSlot.veo_prompt_en}</p>
-              </div>
-            )}
-
-            {activeSlot.voiceover_vi && (
-              <div className="pointer-events-none absolute right-4 bottom-4 left-4 flex justify-center">
-                <span className="rounded-[8px] bg-black/75 px-3 py-1.5 text-center text-sm font-medium text-white">
-                  {activeSlot.voiceover_vi}
-                </span>
-              </div>
-            )}
-
-            {audioSrc && (
-              <audio ref={audioRef} src={audioSrc}>
-                <track kind="captions" />
-              </audio>
-            )}
+                </audio>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -249,7 +262,7 @@ export function FlowFullPreviewDialog({
                     <span
                       className={[
                         "size-1.5 rounded-full",
-                        ready ? "bg-emerald-500" : "bg-amber-500",
+                        ready ? "bg-success" : "bg-warning",
                       ].join(" ")}
                     />
                   </div>

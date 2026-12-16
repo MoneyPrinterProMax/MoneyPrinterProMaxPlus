@@ -77,7 +77,7 @@ export function AppInput({
       )}
       <div
         className={[
-          "ui-transition flex h-8 items-center gap-2 rounded-[7px] px-2.5 text-xs",
+          "ui-transition flex h-10 items-center gap-2 rounded-[8px] px-2.5 text-base md:h-8 md:rounded-[7px] md:text-xs",
           variant === "bare"
             ? "bg-transparent border-0 px-0"
             : "border border-input bg-input-bg text-foreground hover:border-input-hover focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30",
@@ -106,7 +106,7 @@ export function AppInput({
           onChange={(event) => onChange?.(event.target.value)}
           onKeyDown={onKeyDown}
           className={[
-            "min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none",
+            "min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none md:text-xs",
             type === "number" ? "tabular-nums" : "",
           ]
             .filter(Boolean)
@@ -119,9 +119,13 @@ export function AppInput({
             aria-pressed={revealed}
             aria-label={revealed ? revealToggleLabel.hide : revealToggleLabel.show}
             onClick={() => setRevealed((prev) => !prev)}
-            className="shrink-0 rounded-[6px] p-1 text-muted-foreground hover:text-foreground"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground md:size-6"
           >
-            {revealed ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+            {revealed ? (
+              <EyeOff className="size-4 md:size-3.5" />
+            ) : (
+              <Eye className="size-4 md:size-3.5" />
+            )}
           </button>
         )}
         {iconRight && <span className="shrink-0 text-muted-foreground">{iconRight}</span>}

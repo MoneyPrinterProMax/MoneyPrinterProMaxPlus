@@ -43,6 +43,12 @@ class FacebookDefaultsRequest(BaseModel):
     default_mode: str = Field(default="auto", max_length=32)
 
 
+class PlatformCopyOverride(BaseModel):
+    title: str | None = Field(default=None, max_length=255)
+    description: str | None = Field(default=None, max_length=5000)
+    tags: list[str] | None = Field(default=None, max_length=30)
+
+
 class PublishTaskRequest(BaseModel):
     platforms: list[str] = Field(min_length=1)
     title: str = Field(default="", max_length=255)
@@ -53,6 +59,7 @@ class PublishTaskRequest(BaseModel):
     facebook_page_id: str = Field(default="", max_length=128)
     facebook_mode: str = Field(default="", max_length=32)
     video_file: str = Field(default="", max_length=1024)
+    platform_overrides: dict[str, PlatformCopyOverride] = Field(default_factory=dict)
 
 
 def _callback_html(title: str, detail: str, ok: bool) -> HTMLResponse:
@@ -199,4 +206,8 @@ def publish_task(task_id: str, body: PublishTaskRequest) -> dict[str, Any]:
         facebook_page_id=body.facebook_page_id,
         facebook_mode=body.facebook_mode,
         video_file=body.video_file,
+        platform_overrides={
+            key: val.model_dump(exclude_none=True)
+            for key, val in body.platform_overrides.items()
+        },
     )

@@ -183,7 +183,7 @@ export function IngredientsPage({
               { key: "global", label: INGREDIENT_SCOPE_VI.global },
             ]}
           />
-          <div className="w-48">
+          <div className="w-full sm:w-52">
             <AppInput
               type="search"
               placeholder="Tìm @tag hoặc tên..."
@@ -242,7 +242,15 @@ export function IngredientsPage({
               >
                 <div className="relative flex aspect-[16/9] items-center justify-center overflow-hidden rounded-t-[10px] border-b border-border bg-stage">
                   {thumbSrc ? (
-                    <img src={thumbSrc} alt={ing.name} className="h-full w-full object-cover" />
+                    <img
+                      src={thumbSrc}
+                      alt={ing.name}
+                      width={320}
+                      height={180}
+                      loading="lazy"
+                      decoding="async"
+                      className="h-full w-full object-cover"
+                    />
                   ) : (
                     <KindPlaceholderIcon kind={ing.kind} />
                   )}

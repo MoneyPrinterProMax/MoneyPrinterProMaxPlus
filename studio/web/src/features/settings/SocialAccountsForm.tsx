@@ -310,7 +310,7 @@ export function SocialAccountsForm({ serverId, backendInfo }: SocialAccountsForm
                 />
               </div>
 
-              <div className="flex items-end gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                 <div className="min-w-0 flex-1">
                   <AppInput
                     label="Redirect URI"
@@ -382,8 +382,8 @@ export function SocialAccountsForm({ serverId, backendInfo }: SocialAccountsForm
               </div>
 
               {ytPending && (
-                <div className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
-                  <div className="min-w-[220px] flex-1">
+                <div className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-end">
+                  <div className="min-w-0 flex-1">
                     <AppInput
                       label="URL callback dự phòng"
                       placeholder="Dán URL nếu trình duyệt không tự quay về"

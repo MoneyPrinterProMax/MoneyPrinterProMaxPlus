@@ -4,6 +4,7 @@ import {
   Columns2,
   Pause,
   Play,
+  Scan,
   SkipBack,
   SkipForward,
   Sparkles,
@@ -96,6 +97,7 @@ export function StageCanvasPanel({
   const a1AudioRef = useRef<HTMLAudioElement | null>(null);
   const a2AudioRef = useRef<HTMLAudioElement | null>(null);
   const [baySize, setBaySize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [showSafeZone, setShowSafeZone] = useState(false);
   const [dragState, setDragState] = useState<
     | {
         kind: "subtitle";
@@ -342,7 +344,7 @@ export function StageCanvasPanel({
       {/* True-Fit Monitor Viewport */}
       <div
         ref={bayRef}
-        className="relative flex min-h-[280px] flex-1 items-center justify-center overflow-hidden p-3.5"
+        className="relative flex h-[220px] items-center justify-center overflow-hidden p-2.5 sm:h-[260px] sm:p-3.5 md:h-auto md:min-h-0 md:flex-1"
       >
         {seamViewMode ? (
           activeSeam ? (
@@ -492,6 +494,7 @@ export function StageCanvasPanel({
                     origW: clip.width_pct,
                   });
                 }}
+                onPointerCancel={() => setDragState(null)}
                 style={{
                   left: `${clip.x_pct}%`,
                   top: `${clip.y_pct}%`,
@@ -499,7 +502,7 @@ export function StageCanvasPanel({
                   opacity: clip.opacity,
                   transform: "translate(-50%, -50%)",
                 }}
-                className="group absolute cursor-move rounded border border-white/50 shadow-md"
+                className="group absolute touch-none cursor-move rounded border border-white/50 shadow-md"
               >
                 {media.url &&
                   (media.mediaKind === "video" ? (
@@ -531,7 +534,8 @@ export function StageCanvasPanel({
                       origW: clip.width_pct,
                     });
                   }}
-                  className="absolute -bottom-1.5 -right-1.5 size-3 cursor-nwse-resize rounded-full border border-white bg-primary opacity-0 group-hover:opacity-100"
+                  onPointerCancel={() => setDragState(null)}
+                  className="absolute -right-2 -bottom-2 size-4 touch-none cursor-nwse-resize rounded-full border border-white bg-primary opacity-85 md:-right-1.5 md:-bottom-1.5 md:size-3 md:opacity-0 md:group-hover:opacity-100"
                 />
               </div>
             ))}
@@ -551,6 +555,7 @@ export function StageCanvasPanel({
                     origW: timeline.subtitle_style.max_width_pct,
                   });
                 }}
+                onPointerCancel={() => setDragState(null)}
                 style={{
                   left: `${timeline.subtitle_style.x_pct}%`,
                   top: `${timeline.subtitle_style.y_pct}%`,
@@ -560,7 +565,7 @@ export function StageCanvasPanel({
                   fontSize: `${Math.max(12, Math.round(timeline.subtitle_style.font_size * 0.28))}px`,
                   textShadow: `0 1px 4px ${timeline.subtitle_style.stroke_color}`,
                 }}
-                className="group absolute cursor-move rounded border border-dashed border-white/40 px-2 py-1 text-center font-bold leading-snug hover:border-primary"
+                className="group absolute touch-none cursor-move rounded border border-dashed border-white/40 px-2 py-1 text-center font-bold leading-snug hover:border-primary"
               >
                 <span>{activeCue?.text || "Vị trí phụ đề (kéo thả)"}</span>
                 <span
@@ -577,8 +582,26 @@ export function StageCanvasPanel({
                       origW: timeline.subtitle_style.max_width_pct,
                     });
                   }}
-                  className="absolute -right-1 top-1/2 size-2.5 -translate-y-1/2 cursor-ew-resize rounded-full bg-white opacity-0 group-hover:opacity-100"
+                  onPointerCancel={() => setDragState(null)}
+                  className="absolute top-1/2 -right-2 size-4 -translate-y-1/2 touch-none cursor-ew-resize rounded-full border border-black/40 bg-white opacity-85 md:-right-1 md:size-2.5 md:opacity-0 md:group-hover:opacity-100"
                 />
+              </div>
+            )}
+
+            {showSafeZone && timeline.aspect === "9:16" && (
+              <div
+                aria-hidden="true"
+                style={{
+                  top: "14.06%",
+                  bottom: "35%",
+                  left: "6.48%",
+                  right: "17.59%",
+                }}
+                className="pointer-events-none absolute z-20 rounded-[6px] border border-dashed border-sky-400/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]"
+              >
+                <span className="absolute top-1 left-1 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] font-medium text-sky-300">
+                  Safe Zone Reels · Shorts · TikTok
+                </span>
               </div>
             )}
           </div>
@@ -598,13 +621,13 @@ export function StageCanvasPanel({
       </div>
 
       {/* Integrated Bottom Transport Bar */}
-      <div className="flex h-10 shrink-0 items-center gap-2 border-t border-border bg-sidebar px-3">
+      <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-border bg-sidebar px-2.5 py-1.5 sm:h-10 sm:flex-nowrap sm:px-3 sm:py-0">
         <div className="flex items-center gap-0.5">
           <button
             type="button"
             aria-label="Về đầu"
             onClick={() => onSeek(0)}
-            className="rounded p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="inline-flex size-8 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground sm:size-7"
           >
             <SkipBack className="size-3.5" />
           </button>
@@ -612,7 +635,7 @@ export function StageCanvasPanel({
             type="button"
             aria-label="Lùi 1 khung"
             onClick={() => onSeek(Math.max(0, currentTimeSec - 0.1))}
-            className="rounded p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="inline-flex size-8 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground sm:size-7"
           >
             <ChevronLeft className="size-3.5" />
           </button>
@@ -620,7 +643,7 @@ export function StageCanvasPanel({
             type="button"
             aria-label={isPlaying ? "Tạm dừng" : "Phát"}
             onClick={onTogglePlay}
-            className="mx-0.5 inline-flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground hover:bg-primary-hover"
+            className="mx-0.5 inline-flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground hover:bg-primary-hover sm:size-7"
           >
             {isPlaying ? (
               <Pause className="size-3.5" />
@@ -632,7 +655,7 @@ export function StageCanvasPanel({
             type="button"
             aria-label="Tiến 1 khung"
             onClick={() => onSeek(Math.min(timeline.total_duration, currentTimeSec + 0.1))}
-            className="rounded p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="inline-flex size-8 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground sm:size-7"
           >
             <ChevronRight className="size-3.5" />
           </button>
@@ -640,7 +663,7 @@ export function StageCanvasPanel({
             type="button"
             aria-label="Về cuối"
             onClick={() => onSeek(timeline.total_duration)}
-            className="rounded p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="inline-flex size-8 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground sm:size-7"
           >
             <SkipForward className="size-3.5" />
           </button>
@@ -654,27 +677,49 @@ export function StageCanvasPanel({
           value={Math.min(timeline.total_duration, currentTimeSec)}
           aria-label="Kim thời gian"
           onChange={(e) => onSeek(Number(e.target.value))}
-          className="h-1.5 min-w-[90px] flex-1 accent-primary"
+          className="order-last h-2 w-full accent-primary sm:order-none sm:h-1.5 sm:w-auto sm:min-w-[90px] sm:flex-1"
         />
 
-        <span className="tabular-nums shrink-0 font-mono text-[11px] text-muted-foreground">
-          {formatClock(currentTimeSec)} / {formatClock(timeline.total_duration)}
-        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="tabular-nums shrink-0 font-mono text-[11px] text-muted-foreground">
+            {formatClock(currentTimeSec)} / {formatClock(timeline.total_duration)}
+          </span>
 
-        <button
-          type="button"
-          aria-pressed={seamViewMode}
-          onClick={onToggleSeamView}
-          className={[
-            "ui-transition inline-flex h-7 shrink-0 items-center gap-1 rounded-[7px] border px-2 text-[11px] font-medium",
-            seamViewMode
-              ? "border-primary bg-accent-soft text-accent-fg"
-              : "border-border bg-secondary text-foreground hover:bg-secondary-hover",
-          ].join(" ")}
-        >
-          <Columns2 className="size-3.5" />
-          <span className="hidden sm:inline">So khớp nối</span>
-        </button>
+          {timeline.aspect === "9:16" && (
+            <button
+              type="button"
+              aria-label="Vùng an toàn đăng đa nền tảng"
+              aria-pressed={showSafeZone}
+              title="Khung an toàn Reels · Shorts · TikTok"
+              onClick={() => setShowSafeZone((v) => !v)}
+              className={[
+                "ui-transition inline-flex h-8 shrink-0 items-center gap-1 rounded-[7px] border px-2 text-[11px] font-medium sm:h-7",
+                showSafeZone
+                  ? "border-primary bg-accent-soft text-accent-fg"
+                  : "border-border bg-secondary text-foreground hover:bg-secondary-hover",
+              ].join(" ")}
+            >
+              <Scan className="size-3.5" />
+              <span className="hidden md:inline">Vùng an toàn</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            aria-label="So khớp điểm nối"
+            aria-pressed={seamViewMode}
+            onClick={onToggleSeamView}
+            className={[
+              "ui-transition inline-flex h-8 shrink-0 items-center gap-1 rounded-[7px] border px-2 text-[11px] font-medium sm:h-7",
+              seamViewMode
+                ? "border-primary bg-accent-soft text-accent-fg"
+                : "border-border bg-secondary text-foreground hover:bg-secondary-hover",
+            ].join(" ")}
+          >
+            <Columns2 className="size-3.5" />
+            <span className="hidden sm:inline">So khớp nối</span>
+          </button>
+        </div>
       </div>
     </div>
   );

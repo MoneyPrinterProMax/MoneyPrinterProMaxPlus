@@ -27,6 +27,7 @@ import {
   type TimelineSummary,
 } from "../../shared/api";
 import { VI } from "../../shared/i18n";
+import { formatPlatformFullLabel } from "../tasks/utils/publishPlatforms";
 
 type HubFilter = "all" | "flow" | "publish" | "events";
 
@@ -277,7 +278,8 @@ export function AgentHubPage({
                           {draft?.title || task.task_id}
                         </span>
                         <span className="truncate text-muted-foreground">
-                          {(draft?.platforms || []).join(", ") || "Kênh đã liên kết"}
+                          {(draft?.platforms || []).map(formatPlatformFullLabel).join(" · ") ||
+                            "Kênh đã liên kết"}
                         </span>
                       </div>
                       <AppButton

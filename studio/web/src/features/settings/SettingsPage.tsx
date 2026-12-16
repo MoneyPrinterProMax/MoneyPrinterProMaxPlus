@@ -259,7 +259,7 @@ export function SettingsPage({
             aria-pressed={active}
             onClick={() => onThemeChange(opt.key)}
             className={[
-              "ui-transition inline-flex h-6 flex-1 items-center justify-center gap-1 rounded-[6px] px-2 text-xs whitespace-nowrap",
+              "ui-transition inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-[6px] px-2 text-xs whitespace-nowrap md:h-6",
               active
                 ? "border border-border bg-card font-semibold text-foreground"
                 : "border border-transparent font-medium text-muted-foreground hover:text-foreground",
@@ -331,7 +331,7 @@ export function SettingsPage({
                     {item.dot && (
                       <span
                         aria-hidden="true"
-                        className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                        className="size-1.5 shrink-0 rounded-full bg-success"
                       />
                     )}
                     <span className="truncate">{item.badge}</span>

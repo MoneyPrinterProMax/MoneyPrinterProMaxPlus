@@ -869,6 +869,10 @@ def update_project(project_id: str, patch: dict[str, Any]) -> dict[str, Any]:
             if not next_name:
                 raise StudioHttpError(400, "Tên dự án không được để trống", "INVALID_PROJECT_NAME")
             proj["name"] = next_name
+        if "template_id" in patch and patch["template_id"] is not None:
+            cand_tpl = str(patch["template_id"]).strip()
+            if cand_tpl in PROJECT_TEMPLATES:
+                proj["template_id"] = cand_tpl
         if "description" in patch and patch["description"] is not None:
             proj["description"] = str(patch["description"]).strip()[:240]
         if "visual_style_prompt" in patch and patch["visual_style_prompt"] is not None:

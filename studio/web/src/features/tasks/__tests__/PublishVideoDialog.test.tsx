@@ -1,0 +1,243 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as api from "../../../shared/api";
+import * as tauri from "../../../shared/tauri";
+import { PublishVideoDialog } from "../dialog/PublishVideoDialog";
+import {
+  evaluatePublishPreflight,
+  formatPlatformShortLabel,
+  parseTagsInput,
+} from "../utils/publishPlatforms";
+
+function renderWithQuery(ui: React.ReactNode) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+}
+
+describe("publishPlatforms utilities", () => {
+  it("maps platform badges without falling back unknown platforms to FB", () => {
+    expect(formatPlatformShortLabel("youtube")).toBe("YT");
+    expect(formatPlatformShortLabel("facebook")).toBe("FB");
+    expect(formatPlatformShortLabel("tiktok")).toBe("TT");
+    expect(formatPlatformShortLabel("instagram_reels")).toBe("IG");
+  });
+
+  it("validates aspect ratio and duration preflight rules for Reels and Shorts", () => {
+    const mismatch = evaluatePublishPreflight({
+      aspect: "16:9",
+      durationSec: 120,
+      useYoutube: true,
+      useFacebook: true,
+      facebookMode: "reels",
+      title: "Video ngang #shorts",
+      description: "",
+    });
+    expect(mismatch.warnings).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("Facebook Reels yêu cầu khung dọc 9:16"),
+        expect.stringContaining("Facebook Reels giới hạn tối đa 90s"),
+        expect.stringContaining("đang gắn #shorts"),
+      ]),
+    );
+    expect(parseTagsInput("#shorts, timelapse, #Shorts, dondep")).toEqual([
+      "shorts",
+      "timelapse",
+      "dondep",
+    ]);
+  });
+});
+
+describe("PublishVideoDialog multi-platform & MCP draft integrity", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("preserves MCP publish_draft platforms and privacy when both YT and FB are connected", async () => {
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: true,
+        client_id: "cid",
+        has_client_secret: true,
+        channel_id: "ch1",
+        channel_title: "Kênh YT",
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: true,
+        app_id: "app1",
+        has_app_secret: false,
+        default_page_id: "pg_default",
+        default_mode: "auto",
+        pages: [{ id: "pg_default", name: "Fanpage Chính" }],
+      },
+    });
+    vi.spyOn(api, "fetchTaskLive").mockResolvedValue({
+      task_id: "task_mcp_1",
+      task: {
+        task_id: "task_mcp_1",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_mcp_1/final-1.mp4"],
+      },
+      task_dir: "/tasks/task_mcp_1",
+      local_files: ["final-1.mp4"],
+      next_seq: 0,
+      lines: [],
+    });
+    const publishSpy = vi.spyOn(api, "publishTaskVideo").mockResolvedValue({
+      task_id: "task_mcp_1",
+      platforms: ["facebook"],
+      video_file: "final-1.mp4",
+      cross_post_state: "pending",
+    });
+
+    renderWithQuery(
+      <PublishVideoDialog
+        open
+        serverId="local"
+        taskId="task_mcp_1"
+        paramsSnapshot={{ video_aspect: "9:16", video_subject: "Dọn hiên gỗ" }}
+        publishDraft={{
+          platforms: ["facebook"],
+          title: "Nháp chỉ đăng Facebook",
+          description: "Caption nháp MCP #reels",
+          tags: ["dondep", "asmr"],
+          youtube_privacy: "unlisted",
+          youtube_made_for_kids: null,
+          facebook_page_id: "",
+          facebook_mode: "reels",
+          video_file: "/tasks/task_mcp_1/final-1.mp4",
+          staged_by: "mcp",
+          staged_at: 100,
+        }}
+        projectSocialDefaults={{
+          youtube_privacy: "private",
+          facebook_page_id: "pg_default",
+          facebook_mode: "auto",
+          default_hashtags: ["defaulttag"],
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const ytSwitch = await screen.findByRole("switch", { name: "YouTube" });
+    const fbSwitch = await screen.findByRole("switch", { name: "Facebook Fanpage" });
+    expect(ytSwitch).toHaveAttribute("aria-checked", "false");
+    expect(fbSwitch).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: /Đăng ngay/ }));
+
+    await waitFor(() => {
+      expect(publishSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(publishSpy).toHaveBeenCalledWith(
+      "task_mcp_1",
+      expect.objectContaining({
+        platforms: ["facebook"],
+        title: "Nháp chỉ đăng Facebook",
+        youtube_privacy: "unlisted",
+        facebook_mode: "reels",
+        facebook_page_id: "pg_default",
+        tags: ["dondep", "asmr"],
+      }),
+    );
+  });
+
+  it("supports custom Facebook caption override and single-platform retry on partial failure", async () => {
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: true,
+        client_id: "cid",
+        has_client_secret: true,
+        channel_id: "ch1",
+        channel_title: "Kênh YT",
+        default_privacy: "public",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: true,
+        app_id: "app1",
+        has_app_secret: false,
+        default_page_id: "pg1",
+        default_mode: "reels",
+        pages: [{ id: "pg1", name: "Page 1" }],
+      },
+    });
+    vi.spyOn(api, "fetchTaskLive").mockResolvedValue({
+      task_id: "task_partial_2",
+      task: {
+        task_id: "task_partial_2",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_partial_2/final-1.mp4"],
+        cross_post_state: "failed",
+        cross_post_results: [
+          { platform: "youtube", success: true, url: "https://youtu.be/ok1" },
+          { platform: "facebook", success: false, error: "Token hết hạn" },
+        ],
+      },
+      task_dir: "/tasks/task_partial_2",
+      local_files: ["final-1.mp4"],
+      next_seq: 0,
+      lines: [],
+    });
+    const publishSpy = vi.spyOn(api, "publishTaskVideo").mockResolvedValue({
+      task_id: "task_partial_2",
+      platforms: ["facebook"],
+      video_file: "final-1.mp4",
+      cross_post_state: "pending",
+    });
+
+    renderWithQuery(
+      <PublishVideoDialog
+        open
+        serverId="local"
+        taskId="task_partial_2"
+        paramsSnapshot={{ video_aspect: "16:9", video_subject: "Kiến thức 16:9" }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Preflight warning appears because facebook default_mode is reels on a 16:9 video
+    expect(await screen.findByText(/Facebook Reels yêu cầu khung dọc 9:16/)).toBeInTheDocument();
+
+    // Enable per-platform Facebook caption override
+    fireEvent.click(screen.getByRole("switch", { name: "Caption riêng cho Facebook" }));
+    fireEvent.change(screen.getByPlaceholderText("Caption ngắn riêng cho Facebook Reels..."), {
+      target: { value: "Caption riêng gửi cho Fanpage" },
+    });
+
+    // Click "Thử lại" on the failed Facebook channel only
+    fireEvent.click(screen.getByRole("button", { name: /Thử lại/ }));
+
+    await waitFor(() => {
+      expect(publishSpy).toHaveBeenCalledWith(
+        "task_partial_2",
+        expect.objectContaining({
+          platforms: ["facebook"],
+          platform_overrides: {
+            facebook: { description: "Caption riêng gửi cho Fanpage" },
+          },
+        }),
+      );
+    });
+  });
+});

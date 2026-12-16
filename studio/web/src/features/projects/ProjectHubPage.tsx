@@ -23,6 +23,13 @@ interface ProjectHubPageProps {
   onEditProject: (projectId: string) => void;
 }
 
+const TEMPLATE_BADGES: Record<string, string> = {
+  koc_review: "KOC Review",
+  timelapse_makeover: "Timelapse ASMR",
+  story_horizontal: "Kiến thức 16:9",
+  blank: "Tùy chỉnh",
+};
+
 export function ProjectHubPage({
   projects,
   activeProjectId,
@@ -67,7 +74,7 @@ export function ProjectHubPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="ui-transition flex h-8 w-48 items-center gap-1.5 rounded-[7px] border border-input bg-input-bg px-2.5 text-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30">
+          <div className="ui-transition flex h-9 w-44 items-center gap-1.5 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30 sm:w-52 md:h-8 md:rounded-[7px]">
             <Search className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               type="search"
@@ -77,7 +84,7 @@ export function ProjectHubPage({
               placeholder="Tìm dự án..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+              className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none md:text-xs"
             />
           </div>
           <AppButton
@@ -148,13 +155,18 @@ export function ProjectHubPage({
                       aria-label={`Thiết lập dự án ${proj.name}`}
                       title="Cấu hình dự án"
                       onClick={() => onEditProject(proj.id)}
-                      className="ui-transition inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] border border-border bg-muted text-muted-foreground hover:bg-secondary hover:text-foreground"
+                      className="ui-transition inline-flex size-10 shrink-0 items-center justify-center rounded-[8px] border border-border bg-muted text-muted-foreground hover:bg-secondary hover:text-foreground md:size-8"
                     >
-                      <Settings className="size-3.5" />
+                      <Settings className="size-4 md:size-3.5" />
                     </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <AppBadge
+                      size="sm"
+                      variant="soft"
+                      label={TEMPLATE_BADGES[proj.template_id] ?? proj.template_id}
+                    />
                     <AppBadge size="sm" variant="outline" label={aspect} />
                     <AppBadge size="sm" variant="outline" label={resolution} />
                     <AppBadge size="sm" variant="neutral" label={`~${duration}s`} />
@@ -168,6 +180,18 @@ export function ProjectHubPage({
                       iconLeft={<Sparkles className="size-3" />}
                       label={genLabel}
                     />
+                    {proj.social_defaults?.facebook_mode === "reels" && (
+                      <AppBadge size="sm" variant="outline" label="FB Reels" />
+                    )}
+                    {proj.social_defaults?.facebook_mode === "video" && (
+                      <AppBadge size="sm" variant="outline" label="FB Video" />
+                    )}
+                    {proj.social_defaults?.youtube_privacy === "public" && (
+                      <AppBadge size="sm" variant="outline" label="YT Công khai" />
+                    )}
+                    {proj.social_defaults?.youtube_privacy === "unlisted" && (
+                      <AppBadge size="sm" variant="outline" label="YT Không công khai" />
+                    )}
                   </div>
 
                   {projectIngredients.length > 0 && (

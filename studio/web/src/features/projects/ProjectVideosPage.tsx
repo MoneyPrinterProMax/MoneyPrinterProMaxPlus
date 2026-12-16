@@ -9,6 +9,7 @@ import {
   Plus,
   Settings,
   Share2,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -38,6 +39,7 @@ import { type BackendInfo, openExternalUrl, resolveMediaSrc } from "../../shared
 import { toast } from "../../shared/toastStore";
 import { FlowIngredientPicker } from "../canvas/FlowIngredientPicker";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
+import { formatPlatformShortLabel } from "../tasks/utils/publishPlatforms";
 
 interface ProjectVideosPageProps {
   serverId: string;
@@ -49,6 +51,7 @@ interface ProjectVideosPageProps {
   onEditProject: () => void;
   onCreateIngredient?: (onCreated?: (saved: StudioIngredient) => void) => void;
   onOpenIngredients: () => void;
+  onOpenQuickStudio?: () => void;
   onOpenSocialSettings: () => void;
 }
 
@@ -200,6 +203,7 @@ export function ProjectVideosPage({
   onEditProject,
   onCreateIngredient,
   onOpenIngredients,
+  onOpenQuickStudio,
   onOpenSocialSettings,
 }: ProjectVideosPageProps) {
   const queryClient = useQueryClient();
@@ -465,9 +469,9 @@ export function ProjectVideosPage({
             aria-label="Cấu hình dự án"
             title="Cấu hình dự án"
             onClick={onEditProject}
-            className="ui-transition inline-flex size-7 items-center justify-center rounded-[7px] border border-border bg-muted text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="ui-transition inline-flex size-9 items-center justify-center rounded-[7px] border border-border bg-muted text-muted-foreground hover:bg-secondary hover:text-foreground md:size-7"
           >
-            <Settings className="size-3.5" />
+            <Settings className="size-4 md:size-3.5" />
           </button>
         </div>
 
@@ -483,6 +487,16 @@ export function ProjectVideosPage({
               { key: "published", label: "Đã đăng" },
             ]}
           />
+          {onOpenQuickStudio && (
+            <AppButton
+              size="sm"
+              variant="outline"
+              iconLeft={<Sparkles className="size-3.5" />}
+              onClick={onOpenQuickStudio}
+            >
+              Stock · Phụ đề
+            </AppButton>
+          )}
           <AppButton
             size="sm"
             variant="primary"
@@ -511,9 +525,9 @@ export function ProjectVideosPage({
               </AppButton>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs tabular-nums">
-                <thead>
+            <div className="md:overflow-x-auto">
+              <table className="block w-full border-collapse text-xs tabular-nums md:table">
+                <thead className="hidden md:table-header-group">
                   <tr className="border-b border-border bg-muted text-left text-xs font-medium text-muted-foreground">
                     <th scope="col" className="px-3 py-2">
                       Video
@@ -535,14 +549,17 @@ export function ProjectVideosPage({
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border">
+                <tbody className="block divide-y divide-border md:table-row-group">
                   {filteredRows.map((row) => {
                     const confirmDel = confirmDeleteKey === row.key;
                     const busyDel = deleteBusyKey === row.key;
                     const timelineRow = row.timeline;
                     return (
-                      <tr key={row.key} className="ui-transition hover:bg-muted/60">
-                        <td className="px-3 py-2">
+                      <tr
+                        key={row.key}
+                        className="ui-transition flex flex-col gap-2.5 p-3 hover:bg-muted/60 md:table-row md:p-0"
+                      >
+                        <td className="block p-0 md:table-cell md:px-3 md:py-2">
                           {editingKey === row.key ? (
                             <div>
                               <form
@@ -568,7 +585,7 @@ export function ProjectVideosPage({
                                       cancelRenameRow();
                                     }
                                   }}
-                                  className="ui-transition h-8 w-52 max-w-full rounded-[7px] border border-input bg-input-bg px-2.5 text-[13px] font-medium text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none sm:w-64"
+                                  className="ui-transition h-9 w-52 max-w-full rounded-[7px] border border-input bg-input-bg px-2.5 text-base font-medium text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none sm:w-64 md:h-8 md:text-[13px]"
                                 />
                                 <AppButton
                                   type="submit"
@@ -593,12 +610,12 @@ export function ProjectVideosPage({
                               </div>
                             </div>
                           ) : (
-                            <div className="flex items-start gap-1.5">
+                            <div className="flex items-start justify-between gap-1.5 md:justify-start">
                               {timelineRow ? (
                                 <button
                                   type="button"
                                   onClick={() => onOpenTimeline(timelineRow.id)}
-                                  className="group text-left"
+                                  className="group min-w-0 text-left"
                                 >
                                   <div className="font-semibold text-foreground group-hover:text-primary">
                                     {row.title}
@@ -608,7 +625,7 @@ export function ProjectVideosPage({
                                   </div>
                                 </button>
                               ) : (
-                                <div>
+                                <div className="min-w-0">
                                   <div className="font-semibold text-foreground">{row.title}</div>
                                   <div className="text-[11px] text-muted-foreground">
                                     {row.subtitle}
@@ -620,7 +637,7 @@ export function ProjectVideosPage({
                                 aria-label={`Đổi tên ${row.title}`}
                                 title="Đổi tên video"
                                 onClick={() => startRenameRow(row)}
-                                className="ui-transition mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-[7px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                                className="ui-transition inline-flex size-8 shrink-0 items-center justify-center rounded-[7px] text-muted-foreground hover:bg-secondary hover:text-foreground md:mt-0.5 md:size-7"
                               >
                                 <Pencil className="size-3.5" />
                               </button>
@@ -628,14 +645,17 @@ export function ProjectVideosPage({
                           )}
                         </td>
 
-                        <td className="px-3 py-2 font-medium text-foreground">{row.scenesText}</td>
+                        <td className="inline-flex items-center gap-1.5 p-0 font-medium text-foreground md:table-cell md:px-3 md:py-2">
+                          <span className="text-[11px] text-muted-foreground md:hidden">Cảnh:</span>
+                          <span>{row.scenesText}</span>
+                        </td>
 
-                        <td className="px-3 py-2">
+                        <td className="inline-flex items-center gap-1.5 p-0 md:table-cell md:px-3 md:py-2">
                           <AppBadge size="sm" variant={row.statusVariant} label={row.statusLabel} />
                         </td>
 
-                        <td className="px-3 py-2">
-                          <div className="flex w-32 items-center gap-2">
+                        <td className="block p-0 md:table-cell md:px-3 md:py-2">
+                          <div className="flex w-full items-center gap-2 md:w-32">
                             <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary">
                               <div
                                 style={{ width: `${row.progress}%` }}
@@ -644,7 +664,7 @@ export function ProjectVideosPage({
                                   row.statusVariant === "danger"
                                     ? "bg-destructive"
                                     : row.isDone
-                                      ? "bg-emerald-500"
+                                      ? "bg-success"
                                       : "bg-primary",
                                 ].join(" ")}
                               />
@@ -655,7 +675,7 @@ export function ProjectVideosPage({
                           </div>
                         </td>
 
-                        <td className="px-3 py-2">
+                        <td className="block p-0 md:table-cell md:px-3 md:py-2">
                           <div className="inline-flex flex-wrap items-center gap-1.5">
                             <AppBadge
                               size="sm"
@@ -670,14 +690,14 @@ export function ProjectVideosPage({
                                 iconRight={<ExternalLink className="size-3" />}
                                 onClick={() => void openExternalUrl(entry.url)}
                               >
-                                {entry.platform === "youtube" ? "YT" : "FB"}
+                                {formatPlatformShortLabel(entry.platform)}
                               </AppButton>
                             ))}
                           </div>
                         </td>
 
-                        <td className="px-3 py-2 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                        <td className="block p-0 md:table-cell md:px-3 md:py-2 md:text-right">
+                          <div className="flex flex-wrap items-center gap-1.5 md:inline-flex md:justify-end">
                             {timelineRow && (
                               <AppButton
                                 size="sm"

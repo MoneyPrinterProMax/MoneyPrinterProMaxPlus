@@ -1,5 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AppBadge } from "../../components/ui/AppBadge";
+import { AppButton } from "../../components/ui/AppButton";
 import {
   type BootstrapInfo,
   type CatalogsResponse,
@@ -33,6 +36,7 @@ interface StudioPageProps {
   activeProject?: StudioProject | null;
   ingredients?: StudioIngredient[];
   remixSeed?: { seq: number; params: TaskVideoPayload; ingredientIds: string[] } | null;
+  onBackToVideos?: () => void;
   onOpenSocialSettings?: () => void;
 }
 
@@ -44,6 +48,7 @@ export function StudioPage({
   activeProject = null,
   ingredients = [],
   remixSeed = null,
+  onBackToVideos,
   onOpenSocialSettings,
 }: StudioPageProps) {
   const queryClient = useQueryClient();
@@ -201,14 +206,37 @@ export function StudioPage({
 
   return (
     <>
-      <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2">
-        <h1 className="m-0 text-xl font-semibold tracking-[-0.02em] text-foreground">
-          {VI.appTitle}
-        </h1>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onBackToVideos && (
+            <AppButton
+              size="sm"
+              variant="ghost"
+              iconLeft={<ArrowLeft className="size-3.5" />}
+              onClick={onBackToVideos}
+            >
+              Video dự án
+            </AppButton>
+          )}
+          <h1 className="m-0 text-base font-semibold tracking-[-0.01em] text-foreground">
+            Dựng nhanh Stock · TTS · Phụ đề
+          </h1>
+        </div>
         {activeProject && (
-          <span className="text-xs font-medium text-muted-foreground">
-            {VI.projectLabel}: {activeProject.name}
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <AppBadge
+              size="sm"
+              variant="outline"
+              label={`${VI.projectLabel}: ${activeProject.name}`}
+            />
+            <AppBadge
+              size="sm"
+              variant="neutral"
+              label={String(
+                params.video_aspect || activeProject.default_params?.video_aspect || "9:16",
+              )}
+            />
+          </div>
         )}
       </div>
 

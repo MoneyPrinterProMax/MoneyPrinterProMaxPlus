@@ -555,6 +555,12 @@ export interface SocialAccountsSummary {
   };
 }
 
+export interface PlatformCopyOverride {
+  title?: string;
+  description?: string;
+  tags?: string[];
+}
+
 export interface PublishTaskPayload {
   platforms: Array<"youtube" | "facebook">;
   title: string;
@@ -565,6 +571,7 @@ export interface PublishTaskPayload {
   facebook_page_id?: string;
   facebook_mode?: string;
   video_file?: string;
+  platform_overrides?: Partial<Record<"youtube" | "facebook", PlatformCopyOverride>>;
 }
 
 export const fetchSocialAccounts = () =>
@@ -864,6 +871,7 @@ export const patchProject = (
   projectId: string,
   payload: {
     name?: string;
+    template_id?: string;
     description?: string;
     visual_style_prompt?: string;
     flow_instructions?: string;

@@ -36,6 +36,7 @@ import {
 import { toast } from "../../shared/toastStore";
 import { PublishVideoDialog } from "./dialog/PublishVideoDialog";
 import { TaskDeleteDialog } from "./dialog/TaskDeleteDialog";
+import { formatPlatformShortLabel } from "./utils/publishPlatforms";
 import { getTaskStateBadge } from "./utils/taskStatus";
 
 interface TasksPageProps {
@@ -233,9 +234,9 @@ export function TasksPage({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs tabular-nums">
-              <thead>
+          <div className="md:overflow-x-auto">
+            <table className="block w-full border-collapse text-xs tabular-nums md:table">
+              <thead className="hidden md:table-header-group">
                 <tr className="border-b border-border bg-muted text-left text-xs font-medium text-muted-foreground">
                   <th scope="col" className="px-3 py-2">
                     Mã
@@ -260,7 +261,7 @@ export function TasksPage({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border">
+              <tbody className="block divide-y divide-border md:table-row-group">
                 {filteredTasks.map((task) => {
                   const badge = getTaskStateBadge(task.state);
                   const link = taskLinks[task.task_id];
@@ -288,25 +289,33 @@ export function TasksPage({
                     (item) => item.success && Boolean(item.url),
                   );
                   return (
-                    <tr key={task.task_id} className="ui-transition hover:bg-muted/60">
-                      <td className="px-3 py-2 font-mono text-xs text-muted-foreground">
+                    <tr
+                      key={task.task_id}
+                      className="ui-transition flex flex-col gap-2 p-3 hover:bg-muted/60 md:table-row md:p-0"
+                    >
+                      <td className="block p-0 font-mono text-[11px] text-muted-foreground md:table-cell md:px-3 md:py-2 md:text-xs">
                         {task.task_id.slice(0, 12)}
                       </td>
-                      <td className="max-w-xs truncate px-3 py-2 font-medium text-foreground">
+                      <td className="block p-0 font-semibold text-foreground md:table-cell md:max-w-xs md:truncate md:px-3 md:py-2 md:font-medium">
                         {subject}
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="inline-flex items-center gap-1.5 p-0 md:table-cell md:px-3 md:py-2">
                         {linkedProject ? (
                           <AppBadge size="sm" variant="outline" label={linkedProject.name} />
                         ) : (
-                          <span className="text-muted-foreground">-</span>
+                          <span className="hidden text-muted-foreground md:inline">-</span>
                         )}
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="inline-flex items-center gap-1.5 p-0 md:table-cell md:px-3 md:py-2">
                         <AppBadge size="sm" variant={badge.variant} label={badge.label} />
                       </td>
-                      <td className="px-3 py-2 font-medium text-foreground">{task.progress}%</td>
-                      <td className="px-3 py-2">
+                      <td className="inline-flex items-center gap-1.5 p-0 font-medium text-foreground md:table-cell md:px-3 md:py-2">
+                        <span className="text-[11px] text-muted-foreground md:hidden">
+                          Tiến độ:
+                        </span>
+                        <span>{task.progress}%</span>
+                      </td>
+                      <td className="block p-0 md:table-cell md:px-3 md:py-2">
                         <div className="inline-flex flex-wrap items-center gap-1.5">
                           {crossPostLabel ? (
                             <AppBadge
@@ -323,7 +332,7 @@ export function TasksPage({
                           ) : link?.publish_draft ? (
                             <AppBadge size="sm" variant="default" label={VI.publishDraftBadge} />
                           ) : (
-                            <span className="text-muted-foreground">-</span>
+                            <span className="hidden text-muted-foreground md:inline">-</span>
                           )}
                           {crossLinks.map((entry) => (
                             <AppButton
@@ -333,13 +342,13 @@ export function TasksPage({
                               iconRight={<ExternalLink className="size-3" />}
                               onClick={() => void openExternalUrl(entry.url ?? "")}
                             >
-                              {entry.platform === "youtube" ? "YT" : "FB"}
+                              {formatPlatformShortLabel(entry.platform)}
                             </AppButton>
                           ))}
                         </div>
                       </td>
-                      <td className="px-3 py-2 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                      <td className="block p-0 md:table-cell md:px-3 md:py-2 md:text-right">
+                        <div className="flex flex-wrap items-center gap-1.5 md:inline-flex md:justify-end">
                           {hasVideo && (
                             <AppButton
                               size="sm"

@@ -127,17 +127,20 @@ export function FlowIngredientPicker({
             key={ing.id}
             className={[
               "inline-flex items-center gap-1 rounded-full border border-border bg-card text-foreground",
-              compact ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px] font-medium",
+              compact
+                ? "px-2 py-0.5 text-[11px] md:px-1.5 md:text-[10px]"
+                : "px-2.5 py-0.5 text-xs font-medium md:px-2 md:text-[11px]",
             ].join(" ")}
           >
             {thumb && (
               <img
                 src={thumb}
                 alt={ing.name}
-                width={14}
-                height={14}
+                width={16}
+                height={16}
                 loading="lazy"
-                className="size-3.5 shrink-0 rounded-full object-cover"
+                decoding="async"
+                className="size-4 shrink-0 rounded-full object-cover"
               />
             )}
             <button
@@ -145,10 +148,10 @@ export function FlowIngredientPicker({
               aria-label={`Chép tên ${ing.tag}`}
               title={`Chép tên trùng Flow: ${ing.tag}`}
               onClick={() => void handleCopyTag(ing.tag)}
-              className="ui-transition inline-flex items-center gap-0.5 rounded px-0.5 font-medium hover:text-primary"
+              className="ui-transition inline-flex min-h-7 items-center gap-0.5 rounded px-1 font-medium hover:text-primary md:min-h-6"
             >
               <span>@{ing.tag}</span>
-              {copiedTag === ing.tag && <Check className="size-2.5 text-primary" />}
+              {copiedTag === ing.tag && <Check className="size-3 text-primary" />}
             </button>
             {downloadHref && (
               <button
@@ -158,18 +161,18 @@ export function FlowIngredientPicker({
                 onClick={() =>
                   void handleDownloadIngredient(downloadHref, ingredientDownloadFilename(ing))
                 }
-                className="ui-transition inline-flex size-3.5 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+                className="ui-transition inline-flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground md:size-6"
               >
-                <Download className="size-2.5" />
+                <Download className="size-3" />
               </button>
             )}
             <button
               type="button"
               aria-label={`Bỏ @${ing.tag}`}
               onClick={() => toggleIngredient(ing.id)}
-              className="ui-transition inline-flex size-3.5 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+              className="ui-transition inline-flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground md:size-6"
             >
-              <X className="size-2.5" />
+              <X className="size-3" />
             </button>
           </span>
         );
@@ -188,7 +191,9 @@ export function FlowIngredientPicker({
         }}
         className={[
           "ui-transition inline-flex items-center gap-1 rounded-full border border-dashed border-border-strong bg-muted/60 font-medium text-foreground hover:border-primary hover:bg-secondary",
-          compact ? "h-6 px-2 text-[10px]" : "h-7 px-2.5 text-[11px]",
+          compact
+            ? "h-8 px-2.5 text-xs md:h-6 md:px-2 md:text-[10px]"
+            : "h-8 px-3 text-xs md:h-7 md:px-2.5 md:text-[11px]",
         ].join(" ")}
       >
         <Plus className="size-3" />
@@ -201,7 +206,7 @@ export function FlowIngredientPicker({
           role="dialog"
           aria-label="Chọn nguyên liệu"
           onKeyDown={handlePopoverKeyDown}
-          className="absolute top-full left-0 z-40 mt-1.5 flex w-64 flex-col rounded-[10px] border border-border bg-card shadow-lg"
+          className="absolute top-full left-0 z-40 mt-1.5 flex w-64 max-w-[calc(100vw-24px)] flex-col rounded-[10px] border border-border bg-card shadow-lg"
         >
           <div className="max-h-56 overflow-y-auto overscroll-contain p-1.5">
             {orderedIngredients.length === 0 ? (
