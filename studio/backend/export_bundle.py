@@ -6,7 +6,6 @@ import os
 import re
 import subprocess
 import tempfile
-import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -36,11 +35,7 @@ _SHORT_TAG_RE = re.compile(r"(?i)(?<!\w)#(?:shorts|youtubeshorts|ytshorts)\b")
 
 def slugify_video_filename(raw: str, max_len: int = 80) -> str:
     """Convert a video title into a lowercase ASCII underscore slug."""
-    decomposed = unicodedata.normalize("NFD", str(raw or "").strip())
-    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-    ascii_base = stripped.replace("đ", "d").replace("Đ", "d").lower()
-    slug = re.sub(r"[^a-z0-9]+", "_", ascii_base).strip("_")[:max_len].rstrip("_")
-    return slug or "video"
+    return project_store._slugify_ascii_slug(raw, max_len=max_len) or "video"
 
 
 def _save_progressive_jpeg(
@@ -109,8 +104,8 @@ def _find_timeline_custom_thumbnail(timeline_id: str) -> Path | None:
         r2_key = str(row["r2_key"] or "")
         if not r2_key:
             continue
-        local_dest = r2_storage.local_path_for_key(r2_key)
         try:
+            local_dest = r2_storage.local_path_for_key(r2_key)
             r2_storage.download_to_path(r2_key, local_dest)
             if local_dest.is_file() and local_dest.stat().st_size > 0:
                 return local_dest
@@ -170,7 +165,7 @@ def ensure_task_thumbnail(task_id: str, video_path: Path, timeline_id: str = "")
     """Resolve, generate (if missing), and persist `thumbnail-1.jpg` beside the final task video."""
     base_dir = Path(utils.task_dir()).resolve()
     task_root = (base_dir / task_id).resolve()
-    if not task_root.is_relative_to(base_dir):
+    if task_root.parent != base_dir:
         return None
     task_root.mkdir(parents=True, exist_ok=True)
     dest = task_root / THUMBNAIL_FILENAME
@@ -232,11 +227,17 @@ def _clean_hashtags(raw_tags: list[str], *, platform: str) -> list[str]:
     return cleaned
 
 
-def _description_with_no_dup_tags(description: str, hashtags: list[str], limit: int) -> str:
-    clean_desc = str(description or "").strip()
-    if len(clean_desc) > limit:
-        clean_desc = clean_desc[:limit].rstrip()
-    return clean_desc
+def _clean_description(description: str, hashtags: list[str], limit: int) -> str:
+    lines = str(description or "").strip().splitlines()
+    tag_set = {t.lower() for t in hashtags if t}
+    # Drop trailing hashtag-only lines already listed in the Hashtags section.
+    while lines and tag_set:
+        tokens = lines[-1].strip().split()
+        if tokens and all(tok.startswith("#") and tok[1:].lower() in tag_set for tok in tokens):
+            lines.pop()
+            continue
+        break
+    return "\n".join(lines).strip()[:limit].rstrip()
 
 
 def _collect_fallback_description(
@@ -305,9 +306,6 @@ def resolve_platform_metadata(
     fb_ovr = platform_copy.get("facebook") if isinstance(platform_copy.get("facebook"), dict) else {}
 
     yt_title = (str(yt_ovr.get("title") or "").strip() or video_title)[:100]
-    yt_desc = _description_with_no_dup_tags(
-        str(yt_ovr.get("description") or "").strip() or base_desc, [], 5000
-    )
     yt_raw_tags = (
         list(yt_ovr.get("hashtags"))
         if isinstance(yt_ovr.get("hashtags"), list) and yt_ovr.get("hashtags")
@@ -315,18 +313,21 @@ def resolve_platform_metadata(
     )
     yt_hashtags = _clean_hashtags(yt_raw_tags, platform="youtube")
     yt_studio_tags = social_publishers._normalize_youtube_tags(yt_hashtags)
+    yt_desc = _clean_description(
+        str(yt_ovr.get("description") or "").strip() or base_desc, yt_hashtags, 5000
+    )
 
     fb_title = (str(fb_ovr.get("title") or "").strip() or video_title)[:255]
-    fb_desc_raw = str(fb_ovr.get("description") or "").strip() or base_desc
-    if not str(fb_ovr.get("description") or "").strip():
-        fb_desc_raw = _SHORT_TAG_RE.sub("#reels", fb_desc_raw)
-    fb_desc = _description_with_no_dup_tags(fb_desc_raw, [], 2200)
     fb_raw_tags = (
         list(fb_ovr.get("hashtags"))
         if isinstance(fb_ovr.get("hashtags"), list) and fb_ovr.get("hashtags")
         else base_tags
     )
     fb_hashtags = _clean_hashtags(fb_raw_tags, platform="facebook")
+    fb_desc_raw = str(fb_ovr.get("description") or "").strip() or base_desc
+    if not str(fb_ovr.get("description") or "").strip():
+        fb_desc_raw = _SHORT_TAG_RE.sub("#reels", fb_desc_raw)
+    fb_desc = _clean_description(fb_desc_raw, fb_hashtags, 2200)
 
     yt_privacy = str(
         (publish_draft or {}).get("youtube_privacy")

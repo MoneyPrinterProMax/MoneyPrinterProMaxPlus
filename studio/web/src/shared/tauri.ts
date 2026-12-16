@@ -441,7 +441,9 @@ export function resolveDownloadUrl(pathOrUrl: string, backend: BackendInfo): str
   const trimmed = pathOrUrl.trim();
   if (!trimmed) return "";
 
-  let pathname = trimmed;
+  let pathname = trimmed.startsWith("r2://tasks/")
+    ? `/tasks/${trimmed.slice("r2://tasks/".length).replace(/^\/+/, "")}`
+    : trimmed;
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);

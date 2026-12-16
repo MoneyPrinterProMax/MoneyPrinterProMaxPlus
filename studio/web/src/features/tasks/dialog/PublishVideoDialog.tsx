@@ -440,7 +440,8 @@ export function PublishVideoDialog({
       description: cleanDesc,
       tags: parsedTags,
       youtube_privacy: ytPrivacy as "private" | "unlisted" | "public",
-      youtube_made_for_kids: socialQuery.data?.youtube.made_for_kids ?? false,
+      youtube_made_for_kids:
+        socialQuery.data?.youtube.made_for_kids ?? activeDraft?.youtube_made_for_kids ?? null,
       facebook_page_id: fbPageId,
       facebook_mode: fbMode as "auto" | "reels" | "video",
       video_file: videoFile,

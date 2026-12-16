@@ -130,6 +130,9 @@ def test_ensure_task_thumbnail_prefers_custom_and_falls_back_to_ffmpeg(export_en
         r, g, b = img.convert("RGB").getpixel((img.width // 2, img.height // 2))
         assert r > 180 and b < 80
 
+    assert export_bundle.ensure_task_thumbnail("../escape", fake_video) is None
+    assert export_bundle.ensure_task_thumbnail(".", fake_video) is None
+
     # Fallback to ffmpeg frame extraction when no custom thumbnail exists.
     real_video = Path(utils.task_dir("task-ffmpeg-thumb")) / "final-1.mp4"
     if _make_sample_mp4(real_video):
@@ -222,7 +225,7 @@ def test_export_zip_endpoint_with_platform_copy_and_r2_fallback(
                 },
                 "facebook": {
                     "title": "Satisfying Koi Pond Makeover",
-                    "description": "From algae ruin to crystal clear water.",
+                    "description": "From algae ruin to crystal clear water.\n#cleaningasmr #reels",
                     "hashtags": ["cleaningasmr", "shorts", "reelsviral"],
                 },
             },
@@ -250,7 +253,8 @@ def test_export_zip_endpoint_with_platform_copy_and_r2_fallback(
 
     fb_section = md.split("## Facebook Reels")[1]
     assert "Satisfying Koi Pond Makeover" in fb_section
-    assert "From algae ruin to crystal clear water." in fb_section
+    fb_desc_block = fb_section.split("### Description\n", 1)[1].split("\n\n### Hashtags", 1)[0]
+    assert fb_desc_block == "From algae ruin to crystal clear water."
     assert "#reels" in fb_section
     assert "#shorts" not in fb_section
     assert "reelsviral" not in fb_section
