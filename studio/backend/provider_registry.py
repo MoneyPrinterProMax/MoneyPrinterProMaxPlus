@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import base64
 import copy
+import ipaddress
 import json
 import os
 import re
+import socket
 import threading
 import time
 import unicodedata
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import edge_tts
 import jmespath
@@ -47,14 +49,117 @@ def _slugify_id(category: str, raw_label: str) -> str:
     return f"custom_{category}_{slug}"
 
 
-def _validate_http_url(raw_url: str, label: str = "URL") -> str:
+_MAX_MEDIA_DOWNLOAD_BYTES = 512 * 1024 * 1024
+_MAX_IMAGE_DOWNLOAD_BYTES = 32 * 1024 * 1024
+
+
+def _is_forbidden_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, *, untrusted_hop: bool) -> bool:
+    if addr.is_link_local or addr.is_multicast or addr.is_unspecified:
+        return True
+    prod = os.environ.get("STUDIO_ENV", "").strip().lower() == "production"
+    allow_priv = os.environ.get("STUDIO_ALLOW_PRIVATE_PROVIDERS", "").strip() == "1"
+    if untrusted_hop or (prod and not allow_priv):
+        if addr.is_loopback:
+            return True
+        if addr.is_private:
+            # Allow Tailnet CGNAT (100.64.0.0/10) only for explicitly configured provider endpoints, never redirects.
+            if not untrusted_hop and isinstance(addr, ipaddress.IPv4Address) and addr in ipaddress.ip_network("100.64.0.0/10"):
+                return False
+            return True
+    return False
+
+
+def _validate_outbound_url(raw_url: str, label: str = "URL", *, untrusted_hop: bool = False) -> str:
     cleaned = str(raw_url or "").strip()
     if not cleaned:
         return ""
     parsed = urlparse(cleaned)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    host = (parsed.hostname or "").strip()
+    if parsed.scheme not in {"http", "https"} or not host:
         raise StudioHttpError(400, f"{label} phải bắt đầu bằng http:// hoặc https://", "INVALID_PROVIDER_URL")
+    prod = os.environ.get("STUDIO_ENV", "").strip().lower() == "production"
+    allow_priv = os.environ.get("STUDIO_ALLOW_PRIVATE_PROVIDERS", "").strip() == "1"
+    if (untrusted_hop or (prod and not allow_priv)) and host.lower() == "localhost":
+        raise StudioHttpError(400, f"{label} không được trỏ tới địa chỉ nội bộ", "INVALID_PROVIDER_URL")
+    try:
+        lit_ip = ipaddress.ip_address(host)
+    except ValueError:
+        lit_ip = None
+    if lit_ip is not None:
+        if _is_forbidden_ip(lit_ip, untrusted_hop=untrusted_hop):
+            raise StudioHttpError(400, f"{label} không được trỏ tới địa chỉ nội bộ", "INVALID_PROVIDER_URL")
+        return cleaned
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        if prod:
+            raise StudioHttpError(400, f"Không phân giải được tên miền {label}", "INVALID_PROVIDER_URL") from exc
+        return cleaned
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            addr = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if _is_forbidden_ip(addr, untrusted_hop=untrusted_hop):
+            raise StudioHttpError(400, f"{label} không được trỏ tới địa chỉ nội bộ", "INVALID_PROVIDER_URL")
+    return cleaned
+
+
+def _validate_http_url(raw_url: str, label: str = "URL") -> str:
+    cleaned = _validate_outbound_url(raw_url, label=label, untrusted_hop=False)
     return cleaned.rstrip("/")
+
+
+def _safe_get_response(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    stream: bool = False,
+    timeout: Any = 30,
+    untrusted_hop: bool = True,
+) -> Any:
+    cur_url = _validate_outbound_url(url, untrusted_hop=untrusted_hop)
+    cur_headers = dict(headers or {})
+    for _ in range(4):
+        resp = requests.get(
+            cur_url,
+            headers=cur_headers,
+            stream=stream,
+            timeout=timeout,
+            proxies=config.proxy,
+            allow_redirects=False,
+        )
+        status = int(getattr(resp, "status_code", 200))
+        if status in {301, 302, 303, 307, 308}:
+            resp_headers = getattr(resp, "headers", None) or {}
+            loc = str(resp_headers.get("Location") or resp_headers.get("location") or "").strip()
+            if hasattr(resp, "close"):
+                resp.close()
+            if not loc:
+                raise StudioHttpError(502, "Phản hồi chuyển hướng thiếu Location", "CUSTOM_PROVIDER_REDIRECT")
+            next_url = _validate_outbound_url(urljoin(cur_url, loc), untrusted_hop=True)
+            if urlparse(next_url).netloc.lower() != urlparse(cur_url).netloc.lower():
+                cur_headers = {
+                    k: v
+                    for k, v in cur_headers.items()
+                    if k.lower() not in {"authorization", "x-api-key", "api-key", "proxy-authorization"}
+                }
+            cur_url = next_url
+            continue
+        resp.raise_for_status()
+        return resp
+    raise StudioHttpError(502, "Quá nhiều bước chuyển hướng khi tải media", "CUSTOM_PROVIDER_REDIRECT")
+
+
+def _sync_settings_snapshot_best_effort() -> None:
+    try:
+        from studio.backend.routers.settings import persist_builtin_settings_snapshot
+
+        persist_builtin_settings_snapshot()
+    except Exception:
+        pass
 
 
 def _mask_secrets(raw_secrets: dict[str, Any]) -> dict[str, Any]:
@@ -290,6 +395,7 @@ def create_custom_provider(
     if set_default and cat == "llm":
         config.app["llm_provider"] = pid
         config.save_config()
+        _sync_settings_snapshot_best_effort()
     clear_catalog_cache()
     return get_provider_profile(pid) or {}
 
@@ -354,6 +460,7 @@ def update_custom_provider(
     if next_default and cat == "llm":
         config.app["llm_provider"] = pid
         config.save_config()
+        _sync_settings_snapshot_best_effort()
     clear_catalog_cache()
     return get_provider_profile(pid) or {}
 
@@ -367,6 +474,7 @@ def delete_custom_provider(provider_id: str) -> dict[str, str]:
     if str(config.app.get("llm_provider") or "").lower() == pid:
         config.app["llm_provider"] = "moonshot"
         config.save_config()
+        _sync_settings_snapshot_best_effort()
     clear_catalog_cache()
     return {"deleted_id": pid}
 
@@ -436,22 +544,22 @@ def run_custom_llm(
         return f"Error: {exc}"
 
 
-def _prepare_start_image_reference(start_image: Path | None) -> str:
+def _prepare_start_image_reference(start_image: Path | None) -> tuple[str, str]:
     if start_image is None or not start_image.is_file():
-        return ""
+        return "", ""
     if r2_storage.is_r2_enabled():
         try:
             key = f"materials/tmp/{int(time.time())}_{start_image.name}"
             r2_storage.upload_file(start_image, key, category="material", entity_id="tmp")
             signed = r2_storage.presign_read_url(key)
             if signed:
-                return signed
+                return signed, key
         except Exception:
             pass
     ext = start_image.suffix.lower().lstrip(".") or "png"
     mime = "image/jpeg" if ext in {"jpg", "jpeg"} else f"image/{ext}"
     b64 = base64.b64encode(start_image.read_bytes()).decode("ascii")
-    return f"data:{mime};base64,{b64}"
+    return f"data:{mime};base64,{b64}", ""
 
 
 def run_custom_video_provider(
@@ -479,7 +587,9 @@ def run_custom_video_provider(
     secrets = prof.get("_raw_secrets") or {}
     headers = _build_custom_auth_headers(cfg, secrets)
 
-    start_img_url = _prepare_start_image_reference(start_image) if cfg.get("supports_start_frame") else ""
+    start_img_url, tmp_r2_key = (
+        _prepare_start_image_reference(start_image) if cfg.get("supports_start_frame") else ("", "")
+    )
     variables: dict[str, Any] = {
         "prompt": prompt,
         "duration": int(duration_sec),
@@ -491,68 +601,82 @@ def run_custom_video_provider(
     body = _interpolate_value(cfg.get("request_template") or {}, variables)
 
     try:
-        submit_resp = requests.post(
-            str(cfg["submit_url"]),
-            json=body,
-            headers=headers,
-            timeout=30,
-            proxies=config.proxy,
-        )
-        submit_resp.raise_for_status()
-        submit_json = submit_resp.json()
-    except Exception as exc:
-        raise StudioHttpError(502, f"Gửi lệnh tới '{prof['label']}' thất bại: {exc}", "CUSTOM_VIDEO_SUBMIT_FAILED") from exc
+        try:
+            submit_url = _validate_outbound_url(str(cfg["submit_url"]), untrusted_hop=False)
+            submit_resp = requests.post(
+                submit_url,
+                json=body,
+                headers=headers,
+                timeout=30,
+                proxies=config.proxy,
+            )
+            submit_resp.raise_for_status()
+            submit_json = submit_resp.json()
+        except Exception as exc:
+            raise StudioHttpError(502, f"Gửi lệnh tới '{prof['label']}' thất bại: {exc}", "CUSTOM_VIDEO_SUBMIT_FAILED") from exc
 
-    video_url = jmespath.search(str(cfg.get("video_url_expr") or "output.video_url"), submit_json)
-    if not video_url and prof["adapter"] == "async_rest_poll":
-        job_id = jmespath.search(str(cfg.get("job_id_expr") or "id"), submit_json)
-        if not job_id:
-            raise StudioHttpError(502, f"API '{prof['label']}' không trả về job_id", "CUSTOM_VIDEO_NO_JOB_ID")
-        poll_tpl = str(cfg.get("poll_url_template") or "").strip()
-        if not poll_tpl:
-            poll_url = f"{str(cfg['submit_url']).rstrip('/')}/{job_id}"
-        else:
-            poll_url = poll_tpl.replace("{{job_id}}", str(job_id))
+        video_url = jmespath.search(str(cfg.get("video_url_expr") or "output.video_url"), submit_json)
+        if not video_url and prof["adapter"] == "async_rest_poll":
+            job_id = jmespath.search(str(cfg.get("job_id_expr") or "id"), submit_json)
+            if not job_id:
+                raise StudioHttpError(502, f"API '{prof['label']}' không trả về job_id", "CUSTOM_VIDEO_NO_JOB_ID")
+            safe_job_id = quote(str(job_id), safe="")
+            poll_tpl = str(cfg.get("poll_url_template") or "").strip()
+            if not poll_tpl:
+                poll_url = f"{str(cfg['submit_url']).rstrip('/')}/{safe_job_id}"
+            else:
+                poll_url = poll_tpl.replace("{{job_id}}", safe_job_id)
 
-        deadline = time.monotonic() + float(cfg.get("timeout_sec") or 360)
-        poll_interval = float(cfg.get("poll_interval_sec") or 4.0)
-        success_set = {s.lower() for s in (cfg.get("success_statuses") or ["succeeded", "completed", "done"])}
-        fail_set = {s.lower() for s in (cfg.get("failure_statuses") or ["failed", "error", "canceled"])}
+            deadline = time.monotonic() + float(cfg.get("timeout_sec") or 360)
+            poll_interval = float(cfg.get("poll_interval_sec") or 4.0)
+            success_set = {s.lower() for s in (cfg.get("success_statuses") or ["succeeded", "completed", "done"])}
+            fail_set = {s.lower() for s in (cfg.get("failure_statuses") or ["failed", "error", "canceled"])}
 
-        while True:
-            if cancel_event is not None and cancel_event.is_set():
-                raise StudioHttpError(409, "Đã hủy tạo cảnh video", "FLOW_GENERATION_CANCELLED")
-            if time.monotonic() >= deadline:
-                raise StudioHttpError(504, f"Hết thời gian chờ API '{prof['label']}'", "CUSTOM_VIDEO_TIMEOUT")
-            try:
-                poll_resp = requests.get(poll_url, headers=headers, timeout=20, proxies=config.proxy)
-                poll_resp.raise_for_status()
-                poll_json = poll_resp.json()
-            except Exception as exc:
-                raise StudioHttpError(502, f"Lỗi kiểm tra trạng thái '{prof['label']}': {exc}", "CUSTOM_VIDEO_POLL_FAILED") from exc
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise StudioHttpError(409, "Đã hủy tạo cảnh video", "FLOW_GENERATION_CANCELLED")
+                if time.monotonic() >= deadline:
+                    raise StudioHttpError(504, f"Hết thời gian chờ API '{prof['label']}'", "CUSTOM_VIDEO_TIMEOUT")
+                try:
+                    poll_resp = _safe_get_response(
+                        poll_url, headers=headers, stream=False, timeout=20, untrusted_hop=False
+                    )
+                    poll_json = poll_resp.json()
+                except Exception as exc:
+                    raise StudioHttpError(502, f"Lỗi kiểm tra trạng thái '{prof['label']}': {exc}", "CUSTOM_VIDEO_POLL_FAILED") from exc
 
-            status_val = str(jmespath.search(str(cfg.get("status_expr") or "status"), poll_json) or "").strip().lower()
-            candidate_url = jmespath.search(str(cfg.get("video_url_expr") or "output.video_url"), poll_json)
-            if status_val in fail_set:
-                err_msg = jmespath.search(str(cfg.get("error_expr") or "error"), poll_json) or status_val
-                raise StudioHttpError(502, f"'{prof['label']}' báo lỗi: {err_msg}", "CUSTOM_VIDEO_FAILED")
-            if candidate_url and (not status_val or status_val in success_set):
-                video_url = candidate_url
-                break
-            time.sleep(poll_interval)
+                status_val = str(jmespath.search(str(cfg.get("status_expr") or "status"), poll_json) or "").strip().lower()
+                candidate_url = jmespath.search(str(cfg.get("video_url_expr") or "output.video_url"), poll_json)
+                if status_val in fail_set:
+                    err_msg = jmespath.search(str(cfg.get("error_expr") or "error"), poll_json) or status_val
+                    raise StudioHttpError(502, f"'{prof['label']}' báo lỗi: {err_msg}", "CUSTOM_VIDEO_FAILED")
+                if candidate_url and (not status_val or status_val in success_set):
+                    video_url = candidate_url
+                    break
+                time.sleep(poll_interval)
 
-    if not isinstance(video_url, str) or not video_url.strip():
-        raise StudioHttpError(502, f"API '{prof['label']}' không trả về URL video", "EMPTY_GENERATED_VIDEO")
+        if not isinstance(video_url, str) or not video_url.strip():
+            raise StudioHttpError(502, f"API '{prof['label']}' không trả về URL video", "EMPTY_GENERATED_VIDEO")
 
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    dl = requests.get(video_url.strip(), stream=True, timeout=(20, 180), proxies=config.proxy)
-    dl.raise_for_status()
-    tmp = dest_path.with_suffix(".tmp")
-    with tmp.open("wb") as fh:
-        for chunk in dl.iter_content(chunk_size=1024 * 256):
-            if chunk:
-                fh.write(chunk)
-    os.replace(tmp, dest_path)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        dl = _safe_get_response(video_url.strip(), stream=True, timeout=(20, 180), untrusted_hop=True)
+        tmp = dest_path.with_suffix(".tmp")
+        written = 0
+        try:
+            with tmp.open("wb") as fh:
+                for chunk in dl.iter_content(chunk_size=1024 * 256):
+                    if chunk:
+                        written += len(chunk)
+                        if written > _MAX_MEDIA_DOWNLOAD_BYTES:
+                            raise StudioHttpError(502, "Video tải về vượt quá giới hạn 512 MB", "DOWNLOAD_TOO_LARGE")
+                        fh.write(chunk)
+            os.replace(tmp, dest_path)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+    finally:
+        if tmp_r2_key:
+            r2_storage.delete_object(tmp_r2_key)
 
 
 def run_custom_image_provider(
@@ -586,11 +710,18 @@ def run_custom_image_provider(
         return base64.b64decode(b64_val.strip()), "image/png", ".png"
     url_val = jmespath.search(str(cfg.get("image_url_expr") or "data[0].url"), payload)
     if isinstance(url_val, str) and url_val.strip():
-        img_resp = requests.get(url_val.strip(), timeout=30, proxies=config.proxy)
-        img_resp.raise_for_status()
+        img_resp = _safe_get_response(url_val.strip(), stream=True, timeout=30, untrusted_hop=True)
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in img_resp.iter_content(chunk_size=65536):
+            if chunk:
+                total += len(chunk)
+                if total > _MAX_IMAGE_DOWNLOAD_BYTES:
+                    raise StudioHttpError(502, "Ảnh tải về vượt quá giới hạn 32 MB", "DOWNLOAD_TOO_LARGE")
+                chunks.append(chunk)
         ctype = img_resp.headers.get("content-type", "image/png").split(";", 1)[0].strip().lower()
         ext = ".jpg" if "jpeg" in ctype or "jpg" in ctype else ".png"
-        return img_resp.content, ctype, ext
+        return b"".join(chunks), ctype, ext
     raise StudioHttpError(502, f"'{prof['label']}' không trả về dữ liệu ảnh", "CUSTOM_IMAGE_EMPTY")
 
 

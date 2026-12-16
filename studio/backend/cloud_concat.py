@@ -52,6 +52,9 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
         res_key = "1080p"
     w, h = _TARGET_SIZES[res_key].get(str(tl.get("aspect") or "9:16"), (1080, 1920))
 
+    track_muted = tl.get("track_muted") or {}
+    v1_muted = bool(track_muted.get("v1"))
+
     with _CLOUD_CONCAT_SEM:
         log_buffer.append(task_id, "INFO", f"Bắt đầu ghép nhanh Cloud ({len(v1_clips)} cảnh)...")
         sm.state.update_task(task_id, state=4, progress=25)
@@ -61,7 +64,7 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
             src_path, media_kind = continuity.resolve_clip_source_path(clip, timeline_id=timeline_id)
             seg_path = task_dir / f"seg_{idx:03d}.mp4"
             if media_kind == "image":
-                dur = max(1.0, float(clip.get("trim_end") or 4.5) - float(clip.get("trim_start") or 0.0))
+                dur = max(0.25, float(clip.get("trim_end") or 4.5) - float(clip.get("trim_start") or 0.0))
                 cmd = [
                     ffmpeg_bin,
                     "-y",
@@ -96,9 +99,12 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
             else:
                 probed = continuity.probe_media_file(src_path)
                 has_audio = bool(probed.get("has_audio"))
+                raw_vol = clip.get("volume")
+                eff_vol = 0.0 if v1_muted else max(0.0, min(2.0, float(1.0 if raw_vol is None else raw_vol)))
+                use_real_audio = has_audio and eff_vol > 1e-3
                 trim_s = float(clip.get("trim_start") or 0.0)
                 trim_e = float(clip.get("trim_end") or probed.get("duration") or 5.0)
-                dur = max(0.3, trim_e - trim_s)
+                dur = max(0.25, trim_e - trim_s)
                 cmd = [
                     ffmpeg_bin,
                     "-y",
@@ -112,7 +118,7 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
                     "-i",
                     str(src_path),
                 ]
-                if not has_audio:
+                if not use_real_audio:
                     cmd.extend(
                         [
                             "-f",
@@ -121,8 +127,14 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
                             f"{dur:.3f}",
                             "-i",
                             "anullsrc=channel_layout=stereo:sample_rate=44100",
+                            "-map",
+                            "0:v:0",
+                            "-map",
+                            "1:a:0",
                         ]
                     )
+                elif abs(eff_vol - 1.0) > 1e-3:
+                    cmd.extend(["-af", f"volume={eff_vol:.3f}"])
                 cmd.extend(
                     [
                         "-vf",
@@ -153,7 +165,7 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
 
         concat_txt = task_dir / "concat.txt"
         concat_txt.write_text(
-            "\n".join(f"file '{p.as_posix()}'" for p in seg_paths),
+            "\n".join(f"file '{p.name}'" for p in seg_paths),
             encoding="utf-8",
         )
         proc = subprocess.run(
@@ -257,13 +269,27 @@ def start_cloud_fast_concat(
     timeline_id: str,
     *,
     quality: str = "final",
+    force_bypass_continuity: bool = False,
     wait: bool = False,
 ) -> dict[str, Any]:
     """Queue or run lightweight Cloud FFmpeg concat for a timeline."""
     norm_quality = "preview" if str(quality).strip().lower() == "preview" else "final"
-    tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+    tl = timeline_store.get_timeline(timeline_id, run_audit=True)
     if not tl.get("v1_clips"):
         raise StudioHttpError(400, "Timeline chưa có clip nào ở Track V1", "EMPTY_TIMELINE")
+
+    audit = tl.get("continuity") or continuity.audit_timeline_continuity(tl)
+    if tl.get("strict_continuity", True) and not audit.get("strict_gate_passed", True) and not force_bypass_continuity:
+        bad = [
+            f"{s['from_label']}->{s['to_label']} ({s['score']}/100)"
+            for s in audit.get("seams") or []
+            if s.get("status") == "broken"
+        ]
+        raise StudioHttpError(
+            409,
+            f"Chặn xuất video: Còn điểm nối bị đứt mạch ({', '.join(bad)}). Hãy tự cân màu, thêm xfade hoặc sửa clip bị lệch.",
+            "CONTINUITY_GATE_BLOCKED",
+        )
 
     task_id = (
         f"tlprev-{timeline_id}-{uuid.uuid4().hex[:6]}"

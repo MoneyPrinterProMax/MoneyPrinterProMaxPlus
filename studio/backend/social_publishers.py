@@ -292,14 +292,14 @@ def exchange_youtube_callback_url(callback_url: str) -> dict[str, Any]:
     return complete_youtube_oauth(code=code, state=state)
 
 
-def ensure_youtube_access_token() -> str:
+def ensure_youtube_access_token(*, force_refresh: bool = False) -> str:
     """Return a valid YouTube access_token, refreshing via stored refresh_token if needed."""
     with _yt_token_lock:
         store = social_store.load_store()
         yt = store["youtube"]
         access_token = str(yt.get("access_token") or "").strip()
         expires_at = float(yt.get("expires_at") or 0.0)
-        if access_token and (expires_at - time.time()) > 120.0:
+        if not force_refresh and access_token and (expires_at - time.time()) > 600.0:
             return access_token
 
         refresh_token = str(yt.get("refresh_token") or "").strip()
@@ -399,6 +399,7 @@ def upload_to_youtube(
         "status": {
             "privacyStatus": privacy,
             "selfDeclaredMadeForKids": bool(made_for_kids),
+            "containsSyntheticMedia": True,
         },
     }
 
@@ -424,7 +425,22 @@ def upload_to_youtube(
 
     offset = 0
     transient_failures = 0
+    token_refreshed = False
     last_pct = -1
+
+    def _finish_yt_upload(body: dict[str, Any]) -> dict[str, Any]:
+        video_id = str(body.get("id") or "").strip()
+        if not video_id:
+            raise RuntimeError("YouTube không trả về video id")
+        if on_progress:
+            on_progress(100)
+        return {
+            "platform": "youtube",
+            "success": True,
+            "video_id": video_id,
+            "url": f"https://youtu.be/{video_id}",
+            "privacy_status": privacy,
+        }
 
     with file_path.open("rb") as handle:
         while offset < file_size:
@@ -452,23 +468,20 @@ def upload_to_youtube(
                         f"Mất kết nối khi tải video lên YouTube: {exc}"
                     ) from exc
                 time.sleep(min(4.0, 0.5 * transient_failures))
-                offset = _probe_youtube_offset(session_uri, file_size, token, offset)
+                probed_offset, completed_body = _probe_youtube_offset(session_uri, file_size, token, offset)
+                if completed_body is not None:
+                    return _finish_yt_upload(completed_body)
+                offset = probed_offset
                 continue
 
             if put_resp.status_code in (200, 201):
                 body = put_resp.json() if put_resp.content else {}
-                video_id = str(body.get("id") or "").strip()
-                if not video_id:
-                    raise RuntimeError("YouTube không trả về video id")
-                if on_progress:
-                    on_progress(100)
-                return {
-                    "platform": "youtube",
-                    "success": True,
-                    "video_id": video_id,
-                    "url": f"https://youtu.be/{video_id}",
-                    "privacy_status": privacy,
-                }
+                return _finish_yt_upload(body)
+
+            if put_resp.status_code == 401 and not token_refreshed:
+                token_refreshed = True
+                token = ensure_youtube_access_token(force_refresh=True)
+                continue
 
             if put_resp.status_code == 308:
                 transient_failures = 0
@@ -487,7 +500,10 @@ def upload_to_youtube(
                         f"YouTube lỗi máy chủ ({put_resp.status_code}): {_extract_error_message(put_resp)}"
                     )
                 time.sleep(min(4.0, 0.5 * transient_failures))
-                offset = _probe_youtube_offset(session_uri, file_size, token, offset)
+                probed_offset, completed_body = _probe_youtube_offset(session_uri, file_size, token, offset)
+                if completed_body is not None:
+                    return _finish_yt_upload(completed_body)
+                offset = probed_offset
                 continue
 
             raise RuntimeError(
@@ -499,18 +515,24 @@ def upload_to_youtube(
 
 def _probe_youtube_offset(
     session_uri: str, file_size: int, token: str, fallback_offset: int
-) -> int:
+) -> tuple[int, dict[str, Any] | None]:
     headers = {"Content-Length": "0", "Content-Range": f"bytes */{file_size}"}
     if session_uri.startswith("https://www.googleapis.com/"):
         headers["Authorization"] = f"Bearer {token}"
     try:
         resp = requests.put(session_uri, headers=headers, timeout=30)
     except requests.RequestException:
-        return fallback_offset
+        return fallback_offset, None
+    if resp.status_code in (200, 201):
+        try:
+            body = resp.json() if resp.content else {}
+        except ValueError:
+            body = {}
+        return file_size, body
     if resp.status_code == 308:
         committed = _parse_committed_offset(resp.headers.get("Range"))
-        return committed if committed is not None else 0
-    return fallback_offset
+        return (committed if committed is not None else 0), None
+    return fallback_offset, None
 
 
 def connect_facebook(
@@ -948,6 +970,19 @@ def _resolve_task_video_file(task_id: str, task: dict[str, Any], requested_file:
     return candidates[0]
 
 
+def _patch_task_fields(task_id: str, **fields: Any) -> None:
+    if hasattr(sm.state, "patch_task"):
+        sm.state.patch_task(task_id, **fields)
+        return
+    cur = sm.state.get_task(task_id) or {}
+    sm.state.update_task(
+        task_id,
+        state=int(cur.get("state", 1)),
+        progress=int(cur.get("progress", 100)),
+        **fields,
+    )
+
+
 def schedule_task_publish(
     task_id: str,
     *,
@@ -961,6 +996,7 @@ def schedule_task_publish(
     facebook_mode: str = "",
     video_file: str = "",
     platform_overrides: dict[str, dict[str, Any]] | None = None,
+    force_republish: bool = False,
 ) -> dict[str, Any]:
     """Validate target platforms & video path and start a background publish job."""
     task = sm.state.get_task(task_id)
@@ -1030,7 +1066,7 @@ def schedule_task_publish(
                 409, "Video đang được tải lên nền tảng khác", "PUBLISH_IN_PROGRESS"
             )
 
-        sm.state.update_task(
+        _patch_task_fields(
             task_id, cross_post_state="pending", cross_post_error=None
         )
 
@@ -1038,10 +1074,17 @@ def schedule_task_publish(
             run_results: list[dict[str, Any]] = []
             errors: list[str] = []
             try:
-                sm.state.update_task(
+                _patch_task_fields(
                     task_id, cross_post_state="processing", cross_post_error=None
                 )
                 for plat in selected:
+                    if not force_republish and plat in prior_success:
+                        log_buffer.append(
+                            task_id,
+                            "INFO",
+                            f"[Publish] Bỏ qua {plat} (đã đăng thành công trước đó)",
+                        )
+                        continue
                     log_buffer.append(
                         task_id, "INFO", f"[Publish] Bắt đầu tải lên {plat}: {target_file.name}"
                     )
@@ -1120,19 +1163,22 @@ def schedule_task_publish(
 
                 merged_map = {**prior_success}
                 for item in run_results:
-                    merged_map[str(item["platform"])] = item
+                    plat_key = str(item["platform"])
+                    if plat_key in prior_success and item.get("success") is not True:
+                        continue
+                    merged_map[plat_key] = item
                 ordered_keys = [k for k in ("youtube", "facebook") if k in merged_map]
                 merged_results = [merged_map[k] for k in ordered_keys]
 
                 if errors:
-                    sm.state.update_task(
+                    _patch_task_fields(
                         task_id,
                         cross_post_state="failed",
                         cross_post_results=merged_results,
                         cross_post_error="; ".join(errors),
                     )
                 else:
-                    sm.state.update_task(
+                    _patch_task_fields(
                         task_id,
                         cross_post_state="complete",
                         cross_post_results=merged_results,

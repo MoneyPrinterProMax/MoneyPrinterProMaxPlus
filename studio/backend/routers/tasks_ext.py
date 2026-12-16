@@ -459,6 +459,9 @@ def poll_oauth_flow(provider: str, body: OAuthActionRequest) -> dict[str, Any]:
         result = kimi_code_oauth.poll_token(region, body.flow_id)
         if result.get("access_token"):
             kimi_code_oauth.store_token_bundle(region, result)
+            from studio.backend.routers.settings import persist_builtin_settings_snapshot
+
+            persist_builtin_settings_snapshot()
             return {"authorized": True}
         if result.get("pending"):
             return {"authorized": False, "pending": True}
@@ -483,6 +486,9 @@ def disconnect_oauth(provider: str) -> dict[str, bool]:
         return {"disconnected": True}
     if normalized == "kimi_code":
         kimi_code_oauth.clear_credentials()
+        from studio.backend.routers.settings import persist_builtin_settings_snapshot
+
+        persist_builtin_settings_snapshot()
         return {"disconnected": True}
     raise StudioHttpError(
         400, f"Unsupported OAuth provider: {provider}", "UNSUPPORTED_OAUTH_PROVIDER"

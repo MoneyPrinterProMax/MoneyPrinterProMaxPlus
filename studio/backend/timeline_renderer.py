@@ -215,6 +215,7 @@ def _execute_timeline_render(
     input_idx = 0
     filter_lines: list[str] = []
     v1_labels: list[str] = []
+    v1_eff_durs: list[float] = []
     audio_labels: list[str] = []
     a1_intervals: list[tuple[float, float]] = []
 
@@ -245,6 +246,11 @@ def _execute_timeline_render(
                 inputs.extend(["-loop", "1", "-framerate", "30", "-t", f"{eff_dur:.3f}", "-i", str(src_path)])
                 chain = [f"[{in_index}:v]{fit_filter}"]
         else:
+            nat_dur = float(probed.get("duration") or 0.0)
+            if nat_dur > 0:
+                trim_end = min(trim_end, nat_dur)
+                trim_start = min(max(0.0, trim_start), max(0.0, trim_end - 0.1))
+                eff_dur = max(0.1, (trim_end - trim_start) / speed)
             inputs.extend(["-i", str(src_path)])
             chain = [
                 f"[{in_index}:v]trim=start={trim_start:.3f}:end={trim_end:.3f}",
@@ -274,25 +280,28 @@ def _execute_timeline_render(
         v_lbl = f"[v1_{idx}]"
         filter_lines.append(",".join(p for p in chain if p) + v_lbl)
         v1_labels.append(v_lbl)
+        v1_eff_durs.append(eff_dur)
 
     # 2. Chain V1 with true xfade or concat (never fade to black)
     cur_video_lbl = v1_labels[0]
+    cum_end_sec = v1_eff_durs[0]
     for idx in range(1, len(v1_labels)):
         clip = tl["v1_clips"][idx]
         slot = layout_by_id[clip["id"]]
-        prev_slot = layout_by_id[tl["v1_clips"][idx - 1]["id"]]
-        overlap = float(slot["overlap_in_sec"])
+        overlap = min(float(slot["overlap_in_sec"]), max(0.0, cum_end_sec - 0.05), max(0.0, v1_eff_durs[idx] - 0.05))
         next_lbl = f"[vxf_{idx}]"
         if clip.get("transition_in") == "xfade" and overlap >= 0.05:
-            offset = max(0.05, float(prev_slot["end_sec"]) - overlap)
+            offset = max(0.05, cum_end_sec - overlap)
             filter_lines.append(
                 f"{cur_video_lbl}{v1_labels[idx]}xfade=transition=fade:duration={overlap:.3f}:offset={offset:.3f},"
                 f"fps=30,format=yuv420p,setsar=1,settb=1/30{next_lbl}"
             )
+            cum_end_sec = offset + v1_eff_durs[idx]
         else:
             filter_lines.append(
                 f"{cur_video_lbl}{v1_labels[idx]}concat=n=2:v=1:a=0,fps=30,format=yuv420p,setsar=1,settb=1/30{next_lbl}"
             )
+            cum_end_sec += v1_eff_durs[idx]
         cur_video_lbl = next_lbl
 
     # 3. Track V2 Overlays (PIP / B-Roll)
@@ -577,6 +586,7 @@ def start_timeline_render(
     quality: str = "final",
     force_bypass_continuity: bool = False,
     wait: bool = False,
+    task_id: str = "",
 ) -> dict[str, Any]:
     """Enforce Continuity Gate and queue/run FFmpeg multi-track Timeline render."""
     norm_quality = "preview" if str(quality).strip().lower() == "preview" else "final"
@@ -598,9 +608,13 @@ def start_timeline_render(
         )
 
     task_id = (
-        f"tlprev-{timeline_id}-{uuid.uuid4().hex[:6]}"
-        if norm_quality == "preview"
-        else str(uuid.uuid4())
+        task_id.strip()
+        if task_id.strip()
+        else (
+            f"tlprev-{timeline_id}-{uuid.uuid4().hex[:6]}"
+            if norm_quality == "preview"
+            else str(uuid.uuid4())
+        )
     )
     sm.state.update_task(
         task_id,

@@ -24,7 +24,7 @@ class ProjectCreateRequest(BaseModel):
     default_params: dict[str, Any] | None = None
     target_duration_sec: int | None = Field(default=None, ge=10, le=600)
     resolution: str = Field(default="1080p", max_length=16)
-    default_video_generator: str = Field(default="manual", max_length=32)
+    default_video_generator: str = Field(default="manual", max_length=64)
     default_execution_mode: str = Field(default="", max_length=16)
     pinned_ingredient_ids: list[str] | None = None
     social_defaults: dict[str, Any] | None = None
@@ -44,7 +44,7 @@ class ProjectUpdateRequest(BaseModel):
     default_params: dict[str, Any] | None = None
     target_duration_sec: int | None = Field(default=None, ge=10, le=600)
     resolution: str | None = Field(default=None, max_length=16)
-    default_video_generator: str | None = Field(default=None, max_length=32)
+    default_video_generator: str | None = Field(default=None, max_length=64)
     default_execution_mode: str | None = Field(default=None, max_length=16)
     pinned_ingredient_ids: list[str] | None = None
     social_defaults: dict[str, Any] | None = None
@@ -292,10 +292,10 @@ def get_ingredient_media(
     filename: str,
     download: bool = Query(default=False),
 ) -> Any:
-    """Serve stored reference image or generated video poster inside ingredient storage (or 307 to R2)."""
-    if r2_storage.is_r2_enabled():
+    """Serve stored reference image or poster (307 to R2 for non-download reads; same-origin attachment on ?download=1)."""
+    if not download and r2_storage.is_r2_enabled():
         r2_key = r2_storage.build_r2_key("ingredient", ingredient_id, filename)
-        r2_url = r2_storage.presign_read_url(r2_key, download_name=filename if download else "")
+        r2_url = r2_storage.presign_read_url(r2_key)
         if r2_url:
             return RedirectResponse(url=r2_url, status_code=307, headers={"Cache-Control": "private, max-age=300"})
     target = project_store.resolve_ingredient_media_file(ingredient_id, filename)

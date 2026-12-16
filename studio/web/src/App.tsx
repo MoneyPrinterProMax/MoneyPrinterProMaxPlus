@@ -610,6 +610,8 @@ export function App() {
     >
       {activeTab === "agent" && (
         <AgentHubPage
+          serverKey={serverKey}
+          enabled={studioQueriesEnabled && !isGateError}
           bootstrap={bootstrapQuery.data}
           onOpenTimelineDeck={(tl) => {
             void handleOpenProjectTimeline(tl.project_id, tl.id);

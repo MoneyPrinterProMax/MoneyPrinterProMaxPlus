@@ -1,4 +1,4 @@
-const SHELL_CACHE = "mppm-shell-v2";
+const SHELL_CACHE = "mppm-shell-v3";
 const SHELL_ASSETS = ["/", "/manifest.webmanifest", "/favicon.png", "/icons/icon-192.png"];
 
 self.addEventListener("install", (event) => {
@@ -26,6 +26,7 @@ function shouldBypass(request, url) {
   if (request.headers.has("range")) return true;
   const p = url.pathname;
   return (
+    p === "/sw.js" ||
     p.startsWith("/api/") ||
     p === "/mcp" ||
     p.startsWith("/mcp/") ||
@@ -45,8 +46,10 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put("/", copy)).catch(() => undefined);
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(SHELL_CACHE).then((cache) => cache.put("/", copy)).catch(() => undefined);
+          }
           return response;
         })
         .catch(() => caches.match("/")),

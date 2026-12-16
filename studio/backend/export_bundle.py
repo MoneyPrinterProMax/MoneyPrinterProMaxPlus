@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import tempfile
+import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -216,7 +217,10 @@ def _clean_hashtags(raw_tags: list[str], *, platform: str) -> list[str]:
     cleaned: list[str] = []
     seen: set[str] = set()
     for raw in raw_tags:
-        token = re.sub(r"[^A-Za-z0-9_]", "", str(raw or "").strip().lstrip("#")).lower()
+        decomposed = unicodedata.normalize("NFD", str(raw or "").strip().lstrip("#"))
+        ascii_base = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+        ascii_base = ascii_base.replace("đ", "d").replace("Đ", "d")
+        token = re.sub(r"[^A-Za-z0-9_]", "", ascii_base).lower()
         if not token or token in _SPAM_HASHTAGS or token in excluded or token in seen:
             continue
         seen.add(token)

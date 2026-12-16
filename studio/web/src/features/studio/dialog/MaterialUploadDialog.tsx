@@ -52,6 +52,7 @@ export function MaterialUploadDialog({
         onUploaded("bgm", res.file);
         const refreshed = await fetchCatalogs(true);
         queryClient.setQueryData(["studio-catalogs"], refreshed);
+        await queryClient.invalidateQueries({ queryKey: ["studio-catalogs"] });
       }
       toast.success("Đã tải lên tệp thành công");
     } catch (err) {

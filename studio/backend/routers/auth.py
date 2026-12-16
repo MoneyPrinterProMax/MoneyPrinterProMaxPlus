@@ -283,13 +283,26 @@ def get_auth_status(request: Request) -> dict[str, Any]:
     auth_enabled = total_users > 0 or env_session_token or require_auth
     cookie_raw = request.cookies.get(SESSION_COOKIE_NAME, "")
     session_user = authenticate_cookie_token(cookie_raw)
+    authenticated = session_user is not None
+    if not authenticated:
+        auth_header = request.headers.get("authorization", "")
+        bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        provided = request.headers.get("x-studio-token", "").strip() or bearer
+        expected_env = os.environ.get("STUDIO_SESSION_TOKEN", "").strip()
+        if provided and expected_env and secrets.compare_digest(provided.encode("utf-8"), expected_env.encode("utf-8")):
+            authenticated = True
+        elif provided:
+            token_user = authenticate_api_token(provided)
+            if token_user is not None:
+                authenticated = True
+                session_user = token_user
     return {
         "auth_enabled": auth_enabled,
         "registration_disabled": True,
         "user_count": total_users,
         "mfa_service_configured": mfa_client.is_mfa_configured(),
         "enforce_2fa": os.environ.get("STUDIO_ENFORCE_2FA", "").strip() == "1",
-        "authenticated": session_user is not None,
+        "authenticated": authenticated,
         "user": _public_user(session_user) if session_user else None,
     }
 
@@ -299,29 +312,35 @@ def login_with_password(body: LoginRequest, request: Request, response: Response
     """Authenticate username/password (Argon2id), enforcing 5-attempt lockout and fail-closed 2FA."""
     clean_user = body.username.strip().lower()
     now = time.time()
-    with db.connect_db(write=True) as conn:
+    with db.connect_db(write=False) as conn:
         row = conn.execute("SELECT * FROM users WHERE username = ?", (clean_user,)).fetchone()
-        if row is None or not bool(row["active"]):
-            security.dummy_verify_password(body.password)
-            raise StudioHttpError(401, "Sai tên đăng nhập hoặc mật khẩu", "INVALID_CREDENTIALS")
-        user_row = dict(row)
-        locked_until = float(user_row.get("locked_until") or 0.0)
-        if locked_until > now:
-            wait_min = max(1, int((locked_until - now + 59) // 60))
-            raise StudioHttpError(
-                429,
-                f"Tài khoản đang bị tạm khóa, vui lòng thử lại sau {wait_min} phút",
-                "ACCOUNT_LOCKED",
-            )
-        if not security.verify_password(body.password, str(user_row["password_hash"])):
-            attempts = int(user_row.get("failed_attempts") or 0) + 1
-            next_lock = (now + _LOCKOUT_SECONDS) if attempts >= _MAX_FAILED_LOGIN_ATTEMPTS else None
+    if row is None or not bool(row["active"]):
+        security.dummy_verify_password(body.password)
+        raise StudioHttpError(401, "Sai tên đăng nhập hoặc mật khẩu", "INVALID_CREDENTIALS")
+    user_row = dict(row)
+    locked_until = float(user_row.get("locked_until") or 0.0)
+    if locked_until > now:
+        wait_min = max(1, int((locked_until - now + 59) // 60))
+        raise StudioHttpError(
+            429,
+            f"Tài khoản đang bị tạm khóa, vui lòng thử lại sau {wait_min} phút",
+            "ACCOUNT_LOCKED",
+        )
+    # Run Argon2id verification outside the SQLite write transaction to avoid blocking writers.
+    if not security.verify_password(body.password, str(user_row["password_hash"])):
+        with db.connect_db(write=True) as conn:
             conn.execute(
-                "UPDATE users SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE id = ?",
-                (0 if next_lock else attempts, next_lock, now, user_row["id"]),
+                """
+                UPDATE users
+                SET failed_attempts = CASE WHEN failed_attempts + 1 >= ? THEN 0 ELSE failed_attempts + 1 END,
+                    locked_until = CASE WHEN failed_attempts + 1 >= ? THEN ? ELSE locked_until END,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (_MAX_FAILED_LOGIN_ATTEMPTS, _MAX_FAILED_LOGIN_ATTEMPTS, now + _LOCKOUT_SECONDS, now, user_row["id"]),
             )
-            conn.commit()
-            raise StudioHttpError(401, "Sai tên đăng nhập hoặc mật khẩu", "INVALID_CREDENTIALS")
+        raise StudioHttpError(401, "Sai tên đăng nhập hoặc mật khẩu", "INVALID_CREDENTIALS")
+    with db.connect_db(write=True) as conn:
         conn.execute(
             "UPDATE users SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?",
             (now, user_row["id"]),
@@ -679,6 +698,8 @@ def list_api_tokens(request: Request) -> dict[str, Any]:
 def create_api_token(body: CreateApiTokenRequest, request: Request) -> dict[str, Any]:
     """Issue a scoped persistent token for MCP Agents (kind='mcp') or Windows Worker (kind='worker')."""
     user = _require_web_session_user(request)
+    if body.current_password and not security.verify_password(body.current_password, str(user["password_hash"])):
+        raise StudioHttpError(400, "Mật khẩu hiện tại không đúng", "INVALID_CURRENT_PASSWORD")
     kind = body.kind.strip().lower()
     if kind not in {"mcp", "worker"}:
         raise StudioHttpError(400, "Loại token phải là 'mcp' hoặc 'worker'", "INVALID_TOKEN_KIND")

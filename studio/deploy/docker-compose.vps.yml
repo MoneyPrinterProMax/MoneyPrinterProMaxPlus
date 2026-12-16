@@ -6,7 +6,7 @@ services:
     container_name: mppmp-gateway
     restart: unless-stopped
     ports:
-      - "${STUDIO_PORT:-23262}:23262"
+      - "127.0.0.1:${STUDIO_PORT:-23262}:23262"
     environment:
       MPT_HOME: /data
       STUDIO_ENV: production
@@ -15,6 +15,7 @@ services:
       STUDIO_COOKIE_SECURE: ${STUDIO_COOKIE_SECURE:-true}
       STUDIO_DB_PATH: /data/studio.db
       STUDIO_MASTER_KEY: ${STUDIO_MASTER_KEY:-}
+      STUDIO_WORKER_TOKEN: ${STUDIO_WORKER_TOKEN:-}
       STUDIO_MFA_JWT_SECRET: ${STUDIO_MFA_JWT_SECRET:-}
       STUDIO_CORS_ORIGINS: ${STUDIO_CORS_ORIGINS:-https://mppmp.pegacorn.dev}
       STUDIO_ADMIN_USERNAME: ${STUDIO_ADMIN_USERNAME:-admin}

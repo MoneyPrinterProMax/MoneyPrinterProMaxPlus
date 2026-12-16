@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -287,11 +287,23 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                     "FORBIDDEN_TOKEN_SCOPE",
                     "Token worker chỉ được truy cập API hàng đợi và lưu trữ",
                 )
-            if kind == "mcp" and path.startswith("/api/studio/auth/"):
-                return self._forbidden(
-                    "FORBIDDEN_TOKEN_SCOPE",
-                    "MCP token không có quyền thay đổi mật khẩu, 2FA hoặc API token",
+            if kind == "mcp":
+                is_mutating = request.method in _MUTATING_METHODS
+                forbidden_mcp = (
+                    path.startswith("/api/studio/auth/")
+                    or path.startswith("/api/studio/settings/storage")
+                    or (path == "/api/studio/settings" and is_mutating)
+                    or (
+                        path.startswith(("/api/studio/providers", "/api/studio/social", "/api/studio/oauth"))
+                        and is_mutating
+                    )
+                    or (path.startswith("/api/studio/tasks/") and path.endswith("/publish"))
                 )
+                if forbidden_mcp:
+                    return self._forbidden(
+                        "FORBIDDEN_TOKEN_SCOPE",
+                        "MCP token không có quyền truy cập cấu hình nhạy cảm, tài khoản hoặc xuất bản",
+                    )
             if isinstance(user, dict):
                 if user.get("must_change_password") and (
                     kind != "session" or path not in _ALLOW_PASSWORD_CHANGE_PATHS
@@ -476,21 +488,63 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
         allow_private_network="*" not in allowed_origins,
     )
 
-    @application.get("/tasks/{task_id}/{file_path:path}")
-    def serve_task_artifact(task_id: str, file_path: str):
+    def _serve_task_file(task_id: str, file_path: str, *, force_download: bool):
         base_dir = Path(utils.task_dir()).resolve()
         candidate = (base_dir / task_id / file_path).resolve()
         if not candidate.is_relative_to(base_dir):
             return JSONResponse(status_code=403, content={"code": "FORBIDDEN_PATH", "message": "Forbidden"})
+        clean_name = Path(file_path.replace("\\", "/")).name
+        if not clean_name:
+            return JSONResponse(status_code=404, content={"code": "NOT_FOUND", "message": "Task file not found"})
+        if not candidate.is_file() and r2_storage.is_r2_enabled():
+            try:
+                r2_key = r2_storage.build_r2_key("task", task_id, clean_name)
+            except StudioHttpError:
+                return JSONResponse(status_code=400, content={"code": "INVALID_PATH", "message": "Invalid path"})
+            if not force_download:
+                r2_url = r2_storage.presign_read_url(r2_key)
+                if r2_url:
+                    return RedirectResponse(url=r2_url, status_code=307, headers={"Cache-Control": "private, max-age=300"})
+            else:
+                try:
+                    r2_storage.download_to_path(r2_key, candidate)
+                except StudioHttpError:
+                    pass
         if candidate.is_file():
+            if force_download:
+                return FileResponse(
+                    candidate,
+                    filename=candidate.name,
+                    content_disposition_type="attachment",
+                    headers={"Cache-Control": "private, no-cache"},
+                )
             return FileResponse(candidate)
-        if r2_storage.is_r2_enabled():
-            clean_name = file_path.lstrip("/").split("/")[-1]
-            r2_key = r2_storage.build_r2_key("task", task_id, clean_name)
-            r2_url = r2_storage.presign_read_url(r2_key)
-            if r2_url:
-                return RedirectResponse(url=r2_url, status_code=307, headers={"Cache-Control": "private, max-age=300"})
         return JSONResponse(status_code=404, content={"code": "NOT_FOUND", "message": "Task file not found"})
+
+    # Prepend R2-aware overrides ahead of upstream /api/v1/download and /api/v1/stream routes without editing app/.
+    media_override_router = APIRouter()
+
+    @media_override_router.api_route(
+        "/api/v1/download/{task_id}/{file_path:path}", methods=["GET", "HEAD"], include_in_schema=False
+    )
+    def override_download_task_artifact(task_id: str, file_path: str):
+        return _serve_task_file(task_id, file_path, force_download=True)
+
+    @media_override_router.api_route(
+        "/api/v1/stream/{task_id}/{file_path:path}", methods=["GET", "HEAD"], include_in_schema=False
+    )
+    def override_stream_task_artifact(task_id: str, file_path: str, request: Request):
+        dl = request.query_params.get("download", "").lower() in {"1", "true"}
+        return _serve_task_file(task_id, file_path, force_download=dl)
+
+    @media_override_router.api_route(
+        "/tasks/{task_id}/{file_path:path}", methods=["GET", "HEAD"], include_in_schema=False
+    )
+    def serve_task_artifact(task_id: str, file_path: str, request: Request):
+        dl = request.query_params.get("download", "").lower() in {"1", "true"}
+        return _serve_task_file(task_id, file_path, force_download=dl)
+
+    application.router.routes[:0] = media_override_router.routes
 
     application.mount(
         "/tasks",

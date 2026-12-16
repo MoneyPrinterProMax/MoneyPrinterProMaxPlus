@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -200,6 +201,24 @@ def _extract_http_error(status: int, raw_body: bytes) -> str:
     return f"HTTP {status}"
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip bearer/studio auth headers whenever a redirect crosses to a different host."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            orig_host = urllib.parse.urlparse(req.full_url).netloc.lower()
+            next_host = urllib.parse.urlparse(newurl).netloc.lower()
+            if orig_host != next_host:
+                for hname in ("Authorization", "X-studio-token"):
+                    new_req.headers.pop(hname, None)
+                    new_req.unredirected_hdrs.pop(hname, None)
+        return new_req
+
+
+_SAFE_URL_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
 class StdlibHttpRequester:
     """Stdlib urllib HTTP client implementing StudioRequester."""
 
@@ -230,10 +249,14 @@ class StdlibHttpRequester:
         for attempt in range(2):
             req = build_req()
             try:
-                return urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_SECONDS)
+                return _SAFE_URL_OPENER.open(req, timeout=_HTTP_TIMEOUT_SECONDS)
             except urllib.error.HTTPError as exc:
                 body = exc.read()
                 raise McpToolError(_extract_http_error(exc.code, body)) from exc
+            except (TimeoutError, socket.timeout) as exc:
+                raise McpToolError(
+                    f"Timed out talking to Studio backend at {self._base_url}"
+                ) from exc
             except urllib.error.URLError as exc:
                 if attempt == 0 and self._auto_start:
                     _ensure_local_backend_running(self._base_url)

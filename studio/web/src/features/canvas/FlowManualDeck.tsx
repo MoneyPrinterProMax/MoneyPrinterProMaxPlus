@@ -8,6 +8,7 @@ import type { StudioIngredient, StudioProject, TimelineSequence } from "../../sh
 import { VI } from "../../shared/i18n";
 import { type BackendInfo, downloadMediaFile, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
+import { ingredientDownloadFilename, ingredientDownloadUrl } from "./flowInstructions";
 
 interface FlowManualDeckProps {
   timeline: TimelineSequence;
@@ -68,6 +69,19 @@ export function FlowManualDeck({
     } catch {
       toast.error("Không thể sao chép");
     }
+  };
+
+  const safeDownload = async (url: string, filename: string) => {
+    try {
+      await downloadMediaFile(url, filename);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Tải xuống thất bại");
+    }
+  };
+
+  const withDownloadParam = (url: string) => {
+    if (!url) return "";
+    return `${url}${url.includes("?") ? "&" : "?"}download=1`;
   };
 
   const handleCopyAllGuide = async () => {
@@ -255,9 +269,11 @@ export function FlowManualDeck({
                         const thumbUrl = resolveMediaUrl(
                           primaryAsset?.thumb_url || primaryAsset?.media_url,
                         );
-                        const fullUrl = resolveMediaUrl(
-                          primaryAsset?.media_url || primaryAsset?.thumb_url,
+                        const fullUrl = ingredientDownloadUrl(
+                          primaryAsset?.media_url || primaryAsset?.thumb_url || "",
+                          backendInfo,
                         );
+                        const downloadName = ingredientDownloadFilename(ing, primaryAsset);
                         return (
                           <div
                             key={ing.id}
@@ -288,7 +304,7 @@ export function FlowManualDeck({
                                 variant="ghost"
                                 aria-label="Tải ảnh tham chiếu"
                                 iconLeft={<Download className="size-3.5" />}
-                                onClick={() => void downloadMediaFile(fullUrl, `${ing.id}.png`)}
+                                onClick={() => void safeDownload(fullUrl, downloadName)}
                               />
                             ) : null}
                           </div>
@@ -310,7 +326,10 @@ export function FlowManualDeck({
                             size="sm"
                             iconLeft={<Download className="size-3.5" />}
                             onClick={() =>
-                              void downloadMediaFile(prevEndUrl, `${slotCode}_start.jpg`)
+                              void safeDownload(
+                                withDownloadParam(prevEndUrl),
+                                `${slotCode}_start.jpg`,
+                              )
                             }
                           >
                             Khung đầu
@@ -332,7 +351,10 @@ export function FlowManualDeck({
                             size="sm"
                             iconLeft={<Download className="size-3.5" />}
                             onClick={() =>
-                              void downloadMediaFile(endFrameUrl, `${slotCode}_end.jpg`)
+                              void safeDownload(
+                                withDownloadParam(endFrameUrl),
+                                `${slotCode}_end.jpg`,
+                              )
                             }
                           >
                             Khung cuối

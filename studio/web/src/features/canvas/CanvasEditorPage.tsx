@@ -183,6 +183,8 @@ export function CanvasEditorPage({
   const [savingVideoName, setSavingVideoName] = useState(false);
 
   const saveTimerRef = useRef<number | null>(null);
+  const dirtyRef = useRef(false);
+  const inflightPersistRef = useRef<Promise<void> | null>(null);
   const videoNameInputRef = useRef<HTMLInputElement | null>(null);
   const lastRemoteUpdatedAtRef = useRef<number>(0);
   const seededMobilePaneTimelineRef = useRef<string>("");
@@ -194,6 +196,15 @@ export function CanvasEditorPage({
     void getBackendInfo().then(setBackendInfo);
     return () => {
       document.body.classList.remove("select-none");
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        const pending = draftRef.current;
+        if (pending && dirtyRef.current) {
+          dirtyRef.current = false;
+          void patchTimeline(pending.id, buildTimelinePersistPayload(pending)).catch(() => {});
+        }
+      }
     };
   }, []);
 
@@ -258,20 +269,49 @@ export function CanvasEditorPage({
   useEffect(() => {
     const remote = timelineQuery.data?.timeline;
     if (!remote) return;
+    const isSameTimeline = draft?.id === remote.id;
+    const isDirty =
+      dirtyRef.current || saveTimerRef.current !== null || inflightPersistRef.current !== null;
     const statusChanged =
       slotStatusSignature(draft?.flow_slots) !== slotStatusSignature(remote.flow_slots);
-    if (
-      draft?.id !== remote.id ||
-      remote.updated_at !== lastRemoteUpdatedAtRef.current ||
-      statusChanged
-    ) {
-      if (draft?.id !== remote.id) {
+    if (isSameTimeline && isDirty) {
+      if (statusChanged) {
+        const remoteByIdx = new Map((remote.flow_slots ?? []).map((s) => [s.slot_index, s]));
+        setDraft((cur) => {
+          if (!cur || cur.id !== remote.id) return cur;
+          return {
+            ...cur,
+            flow_slots: (cur.flow_slots ?? []).map((slot) => {
+              const rs = remoteByIdx.get(slot.slot_index);
+              if (!rs) return slot;
+              return {
+                ...slot,
+                status: rs.status,
+                status_note: rs.status_note,
+                matched_files: rs.matched_files,
+                selected_file: rs.selected_file,
+                alternate_takes: rs.alternate_takes,
+                matched_duration_sec: rs.matched_duration_sec,
+                end_frame_url: rs.end_frame_url,
+                prev_end_frame_url: rs.prev_end_frame_url,
+                video_url: rs.video_url,
+                audio_url: rs.audio_url,
+              };
+            }),
+          };
+        });
+      }
+      return;
+    }
+    if (!isSameTimeline || remote.updated_at !== lastRemoteUpdatedAtRef.current || statusChanged) {
+      if (!isSameTimeline) {
         setEditingVideoName(false);
+        dirtyRef.current = false;
+        setHistory([remote]);
+        setHistoryIndex(0);
       }
       lastRemoteUpdatedAtRef.current = remote.updated_at;
       setDraft(remote);
-      setHistory([remote]);
-      setHistoryIndex(0);
       if (seededMobilePaneTimelineRef.current !== remote.id) {
         seededMobilePaneTimelineRef.current = remote.id;
         if ((remote.flow_slots?.length ?? 0) === 0 && remote.v1_clips.length === 0) {
@@ -306,39 +346,73 @@ export function CanvasEditorPage({
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, draft?.total_duration, draft]);
 
-  const schedulePersist = useCallback(
-    (nextSeq: TimelineSequence) => {
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = window.setTimeout(() => {
-        saveTimerRef.current = null;
-        void patchTimeline(nextSeq.id, buildTimelinePersistPayload(nextSeq))
-          .then((res) => {
-            lastRemoteUpdatedAtRef.current = res.timeline.updated_at;
-            const byId = new Map(res.timeline.v1_clips.map((c) => [c.id, c]));
-            setDraft((cur) => {
-              if (!cur || cur.id !== res.timeline.id) return cur;
-              return {
-                ...cur,
-                continuity: res.timeline.continuity,
-                v1_clips: cur.v1_clips.map((c) => {
-                  const synced = byId.get(c.id);
-                  return synced
-                    ? {
-                        ...c,
-                        first_frame_url: synced.first_frame_url,
-                        last_frame_url: synced.last_frame_url,
-                      }
-                    : c;
-                }),
-              };
-            });
-            void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
-          })
-          .catch(() => {});
-      }, 450);
+  const runPersistSequence = useCallback(
+    (seq: TimelineSequence): Promise<void> => {
+      const promise = patchTimeline(seq.id, buildTimelinePersistPayload(seq))
+        .then((res) => {
+          lastRemoteUpdatedAtRef.current = res.timeline.updated_at;
+          if (draftRef.current?.id === seq.id && draftRef.current === seq) {
+            dirtyRef.current = false;
+          }
+          const byId = new Map(res.timeline.v1_clips.map((c) => [c.id, c]));
+          setDraft((cur) => {
+            if (!cur || cur.id !== res.timeline.id) return cur;
+            return {
+              ...cur,
+              continuity: res.timeline.continuity,
+              v1_clips: cur.v1_clips.map((c) => {
+                const synced = byId.get(c.id);
+                return synced
+                  ? {
+                      ...c,
+                      first_frame_url: synced.first_frame_url,
+                      last_frame_url: synced.last_frame_url,
+                    }
+                  : c;
+              }),
+            };
+          });
+          void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (inflightPersistRef.current === promise) {
+            inflightPersistRef.current = null;
+          }
+        });
+      inflightPersistRef.current = promise;
+      return promise;
     },
     [queryClient],
   );
+
+  const schedulePersist = useCallback(
+    (nextSeq: TimelineSequence) => {
+      dirtyRef.current = true;
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        void runPersistSequence(nextSeq);
+      }, 450);
+    },
+    [runPersistSequence],
+  );
+
+  const flushPendingPersist = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      const latest = draftRef.current;
+      if (latest && dirtyRef.current) {
+        await runPersistSequence(latest);
+      }
+    } else if (dirtyRef.current && draftRef.current && !inflightPersistRef.current) {
+      await runPersistSequence(draftRef.current);
+    }
+    if (inflightPersistRef.current) {
+      await inflightPersistRef.current;
+    }
+  }, [runPersistSequence]);
 
   const commitDraft = useCallback(
     (updater: (prev: TimelineSequence) => TimelineSequence, recordUndo = true) => {
@@ -771,10 +845,47 @@ export function CanvasEditorPage({
     }
   }
 
+  async function handleQuickPatchMeta(
+    patch: Partial<{
+      flow_generator: FlowGeneratorId;
+      flow_execution_mode: FlowExecutionMode;
+      aspect: TimelineAspect;
+    }>,
+  ) {
+    const target = draftRef.current ?? draft;
+    if (!target) return;
+    await flushPendingPersist();
+    const prevSnapshot = {
+      flow_generator: target.flow_generator,
+      flow_execution_mode: target.flow_execution_mode,
+      aspect: target.aspect,
+    };
+    setDraft((cur) => (cur && cur.id === target.id ? { ...cur, ...patch } : cur));
+    try {
+      const res = await patchTimeline(target.id, patch);
+      lastRemoteUpdatedAtRef.current = res.timeline.updated_at;
+      setDraft((cur) =>
+        cur && cur.id === target.id
+          ? {
+              ...cur,
+              flow_generator: res.timeline.flow_generator,
+              flow_execution_mode: res.timeline.flow_execution_mode,
+              aspect: res.timeline.aspect,
+            }
+          : cur,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+    } catch (err) {
+      setDraft((cur) => (cur && cur.id === target.id ? { ...cur, ...prevSnapshot } : cur));
+      toast.error(err instanceof Error ? err.message : "Không thể cập nhật cấu hình video");
+    }
+  }
+
   async function handleHarmonizeAll() {
     if (!draft) return;
     setHarmonizing(true);
     try {
+      await flushPendingPersist();
       const res = await harmonizeTimeline(draft.id);
       lastRemoteUpdatedAtRef.current = res.timeline.updated_at;
       setDraft(res.timeline);
@@ -790,6 +901,7 @@ export function CanvasEditorPage({
     if (!draft) return;
     setSynthesizing(true);
     try {
+      await flushPendingPersist();
       const res = await synthesizeTimelineBeats(draft.id, {
         beat_ids: beatIds,
         sync_v1_duration: true,
@@ -809,7 +921,8 @@ export function CanvasEditorPage({
     if (!draft) return;
     setRendering(true);
     try {
-      let renderTarget = draft;
+      await flushPendingPersist();
+      let renderTarget = draftRef.current ?? draft;
       if (renderTarget.v1_clips.length === 0 && (renderTarget.flow_slots?.length ?? 0) > 0) {
         const synced = await syncFlowInbox(renderTarget.id, {
           pace_mode: "smart_fit",
@@ -870,7 +983,8 @@ export function CanvasEditorPage({
     if (!draft) return;
     setRendering(true);
     try {
-      let renderTarget = draft;
+      await flushPendingPersist();
+      let renderTarget = draftRef.current ?? draft;
       if (renderTarget.v1_clips.length === 0 && (renderTarget.flow_slots?.length ?? 0) > 0) {
         const synced = await syncFlowInbox(renderTarget.id, {
           pace_mode: "smart_fit",
@@ -933,6 +1047,7 @@ export function CanvasEditorPage({
     if (!draft) return;
     setChatBusy(true);
     try {
+      await flushPendingPersist();
       const res = await sendFlowDirectorChat(draft.id, {
         message,
         auto_spawn: autoSpawn,
@@ -954,6 +1069,7 @@ export function CanvasEditorPage({
     if (!draft) return;
     setChatBusy(true);
     try {
+      await flushPendingPersist();
       const hasAnyVo = slots.some((s) => s.voiceover_vi.trim().length > 0);
       const res = await generateFlowStoryboard(draft.id, {
         idea: ideaSummary,
@@ -1006,26 +1122,31 @@ export function CanvasEditorPage({
 
   async function handlePatchFlowSlots(nextSlots: TimelineFlowSlot[]) {
     if (!draft) return;
-    const prevByIdx = new Map((draft.flow_slots ?? []).map((s) => [s.slot_index, s]));
-    const needsSync = nextSlots.some((s) => {
-      const prev = prevByIdx.get(s.slot_index);
-      return (
-        (prev?.voiceover_vi ?? "") !== s.voiceover_vi ||
-        (prev?.target_speed ?? null) !== (s.target_speed ?? null) ||
-        prev?.flow_mode !== s.flow_mode
-      );
-    });
-    const patched = await patchTimeline(draft.id, { flow_slots: nextSlots });
-    if (needsSync) {
-      const hasAnyVo = nextSlots.some((s) => s.voiceover_vi.trim().length > 0);
-      const synced = await syncFlowInbox(draft.id, {
-        pace_mode: "smart_fit",
-        auto_harmonize: true,
-        auto_synthesize_tts: hasAnyVo,
+    try {
+      await flushPendingPersist();
+      const prevByIdx = new Map((draft.flow_slots ?? []).map((s) => [s.slot_index, s]));
+      const needsSync = nextSlots.some((s) => {
+        const prev = prevByIdx.get(s.slot_index);
+        return (
+          (prev?.voiceover_vi ?? "") !== s.voiceover_vi ||
+          (prev?.target_speed ?? null) !== (s.target_speed ?? null) ||
+          prev?.flow_mode !== s.flow_mode
+        );
       });
-      applyRemoteTimeline(synced.timeline);
-    } else {
-      applyRemoteTimeline(patched.timeline);
+      const patched = await patchTimeline(draft.id, { flow_slots: nextSlots });
+      if (needsSync) {
+        const hasAnyVo = nextSlots.some((s) => s.voiceover_vi.trim().length > 0);
+        const synced = await syncFlowInbox(draft.id, {
+          pace_mode: "smart_fit",
+          auto_harmonize: true,
+          auto_synthesize_tts: hasAnyVo,
+        });
+        applyRemoteTimeline(synced.timeline);
+      } else {
+        applyRemoteTimeline(patched.timeline);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể lưu phân cảnh");
     }
   }
 
@@ -1034,6 +1155,7 @@ export function CanvasEditorPage({
     setSlotUploadProgress((prev) => ({ ...prev, [slotIndex]: 0 }));
     toast.info(`Đang tải ${file.name} lên S${String(slotIndex).padStart(2, "0")}…`);
     try {
+      await flushPendingPersist();
       const res = await uploadFlowInboxFiles(draft.id, [file], true, slotIndex, (pct) => {
         setSlotUploadProgress((prev) => ({ ...prev, [slotIndex]: pct }));
       });
@@ -1059,6 +1181,7 @@ export function CanvasEditorPage({
       toast.error("Chưa có cảnh nào để gán video");
       return;
     }
+    await flushPendingPersist();
     toast.info(`Đang nạp ${pairs.length} clip theo thứ tự cũ -> mới…`);
     let latestTimeline: TimelineSequence | null = null;
     let uploadedCount = 0;
@@ -1129,6 +1252,7 @@ export function CanvasEditorPage({
     const activeExecMode =
       draft.flow_execution_mode ?? activeProject?.default_execution_mode ?? "parallel";
     try {
+      await flushPendingPersist();
       const res = await startFlowGeneration(draft.id, {
         generator: activeGen,
         execution_mode: activeExecMode,
@@ -1161,6 +1285,7 @@ export function CanvasEditorPage({
   async function handleSwapTake(slotIndex: number, filename: string) {
     if (!draft) return;
     try {
+      await flushPendingPersist();
       const res = await swapFlowSlotTake(draft.id, { slot_index: slotIndex, filename });
       applyRemoteTimeline(res.timeline);
     } catch (err) {
@@ -1243,7 +1368,9 @@ export function CanvasEditorPage({
               aria-label="Danh sách Video"
               title="Danh sách Video"
               iconLeft={<ArrowLeft className="size-3.5" />}
-              onClick={onBackToVideos}
+              onClick={() => {
+                void flushPendingPersist().finally(() => onBackToVideos());
+              }}
             />
           )}
 
@@ -1334,11 +1461,14 @@ export function CanvasEditorPage({
                   aria-label="Chọn video"
                   value={draft.id}
                   onChange={(e) => {
+                    const nextId = e.target.value;
                     setConfirmDeleteVideo(false);
                     setEditingVideoName(false);
-                    setActiveTimelineId(e.target.value);
-                    onSelectTimeline?.(e.target.value);
                     setSelection(null);
+                    void flushPendingPersist().finally(() => {
+                      setActiveTimelineId(nextId);
+                      onSelectTimeline?.(nextId);
+                    });
                   }}
                   className="h-9 max-w-[136px] truncate rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-7 md:max-w-[128px] md:rounded-[6px] md:px-1.5 md:text-xs xl:max-w-[160px]"
                 >
@@ -1432,7 +1562,7 @@ export function CanvasEditorPage({
                 value={activeGeneratorId}
                 onChange={(e) => {
                   const nextGen = e.target.value as FlowGeneratorId;
-                  commitDraft((prev) => ({ ...prev, flow_generator: nextGen }));
+                  void handleQuickPatchMeta({ flow_generator: nextGen });
                 }}
                 className="h-9 max-w-[140px] shrink-0 truncate rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-7 md:max-w-[132px] md:rounded-[6px] md:px-1.5 md:text-xs xl:max-w-[156px]"
               >
@@ -1455,10 +1585,9 @@ export function CanvasEditorPage({
                 title="Chế độ chạy"
                 value={activeExecutionMode}
                 onChange={(e) =>
-                  commitDraft((prev) => ({
-                    ...prev,
+                  void handleQuickPatchMeta({
                     flow_execution_mode: e.target.value as FlowExecutionMode,
-                  }))
+                  })
                 }
                 className="h-9 shrink-0 rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-7 md:rounded-[6px] md:px-1.5 md:text-xs"
               >
@@ -1473,7 +1602,7 @@ export function CanvasEditorPage({
             title="Tỷ lệ khung hình"
             value={draft.aspect}
             onChange={(e) =>
-              commitDraft((prev) => ({ ...prev, aspect: e.target.value as TimelineAspect }))
+              void handleQuickPatchMeta({ aspect: e.target.value as TimelineAspect })
             }
             className="h-9 shrink-0 rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-7 md:rounded-[6px] md:px-1.5 md:text-xs"
           >
@@ -1605,7 +1734,10 @@ export function CanvasEditorPage({
             size="sm"
             variant="primary"
             loading={rendering}
-            disabled={draft.v1_clips.length === 0 && flowSlots.length === 0}
+            disabled={
+              draft.v1_clips.length === 0 &&
+              !flowSlots.some((s) => Boolean(s.selected_file) || (s.matched_files?.length ?? 0) > 0)
+            }
             title={strictBlocked ? "Còn điểm nối bị đứt mạch - hãy sửa trước khi xuất" : ""}
             iconLeft={<Film className="size-3.5" />}
             onClick={() => void handleRender("final")}

@@ -341,7 +341,7 @@ def _serialize_video_sources() -> list[dict[str, Any]]:
     sorted_sources = sorted(
         filtered_sources, key=lambda name: (order_rank.get(name, 999), name)
     )
-    return [
+    items: list[dict[str, Any]] = [
         {
             "id": source_id,
             "category": _SOURCE_CATEGORIES.get(source_id, "ai_video"),
@@ -349,6 +349,25 @@ def _serialize_video_sources() -> list[dict[str, Any]]:
         }
         for source_id in sorted_sources
     ]
+    seen_ids = {item["id"] for item in items}
+    try:
+        from studio.backend import provider_registry
+
+        for prof in provider_registry.list_provider_profiles(category="video"):
+            pid = str(prof.get("id") or "").strip()
+            if prof.get("enabled") and pid and pid not in seen_ids:
+                seen_ids.add(pid)
+                items.append(
+                    {
+                        "id": pid,
+                        "label": str(prof.get("label") or pid),
+                        "category": "custom_video",
+                        "paid_confirm_field": None,
+                    }
+                )
+    except Exception:
+        pass
+    return items
 
 
 def _build_catalogs() -> dict[str, Any]:

@@ -11,7 +11,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
@@ -99,6 +99,16 @@ export function IngredientDialog({
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [busy, setBusy] = useState(false);
+  const pendingImagesRef = useRef<typeof pendingImages>([]);
+  pendingImagesRef.current = pendingImages;
+
+  useEffect(() => {
+    return () => {
+      for (const item of pendingImagesRef.current) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, []);
 
   const needsLocalFiles = open && (kind === "footage" || kind === "product");
   const localMaterialsQuery = useQuery({
@@ -352,15 +362,22 @@ export function IngredientDialog({
       const mime = res.mime_type || "image/png";
       const file = new File([bytes], res.filename || "ai_ref.png", { type: mime });
       const previewUrl = URL.createObjectURL(file);
-      setPendingImages((prev) => [
-        ...prev.slice(0, Math.max(0, 7 - assets.length)),
-        {
-          id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          file,
-          previewUrl,
-          stageLabel: cleanStage || undefined,
-        },
-      ]);
+      setPendingImages((prev) => {
+        const maxKeep = Math.max(0, 7 - assets.length);
+        const kept = prev.slice(0, maxKeep);
+        for (const dropped of prev.slice(maxKeep)) {
+          URL.revokeObjectURL(dropped.previewUrl);
+        }
+        return [
+          ...kept,
+          {
+            id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            file,
+            previewUrl,
+            stageLabel: cleanStage || undefined,
+          },
+        ];
+      });
       setStageNote("");
       toast.success("Đã tạo ảnh tham chiếu AI");
     } catch (err) {

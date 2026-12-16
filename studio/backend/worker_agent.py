@@ -7,6 +7,7 @@ import os
 import platform
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -24,22 +25,92 @@ def _api_call(client: httpx.Client, method: str, path: str, body: dict[str, Any]
     return resp.json() if resp.content else {}
 
 
+def _report_complete_with_retry(
+    client: httpx.Client, job_id: str, payload: dict[str, Any], *, attempts: int = 3
+) -> None:
+    last_exc: Exception | None = None
+    for idx in range(attempts):
+        try:
+            _api_call(client, "POST", f"/api/studio/worker/jobs/{job_id}/complete", payload)
+            return
+        except Exception as exc:
+            last_exc = exc
+            if idx + 1 < attempts:
+                time.sleep(2.0 * (idx + 1))
+    if last_exc is not None:
+        raise last_exc
+
+
+def _hydrate_job_state(client: httpx.Client, timeline_id: str) -> None:
+    from studio.backend import project_store, timeline_store
+
+    tl_resp = _api_call(client, "GET", f"/api/studio/timelines/{timeline_id}?audit=false")
+    tl_doc = (tl_resp or {}).get("timeline")
+    if isinstance(tl_doc, dict):
+        with timeline_store._timeline_lock(timeline_id):
+            timeline_store._write_timeline_locked(timeline_id, tl_doc)
+    proj_resp = _api_call(client, "GET", "/api/studio/projects")
+    if isinstance(proj_resp, dict):
+        projects = proj_resp.get("projects") or []
+        ingredients = proj_resp.get("ingredients") or []
+        path = project_store._db_path()
+        with project_store._db_lock(path):
+            local_store = project_store._read_locked(path)
+            for proj in projects:
+                if isinstance(proj, dict) and proj.get("id"):
+                    local_store["projects"][str(proj["id"])] = proj
+            for ing in ingredients:
+                if isinstance(ing, dict) and ing.get("id"):
+                    local_store["ingredients"][str(ing["id"])] = ing
+            project_store._write_locked(path, local_store)
+
+
 def _execute_claimed_job(client: httpx.Client, worker_id: str, job: dict[str, Any]) -> None:
+    from app.services import state as sm
     from studio.backend import r2_storage, timeline_renderer, timeline_store
 
     job_id = str(job["job_id"])
     job_type = str(job["job_type"])
     timeline_id = str(job.get("timeline_id") or "")
+    target_tid = str(job.get("task_id") or "")
     payload = dict(job.get("payload") or {})
 
     if job_type != "timeline_render" or not timeline_id:
-        _api_call(
+        _report_complete_with_retry(
             client,
-            "POST",
-            f"/api/studio/worker/jobs/{job_id}/complete",
+            job_id,
             {"worker_id": worker_id, "success": False, "error": f"Unsupported job_type: {job_type}"},
         )
         return
+
+    stop_hb = threading.Event()
+    hostname = platform.node() or socket.gethostname() or "windows-worker"
+
+    def _heartbeat_loop() -> None:
+        while not stop_hb.wait(25.0):
+            try:
+                _api_call(
+                    client,
+                    "POST",
+                    "/api/studio/worker/heartbeat",
+                    {
+                        "worker_id": worker_id,
+                        "hostname": hostname,
+                        "capabilities": {"platform": sys.platform, "hw_codec": True},
+                        "status": "online",
+                        "active_job_id": job_id,
+                    },
+                )
+                local_task = sm.state.get_task(target_tid) if target_tid else None
+                pct = max(15, min(95, int((local_task or {}).get("progress") or 20)))
+                _api_call(
+                    client,
+                    "POST",
+                    f"/api/studio/worker/jobs/{job_id}/progress",
+                    {"worker_id": worker_id, "progress": pct, "logs": []},
+                )
+            except Exception:
+                continue
 
     try:
         _api_call(
@@ -48,48 +119,54 @@ def _execute_claimed_job(client: httpx.Client, worker_id: str, job: dict[str, An
             f"/api/studio/worker/jobs/{job_id}/progress",
             {
                 "worker_id": worker_id,
-                "progress": 20,
+                "progress": 15,
                 "logs": [{"level": "INFO", "text": f"Worker đang tải Timeline {timeline_id}..."}],
             },
         )
-        res = timeline_renderer.start_timeline_render(
-            timeline_id,
-            quality=str(payload.get("quality") or "final"),
-            force_bypass_continuity=bool(payload.get("force_bypass_continuity", False)),
-            wait=True,
-        )
+        _hydrate_job_state(client, timeline_id)
+        hb_thread = threading.Thread(target=_heartbeat_loop, daemon=True)
+        hb_thread.start()
+        try:
+            res = timeline_renderer.start_timeline_render(
+                timeline_id,
+                quality=str(payload.get("quality") or "final"),
+                force_bypass_continuity=bool(payload.get("force_bypass_continuity", False)),
+                wait=True,
+                task_id=target_tid,
+            )
+        finally:
+            stop_hb.set()
+            hb_thread.join(timeout=2.0)
+
         local_video = Path(str(res.get("video_path") or ""))
         out_keys: list[str] = []
         if local_video.is_file() and r2_storage.is_r2_enabled():
-            target_tid = str(job["task_id"] or res["task_id"])
-            r2_key = r2_storage.build_r2_key("task", target_tid, local_video.name)
-            r2_storage.upload_file(local_video, r2_key, category="task", entity_id=target_tid)
+            resolved_tid = target_tid or str(res["task_id"])
+            r2_key = r2_storage.build_r2_key("task", resolved_tid, local_video.name)
+            r2_storage.upload_file(local_video, r2_key, category="task", entity_id=resolved_tid)
             out_keys.append(r2_key)
             local_thumb = local_video.parent / "thumbnail-1.jpg"
             if local_thumb.is_file():
-                thumb_key = r2_storage.build_r2_key("task", target_tid, local_thumb.name)
-                r2_storage.upload_file(local_thumb, thumb_key, category="task", entity_id=target_tid)
+                thumb_key = r2_storage.build_r2_key("task", resolved_tid, local_thumb.name)
+                r2_storage.upload_file(local_thumb, thumb_key, category="task", entity_id=resolved_tid)
                 out_keys.append(thumb_key)
         tl = timeline_store.get_timeline(timeline_id, run_audit=False)
-        _api_call(
-            client,
-            "POST",
-            f"/api/studio/worker/jobs/{job_id}/complete",
-            {
-                "worker_id": worker_id,
-                "success": True,
-                "output_r2_keys": out_keys,
-                "preview_filename": str(tl.get("preview_filename") or ""),
-                "result": res,
-            },
-        )
+        complete_payload: dict[str, Any] = {
+            "worker_id": worker_id,
+            "success": True,
+            "output_r2_keys": out_keys,
+            "preview_filename": str(tl.get("preview_filename") or ""),
+            "result": res,
+        }
     except Exception as exc:
-        _api_call(
-            client,
-            "POST",
-            f"/api/studio/worker/jobs/{job_id}/complete",
-            {"worker_id": worker_id, "success": False, "error": str(exc)[:500]},
-        )
+        complete_payload = {
+            "worker_id": worker_id,
+            "success": False,
+            "error": str(exc)[:500],
+        }
+
+    # Report completion outside the render try/except so transient network blips never mark a finished render failed.
+    _report_complete_with_retry(client, job_id, complete_payload)
 
 
 def run_worker_loop(*, gateway_url: str, token: str, worker_id: str, poll_seconds: float = 5.0) -> None:

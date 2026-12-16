@@ -30,7 +30,8 @@ def _cmd_seed_admin(args: argparse.Namespace) -> int:
     if args.enforce_2fa is not None:
         two_factor_required = 1 if args.enforce_2fa else 0
     else:
-        two_factor_required = 0 if os.environ.get("STUDIO_ENFORCE_2FA", "1").strip() == "0" else 1
+        default_enforce = "1" if os.environ.get("MFA_SERVICE_URL", "").strip() else "0"
+        two_factor_required = 0 if os.environ.get("STUDIO_ENFORCE_2FA", default_enforce).strip() == "0" else 1
 
     db.ensure_schema()
     now = time.time()
@@ -62,7 +63,11 @@ def _cmd_seed_admin(args: argparse.Namespace) -> int:
                 "UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
                 (now, existing["id"]),
             )
-            print(f"Rotated password and revoked sessions for '{username}' (id={existing['id']}).")
+            conn.execute(
+                "UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+                (now, existing["id"]),
+            )
+            print(f"Rotated password and revoked sessions and API tokens for '{username}' (id={existing['id']}).")
             return 0
 
         uid = f"usr_{uuid.uuid4().hex[:12]}"
@@ -114,7 +119,11 @@ def _cmd_reset_2fa(args: argparse.Namespace) -> int:
             "UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
             (now, uid),
         )
-    print(f"Reset local 2FA mirror and revoked sessions for '{username}' (id={uid}).")
+        conn.execute(
+            "UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+            (now, uid),
+        )
+    print(f"Reset local 2FA mirror and revoked sessions and API tokens for '{username}' (id={uid}).")
     print(f"Also run on pegacorn-mfa: docker exec pegacorn-mfa pnpm subject:reset mppmp {uid} [--clear-passkeys]")
     return 0
 

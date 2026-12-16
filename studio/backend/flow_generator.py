@@ -249,6 +249,12 @@ def _resolve_slot_start_image(
     sidx = int(slot["slot_index"])
     if execution_mode == "chained" and sidx > 1 and slot.get("flow_mode") != "scene_break":
         prev_end = (inbox_dir / "end_frames" / f"S{sidx - 1:02d}_end_frame.png").resolve()
+        if not prev_end.is_file() and r2_storage.is_r2_enabled():
+            try:
+                prev_key = r2_storage.build_r2_key("timeline", str(tl.get("id") or ""), prev_end.name, bucket="end_frames")
+                r2_storage.download_to_path(prev_key, prev_end)
+            except StudioHttpError:
+                pass
         if prev_end.is_file() and prev_end.stat().st_size > 0:
             return prev_end
 

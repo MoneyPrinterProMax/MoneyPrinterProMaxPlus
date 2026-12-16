@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -378,7 +379,10 @@ def get_public_summary(store: dict[str, Any] | None = None) -> dict[str, Any]:
     fb = data["facebook"]
     return {
         "youtube": {
-            "connected": bool(yt.get("refresh_token") or yt.get("access_token")),
+            "connected": bool(
+                yt.get("refresh_token")
+                or (yt.get("access_token") and float(yt.get("expires_at") or 0.0) > time.time())
+            ),
             "client_id": yt.get("client_id", ""),
             "has_client_secret": bool(yt.get("client_secret")),
             "channel_id": yt.get("channel_id", ""),

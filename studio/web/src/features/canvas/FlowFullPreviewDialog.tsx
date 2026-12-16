@@ -43,10 +43,16 @@ export function FlowFullPreviewDialog({
   useEffect(() => {
     if (!open) {
       setPlaying(false);
+      videoRef.current?.pause();
+      audioRef.current?.pause();
       return;
     }
     setActiveIndex(0);
     setPlaying(true);
+    return () => {
+      videoRef.current?.pause();
+      audioRef.current?.pause();
+    };
   }, [open]);
 
   const activeSpeed = Math.max(0.25, Math.min(4, Number(activeSlot?.target_speed ?? 1) || 1));

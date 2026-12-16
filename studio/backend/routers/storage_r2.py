@@ -50,7 +50,7 @@ def get_storage_status() -> dict[str, Any]:
 def create_presigned_upload(body: PresignUploadRequest) -> dict[str, Any]:
     """Issue a direct Cloudflare R2 presigned PUT URL (or local_direct hint when R2 is off)."""
     cat = body.category.strip().lower()
-    raw_name = Path(body.filename.replace("\\", "/")).name
+    raw_name = r2_storage.sanitize_storage_filename(body.filename)
     if cat == "timeline":
         timeline_store.get_timeline(body.entity_id, run_audit=False)
         safe_name = flow_bridge.sanitize_inbox_filename(raw_name)
@@ -86,11 +86,32 @@ def commit_r2_upload(body: CommitUploadRequest) -> dict[str, Any]:
     if not r2_storage.is_r2_enabled():
         raise StudioHttpError(503, "Chưa cấu hình Cloudflare R2", "R2_NOT_CONFIGURED")
 
-    verified_size = r2_storage.verify_uploaded_object(body.r2_key)
     cat = body.category.strip().lower()
-    fname = Path(body.r2_key).name
+    clean_key = body.r2_key.strip().lstrip("/")
+    local_dest = r2_storage.local_path_for_key(clean_key)
+    fname = local_dest.name
+
+    if cat == "timeline":
+        tl_id = body.entity_id.strip()
+        timeline_store.get_timeline(tl_id, run_audit=False)
+        if not clean_key.startswith(f"timelines/{tl_id}/"):
+            raise StudioHttpError(400, "Khóa R2 không khớp với Timeline", "INVALID_R2_KEY")
+    elif cat == "ingredient":
+        iid = body.entity_id.strip()
+        project_store.get_ingredient(iid)
+        if not clean_key.startswith(f"ingredients/{iid}/"):
+            raise StudioHttpError(400, "Khóa R2 không khớp với Nguyên liệu", "INVALID_R2_KEY")
+    elif cat == "material":
+        sub = "bgm" if body.entity_id == "bgm" else "local_videos"
+        expected_key = r2_storage.build_r2_key("material", sub, fname)
+        if clean_key != expected_key:
+            raise StudioHttpError(400, "Khóa R2 không khớp với Tư liệu", "INVALID_R2_KEY")
+    else:
+        raise StudioHttpError(400, f"Loại commit không hỗ trợ: {body.category}", "INVALID_STORAGE_CATEGORY")
+
+    verified_size = r2_storage.verify_uploaded_object(clean_key)
     r2_storage.record_media_object(
-        r2_key=body.r2_key,
+        r2_key=clean_key,
         category=cat,
         entity_id=body.entity_id,
         filename=fname,
@@ -101,8 +122,7 @@ def commit_r2_upload(body: CommitUploadRequest) -> dict[str, Any]:
 
     if cat == "timeline":
         tl_id = body.entity_id.strip()
-        local_dest = r2_storage.local_path_for_key(body.r2_key)
-        r2_storage.download_to_path(body.r2_key, local_dest)
+        r2_storage.download_to_path(clean_key, local_dest)
         if body.slot_index is not None:
             with timeline_store._timeline_lock(tl_id):
                 cur_tl = timeline_store._read_timeline_locked(tl_id)
@@ -118,25 +138,29 @@ def commit_r2_upload(body: CommitUploadRequest) -> dict[str, Any]:
                 auto_harmonize=True,
                 auto_synthesize_tts=body.auto_synthesize_tts,
             )
-            return {**synced, "r2_key": body.r2_key, "size_bytes": verified_size}
-        return {"timeline_id": tl_id, "r2_key": body.r2_key, "size_bytes": verified_size}
+            return {**synced, "r2_key": clean_key, "size_bytes": verified_size}
+        return {"timeline_id": tl_id, "r2_key": clean_key, "size_bytes": verified_size}
 
     if cat == "ingredient":
-        local_dest = r2_storage.local_path_for_key(body.r2_key)
-        r2_storage.download_to_path(body.r2_key, local_dest)
+        r2_storage.download_to_path(clean_key, local_dest)
+        raw_bytes = local_dest.read_bytes()
         res = project_store.add_ingredient_reference_asset(
             body.entity_id,
             body.filename or fname,
-            local_dest.read_bytes(),
+            raw_bytes,
             stage_label=body.stage_label,
             make_primary=body.make_primary,
         )
-        return {**res, "r2_key": body.r2_key, "size_bytes": verified_size}
+        canonical_name = str((res.get("asset") or {}).get("filename") or "")
+        final_key = clean_key
+        if canonical_name and canonical_name != fname:
+            final_key = r2_storage.build_r2_key("ingredient", body.entity_id, canonical_name)
+            local_dest.unlink(missing_ok=True)
+            r2_storage.delete_object(clean_key)
+        return {**res, "r2_key": final_key, "size_bytes": verified_size}
 
-    if cat == "material":
-        return {"r2_key": body.r2_key, "filename": fname, "size_bytes": verified_size}
-
-    raise StudioHttpError(400, f"Loại commit không hỗ trợ: {body.category}", "INVALID_STORAGE_CATEGORY")
+    r2_storage.download_to_path(clean_key, local_dest)
+    return {"r2_key": clean_key, "filename": fname, "size_bytes": verified_size}
 
 
 @router.get("/storage/presign-read")

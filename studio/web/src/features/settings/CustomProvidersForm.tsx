@@ -22,6 +22,8 @@ import { MASKED_PLACEHOLDER, VI } from "../../shared/i18n";
 import { toast } from "../../shared/toastStore";
 
 interface CustomProvidersFormProps {
+  serverKey?: string;
+  queryEnabled?: boolean;
   onSaved?: () => void;
 }
 
@@ -53,7 +55,11 @@ const ADAPTER_OPTIONS: Record<CustomProviderCategory, ReadonlyArray<DropdownOpti
   tts: [{ value: "openai_speech", label: "Giọng chuẩn OpenAI" }],
 };
 
-export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
+export function CustomProvidersForm({
+  serverKey = "local",
+  queryEnabled = true,
+  onSaved,
+}: CustomProvidersFormProps) {
   const [filterCat, setFilterCat] = useState<"all" | CustomProviderCategory>("all");
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -81,8 +87,9 @@ export function CustomProvidersForm({ onSaved }: CustomProvidersFormProps) {
 
   const apiFilter = filterCat === "all" ? "" : filterCat;
   const listQuery = useQuery({
-    queryKey: ["studio-custom-providers", apiFilter],
+    queryKey: ["studio-custom-providers", serverKey, apiFilter],
     queryFn: () => fetchCustomProviders(apiFilter),
+    enabled: queryEnabled,
   });
 
   const providers = listQuery.data?.providers ?? [];

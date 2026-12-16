@@ -33,6 +33,8 @@ import { formatPlatformFullLabel } from "../tasks/utils/publishPlatforms";
 type HubFilter = "all" | "flow" | "publish" | "events";
 
 interface AgentHubPageProps {
+  serverKey?: string;
+  enabled?: boolean;
   bootstrap?: BootstrapInfo;
   onOpenTimelineDeck: (timeline: TimelineSummary) => void;
   onOpenPublishTask: (task: TaskStatusRecord, link?: TaskProjectLink) => void;
@@ -52,45 +54,53 @@ function formatTime(epochSec: number): string {
 }
 
 export function AgentHubPage({
+  serverKey = "local",
+  enabled = true,
   bootstrap,
   onOpenTimelineDeck,
   onOpenPublishTask,
   onOpenSettingsSection,
 }: AgentHubPageProps) {
   const eventsQuery = useQuery({
-    queryKey: ["studio-agent-hub-events"],
+    queryKey: ["studio-agent-hub-events", serverKey],
     queryFn: () => fetchMcpEvents(0),
-    refetchInterval: 4_000,
+    enabled,
+    refetchInterval: enabled ? 4_000 : false,
   });
 
   const timelinesQuery = useQuery({
-    queryKey: ["studio-timelines-all"],
+    queryKey: ["studio-timelines-all", serverKey],
     queryFn: () => fetchTimelines(""),
-    refetchInterval: 8_000,
+    enabled,
+    refetchInterval: enabled ? 8_000 : false,
   });
 
   const tasksQuery = useQuery({
-    queryKey: ["studio-tasks-recent-hub"],
+    queryKey: ["studio-tasks-recent-hub", serverKey],
     queryFn: () => fetchTasks(1, 30),
-    refetchInterval: 8_000,
+    enabled,
+    refetchInterval: enabled ? 8_000 : false,
   });
 
   const taskLinksQuery = useQuery({
-    queryKey: ["studio-task-links"],
+    queryKey: ["studio-task-links", serverKey],
     queryFn: fetchTaskLinks,
-    refetchInterval: 8_000,
+    enabled,
+    refetchInterval: enabled ? 8_000 : false,
   });
 
   const storageQuery = useQuery({
-    queryKey: ["studio-storage-status"],
+    queryKey: ["studio-storage-status", serverKey],
     queryFn: fetchStorageStatus,
-    refetchInterval: 15_000,
+    enabled,
+    refetchInterval: enabled ? 15_000 : false,
   });
 
   const workerQuery = useQuery({
-    queryKey: ["studio-worker-status"],
+    queryKey: ["studio-worker-status", serverKey],
     queryFn: fetchWorkerStatus,
-    refetchInterval: 10_000,
+    enabled,
+    refetchInterval: enabled ? 10_000 : false,
   });
 
   const [filter, setFilter] = useState<HubFilter>("all");

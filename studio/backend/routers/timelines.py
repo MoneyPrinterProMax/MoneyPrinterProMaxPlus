@@ -48,7 +48,7 @@ class TimelineCreateRequest(BaseModel):
     resolution: str = Field(default="", max_length=16)
     target_duration_sec: int | None = Field(default=None, ge=10, le=600)
     flash_hook_sec: float | None = Field(default=None, ge=0.0, le=1.5)
-    flow_generator: str = Field(default="", max_length=32)
+    flow_generator: str = Field(default="", max_length=64)
     flow_execution_mode: str = Field(default="", max_length=16)
     flow_ingredient_ids: list[str] | None = Field(default=None, max_length=32)
     strict_continuity: bool = True
@@ -85,7 +85,7 @@ class TimelinePatchRequest(BaseModel):
     a2_clips: list[dict[str, Any]] | None = None
     flow_idea: str | None = Field(default=None, max_length=4000)
     flow_voice_name: str | None = Field(default=None, max_length=128)
-    flow_generator: str | None = Field(default=None, max_length=32)
+    flow_generator: str | None = Field(default=None, max_length=64)
     flow_execution_mode: str | None = Field(default=None, max_length=16)
     flow_ingredient_ids: list[str] | None = Field(default=None, max_length=32)
     flow_chat_messages: list[dict[str, Any]] | None = None
@@ -100,7 +100,7 @@ class FlowChatRequest(BaseModel):
 
 
 class FlowGenerateRequest(BaseModel):
-    generator: str = Field(default="", max_length=32)
+    generator: str = Field(default="", max_length=64)
     execution_mode: str = Field(default="", max_length=16)
     slot_indices: list[int] | None = None
     force_regenerate: bool = False
@@ -239,6 +239,49 @@ def synthesize_timeline_beats_route(
     return {"timeline": updated}
 
 
+def _timeline_needs_full_renderer(tl: dict[str, Any]) -> bool:
+    if tl.get("t1_items") or tl.get("v2_clips") or tl.get("a1_clips") or tl.get("a2_clips"):
+        return True
+    if bool((tl.get("track_muted") or {}).get("v1")):
+        return True
+    for clip in tl.get("v1_clips") or []:
+        if not isinstance(clip, dict):
+            continue
+        is_img = bool(clip.get("is_image")) or str(clip.get("media_kind") or "") == "image"
+        if abs(float(clip.get("speed") if clip.get("speed") is not None else 1.0) - 1.0) > 1e-3:
+            return True
+        if not is_img and abs(float(clip.get("volume") if clip.get("volume") is not None else 1.0) - 1.0) > 1e-3:
+            return True
+        if str(clip.get("transition_in") or "none").lower() == "xfade":
+            return True
+        if str(clip.get("fit_mode") or "cover").lower() != "cover":
+            return True
+        if bool(clip.get("auto_color_match")):
+            return True
+        if is_img and str(clip.get("motion") or "none").lower() != "none":
+            return True
+        adj = clip.get("color_adjust") or {}
+        if isinstance(adj, dict) and (
+            abs(float(adj.get("brightness") or 0.0)) > 1e-3
+            or abs(float(adj.get("contrast") if adj.get("contrast") is not None else 1.0) - 1.0) > 1e-3
+            or abs(float(adj.get("red_shift") or 0.0)) > 1e-3
+            or abs(float(adj.get("blue_shift") or 0.0)) > 1e-3
+        ):
+            return True
+    return False
+
+
+def _ensure_ready_v1_clips(timeline_id: str) -> dict[str, Any]:
+    tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+    if not tl.get("v1_clips") and any(
+        isinstance(s, dict) and (s.get("selected_file") or (s.get("matched_files") or []))
+        for s in (tl.get("flow_slots") or [])
+    ):
+        flow_bridge.sync_flow_inbox(timeline_id, pace_mode="smart_fit", auto_harmonize=True)
+        tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+    return tl
+
+
 @router.post("/timelines/{timeline_id}/render")
 def render_timeline_route(
     timeline_id: str, body: TimelineRenderRequest | None = None
@@ -246,14 +289,15 @@ def render_timeline_route(
     """Compile and render multi-track Timeline via local FFmpeg, VPS cloud_fast concat, or Windows Worker queue."""
     req = body or TimelineRenderRequest()
     target = str(req.render_target or "auto").strip().lower()
+    tl = _ensure_ready_v1_clips(timeline_id)
     if target == "cloud_fast":
         return cloud_concat.start_cloud_fast_concat(
             timeline_id,
             quality=req.quality,
+            force_bypass_continuity=req.force_bypass_continuity,
             wait=req.wait,
         )
     if target == "windows_worker":
-        tl = timeline_store.get_timeline(timeline_id, run_audit=False)
         return worker_router.enqueue_worker_job(
             job_type="timeline_render",
             timeline_id=timeline_id,
@@ -266,12 +310,11 @@ def render_timeline_route(
             aspect=str(tl.get("aspect") or "9:16"),
         )
     if target == "auto" and os.environ.get("STUDIO_ROLE", "standalone").strip().lower() == "gateway":
-        tl = timeline_store.get_timeline(timeline_id, run_audit=False)
-        has_complex_nle = bool(tl.get("t1_items") or tl.get("v2_clips") or tl.get("a1_clips") or tl.get("a2_clips"))
-        if not has_complex_nle:
+        if not _timeline_needs_full_renderer(tl):
             return cloud_concat.start_cloud_fast_concat(
                 timeline_id,
                 quality=req.quality,
+                force_bypass_continuity=req.force_bypass_continuity,
                 wait=req.wait,
             )
     return timeline_renderer.start_timeline_render(
@@ -288,22 +331,36 @@ def concat_timeline_cloud_route(
 ) -> dict[str, Any]:
     """Run lightweight FFmpeg scene concatenation on VPS Gateway and upload final MP4 to R2."""
     req = body or TimelineRenderRequest()
+    _ensure_ready_v1_clips(timeline_id)
     return cloud_concat.start_cloud_fast_concat(
         timeline_id,
         quality=req.quality,
+        force_bypass_continuity=req.force_bypass_continuity,
         wait=req.wait,
     )
 
 
 @router.get("/timelines/media/{timeline_id}/{bucket}/{filename}")
-def get_timeline_media(timeline_id: str, bucket: str, filename: str) -> Any:
-    """Serve Timeline media or 307 redirect to presigned R2 GET URL when stored in Cloudflare R2."""
-    if bucket in {"frames", "media", "inbox", "end_frames"} and r2_storage.is_r2_enabled():
+def get_timeline_media(
+    timeline_id: str,
+    bucket: str,
+    filename: str,
+    download: bool = Query(default=False),
+) -> Any:
+    """Serve Timeline media (307 to R2 for non-download reads; same-origin attachment on ?download=1)."""
+    if not download and bucket in {"frames", "media", "inbox", "end_frames"} and r2_storage.is_r2_enabled():
         r2_key = r2_storage.build_r2_key("timeline", timeline_id, filename, bucket=bucket)
         r2_url = r2_storage.presign_read_url(r2_key)
         if r2_url:
             return RedirectResponse(url=r2_url, status_code=307, headers={"Cache-Control": "private, max-age=300"})
     target = continuity.resolve_timeline_media_file(timeline_id, bucket, filename)
+    if download:
+        return FileResponse(
+            target,
+            filename=target.name,
+            content_disposition_type="attachment",
+            headers={"Cache-Control": "private, no-cache"},
+        )
     return FileResponse(target, headers={"Cache-Control": "private, max-age=3600"})
 
 
@@ -567,6 +624,8 @@ def manage_local_media(body: MediaManageRequest) -> dict[str, Any]:
 
     if action == "delete":
         src_path.unlink(missing_ok=True)
+        if r2_storage.is_r2_enabled():
+            r2_storage.delete_object(r2_storage.build_r2_key("material", "local_videos", src_path.name))
         return {"action": "delete", "deleted_file": src_path.name}
 
     ffmpeg_bin = utils.get_ffmpeg_binary()
@@ -617,6 +676,13 @@ def manage_local_media(body: MediaManageRequest) -> dict[str, Any]:
         )
         if proc.returncode != 0 or not dest.is_file():
             raise StudioHttpError(500, f"Cắt video thất bại: {(proc.stderr or '')[:240]}", "MEDIA_OP_FAILED")
+        if r2_storage.is_r2_enabled():
+            r2_storage.upload_file(
+                dest,
+                r2_storage.build_r2_key("material", "local_videos", dest.name),
+                category="material",
+                entity_id="local_videos",
+            )
         out_probe = continuity.probe_media_file(dest)
         return {
             "action": "trim",
@@ -653,6 +719,13 @@ def manage_local_media(body: MediaManageRequest) -> dict[str, Any]:
         )
         if proc.returncode != 0 or not dest.is_file():
             raise StudioHttpError(500, f"Trích khung hình thất bại: {(proc.stderr or '')[:240]}", "MEDIA_OP_FAILED")
+        if r2_storage.is_r2_enabled():
+            r2_storage.upload_file(
+                dest,
+                r2_storage.build_r2_key("material", "local_videos", dest.name),
+                category="material",
+                entity_id="local_videos",
+            )
 
         ing_result = None
         if body.ingredient_id.strip():

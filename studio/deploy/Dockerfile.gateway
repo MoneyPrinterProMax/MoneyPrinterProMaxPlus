@@ -4,7 +4,9 @@ WORKDIR /web
 RUN corepack enable && corepack prepare pnpm@latest --activate
 COPY studio/web/package.json studio/web/pnpm-lock.yaml studio/web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
-COPY studio/web/ ./
+COPY studio/web/index.html studio/web/tsconfig.json studio/web/vite.config.ts ./
+COPY studio/web/public ./public
+COPY studio/web/src ./src
 RUN pnpm build
 
 # Stage 2: Python 3.12 FastAPI gateway + FFmpeg + Web/PWA static bundle

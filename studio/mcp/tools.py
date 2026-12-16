@@ -571,14 +571,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "resolution": {"type": "string", "enum": ["720p", "1080p", "4k"]},
                 "default_video_generator": {
                     "type": "string",
-                    "enum": [
-                        "manual",
-                        "gemini_veo",
-                        "wavespeed",
-                        "volcengine_seedance",
-                        "metaso_minimax",
-                        "pexels",
-                    ],
+                    "description": "Built-in generator or custom_video_* provider ID.",
                 },
                 "default_execution_mode": {"type": "string", "enum": ["parallel", "chained"]},
                 "pinned_ingredient_ids": {"type": "array", "items": {"type": "string"}},
@@ -972,7 +965,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "default": "smart_fit",
                 },
                 "auto_harmonize": {"type": "boolean", "default": True},
-                "clip_audio_volume": {"type": "number", "minimum": 0.0, "maximum": 2.0, "default": 0.0},
+                "clip_audio_volume": {"type": "number", "minimum": 0.0, "maximum": 2.0},
                 "auto_synthesize_tts": {"type": "boolean", "default": True},
                 "render_quality": {
                     "type": "string",
@@ -2153,12 +2146,13 @@ async def _handle_sync_flow_inbox(
     tid = str(args.get("timeline_id") or "").strip()
     if not tid:
         raise McpToolError("timeline_id is required")
-    body = {
+    body: dict[str, Any] = {
         "pace_mode": str(args.get("pace_mode") or "smart_fit").strip().lower(),
         "auto_harmonize": bool(args.get("auto_harmonize", True)),
-        "clip_audio_volume": float(args.get("clip_audio_volume") or 0.0),
         "auto_synthesize_tts": bool(args.get("auto_synthesize_tts", True)),
     }
+    if "clip_audio_volume" in args and args["clip_audio_volume"] is not None:
+        body["clip_audio_volume"] = float(args["clip_audio_volume"])
     synced = await requester.request_json(
         "POST",
         f"/api/studio/timelines/{quote(tid, safe='')}/flow/sync",
@@ -2185,20 +2179,40 @@ async def _handle_generate_flow_scenes(
     tid = str(args.get("timeline_id") or "").strip()
     if not tid:
         raise McpToolError("timeline_id is required")
+    want_wait = bool(args.get("wait", True))
     body: dict[str, Any] = {
         "generator": str(args.get("generator") or "").strip(),
         "execution_mode": str(args.get("execution_mode") or "").strip(),
         "force_regenerate": bool(args.get("force_regenerate", False)),
-        "wait": bool(args.get("wait", True)),
+        "wait": False,
         "auto_synthesize_tts": bool(args.get("auto_synthesize_tts", True)),
     }
     if isinstance(args.get("slot_indices"), list):
         body["slot_indices"] = args["slot_indices"]
-    return await requester.request_json(
+    started = await requester.request_json(
         "POST",
         f"/api/studio/timelines/{quote(tid, safe='')}/flow/generate",
         json_body=body,
     )
+    started_slots = started.get("started_slots") or []
+    if not want_wait or not started_slots:
+        return started
+    # Poll in short hops to avoid Cloudflare proxy 100s read timeouts on multi-scene Veo runs.
+    deadline = asyncio.get_running_loop().time() + 600.0
+    latest = started
+    while asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(3.0)
+        polled = await requester.request_json(
+            "GET",
+            f"/api/studio/timelines/{quote(tid, safe='')}",
+            query={"audit": "false"},
+        )
+        tl = (polled or {}).get("timeline") or {}
+        latest = {**started, "timeline": tl}
+        slots = tl.get("flow_slots") or []
+        if not any(isinstance(s, dict) and s.get("status") == "generating" for s in slots):
+            return latest
+    return latest
 
 
 async def _handle_list_projects(requester: StudioRequester) -> dict[str, Any]:
@@ -2216,6 +2230,7 @@ async def _handle_upsert_project(requester: StudioRequester, args: dict[str, Any
         patch: dict[str, Any] = {}
         for field in (
             "name",
+            "template_id",
             "description",
             "visual_style_prompt",
             "flow_instructions",

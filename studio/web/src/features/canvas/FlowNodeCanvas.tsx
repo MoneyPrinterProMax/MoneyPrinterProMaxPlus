@@ -229,6 +229,15 @@ export function FlowNodeCanvas({
     [slots, selectedSlotIdx],
   );
 
+  const prevTimelineIdRef = useRef(timeline.id);
+  useEffect(() => {
+    if (prevTimelineIdRef.current !== timeline.id) {
+      prevTimelineIdRef.current = timeline.id;
+      setDragPositions({});
+      setSelectedSlotIdx(null);
+    }
+  }, [timeline.id]);
+
   const assetLookup = useMemo(() => {
     const map = new Map<string, { ing: StudioIngredient; asset: IngredientAsset }>();
     for (const ing of ingredients) {
@@ -1501,7 +1510,10 @@ export function FlowNodeCanvas({
                 variant="primary"
                 className="flex-1"
                 loading={rendering}
-                disabled={timeline.v1_clips.length === 0}
+                disabled={
+                  timeline.v1_clips.length === 0 &&
+                  !slots.some((s) => Boolean(s.selected_file) || (s.matched_files?.length ?? 0) > 0)
+                }
                 iconLeft={<Film className="size-3.5" />}
                 onClick={onExportFinal}
               >

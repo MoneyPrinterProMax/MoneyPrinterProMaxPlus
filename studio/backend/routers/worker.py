@@ -233,29 +233,83 @@ def worker_heartbeat_route(body: WorkerHeartbeatRequest) -> dict[str, Any]:
             """,
             (wid, body.hostname.strip(), body.tailnet_ip.strip(), caps, body.status.strip(), body.active_job_id.strip(), now),
         )
+        if body.active_job_id.strip():
+            conn.execute(
+                "UPDATE worker_jobs SET claimed_at = ? WHERE job_id = ? AND worker_id = ? AND status = 'running'",
+                (now, body.active_job_id.strip(), wid),
+            )
     return {"ok": True, "server_time": now}
+
+
+_WORKER_LEASE_TIMEOUT_SECONDS = 300.0
+_MAX_WORKER_RETRIES = 2
+
+
+def _reap_stale_worker_jobs(conn: Any, now: float) -> list[str]:
+    cutoff = now - _WORKER_LEASE_TIMEOUT_SECONDS
+    stale_rows = conn.execute(
+        """
+        SELECT j.job_id, j.task_id, j.worker_id, j.result_json
+        FROM worker_jobs j
+        LEFT JOIN worker_nodes n ON n.worker_id = j.worker_id
+        WHERE j.status = 'running'
+          AND COALESCE(j.claimed_at, j.created_at) < ?
+          AND COALESCE(n.last_heartbeat_at, j.claimed_at, j.created_at) < ?
+        """,
+        (cutoff, cutoff),
+    ).fetchall()
+    failed_task_ids: list[str] = []
+    for row in stale_rows:
+        try:
+            meta = json.loads(row["result_json"] or "{}")
+            if not isinstance(meta, dict):
+                meta = {}
+        except ValueError:
+            meta = {}
+        retries = int(meta.get("_retries") or 0) + 1
+        meta["_retries"] = retries
+        if retries <= _MAX_WORKER_RETRIES:
+            conn.execute(
+                "UPDATE worker_jobs SET status = 'queued', worker_id = '', claimed_at = NULL, result_json = ? WHERE job_id = ?",
+                (json.dumps(meta, ensure_ascii=False), row["job_id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE worker_jobs SET status = 'failed', error = ?, result_json = ?, completed_at = ? WHERE job_id = ?",
+                ("Worker mất kết nối quá thời gian chờ", json.dumps(meta, ensure_ascii=False), now, row["job_id"]),
+            )
+            if row["task_id"]:
+                failed_task_ids.append(str(row["task_id"]))
+    return failed_task_ids
 
 
 @router.post("/worker/jobs/claim")
 def claim_next_worker_job(body: WorkerClaimRequest) -> dict[str, Any]:
-    """Atomically claim the oldest queued job for the requesting worker."""
+    """Atomically reap expired leases and claim the oldest queued job for the requesting worker."""
     now = time.time()
     wid = body.worker_id.strip()
+    failed_tasks: list[str] = []
     with db.connect_db(write=True) as conn:
+        failed_tasks = _reap_stale_worker_jobs(conn, now)
         row = conn.execute(
             "SELECT * FROM worker_jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
         ).fetchone()
         if row is None:
-            return {"job": None}
-        job = dict(row)
-        conn.execute(
-            "UPDATE worker_jobs SET status = 'running', worker_id = ?, claimed_at = ? WHERE job_id = ? AND status = 'queued'",
-            (wid, now, job["job_id"]),
-        )
-        conn.execute(
-            "UPDATE worker_nodes SET active_job_id = ?, last_heartbeat_at = ? WHERE worker_id = ?",
-            (job["job_id"], now, wid),
-        )
+            job = None
+        else:
+            job = dict(row)
+            conn.execute(
+                "UPDATE worker_jobs SET status = 'running', worker_id = ?, claimed_at = ? WHERE job_id = ? AND status = 'queued'",
+                (wid, now, job["job_id"]),
+            )
+            conn.execute(
+                "UPDATE worker_nodes SET active_job_id = ?, last_heartbeat_at = ? WHERE worker_id = ?",
+                (job["job_id"], now, wid),
+            )
+    for ftid in failed_tasks:
+        sm.state.patch_task(ftid, state=-1, progress=0, error="Worker mất kết nối quá thời gian chờ", failed_stage="windows_worker")
+    if job is None:
+        return {"job": None}
     try:
         payload = json.loads(job.get("payload_json") or "{}")
     except ValueError:
@@ -277,13 +331,21 @@ def claim_next_worker_job(body: WorkerClaimRequest) -> dict[str, Any]:
 @router.post("/worker/jobs/{job_id}/progress")
 def update_worker_job_progress(job_id: str, body: WorkerProgressRequest) -> dict[str, bool]:
     """Record worker progress and batched log lines onto SQLite task_logs."""
+    now = time.time()
+    wid = body.worker_id.strip()
     with db.connect_db(write=True) as conn:
         row = conn.execute("SELECT * FROM worker_jobs WHERE job_id = ?", (job_id,)).fetchone()
         if row is None:
             raise StudioHttpError(404, "Không tìm thấy worker job", "WORKER_JOB_NOT_FOUND")
+        if str(row["status"] or "") != "running" or str(row["worker_id"] or "") != wid:
+            raise StudioHttpError(409, "Worker không sở hữu job này hoặc job đã kết thúc", "WORKER_JOB_NOT_OWNED")
         conn.execute(
-            "UPDATE worker_jobs SET progress = ? WHERE job_id = ?",
-            (body.progress, job_id),
+            "UPDATE worker_jobs SET progress = ?, claimed_at = ? WHERE job_id = ?",
+            (body.progress, now, job_id),
+        )
+        conn.execute(
+            "UPDATE worker_nodes SET last_heartbeat_at = ? WHERE worker_id = ?",
+            (now, wid),
         )
         task_id = str(row["task_id"] or "")
     if task_id:
@@ -297,17 +359,29 @@ def update_worker_job_progress(job_id: str, body: WorkerProgressRequest) -> dict
 def complete_worker_job(job_id: str, body: WorkerCompleteRequest) -> dict[str, Any]:
     """Finalize a worker job, commit R2 output keys into media_objects, and update task state."""
     now = time.time()
-    with db.connect_db(write=True) as conn:
+    wid = body.worker_id.strip()
+    with db.connect_db(write=False) as conn:
         row = conn.execute("SELECT * FROM worker_jobs WHERE job_id = ?", (job_id,)).fetchone()
-        if row is None:
-            raise StudioHttpError(404, "Không tìm thấy worker job", "WORKER_JOB_NOT_FOUND")
-        job = dict(row)
+    if row is None:
+        raise StudioHttpError(404, "Không tìm thấy worker job", "WORKER_JOB_NOT_FOUND")
+    job = dict(row)
+    if str(job.get("status") or "") != "running" or str(job.get("worker_id") or "") != wid:
+        raise StudioHttpError(409, "Worker không sở hữu job này hoặc job đã kết thúc", "WORKER_JOB_NOT_OWNED")
+
+    verified_sizes: dict[str, int] = {}
+    if body.success and r2_storage.is_r2_enabled():
+        for raw_key in body.output_r2_keys:
+            clean_key = raw_key.strip().lstrip("/")
+            if clean_key:
+                verified_sizes[clean_key] = r2_storage.verify_uploaded_object(clean_key)
+
+    with db.connect_db(write=True) as conn:
         final_status = "completed" if body.success else "failed"
-        conn.execute(
+        cur = conn.execute(
             """
             UPDATE worker_jobs SET
                 status = ?, progress = ?, error = ?, result_json = ?, completed_at = ?
-            WHERE job_id = ?
+            WHERE job_id = ? AND status = 'running' AND worker_id = ?
             """,
             (
                 final_status,
@@ -316,11 +390,14 @@ def complete_worker_job(job_id: str, body: WorkerCompleteRequest) -> dict[str, A
                 json.dumps(body.result, ensure_ascii=False),
                 now,
                 job_id,
+                wid,
             ),
         )
+        if cur.rowcount == 0:
+            raise StudioHttpError(409, "Worker không sở hữu job này hoặc job đã kết thúc", "WORKER_JOB_NOT_OWNED")
         conn.execute(
             "UPDATE worker_nodes SET active_job_id = '', last_heartbeat_at = ? WHERE worker_id = ?",
-            (now, body.worker_id.strip()),
+            (now, wid),
         )
 
     task_id = str(job.get("task_id") or "")
@@ -352,6 +429,7 @@ def complete_worker_job(job_id: str, body: WorkerCompleteRequest) -> dict[str, A
             category="task" if clean_key.startswith("tasks/") else "timeline",
             entity_id=task_id or timeline_id,
             filename=fname,
+            size_bytes=verified_sizes.get(clean_key, 0),
             storage_backend="r2",
         )
 

@@ -46,6 +46,63 @@ _SECRET_KEY_PARTS = (
     "cookie",
 )
 
+_MCP_SAFE_SETTINGS_ALLOWLIST: dict[str, frozenset[str]] = {
+    "app": frozenset(
+        {
+            "llm_provider",
+            "vision_llm_provider",
+            "video_source",
+            "video_generator",
+            "image_generator",
+            "subtitle_provider",
+            "openai_model_name",
+            "gemini_model_name",
+            "gemini_vision_model_name",
+            "deepseek_model_name",
+            "qwen_model_name",
+            "moonshot_model_name",
+            "ollama_model_name",
+            "pollinations_model_name",
+            "azure_deployment_name",
+            "siliconflow_model_name",
+            "hide_config",
+            "max_concurrent_tasks",
+        }
+    ),
+    "ui": frozenset(
+        {
+            "language",
+            "font_name",
+            "font_size",
+            "text_fore_color",
+            "stroke_color",
+            "stroke_width",
+            "voice_name",
+            "voice_rate",
+            "voice_volume",
+            "bgm_type",
+            "bgm_file",
+            "bgm_volume",
+            "subtitle_enabled",
+            "subtitle_position",
+            "custom_position",
+            "subtitle_display_mode",
+            "subtitle_animation",
+        }
+    ),
+    "whisper": frozenset({"model_size", "device", "compute_type"}),
+}
+_REMOTE_FORBIDDEN_PATH_KEYS = frozenset(
+    {
+        "ffmpeg_path",
+        "ffprobe_path",
+        "whisper_cpp_cli_path",
+        "whisper_cpp_model_path",
+        "material_directory",
+        "local_materials_dir",
+    }
+)
+
 _EDITABLE_SECTIONS = {
     "app": lambda: config.app,
     "azure": lambda: config.azure,
@@ -224,6 +281,12 @@ def patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
         to_delete: list[str] = []
 
         for key, raw_value in changes.items():
+            if _is_remote_mode() and key.lower() in _REMOTE_FORBIDDEN_PATH_KEYS:
+                raise StudioHttpError(
+                    status_code=403,
+                    message=f"Không được phép đổi đường dẫn hệ thống '{section_name}.{key}' trên máy chủ từ xa",
+                    code="REMOTE_PATH_FORBIDDEN",
+                )
             if is_secret_key(section_name, key):
                 if raw_value == MASK_SENTINEL or raw_value == [MASK_SENTINEL]:
                     continue
@@ -279,6 +342,7 @@ def patch_non_secret_settings(body: SettingsPatchRequest) -> dict[str, Any]:
                 message=f"Section '{section_name}' must be an object",
                 code="INVALID_CONFIG_VALUE",
             )
+        allowed_keys = _MCP_SAFE_SETTINGS_ALLOWLIST.get(section_name, frozenset())
         for key in changes:
             if is_secret_key(section_name, key):
                 raise StudioHttpError(
@@ -288,7 +352,22 @@ def patch_non_secret_settings(body: SettingsPatchRequest) -> dict[str, Any]:
                     ),
                     code="FORBIDDEN_SECRET_MUTATION",
                 )
+            if key not in allowed_keys:
+                raise StudioHttpError(
+                    status_code=403,
+                    message=f"MCP không được phép sửa khóa cấu hình '{section_name}.{key}'",
+                    code="FORBIDDEN_SECRET_MUTATION",
+                )
     return patch_settings(body)
+
+
+def persist_builtin_settings_snapshot() -> None:
+    """Persist editable config sections into SQLite so gateway restarts retain OAuth/provider updates."""
+    from studio.backend import provider_registry
+
+    provider_registry.save_builtin_settings_snapshot(
+        {name: config.snapshot_config_with_pending(getter()) for name, getter in _EDITABLE_SECTIONS.items()}
+    )
 
 
 @router.post("/settings/storage")

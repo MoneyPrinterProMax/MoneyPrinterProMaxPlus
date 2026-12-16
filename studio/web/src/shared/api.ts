@@ -1658,8 +1658,9 @@ export const uploadFlowInboxFiles = async (
 ): Promise<FlowSyncResponse> => {
   const firstFile = files[0];
   if (firstFile) {
+    let firstPresign: PresignUploadResponse | null = null;
     try {
-      const firstPresign = await presignStorageUpload({
+      firstPresign = await presignStorageUpload({
         category: "timeline",
         entity_id: timelineId,
         bucket: "inbox",
@@ -1667,45 +1668,46 @@ export const uploadFlowInboxFiles = async (
         content_type: firstFile.type || "video/mp4",
         slot_index: files.length === 1 ? slotIndex : undefined,
       });
-      if (firstPresign.mode === "r2_presigned_put") {
-        let lastSyncResult: FlowSyncResponse | null = null;
-        for (let idx = 0; idx < files.length; idx += 1) {
-          const current = files[idx];
-          if (!current) continue;
-          const signed =
-            idx === 0
-              ? firstPresign
-              : await presignStorageUpload({
-                  category: "timeline",
-                  entity_id: timelineId,
-                  bucket: "inbox",
-                  filename: current.name,
-                  content_type: current.type || "video/mp4",
-                });
-          await putFileToPresignedUrl(signed.upload_url, current, signed.content_type, (ratio) => {
-            if (onProgress) {
-              const overall = ((idx + ratio) / files.length) * 95;
-              onProgress(Math.min(95, Math.round(overall)));
-            }
-          });
-          const isLast = idx === files.length - 1;
-          lastSyncResult = await commitStorageUpload<FlowSyncResponse>({
-            r2_key: signed.r2_key,
-            category: "timeline",
-            entity_id: timelineId,
-            filename: signed.filename,
-            content_type: signed.content_type,
-            slot_index: files.length === 1 ? slotIndex : undefined,
-            auto_sync: isLast ? autoSync : false,
-          });
-        }
-        onProgress?.(100);
-        if (lastSyncResult) {
-          return lastSyncResult;
-        }
-      }
     } catch {
-      // Fallback to gateway multipart upload when R2 is disabled or presign is unavailable.
+      // Fallback to gateway multipart upload only when R2 is disabled or presign fails.
+      firstPresign = null;
+    }
+    if (firstPresign?.mode === "r2_presigned_put") {
+      let lastSyncResult: FlowSyncResponse | null = null;
+      for (let idx = 0; idx < files.length; idx += 1) {
+        const current = files[idx];
+        if (!current) continue;
+        const signed =
+          idx === 0
+            ? firstPresign
+            : await presignStorageUpload({
+                category: "timeline",
+                entity_id: timelineId,
+                bucket: "inbox",
+                filename: current.name,
+                content_type: current.type || "video/mp4",
+              });
+        await putFileToPresignedUrl(signed.upload_url, current, signed.content_type, (ratio) => {
+          if (onProgress) {
+            const overall = ((idx + ratio) / files.length) * 95;
+            onProgress(Math.min(95, Math.round(overall)));
+          }
+        });
+        const isLast = idx === files.length - 1;
+        lastSyncResult = await commitStorageUpload<FlowSyncResponse>({
+          r2_key: signed.r2_key,
+          category: "timeline",
+          entity_id: timelineId,
+          filename: signed.filename,
+          content_type: signed.content_type,
+          slot_index: files.length === 1 ? slotIndex : undefined,
+          auto_sync: isLast ? autoSync : false,
+        });
+      }
+      onProgress?.(100);
+      if (lastSyncResult) {
+        return lastSyncResult;
+      }
     }
   }
 
@@ -1758,6 +1760,9 @@ export const uploadFlowInboxFiles = async (
           reject(new ApiError(xhr.status, "Phản hồi máy chủ không hợp lệ"));
         }
         return;
+      }
+      if (xhr.status === 401 && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("mppm:auth-unauthorized"));
       }
       reject(parseErrorText(xhr.status, rawText));
     };

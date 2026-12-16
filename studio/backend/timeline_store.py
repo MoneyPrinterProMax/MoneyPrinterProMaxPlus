@@ -602,10 +602,19 @@ def _enrich_clip_probe(clip: dict[str, Any], *, timeline_id: str) -> dict[str, A
         probed = continuity.probe_media_file(src_path)
         enriched["media_kind"] = media_kind
         enriched["is_image"] = bool(probed["is_image"])
+        nat_dur = round(float(probed["duration"]), 3)
+        enriched["natural_duration"] = nat_dur
         if enriched.get("trim_end") is None:
-            default_dur = 4.5 if probed["is_image"] else max(0.5, float(probed["duration"]))
+            default_dur = 4.5 if probed["is_image"] else max(0.5, nat_dur)
             enriched["trim_end"] = round(float(enriched.get("trim_start") or 0.0) + default_dur, 3)
-        enriched["natural_duration"] = round(float(probed["duration"]), 3)
+        if not probed["is_image"] and nat_dur > 0:
+            clamped_end = min(float(enriched["trim_end"]), nat_dur)
+            clamped_start = min(
+                max(0.0, float(enriched.get("trim_start") or 0.0)),
+                max(0.0, clamped_end - 0.25),
+            )
+            enriched["trim_start"] = round(clamped_start, 3)
+            enriched["trim_end"] = round(clamped_end, 3)
         if not enriched.get("label"):
             enriched["label"] = src_path.stem[:40]
         if enriched["is_image"] and "volume" not in clip:
@@ -884,6 +893,16 @@ def create_timeline(payload: dict[str, Any]) -> dict[str, Any]:
 
 def update_timeline(timeline_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     """Update Timeline metadata, track arrays, or apply granular NLE ops."""
+    # Probe incoming clips before acquiring _timeline_lock so ffprobe never stalls lock waiters.
+    pre_enriched: dict[str, list[dict[str, Any]]] = {}
+    for key in ("v1_clips", "v2_clips", "a2_clips"):
+        if key in patch and isinstance(patch[key], list):
+            pre_enriched[key] = [
+                _enrich_clip_probe(c, timeline_id=timeline_id)
+                for c in patch[key]
+                if isinstance(c, dict)
+            ]
+
     with _timeline_lock(timeline_id):
         tl = _read_timeline_locked(timeline_id)
         if "name" in patch and patch["name"] is not None:
@@ -925,12 +944,8 @@ def update_timeline(timeline_id: str, patch: dict[str, Any]) -> dict[str, Any]:
 
         for key in ("v1_clips", "v2_clips", "t1_items", "a1_clips", "a2_clips"):
             if key in patch and isinstance(patch[key], list):
-                if key in {"v1_clips", "v2_clips", "a2_clips"}:
-                    tl[key] = [
-                        _enrich_clip_probe(c, timeline_id=timeline_id)
-                        for c in patch[key]
-                        if isinstance(c, dict)
-                    ]
+                if key in pre_enriched:
+                    tl[key] = pre_enriched[key]
                 else:
                     tl[key] = [copy.deepcopy(c) for c in patch[key] if isinstance(c, dict)]
 
@@ -1020,11 +1035,19 @@ def _run_coro_sync(coro: Any) -> Any:
 
 
 def _synth_one_tts_clip(
-    text: str, voice_name: str, voice_rate: float, media_dir: Path
+    text: str, voice_name: str, voice_rate: float, media_dir: Path, *, timeline_id: str = ""
 ) -> tuple[str, float]:
+    from studio.backend import r2_storage
+
     cache_key = hashlib.sha256(f"{voice_name}|{voice_rate:.2f}|{text}".encode("utf-8")).hexdigest()[:16]
     dest_name = f"tts_{cache_key}.mp3"
     dest_path = media_dir / dest_name
+    if not dest_path.is_file() and timeline_id and r2_storage.is_r2_enabled():
+        try:
+            r2_key = r2_storage.build_r2_key("timeline", timeline_id, dest_name, bucket="media")
+            r2_storage.download_to_path(r2_key, dest_path)
+        except StudioHttpError:
+            pass
     if dest_path.is_file() and dest_path.stat().st_size > 0:
         probed = continuity.probe_media_file(dest_path)
         return dest_name, float(probed["duration"])
@@ -1046,6 +1069,10 @@ def _synth_one_tts_clip(
             shutil.copy2(tmp_path, dest_path)
         finally:
             tmp_path.unlink(missing_ok=True)
+
+    if timeline_id and dest_path.is_file() and r2_storage.is_r2_enabled():
+        r2_key = r2_storage.build_r2_key("timeline", timeline_id, dest_name, bucket="media")
+        r2_storage.upload_file(dest_path, r2_key, category="timeline", entity_id=timeline_id)
 
     probed = continuity.probe_media_file(dest_path)
     return dest_name, max(0.3, float(probed["duration"]))
@@ -1081,7 +1108,7 @@ def synthesize_timeline_beats(
             continue
         use_voice = voice_name.strip() or str(clip.get("voice_name") or default_voice)
         use_rate = float(voice_rate if voice_rate is not None else (clip.get("voice_rate") or default_rate))
-        fname, dur = _synth_one_tts_clip(text, use_voice, use_rate, media_dir)
+        fname, dur = _synth_one_tts_clip(text, use_voice, use_rate, media_dir, timeline_id=timeline_id)
         synthesized.append((clip["id"], fname, dur))
 
     by_synth = {cid: (fname, dur) for cid, fname, dur in synthesized}

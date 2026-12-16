@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 import uuid
@@ -17,8 +18,56 @@ from PIL import Image, ImageOps
 from app.config import config
 from app.models.llm_provider import get_llm_provider
 from app.services import llm as llm_service
-from studio.backend import continuity, project_store, timeline_store
+from studio.backend import continuity, db, project_store, r2_storage, timeline_store
 from studio.backend.errors import StudioHttpError
+
+_INBOX_SYNC_GUARD = threading.Lock()
+_INBOX_SYNC_LOCKS: dict[str, threading.RLock] = {}
+_FLOW_SYNC_FIELDS = (
+    "matched_files",
+    "selected_file",
+    "alternate_takes",
+    "matched_duration_sec",
+    "end_frame_url",
+    "prev_end_frame_url",
+    "status",
+    "status_note",
+    "tts_duration_sec",
+    "recommended_flow_seconds",
+    "extend_needed",
+)
+
+
+def _get_inbox_sync_lock(timeline_id: str) -> threading.RLock:
+    with _INBOX_SYNC_GUARD:
+        lock = _INBOX_SYNC_LOCKS.get(timeline_id)
+        if lock is None:
+            lock = threading.RLock()
+            _INBOX_SYNC_LOCKS[timeline_id] = lock
+        return lock
+
+
+def _hydrate_inbox_from_r2(timeline_id: str, inbox_dir: Path, *, only_filename: str = "") -> None:
+    if not r2_storage.is_r2_enabled():
+        return
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+    prefix = f"timelines/{timeline_id}/inbox/"
+    with db.connect_db(write=False) as conn:
+        rows = conn.execute(
+            "SELECT r2_key, filename FROM media_objects WHERE category = 'timeline' AND entity_id = ? AND r2_key LIKE ?",
+            (timeline_id, f"{prefix}%"),
+        ).fetchall()
+    for row in rows:
+        fname = str(row["filename"] or "")
+        if not fname or (only_filename and fname != only_filename):
+            continue
+        dest = (inbox_dir / fname).resolve()
+        if not dest.is_relative_to(inbox_dir.resolve()) or dest.is_file():
+            continue
+        try:
+            r2_storage.download_to_path(str(row["r2_key"]), dest)
+        except StudioHttpError:
+            continue
 
 _FLOW_SLOT_RE = re.compile(
     r"^(?:s|sc|scene|canh|clip|shot)?[-_. ]*0*([1-9]\d*)(.*)$",
@@ -422,6 +471,11 @@ def reserve_slot_take_path(
     """Return a deterministic S0k_takeNN_<tag><ext> path inside inbox_dir without overwriting existing takes."""
     idx = max(1, min(99, int(slot_index or 1)))
     inbox_dir.mkdir(parents=True, exist_ok=True)
+    # Hydrate R2 inbox entries on cold disk so take numbering never collides.
+    try:
+        _hydrate_inbox_from_r2(inbox_dir.parent.name, inbox_dir)
+    except Exception:
+        pass
     existing_count = 0
     for item in inbox_dir.iterdir():
         if not item.is_file():
@@ -691,13 +745,16 @@ def _synthesize_or_estimate_beat(
     media_dir: Path,
     *,
     allow_synth: bool,
+    timeline_id: str = "",
 ) -> tuple[str, float, bool]:
     clean = str(text or "").strip()
     if not clean:
         return "", 4.0, False
     if allow_synth:
         try:
-            fname, dur = timeline_store._synth_one_tts_clip(clean, voice_name, voice_rate, media_dir)
+            fname, dur = timeline_store._synth_one_tts_clip(
+                clean, voice_name, voice_rate, media_dir, timeline_id=timeline_id
+            )
             return fname, dur, True
         except Exception:
             pass
@@ -1184,8 +1241,27 @@ def sync_flow_inbox(
     auto_synthesize_tts: bool = True,
 ) -> dict[str, Any]:
     """Scan timelines/<id>/inbox/, match S01..SN files, extract End-Frames, and Smart-Fit assemble V1/A1/T1/A2."""
+    with _get_inbox_sync_lock(timeline_id):
+        return _sync_flow_inbox_locked(
+            timeline_id,
+            pace_mode=pace_mode,
+            auto_harmonize=auto_harmonize,
+            clip_audio_volume=clip_audio_volume,
+            auto_synthesize_tts=auto_synthesize_tts,
+        )
+
+
+def _sync_flow_inbox_locked(
+    timeline_id: str,
+    *,
+    pace_mode: str = "smart_fit",
+    auto_harmonize: bool = True,
+    clip_audio_volume: float | None = None,
+    auto_synthesize_tts: bool = True,
+) -> dict[str, Any]:
     clean_pace = "keep_raw" if str(pace_mode).strip().lower() == "keep_raw" else "smart_fit"
     inbox_dir = flow_inbox_dir(timeline_id, create=True)
+    _hydrate_inbox_from_r2(timeline_id, inbox_dir)
     end_frames_dir = inbox_dir / "end_frames"
     media_files = normalize_inbox_directory(inbox_dir)
 
@@ -1279,6 +1355,12 @@ def sync_flow_inbox(
         end_png = end_frames_dir / f"S{sidx:02d}_end_frame.png"
         end_url = ""
         if extract_slot_end_frame(ordered_parts[-1], end_png):
+            if r2_storage.is_r2_enabled():
+                try:
+                    end_key = r2_storage.build_r2_key("timeline", timeline_id, end_png.name, bucket="end_frames")
+                    r2_storage.upload_file(end_png, end_key, category="timeline", entity_id=timeline_id)
+                except StudioHttpError:
+                    pass
             end_url = (
                 f"/api/studio/timelines/media/{timeline_id}/end_frames/{end_png.name}"
                 f"?v={int(end_png.stat().st_mtime)}"
@@ -1323,6 +1405,7 @@ def sync_flow_inbox(
                 float(existing_a1.get("voice_rate") or 1.0),
                 media_dir,
                 allow_synth=can_synth,
+                timeline_id=timeline_id,
             )
             if can_synth and not synth_ok:
                 can_synth = False
@@ -1543,7 +1626,17 @@ def sync_flow_inbox(
 
     with timeline_store._timeline_lock(timeline_id):
         tl = timeline_store._read_timeline_locked(timeline_id)
-        tl["flow_slots"] = updated_slots
+        if tl.get("flow_slots"):
+            updated_by_idx = {int(s["slot_index"]): s for s in updated_slots}
+            for live_slot in tl["flow_slots"]:
+                synced = updated_by_idx.get(int(live_slot["slot_index"]))
+                if synced is None:
+                    continue
+                for field in _FLOW_SYNC_FIELDS:
+                    if field in synced:
+                        live_slot[field] = synced[field]
+        else:
+            tl["flow_slots"] = updated_slots
         if matched_entries or not tl["v1_clips"]:
             tl["v1_clips"] = new_v1
         if aligned_a1:
@@ -1588,6 +1681,7 @@ def swap_flow_slot_take(
     """Select a specific alternate take in inbox/ for a Flow slot and re-sync timeline."""
     clean_name = continuity.validate_safe_id(Path(filename).name, "filename")
     inbox_dir = flow_inbox_dir(timeline_id, create=True)
+    _hydrate_inbox_from_r2(timeline_id, inbox_dir, only_filename=clean_name)
     target = (inbox_dir / clean_name).resolve()
     if not target.is_relative_to(inbox_dir) or not target.is_file():
         raise StudioHttpError(404, f"Không tìm thấy bản nháp '{clean_name}' trong Flow Inbox", "MEDIA_NOT_FOUND")

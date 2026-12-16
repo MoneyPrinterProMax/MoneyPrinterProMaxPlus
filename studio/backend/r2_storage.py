@@ -5,7 +5,9 @@ from __future__ import annotations
 import mimetypes
 import os
 import re
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -90,6 +92,20 @@ def _safe_segment(raw: str, label: str = "segment") -> str:
     return cleaned
 
 
+def sanitize_storage_filename(raw: str, label: str = "filename") -> str:
+    """Strip directory components and normalize unsafe characters for storage object keys."""
+    name = Path(str(raw or "").replace("\\", "/")).name
+    name = re.sub(r"[\x00-\x1f\x7f]+", "", name).strip()
+    if not name or name in {".", ".."}:
+        raise StudioHttpError(400, f"{label} không hợp lệ", "INVALID_FILENAME")
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(name).stem).strip("._-")[:96] or "file"
+    ext = re.sub(r"[^A-Za-z0-9.]+", "", Path(name).suffix.lower())[:16]
+    cleaned = f"{stem}{ext}"
+    if not _SAFE_SEGMENT_RE.match(cleaned) or cleaned in {".", ".."}:
+        raise StudioHttpError(400, f"{label} không hợp lệ", "INVALID_FILENAME")
+    return cleaned
+
+
 def build_r2_key(category: str, entity_id: str, filename: str, *, bucket: str = "inbox") -> str:
     """Build canonical Cloudflare R2 object keys matching local directory layout."""
     cat = category.strip().lower()
@@ -105,7 +121,7 @@ def build_r2_key(category: str, entity_id: str, filename: str, *, bucket: str = 
         tid = _safe_segment(entity_id, "task_id")
         return f"tasks/{tid}/{fname}"
     if cat == "material":
-        sub = "bgm" if entity_id == "bgm" else "local_videos"
+        sub = "bgm" if entity_id == "bgm" else ("tmp" if entity_id == "tmp" else "local_videos")
         return f"materials/{sub}/{fname}"
     raise StudioHttpError(400, f"Loại lưu trữ không hỗ trợ: {category}", "INVALID_STORAGE_CATEGORY")
 
@@ -113,13 +129,17 @@ def build_r2_key(category: str, entity_id: str, filename: str, *, bucket: str = 
 def local_path_for_key(r2_key: str) -> Path:
     """Map canonical R2 object key back to local storage cache path."""
     parts = [p for p in r2_key.strip("/").split("/") if p]
-    if len(parts) < 3 or any(p in {".", ".."} for p in parts):
+    if any(p in {".", ".."} for p in parts):
+        raise StudioHttpError(400, "Khóa đối tượng không hợp lệ", "INVALID_R2_KEY")
+    if not parts:
         raise StudioHttpError(400, "Khóa đối tượng không hợp lệ", "INVALID_R2_KEY")
     root = parts[0]
     if root == "timelines":
+        if len(parts) != 4:
+            raise StudioHttpError(400, "Khóa timeline không hợp lệ", "INVALID_R2_KEY")
         tid = _safe_segment(parts[1], "timeline_id")
         sub = parts[2]
-        fname = _safe_segment(parts[-1], "filename")
+        fname = _safe_segment(parts[3], "filename")
         base = (paths.storage_root() / "studio" / "timelines" / tid).resolve()
         if sub == "end_frames":
             return (base / "inbox" / "end_frames" / fname).resolve()
@@ -127,18 +147,26 @@ def local_path_for_key(r2_key: str) -> Path:
             return (base / sub / fname).resolve()
         raise StudioHttpError(400, "Thư mục timeline không hợp lệ", "INVALID_R2_KEY")
     if root == "ingredients":
+        if len(parts) != 3:
+            raise StudioHttpError(400, "Khóa nguyên liệu không hợp lệ", "INVALID_R2_KEY")
         iid = _safe_segment(parts[1], "ingredient_id")
-        fname = _safe_segment(parts[-1], "filename")
+        fname = _safe_segment(parts[2], "filename")
         return (paths.storage_root() / "studio" / "ingredients" / iid / fname).resolve()
     if root == "tasks":
+        if len(parts) != 3:
+            raise StudioHttpError(400, "Khóa tác vụ không hợp lệ", "INVALID_R2_KEY")
         tid = _safe_segment(parts[1], "task_id")
-        fname = _safe_segment(parts[-1], "filename")
+        fname = _safe_segment(parts[2], "filename")
         return (Path(utils.task_dir()).resolve() / tid / fname).resolve()
     if root == "materials":
+        if len(parts) != 3 or parts[1] not in {"bgm", "local_videos", "tmp"}:
+            raise StudioHttpError(400, "Khóa tư liệu không hợp lệ", "INVALID_R2_KEY")
         sub = parts[1]
-        fname = _safe_segment(parts[-1], "filename")
+        fname = _safe_segment(parts[2], "filename")
         if sub == "bgm":
             return (Path(paths.resource_directory("songs")).resolve() / fname).resolve()
+        if sub == "tmp":
+            return (Path(utils.storage_dir("temp", create=True)).resolve() / fname).resolve()
         return (Path(utils.storage_dir("local_videos", create=True)).resolve() / fname).resolve()
     raise StudioHttpError(400, "Nhóm đối tượng không hợp lệ", "INVALID_R2_KEY")
 
@@ -329,7 +357,9 @@ def download_to_path(r2_key: str, destination: Path) -> Path:
         raise StudioHttpError(404, f"Không tìm thấy tệp '{destination.name}'", "MEDIA_NOT_FOUND")
     cfg = _r2_config()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = destination.with_name(f".{destination.name}.{os.getpid()}.part")
+    tmp_path = destination.with_name(
+        f".{destination.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:6]}.part"
+    )
     try:
         get_s3_client().download_file(cfg["bucket"], r2_key, str(tmp_path))
         os.replace(tmp_path, destination)
@@ -337,3 +367,21 @@ def download_to_path(r2_key: str, destination: Path) -> Path:
     except (BotoCoreError, ClientError) as exc:
         tmp_path.unlink(missing_ok=True)
         raise StudioHttpError(404, f"Không tải được tệp từ R2 ({r2_key})", "MEDIA_NOT_FOUND") from exc
+
+
+def delete_object(r2_key: str) -> None:
+    """Best-effort delete of an object from Cloudflare R2 and its media_objects row."""
+    clean_key = str(r2_key or "").strip().lstrip("/")
+    if not clean_key:
+        return
+    if is_r2_enabled():
+        cfg = _r2_config()
+        try:
+            get_s3_client().delete_object(Bucket=cfg["bucket"], Key=clean_key)
+        except Exception:
+            pass
+    try:
+        with db.connect_db(write=True) as conn:
+            conn.execute("DELETE FROM media_objects WHERE r2_key = ?", (clean_key,))
+    except Exception:
+        pass

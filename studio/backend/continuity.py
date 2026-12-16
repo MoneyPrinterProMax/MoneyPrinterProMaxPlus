@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -251,19 +253,23 @@ def resolve_clip_source_path(clip: dict[str, Any], *, timeline_id: str = "") -> 
             and (ing.get("local_material_files") or [])
         ):
             fname = validate_safe_id(Path(ing["local_material_files"][0]).name, "filename")
-            base_dir = Path(utils.storage_dir("local_videos", create=True)).resolve()
-            candidate = (base_dir / fname).resolve()
-            if candidate.is_relative_to(base_dir) and candidate.is_file():
-                return candidate, _classify_path(candidate)
+            try:
+                return resolve_clip_source_path(
+                    {"source_type": "local_material", "filename": fname}, timeline_id=timeline_id
+                )
+            except StudioHttpError:
+                pass
         if ing.get("reference_assets"):
             _, _, asset_path = project_store.resolve_ingredient_asset_file(iid, aid)
             return asset_path, "image"
         if ing.get("local_material_files"):
             fname = validate_safe_id(Path(ing["local_material_files"][0]).name, "filename")
-            base_dir = Path(utils.storage_dir("local_videos", create=True)).resolve()
-            candidate = (base_dir / fname).resolve()
-            if candidate.is_relative_to(base_dir) and candidate.is_file():
-                return candidate, _classify_path(candidate)
+            try:
+                return resolve_clip_source_path(
+                    {"source_type": "local_material", "filename": fname}, timeline_id=timeline_id
+                )
+            except StudioHttpError:
+                pass
         if ing.get("kind") == "audio" and ing.get("bgm_file"):
             return resolve_clip_source_path({"source_type": "bgm", "filename": ing["bgm_file"]}, timeline_id=timeline_id)
         raise StudioHttpError(404, f"Nguyên liệu '{ing['name']}' chưa có ảnh hoặc video", "ASSET_NOT_FOUND")
@@ -301,11 +307,24 @@ def resolve_clip_source_path(clip: dict[str, Any], *, timeline_id: str = "") -> 
         raw_name = Path(str(clip.get("filename") or "")).name
         if not raw_name:
             raise StudioHttpError(400, "Thiếu tên tệp nhạc nền", "INVALID_FILENAME")
+        fname = validate_safe_id(raw_name, "filename")
         for bgm_raw in bgm_service.list_bgm_files():
             bgm_path = Path(bgm_raw).resolve()
-            if bgm_path.name == raw_name and bgm_path.is_file():
+            if bgm_path.name == fname and bgm_path.is_file():
                 return bgm_path, "audio"
-        raise StudioHttpError(404, f"Không tìm thấy nhạc nền '{raw_name}'", "BGM_NOT_FOUND")
+        from studio.backend import r2_storage
+
+        if r2_storage.is_r2_enabled():
+            dest_bgm = (Path(paths.resource_directory("songs")).resolve() / fname).resolve()
+            if dest_bgm.is_relative_to(Path(paths.resource_directory("songs")).resolve()):
+                try:
+                    r2_key = r2_storage.build_r2_key("material", "bgm", fname)
+                    r2_storage.download_to_path(r2_key, dest_bgm)
+                    if dest_bgm.is_file():
+                        return dest_bgm, "audio"
+                except StudioHttpError:
+                    pass
+        raise StudioHttpError(404, f"Không tìm thấy nhạc nền '{fname}'", "BGM_NOT_FOUND")
 
     raise StudioHttpError(400, f"Nguồn clip không hỗ trợ: {source_type}", "INVALID_SOURCE_TYPE")
 
@@ -397,31 +416,36 @@ def extract_video_frame(
         return False
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    dest_path.unlink(missing_ok=True)
-
     vf_args = ["-vf", f"scale='min({scale_max_width},iw)':-2"] if scale_max_width > 0 else []
 
     def _run_seek(flag: str, value: str) -> bool:
-        proc = subprocess.run(
-            [
-                ffmpeg_bin,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                flag,
-                value,
-                "-i",
-                str(src_path),
-                "-frames:v",
-                "1",
-                *vf_args,
-                str(dest_path),
-            ],
-            timeout=timeout,
-            **subprocess_hidden_kwargs(),
-        )
-        return proc.returncode == 0 and dest_path.is_file() and dest_path.stat().st_size > 0
+        tmp_path = dest_path.with_name(f".{dest_path.stem}.{uuid.uuid4().hex[:6]}{dest_path.suffix}")
+        try:
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    flag,
+                    value,
+                    "-i",
+                    str(src_path),
+                    "-frames:v",
+                    "1",
+                    *vf_args,
+                    str(tmp_path),
+                ],
+                timeout=timeout,
+                **subprocess_hidden_kwargs(),
+            )
+            if proc.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
+                os.replace(tmp_path, dest_path)
+                return True
+            return False
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
     floor_sec = max(0.0, float(min_seek))
     tried: set[float] = set()

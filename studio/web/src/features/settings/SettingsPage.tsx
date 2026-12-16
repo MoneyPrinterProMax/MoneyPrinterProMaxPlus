@@ -361,7 +361,9 @@ export function SettingsPage({
         {section === "tts" && (
           <TtsProviderForm settings={settingsQuery.data} onSaved={handleSaved} />
         )}
-        {section === "providers" && <CustomProvidersForm onSaved={handleSaved} />}
+        {section === "providers" && (
+          <CustomProvidersForm serverKey={serverId} onSaved={handleSaved} />
+        )}
         {section === "social" && (
           <SocialAccountsForm serverId={serverId} backendInfo={backendInfo} />
         )}

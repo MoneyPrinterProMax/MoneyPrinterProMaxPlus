@@ -683,7 +683,10 @@ def _slugify_ascii_slug(raw: str, max_len: int = 28) -> str:
     return re.sub(r"[^a-z0-9]+", "_", ascii_base).strip("_")[:max_len].rstrip("_")
 
 
-def _sync_ingredient_asset_filenames_locked(ing: dict[str, Any]) -> bool:
+def _sync_ingredient_asset_filenames_locked(
+    ing: dict[str, Any],
+    renamed_out: list[tuple[str, str]] | None = None,
+) -> bool:
     """Rename reference assets atomically to `<tag><ext>` (primary) and `<tag>_<stage><ext>`."""
     iid = str(ing.get("id") or "").strip()
     assets = ing.get("reference_assets")
@@ -759,12 +762,15 @@ def _sync_ingredient_asset_filenames_locked(ing: dict[str, Any]) -> bool:
             else:
                 os.replace(src_path, tmp_path)
             moved_to_tmp.append((idx, src_path, tmp_path, asset_dir / desired, desired, copy_only))
-        for idx, _src_path, tmp_path, dest_path, desired, _copy_only in moved_to_tmp:
+        for idx, src_path, tmp_path, dest_path, desired, copy_only in moved_to_tmp:
             os.replace(tmp_path, dest_path)
             entry = assets[idx]
+            old_fname = str(entry.get("filename") or "").strip()
             entry["filename"] = desired
             entry["media_url"] = f"/api/studio/ingredients/media/{iid}/{desired}"
             entry["local_path"] = str(dest_path)
+            if renamed_out is not None and not copy_only and old_fname and old_fname != desired:
+                renamed_out.append((old_fname, desired))
             changed = True
     except Exception:
         for _idx, src_path, tmp_path, _dest_path, _desired, copy_only in moved_to_tmp:
@@ -1041,6 +1047,79 @@ def delete_project(project_id: str) -> dict[str, Any]:
     return {"deleted_id": pid, "active_project_id": active_id}
 
 
+def _hydrate_ingredient_assets_from_r2(ingredient_id: str) -> None:
+    from studio.backend import r2_storage
+
+    if not r2_storage.is_r2_enabled():
+        return
+    iid = ingredient_id.strip()
+    try:
+        ing = get_ingredient(iid)
+    except StudioHttpError:
+        return
+    asset_dir = (_ingredients_media_root() / iid).resolve()
+    asset_dir.mkdir(parents=True, exist_ok=True)
+    for entry in ing.get("reference_assets") or []:
+        for key in ("filename", "thumb_filename"):
+            fname = str(entry.get(key) or "").strip()
+            if fname and _SAFE_FILENAME_RE.match(fname):
+                dest = asset_dir / fname
+                if not dest.is_file():
+                    try:
+                        r2_key = r2_storage.build_r2_key("ingredient", iid, fname)
+                        r2_storage.download_to_path(r2_key, dest)
+                    except StudioHttpError:
+                        pass
+
+
+def _sync_r2_after_asset_change(
+    ingredient_id: str,
+    *,
+    renamed: list[tuple[str, str]],
+    upload_names: list[str] | None = None,
+    removed_names: list[str] | None = None,
+) -> None:
+    from studio.backend import r2_storage
+
+    if not r2_storage.is_r2_enabled():
+        return
+    iid = ingredient_id.strip()
+    asset_dir = (_ingredients_media_root() / iid).resolve()
+    to_upload: list[str] = list(upload_names or [])
+    to_delete: list[str] = list(removed_names or [])
+    for old_name, new_name in renamed:
+        if new_name not in to_upload:
+            to_upload.append(new_name)
+        if old_name not in to_delete:
+            to_delete.append(old_name)
+    # Upload new canonical names before deleting old keys so readers never see a gap.
+    for fname in to_upload:
+        if not fname or not _SAFE_FILENAME_RE.match(fname):
+            continue
+        fpath = asset_dir / fname
+        if fpath.is_file():
+            r2_key = r2_storage.build_r2_key("ingredient", iid, fname)
+            r2_storage.upload_file(fpath, r2_key, category="ingredient", entity_id=iid)
+    uploaded_set = set(to_upload)
+    for fname in to_delete:
+        if not fname or fname in uploaded_set or not _SAFE_FILENAME_RE.match(fname):
+            continue
+        r2_key = r2_storage.build_r2_key("ingredient", iid, fname)
+        r2_storage.delete_object(r2_key)
+
+
+def get_ingredient(ingredient_id: str) -> dict[str, Any]:
+    """Return a single Ingredient by ID or raise 404 INGREDIENT_NOT_FOUND."""
+    iid = ingredient_id.strip()
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        ing = store["ingredients"].get(iid)
+        if ing is None:
+            raise StudioHttpError(404, "Không tìm thấy nguyên liệu", "INGREDIENT_NOT_FOUND")
+        return copy.deepcopy(ing)
+
+
 def list_ingredients(
     *, project_id: str = "", include_global: bool = True, kind: str = ""
 ) -> list[dict[str, Any]]:
@@ -1120,6 +1199,9 @@ def create_ingredient(payload: dict[str, Any]) -> dict[str, Any]:
 def update_ingredient(ingredient_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     """Update Ingredient metadata, facts, bindings, or @tag."""
     iid = ingredient_id.strip()
+    if "tag" in patch or "name" in patch:
+        _hydrate_ingredient_assets_from_r2(iid)
+    renamed: list[tuple[str, str]] = []
     path = _db_path()
     with _db_lock(path):
         store = _read_locked(path)
@@ -1171,10 +1253,13 @@ def update_ingredient(ingredient_id: str, patch: dict[str, Any]) -> dict[str, An
         if "local_material_files" in patch and patch["local_material_files"] is not None:
             ing["local_material_files"] = _normalize_str_list(patch["local_material_files"], 24)
 
-        _sync_ingredient_asset_filenames_locked(ing)
+        _sync_ingredient_asset_filenames_locked(ing, renamed_out=renamed)
         ing["updated_at"] = time.time()
         _write_locked(path, store)
-        return copy.deepcopy(ing)
+        result = copy.deepcopy(ing)
+    if renamed:
+        _sync_r2_after_asset_change(iid, renamed=renamed)
+    return result
 
 
 def delete_ingredient(ingredient_id: str) -> dict[str, Any]:
@@ -1192,6 +1277,15 @@ def delete_ingredient(ingredient_id: str) -> dict[str, Any]:
             link["ingredient_ids"] = [p for p in link.get("ingredient_ids") or [] if p != iid]
         _write_locked(path, store)
 
+    from studio.backend import r2_storage
+
+    with db.connect_db(write=False) as conn:
+        rows = conn.execute(
+            "SELECT r2_key FROM media_objects WHERE category = 'ingredient' AND entity_id = ?",
+            (iid,),
+        ).fetchall()
+    for row in rows:
+        r2_storage.delete_object(str(row["r2_key"] or ""))
     shutil.rmtree(_ingredients_media_root() / iid, ignore_errors=True)
     return {"deleted_id": iid}
 
@@ -1314,8 +1408,11 @@ def add_ingredient_reference_asset(
                 "MAX_ASSETS_REACHED",
             )
 
+    _hydrate_ingredient_assets_from_r2(iid)
     asset = _save_image_asset_files(iid, ext, raw_bytes)
     files_to_delete: list[Path] = []
+    removed_names: list[str] = []
+    renamed: list[tuple[str, str]] = []
 
     with _db_lock(path):
         store = _read_locked(path)
@@ -1379,27 +1476,29 @@ def add_ingredient_reference_asset(
         ing["quality_warnings"] = _collect_asset_warnings(ing["reference_assets"])
         # Remove replaced/dropped files before syncing so canonical `<tag><ext>` names aren't unlinked afterwards.
         for target in files_to_delete:
+            removed_names.append(target.name)
             target.unlink(missing_ok=True)
         files_to_delete.clear()
-        _sync_ingredient_asset_filenames_locked(ing)
+        _sync_ingredient_asset_filenames_locked(ing, renamed_out=renamed)
         ing["updated_at"] = time.time()
         _write_locked(path, store)
         updated_asset = next(
             (copy.deepcopy(a) for a in ing["reference_assets"] if a.get("id") == asset["id"]),
             copy.deepcopy(asset),
         )
-        from studio.backend import r2_storage
-
-        if r2_storage.is_r2_enabled():
-            asset_dir = (_ingredients_media_root() / iid).resolve()
-            for fname in (updated_asset.get("filename"), updated_asset.get("thumb_filename")):
-                if isinstance(fname, str) and fname:
-                    fpath = asset_dir / fname
-                    if fpath.is_file():
-                        r2_key = r2_storage.build_r2_key("ingredient", iid, fname)
-                        r2_storage.upload_file(fpath, r2_key, category="ingredient", entity_id=iid)
         result = {"ingredient": copy.deepcopy(ing), "asset": updated_asset}
 
+    upload_names = [
+        str(n)
+        for n in (updated_asset.get("filename"), updated_asset.get("thumb_filename"))
+        if isinstance(n, str) and n
+    ]
+    _sync_r2_after_asset_change(
+        iid,
+        renamed=renamed,
+        upload_names=upload_names,
+        removed_names=removed_names,
+    )
     return result
 
 
@@ -1413,6 +1512,8 @@ def update_ingredient_reference_asset(
     """Update stage label or primary flag of an existing Ingredient reference asset."""
     iid = ingredient_id.strip()
     aid = asset_id.strip()
+    _hydrate_ingredient_assets_from_r2(iid)
+    renamed: list[tuple[str, str]] = []
     path = _db_path()
     with _db_lock(path):
         store = _read_locked(path)
@@ -1434,10 +1535,13 @@ def update_ingredient_reference_asset(
         elif make_primary is False and found.get("is_primary"):
             found["is_primary"] = False
         ing["reference_assets"] = _normalize_reference_assets(ing["reference_assets"])
-        _sync_ingredient_asset_filenames_locked(ing)
+        _sync_ingredient_asset_filenames_locked(ing, renamed_out=renamed)
         ing["updated_at"] = time.time()
         _write_locked(path, store)
-        return copy.deepcopy(ing)
+        result = copy.deepcopy(ing)
+    if renamed:
+        _sync_r2_after_asset_change(iid, renamed=renamed)
+    return result
 
 
 def resolve_ingredient_asset_file(ingredient_id: str, asset_id: str = "") -> tuple[dict[str, Any], dict[str, Any], Path]:
@@ -1598,7 +1702,10 @@ def delete_ingredient_reference_asset(ingredient_id: str, asset_id: str) -> dict
     """Remove a reference image asset and update quality warnings."""
     iid = ingredient_id.strip()
     aid = asset_id.strip()
+    _hydrate_ingredient_assets_from_r2(iid)
     files_to_delete: list[Path] = []
+    removed_names: list[str] = []
+    renamed: list[tuple[str, str]] = []
     path = _db_path()
     with _db_lock(path):
         store = _read_locked(path)
@@ -1618,13 +1725,15 @@ def delete_ingredient_reference_asset(ingredient_id: str, asset_id: str) -> dict
         ing["reference_assets"] = _normalize_reference_assets(remaining)
         ing["quality_warnings"] = _collect_asset_warnings(ing["reference_assets"])
         for target in files_to_delete:
+            removed_names.append(target.name)
             target.unlink(missing_ok=True)
         files_to_delete.clear()
-        _sync_ingredient_asset_filenames_locked(ing)
+        _sync_ingredient_asset_filenames_locked(ing, renamed_out=renamed)
         ing["updated_at"] = time.time()
         _write_locked(path, store)
         result = copy.deepcopy(ing)
 
+    _sync_r2_after_asset_change(iid, renamed=renamed, removed_names=removed_names)
     return result
 
 
@@ -1930,6 +2039,7 @@ def create_ingredient_from_material(payload: dict[str, Any]) -> dict[str, Any]:
                 shutil.copy2(source_path, tmp_dest)
                 os.replace(tmp_dest, dest_path)
             poster = _extract_video_poster(source_path, ing["id"])
+            renamed_poster: list[tuple[str, str]] = []
             path = _db_path()
             with _db_lock(path):
                 store = _read_locked(path)
@@ -1937,10 +2047,30 @@ def create_ingredient_from_material(payload: dict[str, Any]) -> dict[str, Any]:
                 target["local_material_files"] = [stored_material_name]
                 if poster is not None:
                     target["reference_assets"] = [poster]
-                _sync_ingredient_asset_filenames_locked(target)
+                _sync_ingredient_asset_filenames_locked(target, renamed_out=renamed_poster)
                 target["updated_at"] = time.time()
                 _write_locked(path, store)
                 ing = copy.deepcopy(target)
+            from studio.backend import r2_storage
+
+            if r2_storage.is_r2_enabled():
+                mat_file = local_videos_dir / stored_material_name
+                if mat_file.is_file():
+                    r2_storage.upload_file(
+                        mat_file,
+                        r2_storage.build_r2_key("material", "local_videos", stored_material_name),
+                        category="material",
+                        entity_id="local_videos",
+                    )
+                if poster is not None:
+                    p_assets = ing.get("reference_assets") or []
+                    p_names = [
+                        str(n)
+                        for a in p_assets
+                        for n in (a.get("filename"), a.get("thumb_filename"))
+                        if isinstance(n, str) and n
+                    ]
+                    _sync_r2_after_asset_change(ing["id"], renamed=renamed_poster, upload_names=p_names)
     except Exception:
         delete_ingredient(ing["id"])
         raise

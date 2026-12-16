@@ -405,12 +405,13 @@ export function PublishVideoDialog({
 
   async function handleMobileShare() {
     const shareText = (quickCaption.trim() || description.trim() || title.trim()).trim();
+    const shareUrl = downloadHref ? new URL(downloadHref, window.location.origin).toString() : "";
     if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
         await navigator.share({
           title: title.trim() || "Video MPPMP",
           text: shareText,
-          url: downloadHref || undefined,
+          url: shareUrl || undefined,
         });
         return;
       } catch {
@@ -418,8 +419,8 @@ export function PublishVideoDialog({
       }
     }
     await handleCopyQuickShare();
-    if (downloadHref) {
-      void openExternalUrl(downloadHref);
+    if (shareUrl) {
+      void openExternalUrl(shareUrl);
     }
   }
 

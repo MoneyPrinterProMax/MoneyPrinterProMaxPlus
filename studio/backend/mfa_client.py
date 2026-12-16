@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -104,7 +105,7 @@ def get_health() -> dict[str, Any]:
 
 
 def get_subject(user_id: str) -> dict[str, Any]:
-    data = _request("GET", f"/v1/subjects/{user_id}")
+    data = _request("GET", f"/v1/subjects/{quote(str(user_id), safe='')}")
     return dict((data or {}).get("subject") or data or {})
 
 
@@ -220,7 +221,7 @@ def passkey_rename(passkey_id: str, *, user_id: str, name: str) -> dict[str, Any
     return dict(
         _request(
             "PATCH",
-            f"/v1/passkeys/{passkey_id}",
+            f"/v1/passkeys/{quote(str(passkey_id), safe='')}",
             json_body={"externalUserId": user_id, "name": name},
         )
         or {}
@@ -228,4 +229,4 @@ def passkey_rename(passkey_id: str, *, user_id: str, name: str) -> dict[str, Any
 
 
 def passkey_delete(passkey_id: str, *, user_id: str) -> None:
-    _request("DELETE", f"/v1/passkeys/{passkey_id}", params={"externalUserId": user_id})
+    _request("DELETE", f"/v1/passkeys/{quote(str(passkey_id), safe='')}", params={"externalUserId": user_id})
