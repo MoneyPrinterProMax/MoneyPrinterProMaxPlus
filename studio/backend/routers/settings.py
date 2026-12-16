@@ -116,7 +116,10 @@ def _sanitize_section(
 
 
 def _is_remote_mode() -> bool:
-    return os.environ.get("STUDIO_REMOTE_MODE") == "1"
+    return (
+        os.environ.get("STUDIO_REMOTE_MODE") == "1"
+        or os.environ.get("STUDIO_ROLE", "").strip().lower() == "gateway"
+    )
 
 
 def _read_all_settings() -> dict[str, Any]:

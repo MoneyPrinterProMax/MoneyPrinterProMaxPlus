@@ -356,6 +356,14 @@ export function App() {
   }
 
   useEffect(() => {
+    function handleUnauthorized() {
+      void queryClient.invalidateQueries({ queryKey: ["studio-auth-status"] });
+    }
+    window.addEventListener("mppm:auth-unauthorized", handleUnauthorized);
+    return () => window.removeEventListener("mppm:auth-unauthorized", handleUnauthorized);
+  }, [queryClient]);
+
+  useEffect(() => {
     if (!bootstrapQuery.error) return;
     if (
       bootstrapQuery.error instanceof ApiError &&
@@ -507,8 +515,7 @@ export function App() {
           bootstrapApiErr?.code === "SETUP_2FA_REQUIRED" ||
           (authStatusQuery.data?.auth_enabled &&
             authStatusQuery.data?.authenticated &&
-            authStatusQuery.data?.enforce_2fa &&
-            authStatusQuery.data?.mfa_service_configured &&
+            (authStatusQuery.data?.enforce_2fa || authUser?.two_factor_required) &&
             !authUser?.totp_enabled &&
             (authUser?.passkey_count ?? 0) === 0)
         ? "SETUP_2FA_REQUIRED"

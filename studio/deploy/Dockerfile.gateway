@@ -31,8 +31,11 @@ COPY main.py cli.py ./
 COPY --from=web-builder /web/dist ./studio/web/dist
 
 ENV MPT_HOME=/data \
+    STUDIO_ENV=production \
     STUDIO_ROLE=gateway \
     STUDIO_REQUIRE_AUTH=1 \
+    STUDIO_ENFORCE_2FA=1 \
+    STUDIO_COOKIE_SECURE=true \
     STUDIO_DB_PATH=/data/studio.db \
     PYTHONUNBUFFERED=1
 

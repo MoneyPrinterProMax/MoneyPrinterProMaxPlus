@@ -6,6 +6,7 @@ import os
 import secrets
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
@@ -20,12 +21,6 @@ SESSION_COOKIE_NAME = "studio_session"
 _SESSION_TTL_SECONDS = 30 * 24 * 3600
 _MAX_FAILED_LOGIN_ATTEMPTS = 5
 _LOCKOUT_SECONDS = 15 * 60
-
-
-class SetupOwnerRequest(BaseModel):
-    username: str = Field(min_length=2, max_length=64)
-    password: str = Field(min_length=8, max_length=256)
-    display_name: str = Field(default="", max_length=80)
 
 
 class LoginRequest(BaseModel):
@@ -106,6 +101,8 @@ def ensure_seed_admin() -> None:
     password = os.environ.get("STUDIO_ADMIN_PASSWORD", "")
     if not username or not password:
         return
+    if len(password) < 8:
+        raise ValueError("STUDIO_ADMIN_PASSWORD must be at least 8 characters")
     with db.connect_db(write=True) as conn:
         row = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
         if row and int(row["cnt"]) > 0:
@@ -126,6 +123,32 @@ def ensure_seed_admin() -> None:
         )
 
 
+def _parse_iso_timestamp(raw: Any) -> float | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    try:
+        dt = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _cookie_secure(request: Request) -> bool:
+    raw = os.environ.get("STUDIO_COOKIE_SECURE", "").strip().lower()
+    if raw in {"1", "true", "yes"}:
+        return True
+    if raw in {"0", "false", "no"}:
+        return False
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    if not proto:
+        proto = request.url.scheme.strip().lower()
+    return proto == "https"
+
+
 def _public_user(row: Any) -> dict[str, Any]:
     d = dict(row)
     return {
@@ -142,15 +165,13 @@ def _public_user(row: Any) -> dict[str, Any]:
 
 
 def _set_session_cookie(response: Response, request: Request, raw_token: str) -> None:
-    proto = request.headers.get("x-forwarded-proto", request.url.scheme).strip().lower()
-    is_https = proto == "https"
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=raw_token,
         max_age=_SESSION_TTL_SECONDS,
         httponly=True,
         samesite="lax",
-        secure=is_https,
+        secure=_cookie_secure(request),
         path="/",
     )
 
@@ -160,6 +181,7 @@ def _issue_session(request: Request, response: Response, user_row: dict[str, Any
     token_hash = security.hash_token(raw_token)
     now = time.time()
     sid = f"sess_{uuid.uuid4().hex[:16]}"
+    token_version = int(user_row.get("token_version") or 1)
     ua = request.headers.get("user-agent", "")[:240]
     ip = (
         request.headers.get("x-forwarded-for", "").split(",")[0].strip()
@@ -169,10 +191,11 @@ def _issue_session(request: Request, response: Response, user_row: dict[str, Any
         conn.execute(
             """
             INSERT INTO auth_sessions (
-                id, user_id, token_hash, user_agent, ip_address, expires_at, created_at, last_seen_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                id, user_id, token_hash, user_agent, ip_address, expires_at,
+                token_version, created_at, last_seen_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (sid, user_row["id"], token_hash, ua, ip, now + _SESSION_TTL_SECONDS, now, now),
+            (sid, user_row["id"], token_hash, ua, ip, now + _SESSION_TTL_SECONDS, token_version, now, now),
         )
     _set_session_cookie(response, request, raw_token)
     return _public_user(user_row)
@@ -187,7 +210,8 @@ def authenticate_cookie_token(raw_token: str) -> dict[str, Any] | None:
     with db.connect_db(write=False) as conn:
         row = conn.execute(
             """
-            SELECT u.*, s.id AS session_id, s.expires_at, s.revoked_at
+            SELECT u.*, s.id AS session_id, s.expires_at, s.revoked_at,
+                   s.token_version AS session_token_version
             FROM auth_sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = ?
@@ -197,6 +221,8 @@ def authenticate_cookie_token(raw_token: str) -> dict[str, Any] | None:
     if row is None:
         return None
     if row["revoked_at"] is not None or float(row["expires_at"]) <= now or not bool(row["active"]):
+        return None
+    if int(row["session_token_version"]) != int(row["token_version"]):
         return None
     return dict(row)
 
@@ -250,8 +276,7 @@ def _load_active_user(user_id: str) -> dict[str, Any]:
 
 @router.get("/auth/status")
 def get_auth_status(request: Request) -> dict[str, Any]:
-    """Return current authentication state, setup requirement, and MFA availability."""
-    ensure_seed_admin()
+    """Return current authentication state and MFA availability (read-only)."""
     total_users = user_count()
     env_session_token = bool(os.environ.get("STUDIO_SESSION_TOKEN", "").strip())
     require_auth = os.environ.get("STUDIO_REQUIRE_AUTH", "").strip() == "1"
@@ -260,7 +285,7 @@ def get_auth_status(request: Request) -> dict[str, Any]:
     session_user = authenticate_cookie_token(cookie_raw)
     return {
         "auth_enabled": auth_enabled,
-        "needs_setup": total_users == 0 and (require_auth or mfa_client.is_mfa_configured()),
+        "registration_disabled": True,
         "user_count": total_users,
         "mfa_service_configured": mfa_client.is_mfa_configured(),
         "enforce_2fa": os.environ.get("STUDIO_ENFORCE_2FA", "").strip() == "1",
@@ -269,51 +294,15 @@ def get_auth_status(request: Request) -> dict[str, Any]:
     }
 
 
-@router.post("/auth/setup")
-def setup_first_owner(body: SetupOwnerRequest, request: Request, response: Response) -> dict[str, Any]:
-    """Create the initial owner account when zero users exist."""
-    ensure_seed_admin()
-    clean_user = body.username.strip().lower()
-    if not clean_user:
-        raise StudioHttpError(400, "Tên đăng nhập không hợp lệ", "INVALID_USERNAME")
-    now = time.time()
-    uid = f"usr_{uuid.uuid4().hex[:12]}"
-    enforce_2fa = 1 if os.environ.get("STUDIO_ENFORCE_2FA", "").strip() == "1" else 0
-    with db.connect_db(write=True) as conn:
-        cnt = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
-        if cnt and int(cnt["cnt"]) > 0:
-            raise StudioHttpError(409, "Hệ thống đã có tài khoản quản trị", "OWNER_ALREADY_EXISTS")
-        conn.execute(
-            """
-            INSERT INTO users (
-                id, username, display_name, password_hash, role, active,
-                token_version, must_change_password, two_factor_required,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'owner', 1, 1, 0, ?, ?, ?)
-            """,
-            (
-                uid,
-                clean_user,
-                body.display_name.strip() or clean_user,
-                security.hash_password(body.password),
-                enforce_2fa,
-                now,
-                now,
-            ),
-        )
-        user_row = dict(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
-    public_user = _issue_session(request, response, user_row)
-    return {"authenticated": True, "user": public_user}
-
-
 @router.post("/auth/login")
 def login_with_password(body: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
-    """Authenticate username/password (Argon2id), enforcing 5-attempt lockout and 2FA challenge."""
+    """Authenticate username/password (Argon2id), enforcing 5-attempt lockout and fail-closed 2FA."""
     clean_user = body.username.strip().lower()
     now = time.time()
     with db.connect_db(write=True) as conn:
         row = conn.execute("SELECT * FROM users WHERE username = ?", (clean_user,)).fetchone()
         if row is None or not bool(row["active"]):
+            security.dummy_verify_password(body.password)
             raise StudioHttpError(401, "Sai tên đăng nhập hoặc mật khẩu", "INVALID_CREDENTIALS")
         user_row = dict(row)
         locked_until = float(user_row.get("locked_until") or 0.0)
@@ -340,7 +329,13 @@ def login_with_password(body: LoginRequest, request: Request, response: Response
 
     has_totp = bool(user_row.get("totp_enabled_at"))
     has_passkey = int(user_row.get("passkey_count") or 0) > 0
-    if (has_totp or has_passkey) and mfa_client.is_mfa_configured():
+    if has_totp or has_passkey:
+        if not mfa_client.is_mfa_configured():
+            raise StudioHttpError(
+                503,
+                "Dịch vụ xác thực 2FA tạm thời không khả dụng",
+                "MFA_NOT_CONFIGURED",
+            )
         methods = []
         if has_totp:
             methods.append("totp")
@@ -370,7 +365,13 @@ def logout_session(request: Request, response: Response) -> dict[str, bool]:
                 "UPDATE auth_sessions SET revoked_at = ? WHERE token_hash = ?",
                 (time.time(), thash),
             )
-    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    response.delete_cookie(
+        SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(request),
+    )
     return {"ok": True}
 
 
@@ -465,13 +466,23 @@ def get_security_overview(request: Request) -> dict[str, Any]:
     if mfa_configured:
         try:
             remote_sub = mfa_client.get_subject(uid)
-            totp_enabled_at = remote_sub.get("totpEnabledAt") if remote_sub.get("totpEnabled") else None
+            totp_enabled = bool(remote_sub.get("totpEnabled"))
+            parsed_totp_at = _parse_iso_timestamp(remote_sub.get("totpEnabledAt")) if totp_enabled else None
+            next_totp_at = (
+                parsed_totp_at
+                if parsed_totp_at is not None
+                else (
+                    (float(user["totp_enabled_at"]) if user.get("totp_enabled_at") else time.time())
+                    if totp_enabled
+                    else None
+                )
+            )
             pk_count = int(remote_sub.get("passkeyCount") or len(remote_sub.get("passkeys") or []))
             with db.connect_db(write=True) as conn:
                 conn.execute(
                     "UPDATE users SET totp_enabled_at = ?, passkey_count = ?, updated_at = ? WHERE id = ?",
                     (
-                        time.time() if (totp_enabled_at or remote_sub.get("totpEnabled")) else None,
+                        next_totp_at,
                         pk_count,
                         time.time(),
                         uid,
@@ -558,10 +569,11 @@ def enable_totp(body: TotpEnableRequest, request: Request) -> dict[str, Any]:
     """Confirm 6-digit TOTP code to activate 2FA and update local mirror column totp_enabled_at."""
     user = _require_web_session_user(request)
     res = mfa_client.totp_enable(user["id"], setup_token=body.setup_token, code=body.code.strip())
+    enabled_at = _parse_iso_timestamp(res.get("totpEnabledAt")) or time.time()
     with db.connect_db(write=True) as conn:
         conn.execute(
             "UPDATE users SET totp_enabled_at = ?, updated_at = ? WHERE id = ?",
-            (time.time(), time.time(), user["id"]),
+            (enabled_at, time.time(), user["id"]),
         )
     return res
 

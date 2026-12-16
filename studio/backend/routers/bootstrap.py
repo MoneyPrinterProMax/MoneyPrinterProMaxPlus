@@ -150,8 +150,8 @@ def get_bootstrap() -> dict[str, object]:
         },
         "last_backup": _read_backup_status(paths.runtime_root()),
         "capabilities": {
-            "can_open_folder": not remote_mode,
-            "can_edit_storage": desktop_mode and not remote_mode,
-            "chatgpt_oauth_supported": not remote_mode,
+            "can_open_folder": not remote_mode and studio_role != "gateway",
+            "can_edit_storage": desktop_mode and not remote_mode and studio_role != "gateway",
+            "chatgpt_oauth_supported": not remote_mode and studio_role != "gateway",
         },
     }

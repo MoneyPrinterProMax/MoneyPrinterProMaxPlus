@@ -1,4 +1,4 @@
-import { Fingerprint, KeyRound, Lock, ShieldCheck } from "lucide-react";
+import { Fingerprint, Lock, ShieldCheck } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
@@ -11,7 +11,6 @@ import {
   finishMfaPasskey,
   finishPasskeyLogin,
   loginWithPassword,
-  setupOwnerAccount,
   startMfaPasskey,
   startPasskeyLogin,
   verifyMfaTotp,
@@ -26,7 +25,6 @@ interface AuthScreenProps {
 
 export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
   const [username, setUsername] = useState("");
-  const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [mfaToken, setMfaToken] = useState<string | null>(null);
   const [mfaMethods, setMfaMethods] = useState<string[]>([]);
@@ -34,8 +32,9 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  const isSetup = authStatus.needs_setup;
+  const noUsers = authStatus.user_count === 0;
   const passkeySupported = isWebAuthnSupported();
+  const showPasskeyLogin = passkeySupported && authStatus.mfa_service_configured && !noUsers;
 
   const extractMessage = (err: unknown) => {
     if (err instanceof ApiError) return err.message;
@@ -43,34 +42,9 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
     return "Không thể xác thực tài khoản";
   };
 
-  const handleSetupSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setErrorMsg("");
-    if (username.trim().length < 2) {
-      setErrorMsg("Tên đăng nhập tối thiểu 2 ký tự");
-      return;
-    }
-    if (password.length < 8) {
-      setErrorMsg("Mật khẩu tối thiểu 8 ký tự");
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await setupOwnerAccount({
-        username: username.trim(),
-        password,
-        display_name: displayName.trim() || undefined,
-      });
-      onAuthenticated(res.user);
-    } catch (err) {
-      setErrorMsg(extractMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (noUsers) return;
     setErrorMsg("");
     setBusy(true);
     try {
@@ -151,7 +125,7 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
     }
   };
 
-  const heading = mfaToken ? "Mã 2FA" : isSetup ? "Tạo quản trị" : "Đăng nhập";
+  const heading = mfaToken ? "Mã 2FA" : "Đăng nhập";
 
   return (
     <div className="flex min-h-dvh w-full items-center justify-center bg-background p-4 text-foreground">
@@ -164,6 +138,15 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
                 {heading}
               </h1>
             </div>
+
+            {noUsers && !mfaToken ? (
+              <p
+                role="alert"
+                className="m-0 rounded-[7px] border border-warning/40 bg-warning-soft px-2.5 py-1.5 text-xs font-medium text-warning-fg"
+              >
+                Chưa khởi tạo tài khoản quản trị trên máy chủ
+              </p>
+            ) : null}
 
             {errorMsg ? (
               <p
@@ -217,50 +200,6 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
                   Quay lại đăng nhập
                 </AppButton>
               </form>
-            ) : isSetup ? (
-              <form onSubmit={handleSetupSubmit} className="space-y-2.5">
-                <AppInput
-                  label={VI.authUsernameLabel}
-                  name="setup-username"
-                  autoComplete="username"
-                  required
-                  value={username}
-                  onChange={setUsername}
-                  placeholder="admin"
-                />
-
-                <AppInput
-                  label={VI.authDisplayNameLabel}
-                  name="setup-display-name"
-                  autoComplete="name"
-                  value={displayName}
-                  onChange={setDisplayName}
-                  placeholder="Chủ Studio"
-                />
-
-                <AppInput
-                  type="password"
-                  label={VI.authPasswordLabel}
-                  name="setup-password"
-                  autoComplete="new-password"
-                  required
-                  revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
-                  value={password}
-                  onChange={setPassword}
-                  placeholder="Tối thiểu 8 ký tự"
-                />
-
-                <AppButton
-                  type="submit"
-                  variant="primary"
-                  size="lg"
-                  fullWidth
-                  loading={busy}
-                  iconLeft={<KeyRound className="size-4" />}
-                >
-                  {busy ? "Đang tạo..." : "Tạo tài khoản"}
-                </AppButton>
-              </form>
             ) : (
               <form onSubmit={handleLoginSubmit} className="space-y-2.5">
                 <AppInput
@@ -268,6 +207,7 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
                   name="login-username"
                   autoComplete="username"
                   required
+                  disabled={noUsers}
                   value={username}
                   onChange={setUsername}
                   placeholder="admin"
@@ -279,6 +219,7 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
                   name="login-password"
                   autoComplete="current-password"
                   required
+                  disabled={noUsers}
                   revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
                   value={password}
                   onChange={setPassword}
@@ -290,13 +231,14 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
                   variant="primary"
                   size="lg"
                   fullWidth
+                  disabled={noUsers}
                   loading={busy}
                   iconLeft={<Lock className="size-4" />}
                 >
                   {busy ? "Đang đăng nhập..." : "Đăng nhập"}
                 </AppButton>
 
-                {passkeySupported ? (
+                {showPasskeyLogin ? (
                   <AppButton
                     variant="secondary"
                     size="lg"

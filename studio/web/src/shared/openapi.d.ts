@@ -257,31 +257,11 @@ export interface paths {
         };
         /**
          * Get Auth Status
-         * @description Return current authentication state, setup requirement, and MFA availability.
+         * @description Return current authentication state and MFA availability (read-only).
          */
         get: operations["get_auth_status_api_studio_auth_status_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/studio/auth/setup": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Setup First Owner
-         * @description Create the initial owner account when zero users exist.
-         */
-        post: operations["setup_first_owner_api_studio_auth_setup_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -299,7 +279,7 @@ export interface paths {
         put?: never;
         /**
          * Login With Password
-         * @description Authenticate username/password (Argon2id), enforcing 5-attempt lockout and 2FA challenge.
+         * @description Authenticate username/password (Argon2id), enforcing 5-attempt lockout and fail-closed 2FA.
          */
         post: operations["login_with_password_api_studio_auth_login_post"];
         delete?: never;
@@ -3417,18 +3397,6 @@ export interface components {
                 };
             };
         };
-        /** SetupOwnerRequest */
-        SetupOwnerRequest: {
-            /** Username */
-            username: string;
-            /** Password */
-            password: string;
-            /**
-             * Display Name
-             * @default
-             */
-            display_name: string;
-        };
         /** StorageDirectoryRequest */
         StorageDirectoryRequest: {
             /** Path */
@@ -5217,41 +5185,6 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
-                };
-            };
-        };
-    };
-    setup_first_owner_api_studio_auth_setup_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SetupOwnerRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

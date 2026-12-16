@@ -9,16 +9,18 @@ services:
       - "${STUDIO_PORT:-23262}:23262"
     environment:
       MPT_HOME: /data
+      STUDIO_ENV: production
       STUDIO_ROLE: gateway
       STUDIO_REQUIRE_AUTH: ${STUDIO_REQUIRE_AUTH:-1}
+      STUDIO_COOKIE_SECURE: ${STUDIO_COOKIE_SECURE:-true}
       STUDIO_DB_PATH: /data/studio.db
       STUDIO_MASTER_KEY: ${STUDIO_MASTER_KEY:-}
       STUDIO_MFA_JWT_SECRET: ${STUDIO_MFA_JWT_SECRET:-}
-      STUDIO_CORS_ORIGINS: ${STUDIO_CORS_ORIGINS:-*}
-      STUDIO_ADMIN_USERNAME: ${STUDIO_ADMIN_USERNAME:-}
+      STUDIO_CORS_ORIGINS: ${STUDIO_CORS_ORIGINS:-https://mppm.pegacorn.dev}
+      STUDIO_ADMIN_USERNAME: ${STUDIO_ADMIN_USERNAME:-admin}
       STUDIO_ADMIN_PASSWORD: ${STUDIO_ADMIN_PASSWORD:-}
-      STUDIO_ENFORCE_2FA: ${STUDIO_ENFORCE_2FA:-0}
-      MFA_SERVICE_URL: ${MFA_SERVICE_URL:-}
+      STUDIO_ENFORCE_2FA: ${STUDIO_ENFORCE_2FA:-1}
+      MFA_SERVICE_URL: ${MFA_SERVICE_URL:-http://pegacorn-mfa:23242}
       MFA_API_KEY: ${MFA_API_KEY:-}
       MFA_CF_CLIENT_ID: ${MFA_CF_CLIENT_ID:-}
       MFA_CF_CLIENT_SECRET: ${MFA_CF_CLIENT_SECRET:-}
@@ -29,8 +31,14 @@ services:
       R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
       R2_PUBLIC_BASE_URL: ${R2_PUBLIC_BASE_URL:-}
       R2_PRESIGN_TTL_SECONDS: ${R2_PRESIGN_TTL_SECONDS:-3600}
+    networks:
+      - coolify
     volumes:
       - mppm_data:/data
+
+networks:
+  coolify:
+    external: true
 
 volumes:
   mppm_data:

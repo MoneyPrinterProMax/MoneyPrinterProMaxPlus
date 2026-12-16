@@ -325,7 +325,15 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     headers: buildHeaders(backend.token, Boolean(init.body) && !isFormData, init.headers),
   });
   if (!response.ok) {
-    throw await parseError(response);
+    const err = await parseError(response);
+    if (
+      err.status === 401 &&
+      !path.startsWith("/api/studio/auth/") &&
+      typeof window !== "undefined"
+    ) {
+      window.dispatchEvent(new CustomEvent("mppm:auth-unauthorized"));
+    }
+    throw err;
   }
   return (await response.json()) as T;
 }
@@ -510,6 +518,7 @@ export async function fetchVoicePreviewBlobUrl(payload: {
   const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
   const response = await fetch(`${base}/api/studio/voices/preview`, {
     method: "POST",
+    credentials: "include",
     cache: "no-store",
     headers: buildHeaders(backend.token, true),
     body: JSON.stringify(payload),
@@ -1871,7 +1880,7 @@ export interface AuthUser {
 
 export interface AuthStatusResponse {
   auth_enabled: boolean;
-  needs_setup: boolean;
+  registration_disabled?: boolean;
   user_count: number;
   mfa_service_configured: boolean;
   enforce_2fa: boolean;
@@ -1921,16 +1930,6 @@ export interface AuthSecurityResponse {
 }
 
 export const fetchAuthStatus = () => apiRequest<AuthStatusResponse>("/api/studio/auth/status");
-
-export const setupOwnerAccount = (payload: {
-  username: string;
-  password: string;
-  display_name?: string;
-}) =>
-  apiRequest<{ authenticated: boolean; user: AuthUser }>("/api/studio/auth/setup", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
 
 export const loginWithPassword = (payload: { username: string; password: string }) =>
   apiRequest<AuthLoginResponse>("/api/studio/auth/login", {

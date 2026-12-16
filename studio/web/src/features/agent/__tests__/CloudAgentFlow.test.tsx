@@ -19,30 +19,17 @@ describe("Web/PWA Cloud Gateway UI flows", () => {
     vi.restoreAllMocks();
   });
 
-  it("handles owner setup and MFA challenge step in AuthScreen", async () => {
+  it("enforces login-only when unseeded and handles MFA challenge step in AuthScreen", async () => {
     const onAuthed = vi.fn();
-    const setupSpy = vi.spyOn(api, "setupOwnerAccount").mockResolvedValue({
-      authenticated: true,
-      user: {
-        id: "u1",
-        username: "admin",
-        display_name: "Admin",
-        role: "owner",
-        must_change_password: false,
-        two_factor_required: false,
-        totp_enabled: false,
-        passkey_count: 0,
-      },
-    });
 
     const { rerender } = render(
       <AuthScreen
         authStatus={{
           auth_enabled: true,
-          needs_setup: true,
+          registration_disabled: true,
           user_count: 0,
           mfa_service_configured: true,
-          enforce_2fa: false,
+          enforce_2fa: true,
           authenticated: false,
           user: null,
         }}
@@ -50,14 +37,8 @@ describe("Web/PWA Cloud Gateway UI flows", () => {
       />,
     );
 
-    fireEvent.change(screen.getByPlaceholderText("admin"), { target: { value: "owner1" } });
-    fireEvent.change(screen.getByPlaceholderText("Tối thiểu 8 ký tự"), {
-      target: { value: "Pass12345!" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Tạo tài khoản/ }));
-
-    await waitFor(() => expect(setupSpy).toHaveBeenCalledTimes(1));
-    expect(onAuthed).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /Tạo tài khoản/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Đăng nhập" })).toBeDisabled();
 
     const loginSpy = vi.spyOn(api, "loginWithPassword").mockResolvedValue({
       authenticated: false,
@@ -71,11 +52,11 @@ describe("Web/PWA Cloud Gateway UI flows", () => {
       method: "totp",
       user: {
         id: "u1",
-        username: "owner1",
-        display_name: "Owner",
+        username: "admin",
+        display_name: "Admin",
         role: "owner",
         must_change_password: false,
-        two_factor_required: false,
+        two_factor_required: true,
         totp_enabled: true,
         passkey_count: 0,
       },
@@ -85,10 +66,10 @@ describe("Web/PWA Cloud Gateway UI flows", () => {
       <AuthScreen
         authStatus={{
           auth_enabled: true,
-          needs_setup: false,
+          registration_disabled: true,
           user_count: 1,
           mfa_service_configured: true,
-          enforce_2fa: false,
+          enforce_2fa: true,
           authenticated: false,
           user: null,
         }}
@@ -96,7 +77,7 @@ describe("Web/PWA Cloud Gateway UI flows", () => {
       />,
     );
 
-    fireEvent.change(screen.getByPlaceholderText("admin"), { target: { value: "owner1" } });
+    fireEvent.change(screen.getByPlaceholderText("admin"), { target: { value: "admin" } });
     fireEvent.change(screen.getByPlaceholderText("Nhập mật khẩu"), {
       target: { value: "Pass12345!" },
     });
@@ -115,6 +96,7 @@ describe("Web/PWA Cloud Gateway UI flows", () => {
         allow_recovery: true,
       }),
     );
+    expect(onAuthed).toHaveBeenCalled();
   });
 
   it("renders CustomProvidersForm and submits async REST video provider", async () => {

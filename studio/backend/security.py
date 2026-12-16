@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,20 @@ _ARGON_TIME_COST = 3
 _ARGON_MEMORY_COST = 65536
 _ARGON_LANES = 4
 _ARGON_LENGTH = 32
+_DUMMY_PASSWORD_HASH: str | None = None
+_DUMMY_LOCK = threading.Lock()
+
+
+def validate_production_secrets() -> None:
+    """Fail fast in production when required cryptographic secrets are missing or weak."""
+    if os.environ.get("STUDIO_ENV", "").strip().lower() != "production":
+        return
+    master_key = os.environ.get("STUDIO_MASTER_KEY", "").strip()
+    if len(master_key) < 32:
+        raise RuntimeError("STUDIO_MASTER_KEY (>= 32 chars) is required in production")
+    mfa_jwt_secret = os.environ.get("STUDIO_MFA_JWT_SECRET", "").strip()
+    if mfa_jwt_secret and len(mfa_jwt_secret) < 32:
+        raise RuntimeError("STUDIO_MFA_JWT_SECRET must be at least 32 characters in production")
 
 
 def _master_key_file() -> Path:
@@ -162,6 +177,28 @@ def verify_password(password: str, encoded_hash: str) -> bool:
         return False
 
 
+def _get_mfa_jwt_key() -> bytes:
+    raw_jwt = os.environ.get("STUDIO_MFA_JWT_SECRET", "").strip()
+    if raw_jwt:
+        return HKDF(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=b"mppmp-vault-v1",
+            info=b"studio-mfa-jwt",
+        ).derive(_decode_key_material(raw_jwt))
+    return _derive_subkey(b"studio-mfa-jwt")
+
+
+def dummy_verify_password(password: str) -> None:
+    """Spend comparable Argon2id CPU time when a username does not exist."""
+    global _DUMMY_PASSWORD_HASH
+    if _DUMMY_PASSWORD_HASH is None:
+        with _DUMMY_LOCK:
+            if _DUMMY_PASSWORD_HASH is None:
+                _DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(24))
+    verify_password(password or "invalid", _DUMMY_PASSWORD_HASH)
+
+
 def hash_token(raw_token: str) -> str:
     """Return SHA-256 hex digest for bearer/cookie session lookup."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
@@ -170,7 +207,7 @@ def hash_token(raw_token: str) -> str:
 def issue_mfa_token(user_id: str, token_version: int, ttl_seconds: int = 300) -> str:
     """Issue short-lived JWT binding step-1 password login to step-2 MFA verification."""
     now = int(time.time())
-    key = _derive_subkey(b"studio-mfa-jwt")
+    key = _get_mfa_jwt_key()
     payload = {
         "sub": user_id,
         "tv": int(token_version),
@@ -183,7 +220,7 @@ def issue_mfa_token(user_id: str, token_version: int, ttl_seconds: int = 300) ->
 
 def verify_mfa_token(token: str) -> dict[str, Any]:
     """Decode and validate a step-2 mfa_login JWT."""
-    key = _derive_subkey(b"studio-mfa-jwt")
+    key = _get_mfa_jwt_key()
     try:
         decoded = jwt.decode(token.strip(), key, algorithms=["HS256"])
     except jwt.PyJWTError as exc:

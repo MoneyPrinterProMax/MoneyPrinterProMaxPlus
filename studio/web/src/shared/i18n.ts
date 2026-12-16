@@ -151,7 +151,6 @@ export const VI = {
   createFirstVideoBtn: "Tạo video đầu tiên",
   tabAgent: "Agent",
   tabProjects: "Dự án",
-  authSetupHeading: "Tạo tài khoản quản trị",
   authLoginHeading: "Đăng nhập MPPMP Studio",
   authMfaHeading: "Xác thực 2 lớp",
   authUsernameLabel: "Tên đăng nhập",

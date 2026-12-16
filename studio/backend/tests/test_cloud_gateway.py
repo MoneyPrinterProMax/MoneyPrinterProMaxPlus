@@ -12,11 +12,22 @@ from fastapi.testclient import TestClient
 from app.config import config
 from app.models import const as app_const
 from app.services import state as sm
-from studio.backend import db, mfa_client, provider_registry, r2_storage
+from studio.backend import auth_cli, db, mfa_client, provider_registry, r2_storage, security
 from studio.backend.db_state import SqliteTaskState
+from studio.backend.errors import StudioHttpError
 from studio.backend.log_buffer import log_buffer
 from studio.backend.routers.catalogs import clear_catalog_cache
 from studio.backend.server import create_studio_app
+
+_TEST_ADMIN_USER = "admin"
+_TEST_ADMIN_PASS = "StrongPassword!123"
+
+
+def _login_admin(client: TestClient, password: str = _TEST_ADMIN_PASS):
+    return client.post(
+        "/api/studio/auth/login",
+        json={"username": _TEST_ADMIN_USER, "password": password},
+    )
 
 
 class _FakeS3Client:
@@ -58,9 +69,12 @@ def gateway_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("STUDIO_REQUIRE_AUTH", "1")
     monkeypatch.setenv("STUDIO_MFA_JWT_SECRET", "test-jwt-secret-key-32bytes-minimum-123456")
     monkeypatch.setenv("STUDIO_MASTER_KEY", "test-master-key-32bytes-minimum-123456")
-    monkeypatch.delenv("STUDIO_ADMIN_USERNAME", raising=False)
-    monkeypatch.delenv("STUDIO_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("STUDIO_ADMIN_USERNAME", _TEST_ADMIN_USER)
+    monkeypatch.setenv("STUDIO_ADMIN_PASSWORD", _TEST_ADMIN_PASS)
     monkeypatch.setenv("STUDIO_ENFORCE_2FA", "0")
+    monkeypatch.delenv("STUDIO_ENV", raising=False)
+    monkeypatch.delenv("MFA_SERVICE_URL", raising=False)
+    monkeypatch.delenv("MFA_API_KEY", raising=False)
 
     monkeypatch.setattr(config, "root_dir", str(tmp_path))
     monkeypatch.setattr(config, "config_file", str(tmp_config))
@@ -71,6 +85,7 @@ def gateway_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     }
     saved_cfg = copy.deepcopy(config._cfg)
 
+    db.reset_db_cache()
     clear_catalog_cache()
     log_buffer.clear()
     app = create_studio_app(session_token="")
@@ -83,6 +98,7 @@ def gateway_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             getattr(config, name).update(values)
         config._cfg.clear()
         config._cfg.update(saved_cfg)
+        db.reset_db_cache()
         clear_catalog_cache()
 
 
@@ -117,16 +133,29 @@ def test_auth_lockout_mocked_mfa_gate_and_scoped_tokens(
 
     status = client.get("/api/studio/auth/status").json()
     assert status["auth_enabled"] is True
-    assert status["needs_setup"] is True
+    assert status["registration_disabled"] is True
+    assert "needs_setup" not in status
     assert status["authenticated"] is False
 
-    # Setup owner sets session cookie cleanly
+    # Public registration endpoint must be gone (absent from OpenAPI; 401 unauth, 404/405 auth)
+    assert "/api/studio/auth/setup" not in client.app.openapi()["paths"]
     setup_res = client.post(
         "/api/studio/auth/setup",
-        json={"username": "owner", "password": "StrongPassword!123", "display_name": "Owner"},
+        json={"username": "attacker", "password": _TEST_ADMIN_PASS, "display_name": "Bad"},
     )
-    assert setup_res.status_code == 200
-    assert setup_res.json()["user"]["username"] == "owner"
+    assert setup_res.status_code == 401
+
+    # Seeded admin logs in cleanly via username/password
+    login_res = _login_admin(client)
+    assert login_res.status_code == 200
+    assert login_res.json()["user"]["username"] == _TEST_ADMIN_USER
+    assert (
+        client.post(
+            "/api/studio/auth/setup",
+            json={"username": "attacker", "password": _TEST_ADMIN_PASS},
+        ).status_code
+        in (404, 405)
+    )
 
     # Mock Pegacorn MFA endpoints
     totp_enabled_flag = {"on": False}
@@ -165,13 +194,16 @@ def test_auth_lockout_mocked_mfa_gate_and_scoped_tokens(
         },
     )
 
-    # Mandatory 2FA gate blocks bootstrap when enforce_2fa=1 until TOTP enabled
+    # Mandatory 2FA gate blocks bootstrap AND token creation when enforce_2fa=1 until TOTP enabled
     monkeypatch.setenv("STUDIO_ENFORCE_2FA", "1")
     blocked = client.get("/api/studio/bootstrap")
     assert blocked.status_code == 403
     assert blocked.json()["code"] == "TWO_FACTOR_SETUP_REQUIRED"
+    blocked_tok = client.post("/api/studio/auth/tokens", json={"name": "Bypass", "kind": "mcp"})
+    assert blocked_tok.status_code == 403
+    assert blocked_tok.json()["code"] == "TWO_FACTOR_SETUP_REQUIRED"
 
-    assert client.post("/api/studio/auth/totp/setup", json={"current_password": "StrongPassword!123"}).status_code == 200
+    assert client.post("/api/studio/auth/totp/setup", json={"current_password": _TEST_ADMIN_PASS}).status_code == 200
     en = client.post("/api/studio/auth/totp/enable", json={"setup_token": "st-1", "code": "123456"})
     assert en.status_code == 200
     assert client.get("/api/studio/bootstrap").status_code == 200
@@ -187,17 +219,26 @@ def test_auth_lockout_mocked_mfa_gate_and_scoped_tokens(
     assert client.get("/api/studio/bootstrap").status_code == 401
 
     for _ in range(5):
-        r = client.post("/api/studio/auth/login", json={"username": "owner", "password": "wrong"})
+        r = _login_admin(client, password="wrong")
     assert r.status_code in (401, 429)
-    locked = client.post("/api/studio/auth/login", json={"username": "owner", "password": "StrongPassword!123"})
+    locked = _login_admin(client)
     assert locked.status_code == 429
     assert locked.json()["code"] == "ACCOUNT_LOCKED"
 
-    # Reset lockout in DB to verify TOTP login step-2 cleanly
+    # Reset lockout in DB to verify fail-closed 2FA and TOTP login step-2 cleanly
     with db.connect_db(write=True) as conn:
         conn.execute("UPDATE users SET failed_attempts = 0, locked_until = NULL")
 
-    step1 = client.post("/api/studio/auth/login", json={"username": "owner", "password": "StrongPassword!123"}).json()
+    # Fail-closed: if MFA env disappears while user has 2FA enabled, login must return 503
+    monkeypatch.delenv("MFA_SERVICE_URL", raising=False)
+    monkeypatch.delenv("MFA_API_KEY", raising=False)
+    fail_closed = _login_admin(client)
+    assert fail_closed.status_code == 503
+    assert fail_closed.json()["code"] == "MFA_NOT_CONFIGURED"
+
+    monkeypatch.setenv("MFA_SERVICE_URL", "https://mfa.pegacorn.test")
+    monkeypatch.setenv("MFA_API_KEY", "tenant-key-123")
+    step1 = _login_admin(client).json()
     assert step1["mfa_required"] is True
     assert "totp" in step1["methods"]
     step2 = client.post("/api/studio/auth/mfa/totp", json={"mfa_token": step1["mfa_token"], "code": "123456"})
@@ -235,7 +276,7 @@ def test_r2_presign_commit_and_307_redirect(
     gateway_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, _ = gateway_env
-    client.post("/api/studio/auth/setup", json={"username": "owner", "password": "StrongPassword!123"})
+    _login_admin(client)
 
     fake_s3 = _FakeS3Client()
     monkeypatch.setenv("R2_ACCOUNT_ID", "acc-test")
@@ -308,7 +349,7 @@ def test_custom_providers_crud_and_async_video_poll(
     gateway_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, tmp_path = gateway_env
-    client.post("/api/studio/auth/setup", json={"username": "owner", "password": "StrongPassword!123"})
+    _login_admin(client)
 
     # Create Custom LLM + Async Video REST API
     llm_res = client.post(
@@ -406,7 +447,7 @@ def test_custom_providers_crud_and_async_video_poll(
 
 def test_worker_queue_claim_progress_and_complete(gateway_env: tuple[TestClient, Path]) -> None:
     client, _ = gateway_env
-    client.post("/api/studio/auth/setup", json={"username": "owner", "password": "StrongPassword!123"})
+    _login_admin(client)
 
     tl = client.post("/api/studio/timelines", json={"name": "Worker Render"}).json()["timeline"]
     tid = tl["id"]
@@ -478,7 +519,7 @@ def test_flowkit_and_useapi_removed_and_custom_video_key_optional(
     from studio.backend import db
 
     client, _ = gateway_env
-    client.post("/api/studio/auth/setup", json={"username": "owner", "password": "StrongPassword!123"})
+    _login_admin(client)
 
     # 1. Rejected adapter: flowkit must return 400 INVALID_PROVIDER_ADAPTER
     bad_res = client.post(
@@ -554,3 +595,142 @@ def test_flowkit_and_useapi_removed_and_custom_video_key_optional(
     assert client.get(f"/api/studio/timelines/{tl_fk}").json()["timeline"]["flow_generator"] == "manual"
     assert client.get(f"/api/studio/timelines/{tl_ua}").json()["timeline"]["flow_generator"] == "manual"
     assert client.delete(f"/api/studio/providers/{keyless_id}").status_code == 200
+
+
+def test_security_gates_csrf_headers_cli_and_production_failfast(
+    gateway_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    client, tmp_path = gateway_env
+
+    # 1. Security headers + CSRF origin guard on public mutating auth routes
+    bad_login = client.post(
+        "/api/studio/auth/login",
+        headers={"Origin": "https://evil.example"},
+        json={"username": _TEST_ADMIN_USER, "password": _TEST_ADMIN_PASS},
+    )
+    assert bad_login.status_code == 403
+    assert bad_login.json()["code"] == "FORBIDDEN_ORIGIN"
+    assert bad_login.headers["x-content-type-options"] == "nosniff"
+    assert bad_login.headers["x-frame-options"] == "DENY"
+    assert bad_login.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+
+    # Login with matching same-origin succeeds
+    ok_login = client.post(
+        "/api/studio/auth/login",
+        headers={"Origin": "http://testserver"},
+        json={"username": _TEST_ADMIN_USER, "password": _TEST_ADMIN_PASS},
+    )
+    assert ok_login.status_code == 200
+
+    # Cross-origin cookie mutation is rejected
+    csrf_res = client.post(
+        "/api/studio/auth/tokens",
+        headers={"Origin": "https://evil.example"},
+        json={"name": "Evil", "kind": "mcp"},
+    )
+    assert csrf_res.status_code == 403
+    assert csrf_res.json()["code"] == "FORBIDDEN_ORIGIN"
+
+    # Create a DB API token before forcing password change / 2FA gates
+    user_tok = client.post("/api/studio/auth/tokens", json={"name": "Agent", "kind": "mcp"}).json()["raw_token"]
+
+    # 2. Gateway role blocks host storage mutation and explorer open
+    assert client.post("/api/studio/settings/storage", json={"path": str(tmp_path)}).status_code == 400
+    assert client.post("/api/studio/settings/storage/open", json={}).status_code == 403
+
+    # 3. PASSWORD_CHANGE_REQUIRED blocks /auth/tokens, /auth/totp/setup, and user API tokens
+    with db.connect_db(write=True) as conn:
+        conn.execute("UPDATE users SET must_change_password = 1 WHERE username = ?", (_TEST_ADMIN_USER,))
+    assert client.post("/api/studio/auth/tokens", json={"name": "X", "kind": "mcp"}).status_code == 403
+    assert (
+        client.post("/api/studio/auth/totp/setup", json={"current_password": _TEST_ADMIN_PASS}).status_code
+        == 403
+    )
+    assert (
+        client.get("/api/studio/bootstrap", headers={"Authorization": f"Bearer {user_tok}"}).status_code
+        == 403
+    )
+    assert client.get("/api/studio/auth/status").status_code == 200
+
+    # Clear must_change_password; enable two_factor_required and verify user API token also blocked
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            "UPDATE users SET must_change_password = 0, two_factor_required = 1, totp_enabled_at = NULL WHERE username = ?",
+            (_TEST_ADMIN_USER,),
+        )
+    assert (
+        client.get("/api/studio/bootstrap", headers={"Authorization": f"Bearer {user_tok}"}).status_code
+        == 403
+    )
+    assert client.get("/api/studio/auth/security").status_code == 200
+
+    # 4. auth_cli seed-admin --reset-password and reset-2fa revoke old sessions and bump token_version
+    with db.connect_db(write=True) as conn:
+        conn.execute("UPDATE users SET totp_enabled_at = 1700000000.0 WHERE username = ?", (_TEST_ADMIN_USER,))
+    assert auth_cli.main(["reset-2fa", _TEST_ADMIN_USER]) == 0
+    assert client.get("/api/studio/bootstrap").status_code == 401
+    with db.connect_db(write=False) as conn:
+        u = conn.execute("SELECT totp_enabled_at, token_version FROM users WHERE username = ?", (_TEST_ADMIN_USER,)).fetchone()
+    assert u["totp_enabled_at"] is None
+    assert int(u["token_version"]) == 2
+
+    monkeypatch.setenv("STUDIO_ADMIN_PASSWORD", "RotatedTestPass!456")
+    assert auth_cli.main(["seed-admin", "--reset-password"]) == 0
+    assert _login_admin(client, password=_TEST_ADMIN_PASS).status_code == 401
+    assert _login_admin(client, password="RotatedTestPass!456").status_code == 200
+
+    # 5. STUDIO_MFA_JWT_SECRET binds MFA login JWT verification
+    monkeypatch.setenv("STUDIO_MFA_JWT_SECRET", "secret-a-minimum-32-characters-long-12345")
+    tok_a = security.issue_mfa_token("usr_1", 1)
+    assert security.verify_mfa_token(tok_a)["sub"] == "usr_1"
+    monkeypatch.setenv("STUDIO_MFA_JWT_SECRET", "secret-b-minimum-32-characters-long-67890")
+    with pytest.raises(StudioHttpError) as exc_info:
+        security.verify_mfa_token(tok_a)
+    assert exc_info.value.status_code == 401
+
+    # 6. Production startup fail-fast checks
+    monkeypatch.setenv("STUDIO_ENV", "production")
+    monkeypatch.setenv("STUDIO_CORS_ORIGINS", "https://mppm.pegacorn.dev")
+    monkeypatch.setenv("STUDIO_MASTER_KEY", "short")
+    with pytest.raises(RuntimeError, match="STUDIO_MASTER_KEY"):
+        create_studio_app(session_token="")
+
+    monkeypatch.setenv("STUDIO_MASTER_KEY", "valid-production-master-key-32-chars-min")
+    monkeypatch.setenv("STUDIO_CORS_ORIGINS", "*")
+    with pytest.raises(RuntimeError, match="STUDIO_CORS_ORIGINS"):
+        create_studio_app(session_token="")
+
+    monkeypatch.setenv("STUDIO_CORS_ORIGINS", "https://mppm.pegacorn.dev")
+    monkeypatch.setenv("STUDIO_ENFORCE_2FA", "1")
+    monkeypatch.delenv("MFA_SERVICE_URL", raising=False)
+    monkeypatch.delenv("MFA_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="STUDIO_ENFORCE_2FA"):
+        create_studio_app(session_token="")
+
+    # 7. Legacy SQLite migration adds auth_sessions.token_version automatically
+    legacy_db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute(
+        """
+        CREATE TABLE auth_sessions (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            token_hash TEXT UNIQUE NOT NULL,
+            user_agent TEXT NOT NULL DEFAULT '',
+            ip_address TEXT NOT NULL DEFAULT '',
+            expires_at REAL NOT NULL,
+            revoked_at REAL,
+            created_at REAL NOT NULL,
+            last_seen_at REAL NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+    db.ensure_schema(legacy_db)
+    conn = sqlite3.connect(str(legacy_db))
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(auth_sessions)").fetchall()}
+    conn.close()
+    assert "token_version" in cols

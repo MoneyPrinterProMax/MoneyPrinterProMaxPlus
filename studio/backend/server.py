@@ -46,7 +46,6 @@ _MEDIA_QUERY_AUTH_PREFIXES = (
 _PUBLIC_AUTH_PATHS = frozenset(
     {
         "/api/studio/auth/status",
-        "/api/studio/auth/setup",
         "/api/studio/auth/login",
         "/api/studio/auth/logout",
         "/api/studio/auth/mfa/totp",
@@ -56,6 +55,25 @@ _PUBLIC_AUTH_PATHS = frozenset(
         "/api/studio/auth/passkey/login/verify",
     }
 )
+_ALLOW_PASSWORD_CHANGE_PATHS = frozenset(
+    {
+        "/api/studio/auth/status",
+        "/api/studio/auth/logout",
+        "/api/studio/auth/password",
+    }
+)
+_ALLOW_2FA_SETUP_PATHS = frozenset(
+    {
+        "/api/studio/auth/status",
+        "/api/studio/auth/logout",
+        "/api/studio/auth/security",
+        "/api/studio/auth/totp/setup",
+        "/api/studio/auth/totp/enable",
+        "/api/studio/auth/passkeys/register/options",
+        "/api/studio/auth/passkeys/register/verify",
+    }
+)
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _WORKER_ALLOWED_PREFIXES = (
     "/ping",
     "/api/studio/bootstrap",
@@ -114,33 +132,77 @@ def _configure_runtime_env(*, desktop: bool, storage_default: str = "") -> None:
 
 
 class StudioAuthMiddleware(BaseHTTPMiddleware):
-    """Enforce cookie session, Argon2id + MFA gates, and scoped MCP/Worker/Session bearer tokens."""
+    """Enforce cookie session, CSRF Origin check, Argon2id + MFA gates, and scoped tokens."""
 
-    def __init__(self, app: FastAPI, session_token: str | None, *, has_web_dist: bool = False) -> None:
+    def __init__(
+        self,
+        app: FastAPI,
+        session_token: str | None,
+        *,
+        has_web_dist: bool = False,
+        allowed_origins: list[str] | None = None,
+    ) -> None:
         super().__init__(app)
         self._expected = (session_token or "").strip()
         self._has_web_dist = has_web_dist
+        self._allowed_origins = {o.rstrip("/") for o in (allowed_origins or []) if o}
 
     @staticmethod
-    def _forbidden(code: str, message: str) -> JSONResponse:
-        return JSONResponse(
-            status_code=403,
-            content={"code": code, "message": message},
-            headers={"Cache-Control": "no-store"},
+    def _apply_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
+
+    def _is_origin_allowed(self, request: Request) -> bool:
+        origin = request.headers.get("origin", "").strip().rstrip("/")
+        if not origin or "*" in self._allowed_origins:
+            return True
+        if origin in self._allowed_origins:
+            return True
+        proto = (
+            request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+            or request.url.scheme.strip().lower()
+        )
+        host = (
+            request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+            or request.headers.get("host", "").strip()
+            or request.url.netloc
+        )
+        self_origin = f"{proto}://{host}".rstrip("/") if host else ""
+        return bool(self_origin and origin == self_origin)
+
+    @classmethod
+    def _forbidden(cls, code: str, message: str) -> JSONResponse:
+        return cls._apply_security_headers(
+            JSONResponse(
+                status_code=403,
+                content={"code": code, "message": message},
+                headers={"Cache-Control": "no-store"},
+            )
         )
 
-    @staticmethod
-    def _unauthorized(message: str = "Invalid studio session token") -> JSONResponse:
-        return JSONResponse(
-            status_code=401,
-            content={"code": "UNAUTHORIZED", "message": message},
-            headers={"Cache-Control": "no-store"},
+    @classmethod
+    def _unauthorized(cls, message: str = "Invalid studio session token") -> JSONResponse:
+        return cls._apply_security_headers(
+            JSONResponse(
+                status_code=401,
+                content={"code": "UNAUTHORIZED", "message": message},
+                headers={"Cache-Control": "no-store"},
+            )
         )
 
     async def dispatch(self, request: Request, call_next):
         from studio.backend.routers import auth as auth_router
 
         path = request.url.path
+        if (
+            path in _PUBLIC_AUTH_PATHS
+            and request.method in _MUTATING_METHODS
+            and not self._is_origin_allowed(request)
+        ):
+            return self._forbidden("FORBIDDEN_ORIGIN", "Origin không được phép")
+
         if (
             request.method == "OPTIONS"
             or path == "/ping"
@@ -156,7 +218,7 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                 and path != "/mcp"
             )
         ):
-            return await call_next(request)
+            return self._apply_security_headers(await call_next(request))
 
         # Reject duplicate Authorization headers deterministically.
         auth_values = (
@@ -213,6 +275,12 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
         if authenticated:
             kind = getattr(request.state, "auth_kind", "")
             user = getattr(request.state, "auth_user", None)
+            if (
+                kind == "session"
+                and request.method in _MUTATING_METHODS
+                and not self._is_origin_allowed(request)
+            ):
+                return self._forbidden("FORBIDDEN_ORIGIN", "Origin không được phép")
             if kind == "worker" and not path.startswith(_WORKER_ALLOWED_PREFIXES):
                 return self._forbidden(
                     "FORBIDDEN_TOKEN_SCOPE",
@@ -223,15 +291,19 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                     "FORBIDDEN_TOKEN_SCOPE",
                     "MCP token không có quyền thay đổi mật khẩu, 2FA hoặc API token",
                 )
-            if kind == "session" and isinstance(user, dict):
-                if user.get("must_change_password") and not path.startswith("/api/studio/auth/"):
+            if isinstance(user, dict):
+                if user.get("must_change_password") and (
+                    kind != "session" or path not in _ALLOW_PASSWORD_CHANGE_PATHS
+                ):
                     return self._forbidden(
                         "PASSWORD_CHANGE_REQUIRED",
                         "Bạn cần đổi mật khẩu trước khi tiếp tục sử dụng",
                     )
                 enforce_2fa = os.environ.get("STUDIO_ENFORCE_2FA", "").strip() == "1"
                 has_mfa = bool(user.get("totp_enabled_at")) or int(user.get("passkey_count") or 0) > 0
-                if (enforce_2fa or user.get("two_factor_required")) and not has_mfa and not path.startswith("/api/studio/auth/"):
+                if (enforce_2fa or user.get("two_factor_required")) and not has_mfa and (
+                    kind != "session" or path not in _ALLOW_2FA_SETUP_PATHS
+                ):
                     return self._forbidden(
                         "TWO_FACTOR_SETUP_REQUIRED",
                         "Tài khoản yêu cầu thiết lập xác thực 2FA hoặc Passkey trước khi dùng",
@@ -250,19 +322,43 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
             path.startswith("/api/studio/") or path == "/mcp"
         ) and "cache-control" not in response.headers:
             response.headers["Cache-Control"] = "no-store"
-        return response
+        return self._apply_security_headers(response)
 
 
 def create_studio_app(session_token: str | None = None) -> FastAPI:
     """Build the FastAPI application before upstream Mount('/') shadows new routes."""
     from app.asgi import get_application
     from app.utils import utils
-    from studio.backend import db_state, hw_codec, provider_registry, r2_storage, whisper_http
-    from studio.backend.errors import StudioHttpError, studio_exception_handler
+    from studio.backend import (
+        db_state,
+        hw_codec,
+        mfa_client,
+        provider_registry,
+        r2_storage,
+        security,
+        whisper_http,
+    )
+    from studio.backend.errors import (
+        StudioHttpError,
+        studio_exception_handler,
+        unexpected_exception_handler,
+    )
     from studio.backend.log_buffer import log_buffer
     from studio.backend.routers import auth as auth_router
     from studio.backend.routers import studio_router
     from studio.backend.routers.mcp import create_mcp_router
+
+    allowed_origins = _build_allowed_origins()
+    if os.environ.get("STUDIO_ENV", "").strip().lower() == "production":
+        security.validate_production_secrets()
+        if "*" in allowed_origins and os.environ.get("STUDIO_REQUIRE_AUTH", "").strip() == "1":
+            raise RuntimeError(
+                "STUDIO_CORS_ORIGINS cannot be '*' when STUDIO_REQUIRE_AUTH=1 in production"
+            )
+        if os.environ.get("STUDIO_ENFORCE_2FA", "").strip() == "1" and not mfa_client.is_mfa_configured():
+            raise RuntimeError(
+                "STUDIO_ENFORCE_2FA=1 requires MFA_SERVICE_URL and MFA_API_KEY in production"
+            )
 
     db_state.install_sqlite_state()
     auth_router.ensure_seed_admin()
@@ -277,9 +373,9 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     application = get_application()
     application.title = "MoneyPrinterProMaxPlus Sidecar"
     application.add_exception_handler(StudioHttpError, studio_exception_handler)
+    application.add_exception_handler(Exception, unexpected_exception_handler)
     application.include_router(studio_router)
 
-    allowed_origins = _build_allowed_origins()
     application.include_router(create_mcp_router(allowed_origins))
 
     token = (
@@ -287,7 +383,12 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
         if session_token is not None
         else os.environ.get("STUDIO_SESSION_TOKEN", "")
     )
-    application.add_middleware(StudioAuthMiddleware, session_token=token, has_web_dist=has_web_dist)
+    application.add_middleware(
+        StudioAuthMiddleware,
+        session_token=token,
+        has_web_dist=has_web_dist,
+        allowed_origins=allowed_origins,
+    )
     application.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
@@ -389,11 +490,12 @@ def main(argv: list[str] | None = None) -> None:
         args.ready_file is None
         and not _is_loopback_host(args.host)
         and not os.environ.get("STUDIO_SESSION_TOKEN", "").strip()
+        and os.environ.get("STUDIO_REQUIRE_AUTH", "").strip() != "1"
         and not args.allow_unauthenticated
     ):
         sys.stderr.write(
-            "Refusing to bind non-loopback host without STUDIO_SESSION_TOKEN. "
-            "Set STUDIO_SESSION_TOKEN or pass --allow-unauthenticated.\n"
+            "Refusing to bind non-loopback host without STUDIO_SESSION_TOKEN or STUDIO_REQUIRE_AUTH=1. "
+            "Set auth env vars or pass --allow-unauthenticated.\n"
         )
         raise SystemExit(2)
 

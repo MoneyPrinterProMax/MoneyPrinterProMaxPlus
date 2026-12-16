@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     ip_address TEXT NOT NULL DEFAULT '',
     expires_at REAL NOT NULL,
     revoked_at REAL,
+    token_version INTEGER NOT NULL DEFAULT 1,
     created_at REAL NOT NULL,
     last_seen_at REAL NOT NULL
 );
@@ -214,6 +215,14 @@ def ensure_schema(db_path: Path | None = None) -> Path:
         try:
             _configure_connection(conn)
             conn.executescript(_SCHEMA_SQL)
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(auth_sessions)").fetchall()
+            }
+            if "token_version" not in cols:
+                conn.execute(
+                    "ALTER TABLE auth_sessions ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1"
+                )
             conn.commit()
         finally:
             conn.close()
