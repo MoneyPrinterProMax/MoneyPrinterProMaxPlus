@@ -96,10 +96,80 @@ PROJECT_TEMPLATES: dict[str, dict[str, Any]] = {
             ),
         },
     },
+    "shopee_ai_kol": {
+        "template_id": "shopee_ai_kol",
+        "name": "KOL AI Shopee 9:16",
+        "description": "Hybrid 4 cảnh (~16s) thay đồ KOL AI kèm PiP cận chất vải thật, né vùng thẻ sản phẩm.",
+        "target_duration_sec": 16,
+        "social_defaults": {
+            "youtube_privacy": "private",
+            "facebook_mode": "reels",
+        },
+        "visual_style_prompt": (
+            "Photorealistic Vietnamese female fashion KOL, consistent original face and body proportions, "
+            "natural daylight full-length mirror or cafe setting, accurate garment neckline, hem and fabric drape, "
+            "vertical 9:16, zero text, zero watermarks"
+        ),
+        "flow_instructions": (
+            "- PERSONA & GARMENT FIDELITY: Lock 1 consistent @kol_* identity and body stats across all scenes. "
+            "Preserve exact neckline, buttons, color, hem length, and fabric drape of @prod_*. "
+            "Never generate a 360-degree spin when only front garment photos are provided.\n"
+            "- HYBRID 4-SCENE STRUCTURE (~16s, FB Reels Affiliate Partnerships + Shopee Video): "
+            "S01 (3.0s, 1.0x, ingredients, full-outfit hook stating body stats & fit pain point) -> "
+            "S02 (5.0s, 1.0x, frame_relay, subtle 30-deg drape angle leaving right side clear for V2 PiP real fabric & size-chart close-up) -> "
+            "S03 (5.0s, 1.05x, scene_break, second cross-brand outfit styling keeping hero item) -> "
+            "S04 (3.0s, 1.0x, frame_relay, honest sizing/stretch tip to reduce returns + subtle product-tag CTA).\n"
+            "- AUDIO & SAFE ZONE: Natural spoken Vietnamese on A1 (10-15 words/scene), mute V1 clip audio, "
+            "keep T1 subtitles at y_pct 72.0 above bottom Shopee/Reels product tags."
+        ),
+        "default_params": {
+            "video_aspect": "9:16",
+            "video_fit_mode": "cover",
+            "image_motion": "zoom",
+            "video_concat_mode": "sequential",
+            "video_transition_mode": None,
+            "video_clip_duration": 5,
+            "video_clip_speed": 1.0,
+            "match_materials_to_script": True,
+            "video_source": "local",
+            "video_language": "vi",
+            "voice_name": "vi-VN-HoaiMyNeural-Female",
+            "voice_volume": 1.0,
+            "voice_rate": 1.05,
+            "bgm_type": "random",
+            "bgm_volume": 0.12,
+            "subtitle_enabled": True,
+            "subtitle_position": "bottom",
+            "subtitle_y_pct": 72.0,
+            "subtitle_max_width_pct": 82.0,
+            "subtitle_display_mode": "word_by_word",
+            "subtitle_animation": "pop_spring",
+            "font_name": "BeVietnamPro-Bold.ttf",
+            "font_size": 56,
+            "paragraph_number": 1,
+            "video_script_prompt": (
+                "Viết kịch bản 4 cảnh Hybrid (~16 giây, dọc 9:16) cho KOL AI mặc đồ thời trang Shopee: "
+                "(S01) 3.0s nêu số đo hình thể và điểm tôn dáng của set đồ, "
+                "(S02) 5.0s nhận xét chất vải thực tế khớp khung PiP cận vải và bảng size, "
+                "(S03) 5.0s đổi sang cách phối thứ 2 cùng món đồ chính, "
+                "(S04) 3.0s chốt lưu ý chọn size trung thực và nhắc bấm thẻ sản phẩm bên dưới."
+            ),
+            "custom_system_prompt": (
+                "Bạn là biên kịch video ngắn thời trang Shopee Affiliate Việt Nam (15-18 giây, dọc 9:16). "
+                "Viết lời thoại tự nhiên 10-15 từ mỗi cảnh, bám sát số đo nhân vật và chất liệu thật, "
+                "không dùng từ cấm cam kết tuyệt đối như rẻ nhất sàn hay chuẩn y hình 100%."
+            ),
+        },
+    },
     "timelapse_makeover": {
         "template_id": "timelapse_makeover",
         "name": "Timelapse Cải tạo 9:16",
         "description": "Chuẩn Viral 8 cảnh ASMR không thoại (~30-32s): chớp 0.45s thành quả -> Hook sốc 2s + Macro nhát dọn đầu 2.8s -> Hyper-Timelapse 0-100% -> Macro thành quả + Loop.",
+        "target_duration_sec": 32,
+        "social_defaults": {
+            "youtube_privacy": "private",
+            "facebook_mode": "reels",
+        },
         "visual_style_prompt": (
             "Photorealistic architectural makeover, crisp close-up first cleaning stroke and slow macro "
             "payoff of weathered-to-restored small items bookending locked-tripod hyper-timelapse stages, "
@@ -278,7 +348,7 @@ def _sanitize_execution_mode(raw: Any, template_id: str = "blank") -> str:
     val = str(raw or "").strip().lower()
     if val in VALID_EXECUTION_MODES:
         return val
-    return "chained" if template_id == "timelapse_makeover" else "parallel"
+    return "chained" if template_id in {"timelapse_makeover", "shopee_ai_kol"} else "parallel"
 
 
 def _default_social_defaults() -> dict[str, Any]:
@@ -780,7 +850,7 @@ def create_project(
     visual_style_prompt: str | None = None,
     flow_instructions: str | None = None,
     default_params: dict[str, Any] | None = None,
-    target_duration_sec: int = 60,
+    target_duration_sec: int | None = None,
     resolution: str = "1080p",
     default_video_generator: str = "manual",
     default_execution_mode: str = "",
@@ -816,21 +886,25 @@ def create_project(
             "description": description.strip()[:240],
             "visual_style_prompt": (
                 visual_style_prompt.strip()[:1000]
-                if isinstance(visual_style_prompt, str)
+                if isinstance(visual_style_prompt, str) and visual_style_prompt.strip()
                 else tpl["visual_style_prompt"]
             ),
             "flow_instructions": (
                 flow_instructions.strip()[:4000]
-                if isinstance(flow_instructions, str)
+                if isinstance(flow_instructions, str) and flow_instructions.strip()
                 else str(tpl.get("flow_instructions") or "").strip()[:4000]
             ),
             "default_params": params,
-            "target_duration_sec": _sanitize_target_duration(target_duration_sec, 60),
+            "target_duration_sec": _sanitize_target_duration(
+                target_duration_sec, int(tpl.get("target_duration_sec") or 60)
+            ),
             "resolution": _sanitize_resolution(resolution),
             "default_video_generator": _sanitize_flow_generator(default_video_generator),
             "default_execution_mode": _sanitize_execution_mode(default_execution_mode, tpl_key),
             "pinned_ingredient_ids": valid_pins,
-            "social_defaults": _sanitize_social_defaults(social_defaults),
+            "social_defaults": _sanitize_social_defaults(
+                social_defaults if social_defaults is not None else tpl.get("social_defaults")
+            ),
             "created_at": now,
             "updated_at": now,
         }

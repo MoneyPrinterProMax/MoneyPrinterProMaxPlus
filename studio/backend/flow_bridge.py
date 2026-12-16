@@ -342,6 +342,15 @@ _SILENT_TIMELAPSE_BOOKEND_RULE = (
 )
 
 
+_SHOPEE_AI_KOL_RULE = (
+    "Enforce Hybrid 4-Scene Shopee Fashion KOL structure (~16s total, vertical 9:16 for FB Reels Affiliate Partnerships & Shopee Video, target_speed null so Smart-Fit locks V1 to spoken A1): "
+    "Scene 1 (flow_mode 'ingredients', recommended_flow_seconds 5, target_playback_sec 3.0, voiceover_vi 7-8 spoken Vietnamese words): Full-outfit hook stating body measurements & fit advantage with a gentle 1-step mirror or daylight stance; "
+    "Scene 2 (flow_mode 'frame_relay', recommended_flow_seconds 5, target_playback_sec 5.0, voiceover_vi 9-11 spoken Vietnamese words): Seamless continuation tilting gently 30 degrees to show fabric drape (NEVER 360-degree spin when only front garment image exists), framing subject slightly left so right-side V2 PiP real fabric & size-chart close-up stays unobstructed; "
+    "Scene 3 (flow_mode 'scene_break', recommended_flow_seconds 5, target_playback_sec 5.0, voiceover_vi 9-11 spoken Vietnamese words): Deliberate styling cut keeping the hero garment while swapping outer layer/accessories into a second cross-brand daily look; "
+    "Scene 4 (flow_mode 'frame_relay', recommended_flow_seconds 5, target_playback_sec 3.0, voiceover_vi 7-9 spoken Vietnamese words): Seamless full-body closing with 1 honest sizing/stretch tip to prevent returns and a subtle downward cue toward the product tag."
+)
+
+
 def _compile_llm_flow_slots(
     *,
     idea: str,
@@ -367,11 +376,16 @@ def _compile_llm_flow_slots(
         if existing_episodes
         else ""
     )
+    is_shopee_kol = not silent_mode and str(project.get("template_id") or "") == "shopee_ai_kol"
     voice_rule = (
         "3. SILENT NO-SPEECH ASMR MODE: voiceover_vi MUST ALWAYS BE \"\" (empty string). No human talking, narration, or dialogue. "
         f"{_SILENT_TIMELAPSE_BOOKEND_RULE} Choose a fresh setting, shuffled cleaning sequence, and distinct target goal vs Existing Episodes."
         if silent_mode
-        else "3. voiceover_vi: concise natural spoken Vietnamese (10-18 words per scene, fits cleanly inside 4-8 seconds)."
+        else (
+            f"3. voiceover_vi: natural spoken Vietnamese without banned absolute claims. {_SHOPEE_AI_KOL_RULE}"
+            if is_shopee_kol
+            else "3. voiceover_vi: concise natural spoken Vietnamese (10-18 words per scene, fits cleanly inside 4-8 seconds)."
+        )
     )
 
     prompt = (
@@ -477,6 +491,13 @@ def _deterministic_flow_slots(
         ("Hoàn thiện ánh sáng", "Ánh sáng tự nhiên lan tỏa làm nổi bật không gian sạch sẽ hẳn lên."),
         ("Thành quả lột xác", "Góc nhìn hoàn chỉnh sau khi lột xác hoàn toàn từ bước đầu tới cuối."),
     ]
+    short_subj = " ".join(lines[0].split()[:4])
+    shopee_kol_beats = [
+        ("Hook số đo & lên dáng", f"Dáng mình mặc {short_subj} lên gọn hẳn."),
+        ("Đối chiếu chất vải thật", "Cận chất vải và đường may thật đứng phom đẹp."),
+        ("Biến tấu cách phối 2", "Giữ món chính đổi nhẹ phụ kiện ra set mới."),
+        ("Lưu ý chọn size & thẻ mua", "Eo ít giãn, xem kỹ bảng size bên dưới."),
+    ]
     koc_beats = [
         ("Mở đầu giữ chân", f"Nhìn thực tế điều bất ngờ ngay ở giây đầu tiên về {lines[0]}."),
         ("Nêu vấn đề", "Trước đây phần này rất dễ gặp bất tiện nếu chọn sai giải pháp."),
@@ -493,8 +514,11 @@ def _deterministic_flow_slots(
         ("Bước chuyển tiếp", "Nhịp hình chuyển tiếp liền mạch dẫn tới kết quả cuối cùng."),
         ("Khung hình kết", "Góc rộng khép lại trọn vẹn câu chuyện với cảm giác hài hòa."),
     ]
+    is_shopee_kol = not silent_mode and tpl == "shopee_ai_kol"
     if tpl == "timelapse_makeover" or silent_mode:
         arc = timelapse_beats if scene_count >= 6 else compact_timelapse_beats
+    elif is_shopee_kol:
+        arc = shopee_kol_beats
     elif tpl == "koc_review":
         arc = koc_beats
     else:
@@ -583,6 +607,10 @@ def _deterministic_flow_slots(
         elif silent_mode:
             target_speed = 1.0 if is_bookend else 1.6
             rec_sec = 5 if is_bookend else 8
+        elif is_shopee_kol:
+            target_speed = None
+            rec_sec = 5
+            target_playback_sec = (3.0, 5.0, 5.0, 3.0)[i] if scene_count == 4 and i < 4 else (3.0 if i in (0, scene_count - 1) else 5.0)
         else:
             target_speed = None
             rec_sec = None
@@ -590,6 +618,8 @@ def _deterministic_flow_slots(
         if i == 0:
             flow_mode = "ingredients"
         elif use_split_macro and i in (1, 2, scene_count - 2, scene_count - 1):
+            flow_mode = "scene_break"
+        elif is_shopee_kol and scene_count >= 4 and i == 2:
             flow_mode = "scene_break"
         else:
             flow_mode = "frame_relay"
@@ -602,6 +632,14 @@ def _deterministic_flow_slots(
             motion = "static locked tripod"
         elif silent_mode:
             motion = "static locked tripod hyper-timelapse"
+        elif is_shopee_kol:
+            shopee_motions = (
+                "gentle full-body 1-step stance",
+                "subtle 30-degree drape angle, left-third framing for PiP, no 360 spin",
+                "medium full-outfit second cross-brand styling",
+                "natural full-body stance with subtle downward tag cue",
+            )
+            motion = shopee_motions[min(i, len(shopee_motions) - 1)]
         else:
             motion = _CAMERA_MOTIONS[i % len(_CAMERA_MOTIONS)]
 
@@ -1626,6 +1664,7 @@ def chat_flow_director(
     )
     silent_mode = _is_silent_voice_project(proj, compiled, str(tl.get("flow_voice_name") or ""))
 
+    is_shopee_kol = not silent_mode and str(proj.get("template_id") or "") == "shopee_ai_kol"
     count_match = _SCENE_COUNT_RE.search(fold_vi_ascii(clean_msg))
     if count_match:
         scene_count = max(2, min(16, int(count_match.group(1))))
@@ -1633,6 +1672,8 @@ def chat_flow_director(
         scene_count = len(tl["flow_slots"])
     elif silent_mode and target_dur >= 28:
         scene_count = 8
+    elif is_shopee_kol:
+        scene_count = 4
     else:
         scene_count = max(2, min(14, round(target_dur / 6.5)))
 
@@ -1669,7 +1710,11 @@ def chat_flow_director(
         f"{_SILENT_TIMELAPSE_BOOKEND_RULE} "
         f"Rotate 3 axes across every episode so each video has a FRESH location setting, SHUFFLED cleaning order, and DIFFERENT clean goal from Existing Episodes.\n"
         if silent_mode
-        else f"- scenes: JSON array of {scene_count} objects with keys: slot_index (1..N), title_vi, voiceover_vi (10-18 natural spoken Vietnamese words), flow_mode ('ingredients'|'frame_relay'|'scene_break'), camera_motion, target_speed, recommended_flow_seconds, veo_prompt_en (Assume Google Flow Project Instructions already lock global visual style and each @tag identity, and Google Flow Ingredients are named identically to each tag (max 3 @tag refs per scene). Reference active ingredients directly by exact @<tag> token (e.g. @nha_hoang), focus veo_prompt_en concisely on shot framing, subject action, camera motion, lighting, and end with 'no text, no subtitles, no watermarks').\n"
+        else (
+            f"- scenes: JSON array of {scene_count} objects with keys: slot_index (1..N), title_vi, voiceover_vi, flow_mode ('ingredients'|'frame_relay'|'scene_break'), camera_motion, target_speed, target_playback_sec, recommended_flow_seconds, veo_prompt_en (reference active @<tag> tokens directly, max 3 per scene, end with 'no text, no subtitles, no watermarks'). {_SHOPEE_AI_KOL_RULE}\n"
+            if is_shopee_kol
+            else f"- scenes: JSON array of {scene_count} objects with keys: slot_index (1..N), title_vi, voiceover_vi (10-18 natural spoken Vietnamese words), flow_mode ('ingredients'|'frame_relay'|'scene_break'), camera_motion, target_speed, recommended_flow_seconds, veo_prompt_en (Assume Google Flow Project Instructions already lock global visual style and each @tag identity, and Google Flow Ingredients are named identically to each tag (max 3 @tag refs per scene). Reference active ingredients directly by exact @<tag> token (e.g. @nha_hoang), focus veo_prompt_en concisely on shot framing, subject action, camera motion, lighting, and end with 'no text, no subtitles, no watermarks').\n"
+        )
     )
 
     llm_result: dict[str, Any] | None = None

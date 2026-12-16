@@ -60,7 +60,9 @@ const RESOLUTION_OPTIONS: Array<{ value: TimelineResolution; label: string }> = 
   { value: "4k", label: "4K UHD" },
 ];
 
-const DURATION_PRESETS = [30, 45, 60, 90, 120] as const;
+const DURATION_PRESETS = [16, 32, 45, 60, 90] as const;
+
+const CHAINED_TEMPLATES = new Set(["timelapse_makeover", "shopee_ai_kol"]);
 
 const FALLBACK_GENERATORS: Array<{ value: FlowGeneratorId; label: string }> = [
   { value: "manual", label: "Thủ công (Google Flow web)" },
@@ -203,7 +205,10 @@ export function ProjectDialog({
       const nextFlowInst = tpl?.flow_instructions ?? "";
       const nextAspect = ((tpl?.default_params?.video_aspect as TimelineAspect) ||
         "9:16") as TimelineAspect;
-      const nextExec = tpl?.template_id === "timelapse_makeover" ? "chained" : "parallel";
+      const nextDur = String(tpl?.target_duration_sec ?? 60);
+      const nextFbMode = (tpl?.social_defaults?.facebook_mode ??
+        "auto") as ProjectSocialDefaults["facebook_mode"];
+      const nextExec = CHAINED_TEMPLATES.has(nextTplId) ? "chained" : "parallel";
       setName("");
       setTemplateId(nextTplId);
       setDescription("");
@@ -211,7 +216,7 @@ export function ProjectDialog({
       setFlowInstructions(nextFlowInst);
       setAspect(nextAspect);
       setResolution("1080p");
-      setTargetDurationSec("60");
+      setTargetDurationSec(nextDur);
       setDefaultGenerator("manual");
       setDefaultExecMode(nextExec);
       setPinnedIds([]);
@@ -219,7 +224,7 @@ export function ProjectDialog({
       setScriptPrompt("");
       setYtPrivacy("private");
       setFbPageId("");
-      setFbMode("auto");
+      setFbMode(nextFbMode);
       setHashtagsText("");
       initialSnapshotRef.current = JSON.stringify({
         name: "",
@@ -229,7 +234,7 @@ export function ProjectDialog({
         flowInstructions: nextFlowInst,
         aspect: nextAspect,
         resolution: "1080p",
-        targetDurationSec: "60",
+        targetDurationSec: nextDur,
         defaultGenerator: "manual",
         defaultExecMode: nextExec,
         pinnedIds: [],
@@ -237,7 +242,7 @@ export function ProjectDialog({
         scriptPrompt: "",
         ytPrivacy: "private",
         fbPageId: "",
-        fbMode: "auto",
+        fbMode: nextFbMode,
         hashtagsText: "",
       });
     }
@@ -258,11 +263,18 @@ export function ProjectDialog({
     const tpl = templates.find((t) => t.template_id === nextTplId);
     if (!tpl) return;
     setVisualStylePrompt(tpl.visual_style_prompt);
+    if (mode === "create") {
+      setFlowInstructions(tpl.flow_instructions ?? "");
+      setTargetDurationSec(String(tpl.target_duration_sec ?? 60));
+      setFbMode(
+        (tpl.social_defaults?.facebook_mode ?? "auto") as ProjectSocialDefaults["facebook_mode"],
+      );
+    }
     const tplAspect = tpl.default_params?.video_aspect;
     if (tplAspect === "9:16" || tplAspect === "16:9" || tplAspect === "1:1") {
       setAspect(tplAspect);
     }
-    setDefaultExecMode(nextTplId === "timelapse_makeover" ? "chained" : "parallel");
+    setDefaultExecMode(CHAINED_TEMPLATES.has(nextTplId) ? "chained" : "parallel");
   }
 
   function togglePin(id: string) {

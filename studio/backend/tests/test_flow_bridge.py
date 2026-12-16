@@ -1049,6 +1049,83 @@ def test_viral_8_scene_template_auto_flash_hook_and_trimmed_timings(
     assert synced["t1_items"] == []
 
 
+def test_shopee_ai_kol_template_4_scene_hybrid_and_safe_subtitle_y(
+    flow_env: tuple[TestClient, Path],
+):
+    client, tmp_path = flow_env
+    proj_res = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={"name": "KOL AI Shopee Chubby", "template_id": "shopee_ai_kol"},
+    )
+    assert proj_res.status_code == 200
+    proj = proj_res.json()["project"]
+    assert proj["target_duration_sec"] == 16
+    assert proj["default_execution_mode"] == "chained"
+    assert proj["social_defaults"]["facebook_mode"] == "reels"
+    assert "HYBRID 4-SCENE STRUCTURE" in proj["flow_instructions"]
+
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": proj["id"], "name": "Shopee Outfit Ep 1"},
+    ).json()["timeline"]
+    tid = tl["id"]
+    assert tl["target_duration_sec"] == 16
+    assert tl["flow_execution_mode"] == "chained"
+    assert tl["subtitle_style"]["y_pct"] == 72.0
+    assert tl["subtitle_style"]["max_width_pct"] == 82.0
+    assert tl["subtitle_style"]["font_size"] == 56
+
+    chat_res = client.post(
+        f"/api/studio/timelines/{tid}/flow/chat",
+        headers=HEADERS,
+        json={
+            "message": "Set blazer cộc tay phối chân váy chữ A che bụng dưới đi làm",
+            "auto_spawn": True,
+            "auto_synthesize_tts": False,
+        },
+    )
+    assert chat_res.status_code == 200
+    slots = chat_res.json()["timeline"]["flow_slots"]
+    assert len(slots) == 4
+    assert [s["flow_mode"] for s in slots] == [
+        "ingredients",
+        "frame_relay",
+        "scene_break",
+        "frame_relay",
+    ]
+    assert [s["target_playback_sec"] for s in slots] == [3.0, 5.0, 5.0, 3.0]
+    assert [s["recommended_flow_seconds"] for s in slots] == [5, 5, 5, 5]
+    assert all(s["target_speed"] is None for s in slots)
+    assert all(bool(s["voiceover_vi"].strip()) for s in slots)
+
+    clip_dir = tmp_path / "shopee_4_clips"
+    files_to_up = []
+    for idx in range(1, 5):
+        fpath = clip_dir / f"S{idx:02d}_kol.mp4"
+        _make_solid_mp4(fpath, duration=5.5, color="#445566")
+        files_to_up.append(("files", (fpath.name, fpath.read_bytes(), "video/mp4")))
+
+    upload_res = client.post(
+        f"/api/studio/timelines/{tid}/flow/inbox/upload?auto_sync=true&auto_synthesize_tts=false",
+        headers=HEADERS,
+        files=files_to_up,
+    )
+    assert upload_res.status_code == 200
+    synced = upload_res.json()["timeline"]
+    v1 = synced["v1_clips"]
+    assert len(v1) == 4
+    assert all(c["volume"] == 0.0 for c in v1)
+    assert v1[1]["linked_prev_end_frame"] is True
+    assert v1[2]["intentional_scene_break"] is True
+    assert v1[2]["transition_in"] == "none"
+    assert v1[3]["linked_prev_end_frame"] is True
+    assert len(synced["a1_clips"]) == 4
+    assert len(synced["t1_items"]) == 4
+
+
+
 
 
 

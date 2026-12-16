@@ -541,7 +541,13 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "name": {"type": "string", "default": ""},
                 "template_id": {
                     "type": "string",
-                    "enum": ["koc_review", "timelapse_makeover", "story_horizontal", "blank"],
+                    "enum": [
+                        "koc_review",
+                        "shopee_ai_kol",
+                        "timelapse_makeover",
+                        "story_horizontal",
+                        "blank",
+                    ],
                     "default": "blank",
                 },
                 "description": {"type": "string", "default": ""},

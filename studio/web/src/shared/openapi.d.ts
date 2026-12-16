@@ -248,6 +248,414 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/auth/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Auth Status
+         * @description Return current authentication state, setup requirement, and MFA availability.
+         */
+        get: operations["get_auth_status_api_studio_auth_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Setup First Owner
+         * @description Create the initial owner account when zero users exist.
+         */
+        post: operations["setup_first_owner_api_studio_auth_setup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Login With Password
+         * @description Authenticate username/password (Argon2id), enforcing 5-attempt lockout and 2FA challenge.
+         */
+        post: operations["login_with_password_api_studio_auth_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Logout Session
+         * @description Revoke current Web session cookie.
+         */
+        post: operations["logout_session_api_studio_auth_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/mfa/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify Mfa Totp
+         * @description Complete step-2 login via TOTP code or 1-time recovery code on Pegacorn MFA.
+         */
+        post: operations["verify_mfa_totp_api_studio_auth_mfa_totp_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/mfa/passkey/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mfa Passkey Step2 Options
+         * @description Fetch WebAuthn assertion options bound strictly to the user from step-1 mfa_token.
+         */
+        post: operations["mfa_passkey_step2_options_api_studio_auth_mfa_passkey_options_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/mfa/passkey/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mfa Passkey Step2 Verify
+         * @description Verify WebAuthn step-2 assertion against Pegacorn MFA and verify subject match.
+         */
+        post: operations["mfa_passkey_step2_verify_api_studio_auth_mfa_passkey_verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/passkey/login/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Passkey One Tap Options
+         * @description Fetch discoverable resident-key WebAuthn options for 1-tap login.
+         */
+        post: operations["passkey_one_tap_options_api_studio_auth_passkey_login_options_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/passkey/login/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Passkey One Tap Verify
+         * @description Verify 1-tap Passkey signature and issue a Web session cookie.
+         */
+        post: operations["passkey_one_tap_verify_api_studio_auth_passkey_login_verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/security": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Security Overview
+         * @description Fetch synchronized MFA status (TOTP + Passkeys) and API tokens for current Web user.
+         */
+        get: operations["get_security_overview_api_studio_auth_security_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change Password
+         * @description Change current user password, increment tokenVersion, revoke old sessions, and re-issue cookie.
+         */
+        post: operations["change_password_api_studio_auth_password_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/totp/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Setup Totp
+         * @description Verify currentPassword and request a 10-minute TOTP secret/otpauthUrl from Pegacorn MFA.
+         */
+        post: operations["setup_totp_api_studio_auth_totp_setup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/totp/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable Totp
+         * @description Confirm 6-digit TOTP code to activate 2FA and update local mirror column totp_enabled_at.
+         */
+        post: operations["enable_totp_api_studio_auth_totp_enable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/totp/recovery/regenerate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Regenerate Recovery Codes
+         * @description Verify currentPassword + 6-digit TOTP and generate a fresh set of 8 recovery codes.
+         */
+        post: operations["regenerate_recovery_codes_api_studio_auth_totp_recovery_regenerate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/totp/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable Totp
+         * @description Verify currentPassword + TOTP/recovery code and disable TOTP (clears totp_enabled_at mirror).
+         */
+        post: operations["disable_totp_api_studio_auth_totp_disable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/passkeys/register/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Passkey Options
+         * @description Verify currentPassword and request WebAuthn registration options from Pegacorn MFA.
+         */
+        post: operations["register_passkey_options_api_studio_auth_passkeys_register_options_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/passkeys/register/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Passkey Verify
+         * @description Store newly verified Passkey on Pegacorn MFA and update mirror passkey_count.
+         */
+        post: operations["register_passkey_verify_api_studio_auth_passkeys_register_verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/passkeys/{passkey_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Passkey
+         * @description Verify currentPassword and remove a Passkey from Pegacorn MFA.
+         */
+        delete: operations["remove_passkey_api_studio_auth_passkeys__passkey_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Rename Passkey
+         * @description Rename a registered Passkey.
+         */
+        patch: operations["rename_passkey_api_studio_auth_passkeys__passkey_id__patch"];
+        trace?: never;
+    };
+    "/api/studio/auth/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Api Tokens
+         * @description List non-revoked MCP and Windows Worker API tokens.
+         */
+        get: operations["list_api_tokens_api_studio_auth_tokens_get"];
+        put?: never;
+        /**
+         * Create Api Token
+         * @description Issue a scoped persistent token for MCP Agents (kind='mcp') or Windows Worker (kind='worker').
+         */
+        post: operations["create_api_token_api_studio_auth_tokens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/auth/tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Api Token
+         * @description Revoke an existing MCP or Worker API token.
+         */
+        delete: operations["revoke_api_token_api_studio_auth_tokens__token_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/bootstrap": {
         parameters: {
             query?: never;
@@ -257,7 +665,7 @@ export interface paths {
         };
         /**
          * Get Bootstrap
-         * @description Return runtime status, active defaults, and local storage locations.
+         * @description Return runtime status, active defaults, machine capabilities, and storage locations.
          */
         get: operations["get_bootstrap_api_studio_bootstrap_get"];
         put?: never;
@@ -288,6 +696,418 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Projects
+         * @description List studio projects, active project ID, templates, and task counts.
+         */
+        get: operations["get_projects_api_studio_projects_get"];
+        put?: never;
+        /**
+         * Create Project
+         * @description Create a new project from a template and optionally activate it.
+         */
+        post: operations["create_project_api_studio_projects_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/projects/active": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Active Project
+         * @description Set the active project ID.
+         */
+        put: operations["set_active_project_api_studio_projects_active_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/projects/{project_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Project
+         * @description Delete a non-last project and return fallback active project ID.
+         */
+        delete: operations["remove_project_api_studio_projects__project_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Project
+         * @description Partially update an existing project.
+         */
+        patch: operations["update_project_api_studio_projects__project_id__patch"];
+        trace?: never;
+    };
+    "/api/studio/projects/{project_id}/compile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Compile Project
+         * @description Compile active project defaults, @tag ingredients, and scene prompts.
+         */
+        post: operations["compile_project_api_studio_projects__project_id__compile_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/ingredients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Ingredients
+         * @description List Ingredients filtered by project scope and kind.
+         */
+        get: operations["get_ingredients_api_studio_ingredients_get"];
+        put?: never;
+        /**
+         * Create Ingredient
+         * @description Create a named Ingredient.
+         */
+        post: operations["create_ingredient_api_studio_ingredients_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/ingredients/from-material": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote Material
+         * @description Promote an uploaded local material or task video into a reusable Ingredient.
+         */
+        post: operations["promote_material_api_studio_ingredients_from_material_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/ingredients/generate-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate Ingredient Preview
+         * @description Generate a temporary AI reference image preview before saving a new Ingredient.
+         */
+        post: operations["generate_ingredient_preview_api_studio_ingredients_generate_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/ingredients/media/{ingredient_id}/{filename}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Ingredient Media
+         * @description Serve stored reference image or generated video poster inside ingredient storage (or 307 to R2).
+         */
+        get: operations["get_ingredient_media_api_studio_ingredients_media__ingredient_id___filename__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/ingredients/{ingredient_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Ingredient
+         * @description Delete an Ingredient and its uploaded reference media.
+         */
+        delete: operations["remove_ingredient_api_studio_ingredients__ingredient_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Ingredient
+         * @description Update Ingredient metadata or bindings.
+         */
+        patch: operations["update_ingredient_api_studio_ingredients__ingredient_id__patch"];
+        trace?: never;
+    };
+    "/api/studio/ingredients/{ingredient_id}/assets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Ingredient Asset
+         * @description Upload, quality-check, and thumbnail one reference image for an Ingredient.
+         */
+        post: operations["upload_ingredient_asset_api_studio_ingredients__ingredient_id__assets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/ingredients/{ingredient_id}/assets/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate Ingredient Asset
+         * @description Generate an AI reference image via Gemini and attach it to an Ingredient.
+         */
+        post: operations["generate_ingredient_asset_api_studio_ingredients__ingredient_id__assets_generate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/ingredients/{ingredient_id}/assets/{asset_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Ingredient Asset
+         * @description Delete one reference image from an Ingredient.
+         */
+        delete: operations["remove_ingredient_asset_api_studio_ingredients__ingredient_id__assets__asset_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Ingredient Asset
+         * @description Update stage label or primary status for an Ingredient reference image.
+         */
+        patch: operations["update_ingredient_asset_api_studio_ingredients__ingredient_id__assets__asset_id__patch"];
+        trace?: never;
+    };
+    "/api/studio/ingredients/{ingredient_id}/assets/{asset_id}/transform": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Transform Ingredient Asset
+         * @description Apply lossless aspect crop, color/lighting match, or flip on an Ingredient image.
+         */
+        post: operations["transform_ingredient_asset_api_studio_ingredients__ingredient_id__assets__asset_id__transform_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/tasks/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Task Links
+         * @description Return all task-to-project links and parameter snapshots.
+         */
+        get: operations["get_task_links_api_studio_tasks_links_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/tasks/{task_id}/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Link Task
+         * @description Associate a task ID with its project, ingredients, and parameter snapshot.
+         */
+        post: operations["link_task_api_studio_tasks__task_id__link_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/tasks/{task_id}/publish-draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stage Task Publish Draft
+         * @description Save human-review publish metadata prepared by an MCP agent or UI draft.
+         */
+        post: operations["stage_task_publish_draft_api_studio_tasks__task_id__publish_draft_post"];
+        /**
+         * Delete Task Publish Draft
+         * @description Clear a pending publish draft on a task link.
+         */
+        delete: operations["delete_task_publish_draft_api_studio_tasks__task_id__publish_draft_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Providers
+         * @description List custom API providers with secrets masked.
+         */
+        get: operations["list_providers_api_studio_providers_get"];
+        put?: never;
+        /**
+         * Create Provider
+         * @description Create a new custom LLM, Video, Image, or TTS provider.
+         */
+        post: operations["create_provider_api_studio_providers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/providers/{provider_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Provider
+         * @description Delete a custom provider profile.
+         */
+        delete: operations["remove_provider_api_studio_providers__provider_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Patch Provider
+         * @description Update a custom provider while preserving untouched __MASKED__ secrets.
+         */
+        patch: operations["patch_provider_api_studio_providers__provider_id__patch"];
+        trace?: never;
+    };
+    "/api/studio/providers/{provider_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Provider
+         * @description Probe a custom provider endpoint.
+         */
+        post: operations["test_provider_api_studio_providers__provider_id__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/studio/settings": {
         parameters: {
             query?: never;
@@ -310,6 +1130,26 @@ export interface paths {
          * @description Apply partial configuration updates without blocking on active renders.
          */
         patch: operations["patch_settings_api_studio_settings_patch"];
+        trace?: never;
+    };
+    "/api/studio/settings/non-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Non Secret Settings
+         * @description Update only non-secret settings; reject any attempt to read/write credential keys.
+         */
+        patch: operations["patch_non_secret_settings_api_studio_settings_non_secret_patch"];
         trace?: never;
     };
     "/api/studio/settings/storage": {
@@ -343,7 +1183,7 @@ export interface paths {
         put?: never;
         /**
          * Open Storage Directory
-         * @description Open the active desktop storage root in the OS file manager.
+         * @description Open the active desktop storage root or a validated subpath inside it.
          */
         post: operations["open_storage_directory_api_studio_settings_storage_open_post"];
         delete?: never;
@@ -366,6 +1206,286 @@ export interface paths {
          * @description Run a fast bounded connection probe against the configured LLM provider.
          */
         post: operations["test_llm_connection_api_studio_settings_test_llm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/social/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Social Accounts
+         * @description Return masked connection summaries for YouTube and Facebook Fanpage publishing.
+         */
+        get: operations["get_social_accounts_api_studio_social_accounts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/social/youtube/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Youtube Config
+         * @description Save GCP OAuth Client ID/Secret and default YouTube upload settings.
+         */
+        put: operations["save_youtube_config_api_studio_social_youtube_config_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/social/youtube/oauth/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Youtube Oauth
+         * @description Start Google OAuth 2.0 PKCE flow for the configured GCP OAuth client.
+         */
+        post: operations["start_youtube_oauth_api_studio_social_youtube_oauth_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/social/youtube/oauth/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Youtube Oauth Callback
+         * @description Browser callback endpoint receiving Google's OAuth code and validating state.
+         */
+        get: operations["youtube_oauth_callback_api_studio_social_youtube_oauth_callback_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/social/youtube/oauth/exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Exchange Youtube Callback
+         * @description Complete Google OAuth flow when the user manually pastes a callback URL.
+         */
+        post: operations["exchange_youtube_callback_api_studio_social_youtube_oauth_exchange_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/social/youtube/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disconnect Youtube
+         * @description Disconnect stored YouTube tokens while preserving saved GCP client ID/secret.
+         */
+        post: operations["disconnect_youtube_api_studio_social_youtube_disconnect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/social/facebook/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect Facebook
+         * @description Validate Facebook access token (exchanging long-lived when possible) and save Page tokens.
+         */
+        post: operations["connect_facebook_api_studio_social_facebook_connect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/social/facebook/defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Facebook Defaults
+         * @description Update default Facebook Fanpage and Reels/Video upload mode.
+         */
+        patch: operations["patch_facebook_defaults_api_studio_social_facebook_defaults_patch"];
+        trace?: never;
+    };
+    "/api/studio/social/facebook/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disconnect Facebook
+         * @description Clear stored Facebook Fanpage tokens.
+         */
+        post: operations["disconnect_facebook_api_studio_social_facebook_disconnect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/tasks/{task_id}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish Task
+         * @description Queue a background upload of a completed task video to YouTube and/or Facebook Page.
+         */
+        post: operations["publish_task_api_studio_tasks__task_id__publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/storage/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Storage Status
+         * @description Return SQLite DB health metrics and Cloudflare R2 configuration summary.
+         */
+        get: operations["get_storage_status_api_studio_storage_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/storage/presign-upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Presigned Upload
+         * @description Issue a direct Cloudflare R2 presigned PUT URL (or local_direct hint when R2 is off).
+         */
+        post: operations["create_presigned_upload_api_studio_storage_presign_upload_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/storage/commit-upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Commit R2 Upload
+         * @description Verify an R2 PUT upload via HEAD and attach it to Flow Inbox or Ingredient metadata.
+         */
+        post: operations["commit_r2_upload_api_studio_storage_commit_upload_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/storage/presign-read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Redirect To R2 Read
+         * @description Redirect directly to a short-lived signed Cloudflare R2 GET URL.
+         */
+        get: operations["redirect_to_r2_read_api_studio_storage_presign_read_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -492,6 +1612,700 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/studio/timelines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Timelines
+         * @description List saved Canvas timelines filtered optionally by project_id.
+         */
+        get: operations["get_timelines_api_studio_timelines_get"];
+        put?: never;
+        /**
+         * Post Timeline
+         * @description Create a multi-track timeline sequence.
+         */
+        post: operations["post_timeline_api_studio_timelines_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/flow/generators": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Flow Generators Route
+         * @description List video generation engines available for Flow Scene Nodes and API key readiness.
+         */
+        get: operations["get_flow_generators_route_api_studio_timelines_flow_generators_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Timeline
+         * @description Return full Timeline track state, layout timing, and Continuity audit.
+         */
+        get: operations["get_timeline_api_studio_timelines__timeline_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Remove Timeline
+         * @description Delete a Timeline sequence and its cached frames.
+         */
+        delete: operations["remove_timeline_api_studio_timelines__timeline_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Patch Timeline
+         * @description Update Timeline tracks/settings or apply granular editing ops.
+         */
+        patch: operations["patch_timeline_api_studio_timelines__timeline_id__patch"];
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Audit Timeline
+         * @description Extract boundary frames and return the 4-layer seam continuity report.
+         */
+        post: operations["audit_timeline_api_studio_timelines__timeline_id__audit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/harmonize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Harmonize Timeline Route
+         * @description Apply auto color/exposure matching + smooth xfade across mismatched boundaries.
+         */
+        post: operations["harmonize_timeline_route_api_studio_timelines__timeline_id__harmonize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/beats/synthesize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Synthesize Timeline Beats Route
+         * @description Synthesize per-beat TTS voiceovers on track A1 and align V1/T1.
+         */
+        post: operations["synthesize_timeline_beats_route_api_studio_timelines__timeline_id__beats_synthesize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/render": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Render Timeline Route
+         * @description Compile and render multi-track Timeline via local FFmpeg, VPS cloud_fast concat, or Windows Worker queue.
+         */
+        post: operations["render_timeline_route_api_studio_timelines__timeline_id__render_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/concat-cloud": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Concat Timeline Cloud Route
+         * @description Run lightweight FFmpeg scene concatenation on VPS Gateway and upload final MP4 to R2.
+         */
+        post: operations["concat_timeline_cloud_route_api_studio_timelines__timeline_id__concat_cloud_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/media/{timeline_id}/{bucket}/{filename}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Timeline Media
+         * @description Serve Timeline media or 307 redirect to presigned R2 GET URL when stored in Cloudflare R2.
+         */
+        get: operations["get_timeline_media_api_studio_timelines_media__timeline_id___bucket___filename__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/flow/storyboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Flow Storyboard Route
+         * @description Generate Google Flow slots, copy-ready Veo prompts, measured TTS beats, and SHOTLIST.md.
+         */
+        post: operations["create_flow_storyboard_route_api_studio_timelines__timeline_id__flow_storyboard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/flow/inbox/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Flow Inbox Files Route
+         * @description Batch-upload Google Flow MP4/image/audio clips into timelines/<id>/inbox/ keeping or auto-assigning numbered names.
+         */
+        post: operations["upload_flow_inbox_files_route_api_studio_timelines__timeline_id__flow_inbox_upload_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/flow/chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Chat Flow Director Route
+         * @description Chat back-and-forth with AI director to brainstorm or refine scenes before spawning nodes.
+         */
+        post: operations["chat_flow_director_route_api_studio_timelines__timeline_id__flow_chat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/flow/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate Flow Scenes Route
+         * @description Generate Scene Node videos using selected engine in parallel or chained End-Frame mode.
+         */
+        post: operations["generate_flow_scenes_route_api_studio_timelines__timeline_id__flow_generate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/flow/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Flow Scenes Route
+         * @description Cancel an active Scene Node generation run.
+         */
+        post: operations["cancel_flow_scenes_route_api_studio_timelines__timeline_id__flow_cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/flow/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sync Flow Inbox Route
+         * @description Scan Flow Inbox, extract End-Frames for Flow relay, and auto-assemble Timeline tracks.
+         */
+        post: operations["sync_flow_inbox_route_api_studio_timelines__timeline_id__flow_sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/flow/swap-take": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Swap Flow Take Route
+         * @description Switch a Flow storyboard slot to an alternate uploaded/saved take.
+         */
+        post: operations["swap_flow_take_route_api_studio_timelines__timeline_id__flow_swap_take_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/timelines/{timeline_id}/flow/open-inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open Flow Inbox Route
+         * @description Create and open the timeline Flow Inbox directory in Windows Explorer when running locally.
+         */
+        post: operations["open_flow_inbox_route_api_studio_timelines__timeline_id__flow_open_inbox_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/media/library": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Media Library
+         * @description List local materials and BGM files with duration/dimensions and stream URLs.
+         */
+        get: operations["get_media_library_api_studio_media_library_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/media/stream/{kind}/{filename}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream Media File
+         * @description Safely stream local_material or bgm files for Canvas HTML5 preview players.
+         */
+        get: operations["stream_media_file_api_studio_media_stream__kind___filename__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/media/manage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Manage Local Media
+         * @description Inspect, trim, extract frame, or delete a file in storage/local_videos.
+         */
+        post: operations["manage_local_media_api_studio_media_manage_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/worker/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Worker Status Route
+         * @description Return live Windows Tailnet worker nodes and queue depth.
+         */
+        get: operations["worker_status_route_api_studio_worker_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/worker/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Worker Jobs Route
+         * @description List recent worker jobs.
+         */
+        get: operations["list_worker_jobs_route_api_studio_worker_jobs_get"];
+        put?: never;
+        /**
+         * Create Worker Job Route
+         * @description Queue a job for the Windows Tailnet worker.
+         */
+        post: operations["create_worker_job_route_api_studio_worker_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/worker/heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Worker Heartbeat Route
+         * @description Register or refresh a Windows Tailnet worker node heartbeat.
+         */
+        post: operations["worker_heartbeat_route_api_studio_worker_heartbeat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/worker/jobs/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Claim Next Worker Job
+         * @description Atomically claim the oldest queued job for the requesting worker.
+         */
+        post: operations["claim_next_worker_job_api_studio_worker_jobs_claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/worker/jobs/{job_id}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update Worker Job Progress
+         * @description Record worker progress and batched log lines onto SQLite task_logs.
+         */
+        post: operations["update_worker_job_progress_api_studio_worker_jobs__job_id__progress_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/worker/jobs/{job_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete Worker Job
+         * @description Finalize a worker job, commit R2 output keys into media_objects, and update task state.
+         */
+        post: operations["complete_worker_job_api_studio_worker_jobs__job_id__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Handle Get */
+        get: operations["_handle_get_mcp_get"];
+        put?: never;
+        /** Handle Post */
+        post: operations["_handle_post_mcp_post"];
+        /** Handle Delete */
+        delete: operations["_handle_delete_mcp_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Handle Get */
+        get: operations["_handle_get_api_studio_mcp_get"];
+        put?: never;
+        /** Handle Post */
+        post: operations["_handle_post_api_studio_mcp_post"];
+        /** Handle Delete */
+        delete: operations["_handle_delete_api_studio_mcp_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/mcp/sessions/heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Report Mcp Heartbeat */
+        post: operations["report_mcp_heartbeat_api_studio_mcp_sessions_heartbeat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/mcp/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Mcp Events */
+        get: operations["get_mcp_events_api_studio_mcp_events_get"];
+        put?: never;
+        /** Post Mcp Event */
+        post: operations["post_mcp_event_api_studio_mcp_events_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/studio/mcp/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Mcp Status */
+        get: operations["get_mcp_status_api_studio_mcp_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/{task_id}/{file_path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Serve Task Artifact */
+        get: operations["serve_task_artifact_tasks__task_id___file_path__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/manifest.webmanifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Serve Webmanifest */
+        get: operations["serve_webmanifest_manifest_webmanifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sw.js": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Serve Service Worker */
+        get: operations["serve_service_worker_sw_js_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/{full_path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Serve Pwa Spa */
+        get: operations["serve_pwa_spa__full_path__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -608,10 +2422,206 @@ export interface components {
             /** File */
             file: string;
         };
+        /** Body_upload_flow_inbox_files_route_api_studio_timelines__timeline_id__flow_inbox_upload_post */
+        Body_upload_flow_inbox_files_route_api_studio_timelines__timeline_id__flow_inbox_upload_post: {
+            /** Files */
+            files: string[];
+        };
+        /** Body_upload_ingredient_asset_api_studio_ingredients__ingredient_id__assets_post */
+        Body_upload_ingredient_asset_api_studio_ingredients__ingredient_id__assets_post: {
+            /** File */
+            file: string;
+        };
         /** Body_upload_video_material_file_api_v1_video_materials_post */
         Body_upload_video_material_file_api_v1_video_materials_post: {
             /** File */
             file: string;
+        };
+        /** CommitUploadRequest */
+        CommitUploadRequest: {
+            /** R2 Key */
+            r2_key: string;
+            /** Category */
+            category: string;
+            /**
+             * Entity Id
+             * @default
+             */
+            entity_id: string;
+            /**
+             * Filename
+             * @default
+             */
+            filename: string;
+            /**
+             * Content Type
+             * @default
+             */
+            content_type: string;
+            /** Slot Index */
+            slot_index?: number | null;
+            /**
+             * Auto Sync
+             * @default true
+             */
+            auto_sync: boolean;
+            /**
+             * Auto Synthesize Tts
+             * @default true
+             */
+            auto_synthesize_tts: boolean;
+            /**
+             * Stage Label
+             * @default
+             */
+            stage_label: string;
+            /**
+             * Make Primary
+             * @default false
+             */
+            make_primary: boolean;
+        };
+        /** CompilePlanRequest */
+        CompilePlanRequest: {
+            /**
+             * Video Subject
+             * @default
+             */
+            video_subject: string;
+            /**
+             * Video Script
+             * @default
+             */
+            video_script: string;
+            /** Ingredient Ids */
+            ingredient_ids?: string[];
+            /**
+             * Amount
+             * @default 5
+             */
+            amount: number;
+            /**
+             * Custom System Prompt
+             * @default
+             */
+            custom_system_prompt: string;
+            /**
+             * Video Script Prompt
+             * @default
+             */
+            video_script_prompt: string;
+        };
+        /** CreateApiTokenRequest */
+        CreateApiTokenRequest: {
+            /** Name */
+            name: string;
+            /**
+             * Kind
+             * @default mcp
+             */
+            kind: string;
+            /**
+             * Current Password
+             * @default
+             */
+            current_password: string;
+            /** Expires Days */
+            expires_days?: number | null;
+        };
+        /** CurrentPasswordRequest */
+        CurrentPasswordRequest: {
+            /** Current Password */
+            current_password: string;
+        };
+        /** CustomProviderCreateRequest */
+        CustomProviderCreateRequest: {
+            /** Category */
+            category: string;
+            /** Label */
+            label: string;
+            /**
+             * Adapter
+             * @default
+             */
+            adapter: string;
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            };
+            /** Secrets */
+            secrets?: {
+                [key: string]: string;
+            };
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Set Default
+             * @default false
+             */
+            set_default: boolean;
+        };
+        /** CustomProviderPatchRequest */
+        CustomProviderPatchRequest: {
+            /** Label */
+            label?: string | null;
+            /** Adapter */
+            adapter?: string | null;
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            } | null;
+            /** Secrets */
+            secrets?: {
+                [key: string]: string;
+            } | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Set Default */
+            set_default?: boolean | null;
+        };
+        /** FacebookConnectRequest */
+        FacebookConnectRequest: {
+            /**
+             * Access Token
+             * @default
+             */
+            access_token: string;
+            /**
+             * App Id
+             * @default
+             */
+            app_id: string;
+            /**
+             * App Secret
+             * @default
+             */
+            app_secret: string;
+            /**
+             * Default Page Id
+             * @default
+             */
+            default_page_id: string;
+            /**
+             * Default Mode
+             * @default auto
+             */
+            default_mode: string;
+        };
+        /** FacebookDefaultsRequest */
+        FacebookDefaultsRequest: {
+            /**
+             * Default Page Id
+             * @default
+             */
+            default_page_id: string;
+            /**
+             * Default Mode
+             * @default auto
+             */
+            default_mode: string;
         };
         /** FileData */
         FileData: {
@@ -621,6 +2631,114 @@ export interface components {
             size: number;
             /** File */
             file: string;
+        };
+        /** FlowChatRequest */
+        FlowChatRequest: {
+            /** Message */
+            message: string;
+            /**
+             * Auto Spawn
+             * @default false
+             */
+            auto_spawn: boolean;
+            /**
+             * Auto Synthesize Tts
+             * @default true
+             */
+            auto_synthesize_tts: boolean;
+        };
+        /** FlowGenerateRequest */
+        FlowGenerateRequest: {
+            /**
+             * Generator
+             * @default
+             */
+            generator: string;
+            /**
+             * Execution Mode
+             * @default
+             */
+            execution_mode: string;
+            /** Slot Indices */
+            slot_indices?: number[] | null;
+            /**
+             * Force Regenerate
+             * @default false
+             */
+            force_regenerate: boolean;
+            /**
+             * Wait
+             * @default false
+             */
+            wait: boolean;
+            /**
+             * Auto Synthesize Tts
+             * @default true
+             */
+            auto_synthesize_tts: boolean;
+        };
+        /** FlowStoryboardRequest */
+        FlowStoryboardRequest: {
+            /**
+             * Idea
+             * @default
+             */
+            idea: string;
+            /**
+             * Scene Count
+             * @default 6
+             */
+            scene_count: number;
+            /**
+             * Voice Name
+             * @default
+             */
+            voice_name: string;
+            /** Voice Rate */
+            voice_rate?: number | null;
+            /** Ingredient Ids */
+            ingredient_ids?: string[];
+            /** Slots */
+            slots?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Auto Synthesize Tts
+             * @default true
+             */
+            auto_synthesize_tts: boolean;
+        };
+        /** FlowSwapTakeRequest */
+        FlowSwapTakeRequest: {
+            /** Slot Index */
+            slot_index: number;
+            /** Filename */
+            filename: string;
+            /**
+             * Auto Synthesize Tts
+             * @default true
+             */
+            auto_synthesize_tts: boolean;
+        };
+        /** FlowSyncRequest */
+        FlowSyncRequest: {
+            /**
+             * Pace Mode
+             * @default smart_fit
+             */
+            pace_mode: string;
+            /**
+             * Auto Harmonize
+             * @default true
+             */
+            auto_harmonize: boolean;
+            /** Clip Audio Volume */
+            clip_audio_volume?: number | null;
+            /**
+             * Auto Synthesize Tts
+             * @default true
+             */
+            auto_synthesize_tts: boolean;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -632,6 +2750,203 @@ export interface components {
          * @enum {string}
          */
         ImageMotion: "static" | "zoom";
+        /** IngredientAssetGenerateRequest */
+        IngredientAssetGenerateRequest: {
+            /**
+             * Prompt
+             * @default
+             */
+            prompt: string;
+            /**
+             * Aspect Ratio
+             * @default 9:16
+             */
+            aspect_ratio: string;
+            /**
+             * Stage Label
+             * @default
+             */
+            stage_label: string;
+            /**
+             * Reference Asset Id
+             * @default
+             */
+            reference_asset_id: string;
+            /**
+             * Make Primary
+             * @default false
+             */
+            make_primary: boolean;
+        };
+        /** IngredientAssetPatchRequest */
+        IngredientAssetPatchRequest: {
+            /** Stage Label */
+            stage_label?: string | null;
+            /** Make Primary */
+            make_primary?: boolean | null;
+        };
+        /** IngredientAssetTransformRequest */
+        IngredientAssetTransformRequest: {
+            /**
+             * Crop Aspect
+             * @default
+             */
+            crop_aspect: string;
+            /**
+             * Flip Horizontal
+             * @default false
+             */
+            flip_horizontal: boolean;
+            /** Resize Max */
+            resize_max?: number | null;
+            /**
+             * Brightness
+             * @default 1
+             */
+            brightness: number;
+            /**
+             * Contrast
+             * @default 1
+             */
+            contrast: number;
+            /**
+             * Saturation
+             * @default 1
+             */
+            saturation: number;
+            /**
+             * Warmth
+             * @default 0
+             */
+            warmth: number;
+            /**
+             * Match Asset Id
+             * @default
+             */
+            match_asset_id: string;
+            /**
+             * Match Ingredient Id
+             * @default
+             */
+            match_ingredient_id: string;
+            /**
+             * Match Strength
+             * @default 0.75
+             */
+            match_strength: number;
+            /**
+             * Stage Label
+             * @default
+             */
+            stage_label: string;
+            /**
+             * Replace
+             * @default true
+             */
+            replace: boolean;
+            /**
+             * Make Primary
+             * @default true
+             */
+            make_primary: boolean;
+            /**
+             * Keep History
+             * @default true
+             */
+            keep_history: boolean;
+        };
+        /** IngredientCreateRequest */
+        IngredientCreateRequest: {
+            /** Name */
+            name: string;
+            /**
+             * Tag
+             * @default
+             */
+            tag: string;
+            /**
+             * Kind
+             * @default character
+             */
+            kind: string;
+            /**
+             * Scope
+             * @default project
+             */
+            scope: string;
+            /**
+             * Project Id
+             * @default
+             */
+            project_id: string;
+            /**
+             * Anchor Prompt
+             * @default
+             */
+            anchor_prompt: string;
+            /** Facts */
+            facts?: string[] | string;
+            /**
+             * Voice Name
+             * @default
+             */
+            voice_name: string;
+            /** Voice Rate */
+            voice_rate?: number | null;
+            /**
+             * Bgm File
+             * @default
+             */
+            bgm_file: string;
+            /** Bgm Volume */
+            bgm_volume?: number | null;
+            /** Local Material Files */
+            local_material_files?: string[];
+        };
+        /** IngredientPreviewGenerateRequest */
+        IngredientPreviewGenerateRequest: {
+            /** Prompt */
+            prompt: string;
+            /**
+             * Aspect Ratio
+             * @default 9:16
+             */
+            aspect_ratio: string;
+        };
+        /** IngredientUpdateRequest */
+        IngredientUpdateRequest: {
+            /** Name */
+            name?: string | null;
+            /** Tag */
+            tag?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /** Project Id */
+            project_id?: string | null;
+            /** Anchor Prompt */
+            anchor_prompt?: string | null;
+            /** Facts */
+            facts?: string[] | string | null;
+            /** Voice Name */
+            voice_name?: string | null;
+            /** Voice Rate */
+            voice_rate?: number | null;
+            /** Bgm File */
+            bgm_file?: string | null;
+            /** Bgm Volume */
+            bgm_volume?: number | null;
+            /** Local Material Files */
+            local_material_files?: string[] | null;
+        };
+        /** LoginRequest */
+        LoginRequest: {
+            /** Username */
+            username: string;
+            /** Password */
+            password: string;
+        };
         /** MaterialInfo */
         MaterialInfo: {
             /**
@@ -654,6 +2969,152 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** McpActivityEventRequest */
+        McpActivityEventRequest: {
+            /** Session Id */
+            session_id: string;
+            /**
+             * Transport
+             * @default stdio
+             */
+            transport: string;
+            /**
+             * Client Name
+             * @default
+             */
+            client_name: string;
+            /** Tool Name */
+            tool_name: string;
+            /**
+             * Phase
+             * @default started
+             */
+            phase: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Entity Type
+             * @default
+             */
+            entity_type: string;
+            /**
+             * Entity Id
+             * @default
+             */
+            entity_id: string;
+            /**
+             * Project Id
+             * @default
+             */
+            project_id: string;
+            /**
+             * Task Id
+             * @default
+             */
+            task_id: string;
+            /** Progress Pct */
+            progress_pct?: number | null;
+        };
+        /** McpHeartbeatRequest */
+        McpHeartbeatRequest: {
+            /** Session Id */
+            session_id: string;
+            /**
+             * Event
+             * @default heartbeat
+             */
+            event: string;
+            /**
+             * Transport
+             * @default stdio
+             */
+            transport: string;
+            /**
+             * Client Name
+             * @default
+             */
+            client_name: string;
+            /**
+             * Client Version
+             * @default
+             */
+            client_version: string;
+            /**
+             * Protocol Version
+             * @default
+             */
+            protocol_version: string;
+            /**
+             * Activity
+             * @default
+             */
+            activity: string;
+        };
+        /** MediaManageRequest */
+        MediaManageRequest: {
+            /** Action */
+            action: string;
+            /** Filename */
+            filename: string;
+            /**
+             * Start Sec
+             * @default 0
+             */
+            start_sec: number;
+            /** End Sec */
+            end_sec?: number | null;
+            /**
+             * At Sec
+             * @default 0.5
+             */
+            at_sec: number;
+            /**
+             * Output Name
+             * @default
+             */
+            output_name: string;
+            /**
+             * Ingredient Id
+             * @default
+             */
+            ingredient_id: string;
+            /**
+             * Stage Label
+             * @default
+             */
+            stage_label: string;
+        };
+        /** MfaPasskeyOptionsRequest */
+        MfaPasskeyOptionsRequest: {
+            /** Mfa Token */
+            mfa_token: string;
+        };
+        /** MfaPasskeyVerifyRequest */
+        MfaPasskeyVerifyRequest: {
+            /** Mfa Token */
+            mfa_token: string;
+            /** Challenge Id */
+            challenge_id: string;
+            /** Credential */
+            credential: {
+                [key: string]: unknown;
+            };
+        };
+        /** MfaTotpVerifyRequest */
+        MfaTotpVerifyRequest: {
+            /** Mfa Token */
+            mfa_token: string;
+            /** Code */
+            code: string;
+            /**
+             * Allow Recovery
+             * @default true
+             */
+            allow_recovery: boolean;
+        };
         /** OAuthActionRequest */
         OAuthActionRequest: {
             /**
@@ -667,6 +3128,286 @@ export interface components {
              */
             region: string;
         };
+        /** OpenStorageDirectoryRequest */
+        OpenStorageDirectoryRequest: {
+            /**
+             * Path
+             * @default
+             */
+            path: string;
+        };
+        /** PasskeyDeleteRequest */
+        PasskeyDeleteRequest: {
+            /** Current Password */
+            current_password: string;
+        };
+        /** PasskeyLoginVerifyRequest */
+        PasskeyLoginVerifyRequest: {
+            /** Challenge Id */
+            challenge_id: string;
+            /** Credential */
+            credential: {
+                [key: string]: unknown;
+            };
+        };
+        /** PasskeyRegisterVerifyRequest */
+        PasskeyRegisterVerifyRequest: {
+            /** Challenge Id */
+            challenge_id: string;
+            /**
+             * Name
+             * @default Thiết bị của tôi
+             */
+            name: string;
+            /** Credential */
+            credential: {
+                [key: string]: unknown;
+            };
+        };
+        /** PasskeyRenameRequest */
+        PasskeyRenameRequest: {
+            /** Name */
+            name: string;
+        };
+        /** PasswordChangeRequest */
+        PasswordChangeRequest: {
+            /** Current Password */
+            current_password: string;
+            /** New Password */
+            new_password: string;
+        };
+        /** PlatformCopyOverride */
+        PlatformCopyOverride: {
+            /** Title */
+            title?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Tags */
+            tags?: string[] | null;
+        };
+        /** PresignUploadRequest */
+        PresignUploadRequest: {
+            /** Category */
+            category: string;
+            /**
+             * Entity Id
+             * @default
+             */
+            entity_id: string;
+            /**
+             * Bucket
+             * @default inbox
+             */
+            bucket: string;
+            /** Filename */
+            filename: string;
+            /**
+             * Content Type
+             * @default
+             */
+            content_type: string;
+            /** Slot Index */
+            slot_index?: number | null;
+        };
+        /** ProjectActiveRequest */
+        ProjectActiveRequest: {
+            /** Project Id */
+            project_id: string;
+        };
+        /** ProjectCreateRequest */
+        ProjectCreateRequest: {
+            /** Name */
+            name: string;
+            /**
+             * Template Id
+             * @default blank
+             */
+            template_id: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Visual Style Prompt */
+            visual_style_prompt?: string | null;
+            /** Flow Instructions */
+            flow_instructions?: string | null;
+            /** Default Params */
+            default_params?: {
+                [key: string]: unknown;
+            } | null;
+            /** Target Duration Sec */
+            target_duration_sec?: number | null;
+            /**
+             * Resolution
+             * @default 1080p
+             */
+            resolution: string;
+            /**
+             * Default Video Generator
+             * @default manual
+             */
+            default_video_generator: string;
+            /**
+             * Default Execution Mode
+             * @default
+             */
+            default_execution_mode: string;
+            /** Pinned Ingredient Ids */
+            pinned_ingredient_ids?: string[] | null;
+            /** Social Defaults */
+            social_defaults?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Set Active
+             * @default true
+             */
+            set_active: boolean;
+        };
+        /** ProjectUpdateRequest */
+        ProjectUpdateRequest: {
+            /** Name */
+            name?: string | null;
+            /** Template Id */
+            template_id?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Visual Style Prompt */
+            visual_style_prompt?: string | null;
+            /** Flow Instructions */
+            flow_instructions?: string | null;
+            /** Default Params */
+            default_params?: {
+                [key: string]: unknown;
+            } | null;
+            /** Target Duration Sec */
+            target_duration_sec?: number | null;
+            /** Resolution */
+            resolution?: string | null;
+            /** Default Video Generator */
+            default_video_generator?: string | null;
+            /** Default Execution Mode */
+            default_execution_mode?: string | null;
+            /** Pinned Ingredient Ids */
+            pinned_ingredient_ids?: string[] | null;
+            /** Social Defaults */
+            social_defaults?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** PromoteMaterialRequest */
+        PromoteMaterialRequest: {
+            /** Source Type */
+            source_type: string;
+            /** Filename */
+            filename: string;
+            /**
+             * Task Id
+             * @default
+             */
+            task_id: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Tag
+             * @default
+             */
+            tag: string;
+            /**
+             * Kind
+             * @default
+             */
+            kind: string;
+            /**
+             * Scope
+             * @default project
+             */
+            scope: string;
+            /**
+             * Project Id
+             * @default
+             */
+            project_id: string;
+            /**
+             * Anchor Prompt
+             * @default
+             */
+            anchor_prompt: string;
+        };
+        /** PublishTaskRequest */
+        PublishTaskRequest: {
+            /** Platforms */
+            platforms: string[];
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Tags */
+            tags?: string[];
+            /**
+             * Youtube Privacy
+             * @default
+             */
+            youtube_privacy: string;
+            /** Youtube Made For Kids */
+            youtube_made_for_kids?: boolean | null;
+            /**
+             * Facebook Page Id
+             * @default
+             */
+            facebook_page_id: string;
+            /**
+             * Facebook Mode
+             * @default
+             */
+            facebook_mode: string;
+            /**
+             * Video File
+             * @default
+             */
+            video_file: string;
+            /** Platform Overrides */
+            platform_overrides?: {
+                [key: string]: components["schemas"]["PlatformCopyOverride"];
+            };
+        };
+        /** QueueWorkerJobRequest */
+        QueueWorkerJobRequest: {
+            /**
+             * Job Type
+             * @default timeline_render
+             */
+            job_type: string;
+            /**
+             * Timeline Id
+             * @default
+             */
+            timeline_id: string;
+            /**
+             * Quality
+             * @default final
+             */
+            quality: string;
+            /**
+             * Force Bypass Continuity
+             * @default false
+             */
+            force_bypass_continuity: boolean;
+            /** Payload */
+            payload?: {
+                [key: string]: unknown;
+            };
+        };
         /** SettingsPatchRequest */
         SettingsPatchRequest: {
             /** Sections */
@@ -675,6 +3416,18 @@ export interface components {
                     [key: string]: unknown;
                 };
             };
+        };
+        /** SetupOwnerRequest */
+        SetupOwnerRequest: {
+            /** Username */
+            username: string;
+            /** Password */
+            password: string;
+            /**
+             * Display Name
+             * @default
+             */
+            display_name: string;
         };
         /** StorageDirectoryRequest */
         StorageDirectoryRequest: {
@@ -804,6 +3557,20 @@ export interface components {
             /** Data */
             data?: null;
         };
+        /** TaskLinkRequest */
+        TaskLinkRequest: {
+            /**
+             * Project Id
+             * @default
+             */
+            project_id: string;
+            /** Ingredient Ids */
+            ingredient_ids?: string[];
+            /** Params Snapshot */
+            params_snapshot?: {
+                [key: string]: unknown;
+            };
+        };
         /**
          * TaskListData
          * @description 分页任务列表结构。
@@ -850,6 +3617,50 @@ export interface components {
              */
             message: string | null;
             data: components["schemas"]["TaskListData"];
+        };
+        /** TaskPublishDraftRequest */
+        TaskPublishDraftRequest: {
+            /** Platforms */
+            platforms: string[];
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Tags */
+            tags?: string[];
+            /**
+             * Youtube Privacy
+             * @default private
+             */
+            youtube_privacy: string;
+            /** Youtube Made For Kids */
+            youtube_made_for_kids?: boolean | null;
+            /**
+             * Facebook Page Id
+             * @default
+             */
+            facebook_page_id: string;
+            /**
+             * Facebook Mode
+             * @default auto
+             */
+            facebook_mode: string;
+            /**
+             * Video File
+             * @default
+             */
+            video_file: string;
+            /**
+             * Staged By
+             * @default mcp
+             */
+            staged_by: string;
         };
         /**
          * TaskQueryResponse
@@ -1150,6 +3961,237 @@ export interface components {
              */
             confirm_modelflare_charge: boolean;
         };
+        /** TimelineAuditRequest */
+        TimelineAuditRequest: {
+            /**
+             * Force Extract
+             * @default true
+             */
+            force_extract: boolean;
+        };
+        /** TimelineCreateRequest */
+        TimelineCreateRequest: {
+            /**
+             * Project Id
+             * @default
+             */
+            project_id: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Aspect
+             * @default
+             */
+            aspect: string;
+            /**
+             * Resolution
+             * @default
+             */
+            resolution: string;
+            /** Target Duration Sec */
+            target_duration_sec?: number | null;
+            /** Flash Hook Sec */
+            flash_hook_sec?: number | null;
+            /**
+             * Flow Generator
+             * @default
+             */
+            flow_generator: string;
+            /**
+             * Flow Execution Mode
+             * @default
+             */
+            flow_execution_mode: string;
+            /** Flow Ingredient Ids */
+            flow_ingredient_ids?: string[] | null;
+            /**
+             * Strict Continuity
+             * @default true
+             */
+            strict_continuity: boolean;
+            /**
+             * Auto Duck Bgm
+             * @default true
+             */
+            auto_duck_bgm: boolean;
+            /**
+             * Script
+             * @default
+             */
+            script: string;
+            /** Ingredient Ids */
+            ingredient_ids?: string[];
+            /**
+             * Voice Name
+             * @default
+             */
+            voice_name: string;
+            /** Voice Rate */
+            voice_rate?: number | null;
+            /** Beats */
+            beats?: {
+                [key: string]: unknown;
+            }[];
+            /** Subtitle Style */
+            subtitle_style?: {
+                [key: string]: unknown;
+            } | null;
+            /** Track Muted */
+            track_muted?: {
+                [key: string]: boolean;
+            } | null;
+            /** V1 Clips */
+            v1_clips?: {
+                [key: string]: unknown;
+            }[];
+            /** V2 Clips */
+            v2_clips?: {
+                [key: string]: unknown;
+            }[];
+            /** T1 Items */
+            t1_items?: {
+                [key: string]: unknown;
+            }[];
+            /** A1 Clips */
+            a1_clips?: {
+                [key: string]: unknown;
+            }[];
+            /** A2 Clips */
+            a2_clips?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** TimelinePatchRequest */
+        TimelinePatchRequest: {
+            /** Project Id */
+            project_id?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Aspect */
+            aspect?: string | null;
+            /** Resolution */
+            resolution?: string | null;
+            /** Target Duration Sec */
+            target_duration_sec?: number | null;
+            /** Flash Hook Sec */
+            flash_hook_sec?: number | null;
+            /** Strict Continuity */
+            strict_continuity?: boolean | null;
+            /** Auto Duck Bgm */
+            auto_duck_bgm?: boolean | null;
+            /** Subtitle Style */
+            subtitle_style?: {
+                [key: string]: unknown;
+            } | null;
+            /** Track Muted */
+            track_muted?: {
+                [key: string]: boolean;
+            } | null;
+            /** V1 Clips */
+            v1_clips?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** V2 Clips */
+            v2_clips?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** T1 Items */
+            t1_items?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** A1 Clips */
+            a1_clips?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** A2 Clips */
+            a2_clips?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Flow Idea */
+            flow_idea?: string | null;
+            /** Flow Voice Name */
+            flow_voice_name?: string | null;
+            /** Flow Generator */
+            flow_generator?: string | null;
+            /** Flow Execution Mode */
+            flow_execution_mode?: string | null;
+            /** Flow Ingredient Ids */
+            flow_ingredient_ids?: string[] | null;
+            /** Flow Chat Messages */
+            flow_chat_messages?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Flow Slots */
+            flow_slots?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Ops */
+            ops?: {
+                [key: string]: unknown;
+            }[] | null;
+        };
+        /** TimelineRenderRequest */
+        TimelineRenderRequest: {
+            /**
+             * Quality
+             * @default final
+             */
+            quality: string;
+            /**
+             * Force Bypass Continuity
+             * @default false
+             */
+            force_bypass_continuity: boolean;
+            /**
+             * Render Target
+             * @default auto
+             */
+            render_target: string;
+            /**
+             * Wait
+             * @default false
+             */
+            wait: boolean;
+        };
+        /** TimelineSynthesizeBeatsRequest */
+        TimelineSynthesizeBeatsRequest: {
+            /** Beat Ids */
+            beat_ids?: string[] | null;
+            /**
+             * Voice Name
+             * @default
+             */
+            voice_name: string;
+            /** Voice Rate */
+            voice_rate?: number | null;
+            /**
+             * Sync V1 Duration
+             * @default true
+             */
+            sync_v1_duration: boolean;
+            /**
+             * Sync T1 Subtitle
+             * @default true
+             */
+            sync_t1_subtitle: boolean;
+        };
+        /** TotpActionCodeRequest */
+        TotpActionCodeRequest: {
+            /** Current Password */
+            current_password: string;
+            /** Code */
+            code: string;
+        };
+        /** TotpEnableRequest */
+        TotpEnableRequest: {
+            /** Setup Token */
+            setup_token: string;
+            /** Code */
+            code: string;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -1433,6 +4475,110 @@ export interface components {
              * @default
              */
             text: string;
+        };
+        /** WorkerClaimRequest */
+        WorkerClaimRequest: {
+            /** Worker Id */
+            worker_id: string;
+        };
+        /** WorkerCompleteRequest */
+        WorkerCompleteRequest: {
+            /** Worker Id */
+            worker_id: string;
+            /**
+             * Success
+             * @default true
+             */
+            success: boolean;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+            /** Output R2 Keys */
+            output_r2_keys?: string[];
+            /**
+             * Preview Filename
+             * @default
+             */
+            preview_filename: string;
+            /** Result */
+            result?: {
+                [key: string]: unknown;
+            };
+        };
+        /** WorkerHeartbeatRequest */
+        WorkerHeartbeatRequest: {
+            /** Worker Id */
+            worker_id: string;
+            /**
+             * Hostname
+             * @default windows-worker
+             */
+            hostname: string;
+            /**
+             * Tailnet Ip
+             * @default
+             */
+            tailnet_ip: string;
+            /** Capabilities */
+            capabilities?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Status
+             * @default online
+             */
+            status: string;
+            /**
+             * Active Job Id
+             * @default
+             */
+            active_job_id: string;
+        };
+        /** WorkerProgressRequest */
+        WorkerProgressRequest: {
+            /** Worker Id */
+            worker_id: string;
+            /** Progress */
+            progress: number;
+            /** Logs */
+            logs?: {
+                [key: string]: string;
+            }[];
+        };
+        /** YoutubeConfigRequest */
+        YoutubeConfigRequest: {
+            /**
+             * Client Id
+             * @default
+             */
+            client_id: string;
+            /**
+             * Client Secret
+             * @default
+             */
+            client_secret: string;
+            /**
+             * Default Privacy
+             * @default private
+             */
+            default_privacy: string;
+            /**
+             * Made For Kids
+             * @default false
+             */
+            made_for_kids: boolean;
+        };
+        /** YoutubeOAuthExchangeRequest */
+        YoutubeOAuthExchangeRequest: {
+            /** Callback Url */
+            callback_url: string;
+        };
+        /** YoutubeOAuthStartRequest */
+        YoutubeOAuthStartRequest: {
+            /** Redirect Uri */
+            redirect_uri: string;
         };
     };
     responses: never;
@@ -2053,6 +5199,713 @@ export interface operations {
             };
         };
     };
+    get_auth_status_api_studio_auth_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    setup_first_owner_api_studio_auth_setup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupOwnerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    login_with_password_api_studio_auth_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    logout_session_api_studio_auth_logout_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+        };
+    };
+    verify_mfa_totp_api_studio_auth_mfa_totp_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MfaTotpVerifyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mfa_passkey_step2_options_api_studio_auth_mfa_passkey_options_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MfaPasskeyOptionsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mfa_passkey_step2_verify_api_studio_auth_mfa_passkey_verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MfaPasskeyVerifyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    passkey_one_tap_options_api_studio_auth_passkey_login_options_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    passkey_one_tap_verify_api_studio_auth_passkey_login_verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyLoginVerifyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_security_overview_api_studio_auth_security_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    change_password_api_studio_auth_password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    setup_totp_api_studio_auth_totp_setup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CurrentPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    enable_totp_api_studio_auth_totp_enable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpEnableRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    regenerate_recovery_codes_api_studio_auth_totp_recovery_regenerate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpActionCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disable_totp_api_studio_auth_totp_disable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpActionCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_passkey_options_api_studio_auth_passkeys_register_options_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CurrentPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_passkey_verify_api_studio_auth_passkeys_register_verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyRegisterVerifyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_passkey_api_studio_auth_passkeys__passkey_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                passkey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PasskeyDeleteRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rename_passkey_api_studio_auth_passkeys__passkey_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                passkey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyRenameRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_api_tokens_api_studio_auth_tokens_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    create_api_token_api_studio_auth_tokens_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateApiTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_api_token_api_studio_auth_tokens__token_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_bootstrap_api_studio_bootstrap_get: {
         parameters: {
             query?: never;
@@ -2082,6 +5935,938 @@ export interface operations {
             };
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_projects_api_studio_projects_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    create_project_api_studio_projects_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_active_project_api_studio_projects_active_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectActiveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_project_api_studio_projects__project_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_project_api_studio_projects__project_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    compile_project_api_studio_projects__project_id__compile_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompilePlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_ingredients_api_studio_ingredients_get: {
+        parameters: {
+            query?: {
+                project_id?: string;
+                include_global?: boolean;
+                kind?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_ingredient_api_studio_ingredients_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngredientCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    promote_material_api_studio_ingredients_from_material_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoteMaterialRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    generate_ingredient_preview_api_studio_ingredients_generate_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngredientPreviewGenerateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_ingredient_media_api_studio_ingredients_media__ingredient_id___filename__get: {
+        parameters: {
+            query?: {
+                download?: boolean;
+            };
+            header?: never;
+            path: {
+                ingredient_id: string;
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_ingredient_api_studio_ingredients__ingredient_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ingredient_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_ingredient_api_studio_ingredients__ingredient_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ingredient_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngredientUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_ingredient_asset_api_studio_ingredients__ingredient_id__assets_post: {
+        parameters: {
+            query?: {
+                stage_label?: string;
+                replace_asset_id?: string;
+                make_primary?: boolean;
+                keep_history?: boolean;
+            };
+            header?: never;
+            path: {
+                ingredient_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_ingredient_asset_api_studio_ingredients__ingredient_id__assets_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    generate_ingredient_asset_api_studio_ingredients__ingredient_id__assets_generate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ingredient_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngredientAssetGenerateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_ingredient_asset_api_studio_ingredients__ingredient_id__assets__asset_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ingredient_id: string;
+                asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_ingredient_asset_api_studio_ingredients__ingredient_id__assets__asset_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ingredient_id: string;
+                asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngredientAssetPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    transform_ingredient_asset_api_studio_ingredients__ingredient_id__assets__asset_id__transform_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ingredient_id: string;
+                asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngredientAssetTransformRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_task_links_api_studio_tasks_links_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    link_task_api_studio_tasks__task_id__link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskLinkRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stage_task_publish_draft_api_studio_tasks__task_id__publish_draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskPublishDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_task_publish_draft_api_studio_tasks__task_id__publish_draft_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_providers_api_studio_providers_get: {
+        parameters: {
+            query?: {
+                category?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_provider_api_studio_providers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomProviderCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_provider_api_studio_providers__provider_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_provider_api_studio_providers__provider_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomProviderPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_provider_api_studio_providers__provider_id__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -2165,6 +6950,41 @@ export interface operations {
             };
         };
     };
+    patch_non_secret_settings_api_studio_settings_non_secret_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     update_storage_directory_api_studio_settings_storage_post: {
         parameters: {
             query?: never;
@@ -2207,7 +7027,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OpenStorageDirectoryRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -2218,6 +7042,15 @@ export interface operations {
                     "application/json": {
                         [key: string]: boolean;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -2240,6 +7073,441 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+        };
+    };
+    get_social_accounts_api_studio_social_accounts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    save_youtube_config_api_studio_social_youtube_config_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["YoutubeConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_youtube_oauth_api_studio_social_youtube_oauth_start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["YoutubeOAuthStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    youtube_oauth_callback_api_studio_social_youtube_oauth_callback_get: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+                error?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exchange_youtube_callback_api_studio_social_youtube_oauth_exchange_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["YoutubeOAuthExchangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disconnect_youtube_api_studio_social_youtube_disconnect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    connect_facebook_api_studio_social_facebook_connect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FacebookConnectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_facebook_defaults_api_studio_social_facebook_defaults_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FacebookDefaultsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disconnect_facebook_api_studio_social_facebook_disconnect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    publish_task_api_studio_tasks__task_id__publish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_storage_status_api_studio_storage_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    create_presigned_upload_api_studio_storage_presign_upload_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PresignUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    commit_r2_upload_api_studio_storage_commit_upload_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommitUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    redirect_to_r2_read_api_studio_storage_presign_read_get: {
+        parameters: {
+            query: {
+                r2_key: string;
+                download_name?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -2428,6 +7696,1380 @@ export interface operations {
                     "application/json": {
                         [key: string]: boolean;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timelines_api_studio_timelines_get: {
+        parameters: {
+            query?: {
+                project_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_timeline_api_studio_timelines_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TimelineCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_flow_generators_route_api_studio_timelines_flow_generators_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    get_timeline_api_studio_timelines__timeline_id__get: {
+        parameters: {
+            query?: {
+                audit?: boolean;
+            };
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_timeline_api_studio_timelines__timeline_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_timeline_api_studio_timelines__timeline_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TimelinePatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    audit_timeline_api_studio_timelines__timeline_id__audit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TimelineAuditRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    harmonize_timeline_route_api_studio_timelines__timeline_id__harmonize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    synthesize_timeline_beats_route_api_studio_timelines__timeline_id__beats_synthesize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TimelineSynthesizeBeatsRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    render_timeline_route_api_studio_timelines__timeline_id__render_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TimelineRenderRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    concat_timeline_cloud_route_api_studio_timelines__timeline_id__concat_cloud_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TimelineRenderRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_media_api_studio_timelines_media__timeline_id___bucket___filename__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+                bucket: string;
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_flow_storyboard_route_api_studio_timelines__timeline_id__flow_storyboard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FlowStoryboardRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_flow_inbox_files_route_api_studio_timelines__timeline_id__flow_inbox_upload_post: {
+        parameters: {
+            query?: {
+                slot_index?: number | null;
+                auto_sync?: boolean;
+                auto_synthesize_tts?: boolean;
+            };
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_flow_inbox_files_route_api_studio_timelines__timeline_id__flow_inbox_upload_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    chat_flow_director_route_api_studio_timelines__timeline_id__flow_chat_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FlowChatRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    generate_flow_scenes_route_api_studio_timelines__timeline_id__flow_generate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FlowGenerateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_flow_scenes_route_api_studio_timelines__timeline_id__flow_cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_flow_inbox_route_api_studio_timelines__timeline_id__flow_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["FlowSyncRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    swap_flow_take_route_api_studio_timelines__timeline_id__flow_swap_take_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FlowSwapTakeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    open_flow_inbox_route_api_studio_timelines__timeline_id__flow_open_inbox_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                timeline_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_media_library_api_studio_media_library_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    stream_media_file_api_studio_media_stream__kind___filename__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: string;
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    manage_local_media_api_studio_media_manage_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaManageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    worker_status_route_api_studio_worker_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    list_worker_jobs_route_api_studio_worker_jobs_get: {
+        parameters: {
+            query?: {
+                status?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_worker_job_route_api_studio_worker_jobs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueueWorkerJobRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    worker_heartbeat_route_api_studio_worker_heartbeat_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkerHeartbeatRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    claim_next_worker_job_api_studio_worker_jobs_claim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkerClaimRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_worker_job_progress_api_studio_worker_jobs__job_id__progress_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkerProgressRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_worker_job_api_studio_worker_jobs__job_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkerCompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    _handle_get_mcp_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    _handle_post_mcp_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    _handle_delete_mcp_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    _handle_get_api_studio_mcp_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    _handle_post_api_studio_mcp_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    _handle_delete_api_studio_mcp_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    report_mcp_heartbeat_api_studio_mcp_sessions_heartbeat_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpHeartbeatRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_mcp_events_api_studio_mcp_events_get: {
+        parameters: {
+            query?: {
+                after?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_mcp_event_api_studio_mcp_events_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpActivityEventRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_mcp_status_api_studio_mcp_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    serve_task_artifact_tasks__task_id___file_path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+                file_path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    serve_webmanifest_manifest_webmanifest_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    serve_service_worker_sw_js_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    serve_pwa_spa__full_path__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                full_path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

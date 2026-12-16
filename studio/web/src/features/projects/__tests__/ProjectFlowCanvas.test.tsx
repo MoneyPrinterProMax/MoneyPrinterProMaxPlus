@@ -18,6 +18,7 @@ import {
   formatScenePromptWithIngredientRefs,
   slugifyIngredientRefName,
 } from "../../canvas/flowInstructions";
+import { ProjectDialog } from "../ProjectDialog";
 import { ProjectHubPage } from "../ProjectHubPage";
 import { ProjectVideosPage } from "../ProjectVideosPage";
 
@@ -840,5 +841,90 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
       vi.useRealTimers();
       vi.restoreAllMocks();
     }
+  });
+
+  it("populates 16s chained Reels defaults when selecting KOL AI Shopee 9:16 in ProjectDialog", async () => {
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: false,
+        client_id: "",
+        has_client_secret: false,
+        channel_id: "",
+        channel_title: "",
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: false,
+        app_id: "",
+        has_app_secret: false,
+        default_page_id: "",
+        default_mode: "auto",
+        pages: [],
+      },
+    });
+    const createSpy = vi.spyOn(api, "createProject").mockResolvedValue({
+      project: { ...SAMPLE_PROJECT, id: "proj_shopee", template_id: "shopee_ai_kol" },
+      active_project_id: "proj_shopee",
+      projects: [],
+      templates: [],
+      task_counts: {},
+    });
+
+    const templates: api.ProjectTemplate[] = [
+      {
+        template_id: "koc_review",
+        name: "KOC Review 9:16",
+        description: "Review chung",
+        visual_style_prompt: "KOC style",
+        default_params: { video_aspect: "9:16" },
+      },
+      {
+        template_id: "shopee_ai_kol",
+        name: "KOL AI Shopee 9:16",
+        description: "Hybrid 4 cảnh thay đồ KOL AI",
+        target_duration_sec: 16,
+        social_defaults: { youtube_privacy: "private", facebook_mode: "reels" },
+        visual_style_prompt: "Fashion KOL daylight mirror",
+        flow_instructions: "HYBRID 4-SCENE STRUCTURE (~16s)",
+        default_params: { video_aspect: "9:16", subtitle_y_pct: 72 },
+      },
+    ];
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ProjectDialog
+          open={true}
+          mode="create"
+          project={null}
+          templates={templates}
+          canDelete={false}
+          onClose={vi.fn()}
+          onSaved={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /KOL AI Shopee 9:16/ }));
+    fireEvent.change(screen.getByLabelText(/Tên dự án/), {
+      target: { value: "Thời trang Chubby Shopee" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Dự án mới" }));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Thời trang Chubby Shopee",
+          template_id: "shopee_ai_kol",
+          target_duration_sec: 16,
+          default_execution_mode: "chained",
+          flow_instructions: "HYBRID 4-SCENE STRUCTURE (~16s)",
+          social_defaults: expect.objectContaining({ facebook_mode: "reels" }),
+        }),
+      );
+    });
+
+    vi.restoreAllMocks();
   });
 });

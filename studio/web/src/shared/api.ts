@@ -714,6 +714,8 @@ export interface ProjectTemplate {
   description: string;
   visual_style_prompt: string;
   flow_instructions?: string;
+  target_duration_sec?: number;
+  social_defaults?: Partial<ProjectSocialDefaults>;
   default_params: Partial<TaskVideoPayload>;
 }
 

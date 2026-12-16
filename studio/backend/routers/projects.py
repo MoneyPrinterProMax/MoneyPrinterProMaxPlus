@@ -22,7 +22,7 @@ class ProjectCreateRequest(BaseModel):
     visual_style_prompt: str | None = Field(default=None, max_length=1000)
     flow_instructions: str | None = Field(default=None, max_length=4000)
     default_params: dict[str, Any] | None = None
-    target_duration_sec: int = Field(default=60, ge=10, le=600)
+    target_duration_sec: int | None = Field(default=None, ge=10, le=600)
     resolution: str = Field(default="1080p", max_length=16)
     default_video_generator: str = Field(default="manual", max_length=32)
     default_execution_mode: str = Field(default="", max_length=16)

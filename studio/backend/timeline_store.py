@@ -65,7 +65,9 @@ def _sanitize_color_adjust(raw: Any) -> dict[str, float]:
 def _default_subtitle_style(project_defaults: dict[str, Any] | None = None) -> dict[str, Any]:
     defaults = project_defaults or {}
     pos = str(defaults.get("subtitle_position") or "bottom").strip().lower()
-    y_pct = 82.0 if pos == "bottom" else (50.0 if pos == "center" else 16.0)
+    default_y = 82.0 if pos == "bottom" else (50.0 if pos == "center" else 16.0)
+    y_pct = round(_clamp_num(defaults.get("subtitle_y_pct"), default_y, 8.0, 92.0), 2)
+    max_w = round(_clamp_num(defaults.get("subtitle_max_width_pct"), 86.0, 30.0, 96.0), 2)
     return {
         "enabled": bool(defaults.get("subtitle_enabled", True)),
         "font_name": str(defaults.get("font_name") or "BeVietnamPro-Bold.ttf")[:128],
@@ -75,7 +77,7 @@ def _default_subtitle_style(project_defaults: dict[str, Any] | None = None) -> d
         "stroke_width": int(_clamp_num(defaults.get("stroke_width"), 4, 0, 12)),
         "x_pct": 50.0,
         "y_pct": y_pct,
-        "max_width_pct": 86.0,
+        "max_width_pct": max_w,
     }
 
 

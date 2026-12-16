@@ -28,6 +28,18 @@ import {
 import { type BackendInfo, downloadMediaFile, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 
+function inferDefaultSceneCount(
+  slotsLen: number,
+  targetDur: number | undefined,
+  voice: string,
+): number {
+  if (slotsLen > 0) return slotsLen;
+  const dur = targetDur ?? 60;
+  if (dur <= 20) return 4;
+  if (!voice && dur >= 28) return 8;
+  return 6;
+}
+
 interface FlowStoryboardPanelProps {
   timeline: TimelineSequence;
   ingredients: StudioIngredient[];
@@ -316,9 +328,14 @@ export function FlowStoryboardPanel({
   onTimelineUpdated,
   onOpenNle,
 }: FlowStoryboardPanelProps) {
+  const slotsLen = timeline.flow_slots?.length ?? 0;
   const [idea, setIdea] = useState(timeline.flow_idea ?? "");
   const [sceneCount, setSceneCount] = useState(
-    timeline.flow_slots && timeline.flow_slots.length > 0 ? timeline.flow_slots.length : 6,
+    inferDefaultSceneCount(
+      slotsLen,
+      timeline.target_duration_sec,
+      timeline.flow_voice_name || defaultVoiceName,
+    ),
   );
   const [voiceName, setVoiceName] = useState(timeline.flow_voice_name || defaultVoiceName);
   const [generating, setGenerating] = useState(false);
@@ -335,10 +352,17 @@ export function FlowStoryboardPanel({
     if (timeline.flow_voice_name) {
       setVoiceName(timeline.flow_voice_name);
     }
-    if (timeline.flow_slots && timeline.flow_slots.length > 0) {
-      setSceneCount(timeline.flow_slots.length);
-    }
-  }, [timeline.flow_idea, timeline.flow_voice_name, timeline.flow_slots]);
+  }, [timeline.flow_idea, timeline.flow_voice_name]);
+
+  useEffect(() => {
+    setSceneCount(
+      inferDefaultSceneCount(
+        slotsLen,
+        timeline.target_duration_sec,
+        timeline.flow_voice_name || defaultVoiceName,
+      ),
+    );
+  }, [slotsLen, timeline.target_duration_sec, timeline.flow_voice_name, defaultVoiceName]);
 
   const slots = timeline.flow_slots ?? [];
   const matchedCount = slots.filter(

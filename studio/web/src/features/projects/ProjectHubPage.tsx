@@ -25,6 +25,7 @@ interface ProjectHubPageProps {
 
 const TEMPLATE_BADGES: Record<string, string> = {
   koc_review: "KOC Review",
+  shopee_ai_kol: "KOL AI Shopee",
   timelapse_makeover: "Timelapse ASMR",
   story_horizontal: "Kiến thức 16:9",
   blank: "Tùy chỉnh",
