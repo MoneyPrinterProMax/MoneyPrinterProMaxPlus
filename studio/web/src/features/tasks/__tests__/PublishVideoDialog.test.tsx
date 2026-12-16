@@ -219,10 +219,46 @@ describe("PublishVideoDialog multi-platform & MCP draft integrity", () => {
     // Preflight warning appears because facebook default_mode is reels on a 16:9 video
     expect(await screen.findByText(/Facebook Reels yêu cầu khung dọc 9:16/)).toBeInTheDocument();
 
+    const zipSpy = vi.spyOn(tauri, "downloadTaskExportZip").mockResolvedValue(undefined);
+    const saveDraftSpy = vi.spyOn(api, "saveTaskPublishDraft").mockResolvedValue({
+      link: {
+        task_id: "task_partial_2",
+        project_id: "proj_1",
+        ingredient_ids: [],
+        params_snapshot: {},
+        created_at: 1,
+      },
+      publish_draft: null,
+    });
+
     // Enable per-platform Facebook caption override
     fireEvent.click(screen.getByRole("switch", { name: "Caption riêng cho Facebook" }));
     fireEvent.change(screen.getByPlaceholderText("Caption ngắn riêng cho Facebook Reels..."), {
       target: { value: "Caption riêng gửi cho Fanpage" },
+    });
+
+    // Save draft persists YT + FB platform_copy and Tải xuống downloads ZIP bundle
+    fireEvent.click(screen.getByRole("button", { name: "Lưu nháp" }));
+    await waitFor(() => {
+      expect(saveDraftSpy).toHaveBeenCalledWith(
+        "task_partial_2",
+        expect.objectContaining({
+          platform_copy: expect.objectContaining({
+            facebook: expect.objectContaining({
+              description: "Caption riêng gửi cho Fanpage",
+            }),
+          }),
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Tải xuống" }));
+    await waitFor(() => {
+      expect(zipSpy).toHaveBeenCalledWith(
+        "task_partial_2",
+        "Kiến thức 16:9",
+        expect.objectContaining({ baseUrl: "http://127.0.0.1:23262" }),
+      );
     });
 
     // Click "Thử lại" on the failed Facebook channel only

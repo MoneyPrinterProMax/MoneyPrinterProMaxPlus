@@ -502,6 +502,19 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "default": "auto",
                 },
                 "video_file": {"type": "string", "default": ""},
+                "platform_copy": {
+                    "type": "object",
+                    "description": "Optional per-platform overrides keyed by youtube or facebook.",
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string", "default": ""},
+                            "description": {"type": "string", "default": ""},
+                            "hashtags": {"type": "array", "items": {"type": "string"}, "default": []},
+                        },
+                        "additionalProperties": False,
+                    },
+                },
             },
             "required": ["task_id", "platforms"],
             "additionalProperties": False,
@@ -1825,6 +1838,8 @@ async def _handle_stage_publish_draft(
     }
     if "youtube_made_for_kids" in args and args["youtube_made_for_kids"] is not None:
         body["youtube_made_for_kids"] = bool(args["youtube_made_for_kids"])
+    if isinstance(args.get("platform_copy"), dict):
+        body["platform_copy"] = args["platform_copy"]
 
     res = await requester.request_json(
         "POST",

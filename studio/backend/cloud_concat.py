@@ -11,7 +11,14 @@ from typing import Any
 
 from app.services import state as sm
 from app.utils import utils
-from studio.backend import continuity, project_store, r2_storage, timeline_store
+from studio.backend import (
+    continuity,
+    export_bundle,
+    project_store,
+    r2_storage,
+    social_publishers,
+    timeline_store,
+)
 from studio.backend.errors import StudioHttpError
 from studio.backend.log_buffer import log_buffer
 
@@ -203,8 +210,23 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
         seg.unlink(missing_ok=True)
     concat_txt.unlink(missing_ok=True)
 
+    thumb_path: Path | None = None
+    size_bytes = 0
+    duration_sec = 0.0
+    if quality == "final":
+        thumb_path = export_bundle.ensure_task_thumbnail(task_id, out_path, timeline_id=timeline_id)
+        size_bytes = out_path.stat().st_size if out_path.is_file() else 0
+        duration_sec = social_publishers.probe_video_stream(out_path)[2]
+
     timeline_store.record_timeline_render_result(
-        timeline_id, task_id=task_id, preview_filename=preview_name
+        timeline_id,
+        task_id=task_id,
+        quality=quality,
+        preview_filename=preview_name,
+        video_filename=out_filename,
+        thumbnail_filename=thumb_path.name if thumb_path else "",
+        size_bytes=size_bytes,
+        duration_sec=duration_sec,
     )
     sm.state.update_task(
         task_id,
@@ -212,6 +234,8 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
         progress=100,
         videos=[str(out_path)],
         combined_videos=[str(out_path)],
+        thumbnail=str(thumb_path) if thumb_path else "",
+        timeline_id=timeline_id,
     )
     log_buffer.append(task_id, "INFO", f"Hoàn tất ghép nhanh Cloud: {out_filename}")
     return {
@@ -220,6 +244,7 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
         "quality": quality,
         "render_target": "cloud_fast",
         "video_url": f"/tasks/{task_id}/{out_filename}",
+        "thumbnail_url": f"/tasks/{task_id}/{thumb_path.name}" if thumb_path else "",
         "preview_url": (
             f"/api/studio/timelines/media/{timeline_id}/media/{preview_name}"
             if preview_name
@@ -258,7 +283,11 @@ def start_cloud_fast_concat(
     project_store.link_task_to_project(
         task_id=task_id,
         project_id=tl["project_id"],
-        params_snapshot={"video_subject": tl["name"], "video_aspect": tl["aspect"]},
+        params_snapshot={
+            "video_subject": tl["name"],
+            "video_aspect": tl["aspect"],
+            "timeline_id": timeline_id,
+        },
     )
 
     if wait:

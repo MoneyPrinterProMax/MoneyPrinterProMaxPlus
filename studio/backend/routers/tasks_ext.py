@@ -22,7 +22,7 @@ from app.services import chatgpt_auth, codex_oauth, kimi_code_oauth
 from app.services import state as sm
 from app.services import voice as voice_service
 from app.utils import utils
-from studio.backend import project_store
+from studio.backend import export_bundle, project_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.log_buffer import GLOBAL_LOG_KEY, log_buffer
 
@@ -146,6 +146,24 @@ def get_task_live(task_id: str, after: int = Query(default=0, ge=0)) -> dict[str
         "next_seq": next_seq,
         "lines": lines,
     }
+
+
+@router.get("/tasks/{task_id}/export-zip")
+def download_task_export_zip(
+    task_id: str, video_file: str = Query(default="", max_length=1024)
+) -> FileResponse:
+    """Package `<slug>.mp4`, `thumbnail-1.jpg`, and YouTube/Facebook `metadata.md` as `<slug>.zip`."""
+    zip_path, zip_filename = export_bundle.build_task_export_zip(task_id, video_file=video_file)
+    return FileResponse(
+        path=zip_path,
+        media_type="application/zip",
+        filename=zip_filename,
+        background=BackgroundTask(_unlink_silent, str(zip_path)),
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="{zip_filename}"',
+        },
+    )
 
 
 def _read_proxy_setting() -> tuple[bool, str | None]:

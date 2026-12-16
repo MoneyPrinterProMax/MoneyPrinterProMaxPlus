@@ -29,9 +29,9 @@ import { formatDateTime, resolveTaskTimestamp } from "../../shared/dateTime";
 import { CROSS_POST_STATE_VI, VI } from "../../shared/i18n";
 import {
   type BackendInfo,
+  downloadTaskExportZip,
   getBackendInfo,
   openExternalUrl,
-  resolveDownloadUrl,
   resolveMediaSrc,
 } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
@@ -76,13 +76,13 @@ export function TasksPage({
   } | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [promotingId, setPromotingId] = useState<string | null>(null);
+  const [downloadingTaskId, setDownloadingTaskId] = useState<string | null>(null);
   const [publishTask, setPublishTask] = useState<TaskStatusRecord | null>(null);
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [previewTask, setPreviewTask] = useState<{
     task: TaskStatusRecord;
     subject: string;
     src: string;
-    downloadUrl: string;
   } | null>(null);
 
   useEffect(() => {
@@ -139,8 +139,22 @@ export function TasksPage({
       task,
       subject,
       src: resolveMediaSrc(raw, info),
-      downloadUrl: resolveDownloadUrl(raw, info),
     });
+  }
+
+  async function handleDownloadZip(taskId: string, title: string) {
+    if (!taskId || downloadingTaskId) return;
+    setDownloadingTaskId(taskId);
+    try {
+      const info = backendInfo ?? (await getBackendInfo());
+      setBackendInfo(info);
+      await downloadTaskExportZip(taskId, title, info);
+      toast.success("Đã tải xuống gói ZIP");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Tải xuống gói ZIP thất bại");
+    } finally {
+      setDownloadingTaskId(null);
+    }
   }
 
   async function handlePromoteTaskVideo(
@@ -284,8 +298,6 @@ export function TasksPage({
                   );
                   const rawVideo = task.videos?.[0] ?? task.combined_videos?.[0];
                   const hasVideo = Boolean(rawVideo);
-                  const downloadHref =
-                    rawVideo && backendInfo ? resolveDownloadUrl(rawVideo, backendInfo) : "";
                   const isBusy = task.state !== 1 && task.state !== -1;
                   const crossPostLabel = task.cross_post_state
                     ? (CROSS_POST_STATE_VI[task.cross_post_state] ?? task.cross_post_state)
@@ -404,14 +416,14 @@ export function TasksPage({
                                 : VI.publishShortBtn}
                             </AppButton>
                           )}
-                          {downloadHref && (
+                          {task.state === 1 && hasVideo && (
                             <AppButton
                               size="sm"
                               variant="outline"
-                              href={downloadHref}
-                              download
+                              loading={downloadingTaskId === task.task_id}
                               aria-label={VI.downloadVideoBtn}
                               iconLeft={<Download className="size-3.5" />}
+                              onClick={() => void handleDownloadZip(task.task_id, subject)}
                             />
                           )}
                           <AppButton
@@ -475,13 +487,15 @@ export function TasksPage({
         }
         footer={
           <>
-            {previewTask?.downloadUrl && (
+            {previewTask && previewTask.task.state === 1 && (
               <AppButton
                 size="sm"
                 variant="primary"
-                href={previewTask.downloadUrl}
-                download
+                loading={downloadingTaskId === previewTask.task.task_id}
                 iconLeft={<Download className="size-3.5" />}
+                onClick={() =>
+                  void handleDownloadZip(previewTask.task.task_id, previewTask.subject)
+                }
               >
                 {VI.downloadVideoBtn}
               </AppButton>

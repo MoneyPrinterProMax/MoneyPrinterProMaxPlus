@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDateTime } from "../../../shared/dateTime";
+import * as tauri from "../../../shared/tauri";
 import { TasksPage } from "../TasksPage";
 
 const apiMocks = vi.hoisted(() => ({
@@ -35,6 +36,7 @@ describe("TasksPage publication timestamps", () => {
           progress: 100,
           cross_post_published_at: publishedEpoch,
           updated_at: updatedEpoch,
+          videos: ["/tasks/2ad98fcb-2f40-4444-8888-111111111111/final-1.mp4"],
           params: { video_subject: "Tập 1 - Hiên Gỗ" },
         },
         {
@@ -42,6 +44,7 @@ describe("TasksPage publication timestamps", () => {
           state: 1,
           progress: 100,
           updated_at: updatedEpoch,
+          videos: ["/tasks/2ad98fcb-2f40-4444-8888-111111111111/final-1.mp4"],
           params: { video_subject: "Tập 1 - Hiên Gỗ" },
         },
       ],
@@ -50,6 +53,15 @@ describe("TasksPage publication timestamps", () => {
       page_size: 50,
     });
     apiMocks.fetchTaskLinks.mockResolvedValue({ links: {} });
+
+    const zipSpy = vi.spyOn(tauri, "downloadTaskExportZip").mockResolvedValue(undefined);
+    const getBackendSpy = vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
 
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -62,6 +74,18 @@ describe("TasksPage publication timestamps", () => {
 
     await waitFor(() => {
       expect(screen.getAllByText("Tập 1 - Hiên Gỗ")).toHaveLength(2);
+    });
+
+    const downloadBtns = screen.getAllByRole("button", { name: "Tải xuống" });
+    if (!downloadBtns[0]) throw new Error("Expected download button");
+    fireEvent.click(downloadBtns[0]);
+    await waitFor(() => {
+      expect(getBackendSpy).toHaveBeenCalled();
+      expect(zipSpy).toHaveBeenCalledWith(
+        "2ad98fcb-2f40-4444-8888-111111111111",
+        "Tập 1 - Hiên Gỗ",
+        expect.objectContaining({ baseUrl: "http://127.0.0.1:23262" }),
+      );
     });
 
     expect(screen.getByRole("columnheader", { name: "Thời gian xuất bản" })).toBeInTheDocument();

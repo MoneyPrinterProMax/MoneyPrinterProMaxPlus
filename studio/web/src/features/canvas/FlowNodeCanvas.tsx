@@ -73,6 +73,8 @@ interface FlowNodeCanvasProps {
   onSwapTake: (slotIndex: number, filename: string) => Promise<void>;
   onOpenFullPreview: () => void;
   onExportFinal: () => void;
+  onDownloadExportZip?: () => void;
+  downloadingZip?: boolean;
   onOpenNle: () => void;
 }
 
@@ -159,6 +161,8 @@ export function FlowNodeCanvas({
   onSwapTake,
   onOpenFullPreview,
   onExportFinal,
+  onDownloadExportZip,
+  downloadingZip = false,
   onOpenNle,
 }: FlowNodeCanvasProps) {
   const slots = timeline.flow_slots ?? [];
@@ -1410,6 +1414,18 @@ export function FlowNodeCanvas({
                 Xuất MP4
               </AppButton>
             </div>
+            {timeline.last_task_id && onDownloadExportZip && (
+              <AppButton
+                size="sm"
+                variant="secondary"
+                fullWidth
+                loading={downloadingZip}
+                iconLeft={<Download className="size-3.5" />}
+                onClick={onDownloadExportZip}
+              >
+                Tải xuống
+              </AppButton>
+            )}
             {slots.length === 0 && timeline.v1_clips.length > 0 && (
               <AppButton size="sm" variant="secondary" fullWidth onClick={onOpenNle}>
                 Bàn cắt NLE ({timeline.v1_clips.length} clip)

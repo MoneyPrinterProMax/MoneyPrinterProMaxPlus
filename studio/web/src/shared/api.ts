@@ -830,6 +830,12 @@ export interface CompilePlanResponse {
   suggested_local_materials: string[];
 }
 
+export interface PlatformCopyItem {
+  title: string;
+  description: string;
+  hashtags: string[];
+}
+
 export interface PublishDraft {
   platforms: Array<"youtube" | "facebook">;
   title: string;
@@ -840,6 +846,7 @@ export interface PublishDraft {
   facebook_page_id: string;
   facebook_mode: "auto" | "reels" | "video";
   video_file: string;
+  platform_copy?: Partial<Record<"youtube" | "facebook", PlatformCopyItem>>;
   staged_by: string;
   staged_at: number;
 }
@@ -1079,6 +1086,27 @@ export const transformIngredientAsset = (
 ) =>
   apiRequest<{ ingredient: StudioIngredient; asset: IngredientAsset }>(
     `/api/studio/ingredients/${encodeURIComponent(ingredientId)}/assets/${encodeURIComponent(assetId)}/transform`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+
+export const saveTaskPublishDraft = (
+  taskId: string,
+  payload: {
+    platforms: Array<"youtube" | "facebook">;
+    title: string;
+    description: string;
+    tags: string[];
+    youtube_privacy?: "private" | "unlisted" | "public";
+    youtube_made_for_kids?: boolean | null;
+    facebook_page_id?: string;
+    facebook_mode?: "auto" | "reels" | "video";
+    video_file?: string;
+    platform_copy?: Partial<Record<"youtube" | "facebook", PlatformCopyItem>>;
+    staged_by?: string;
+  },
+) =>
+  apiRequest<{ link: TaskProjectLink; publish_draft: PublishDraft | null }>(
+    `/api/studio/tasks/${encodeURIComponent(taskId)}/publish-draft`,
     { method: "POST", body: JSON.stringify(payload) },
   );
 
@@ -1329,7 +1357,15 @@ export interface TimelineSequence {
   v1_layout: TimelineV1LayoutSlot[];
   total_duration: number;
   last_task_id: string;
+  preview_task_id?: string;
   preview_filename: string;
+  exported_video_filename?: string;
+  exported_thumbnail_filename?: string;
+  exported_video_url?: string;
+  exported_thumbnail_url?: string;
+  exported_at?: number;
+  exported_size_bytes?: number;
+  exported_duration_sec?: number;
   continuity?: ContinuityAuditReport;
   created_at: number;
   updated_at: number;
@@ -1352,6 +1388,13 @@ export interface TimelineSummary {
   total_duration: number;
   strict_continuity: boolean;
   last_task_id: string;
+  exported_video_filename?: string;
+  exported_thumbnail_filename?: string;
+  exported_video_url?: string;
+  exported_thumbnail_url?: string;
+  exported_at?: number;
+  exported_size_bytes?: number;
+  exported_duration_sec?: number;
   created_at: number;
   updated_at: number;
 }
@@ -1808,6 +1851,9 @@ export const renderTimeline = (
     state: number;
     progress: number;
     overall_continuity_score: number;
+    video_url?: string;
+    thumbnail_url?: string;
+    preview_url?: string;
   }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/render`, {
     method: "POST",
     body: JSON.stringify(payload ?? {}),
@@ -1821,6 +1867,9 @@ export const concatTimelineCloud = (timelineId: string, wait = false) =>
     state: number;
     progress: number;
     overall_continuity_score: number;
+    video_url?: string;
+    thumbnail_url?: string;
+    preview_url?: string;
   }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/concat-cloud`, {
     method: "POST",
     body: JSON.stringify({ wait }),

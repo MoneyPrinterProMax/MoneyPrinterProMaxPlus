@@ -142,6 +142,12 @@ class IngredientAssetTransformRequest(BaseModel):
     keep_history: bool = True
 
 
+class PlatformCopyDraft(BaseModel):
+    title: str = Field(default="", max_length=255)
+    description: str = Field(default="", max_length=5000)
+    hashtags: list[str] = Field(default_factory=list, max_length=30)
+
+
 class TaskPublishDraftRequest(BaseModel):
     platforms: list[str] = Field(min_length=1, max_length=2)
     title: str = Field(default="", max_length=255)
@@ -152,6 +158,7 @@ class TaskPublishDraftRequest(BaseModel):
     facebook_page_id: str = Field(default="", max_length=128)
     facebook_mode: str = Field(default="auto", max_length=32)
     video_file: str = Field(default="", max_length=1024)
+    platform_copy: dict[str, PlatformCopyDraft] = Field(default_factory=dict)
     staged_by: str = Field(default="mcp", max_length=64)
 
 

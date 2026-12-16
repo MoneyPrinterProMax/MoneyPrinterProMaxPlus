@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Check,
+  Download,
   Eye,
   Film,
   PanelLeft,
@@ -57,7 +58,12 @@ import {
   type TimelineV2Clip,
   uploadFlowInboxFiles,
 } from "../../shared/api";
-import { type BackendInfo, getBackendInfo, resolveMediaSrc } from "../../shared/tauri";
+import {
+  type BackendInfo,
+  downloadTaskExportZip,
+  getBackendInfo,
+  resolveMediaSrc,
+} from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
 import { CanvasBinPanel } from "./CanvasBinPanel";
@@ -169,6 +175,7 @@ export function CanvasEditorPage({
   const [autoBuilding, setAutoBuilding] = useState(false);
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
   const [lastRenderedTaskId, setLastRenderedTaskId] = useState<string | null>(null);
+  const [downloadingZip, setDownloadingZip] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [confirmDeleteVideo, setConfirmDeleteVideo] = useState(false);
   const [editingVideoName, setEditingVideoName] = useState(false);
@@ -821,6 +828,9 @@ export function CanvasEditorPage({
           wait: false,
         });
         void queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
+        void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
+        void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+        void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
         void queryClient.invalidateQueries({ queryKey: ["studio-worker-status"] });
         void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
         toast.success("Đã đẩy lệnh sang Worker Windows");
@@ -834,14 +844,22 @@ export function CanvasEditorPage({
       const refreshed = await fetchTimeline(renderTarget.id, true);
       lastRemoteUpdatedAtRef.current = refreshed.timeline.updated_at;
       setDraft(refreshed.timeline);
-      setLastRenderedTaskId(res.task_id);
+      if (quality === "final") {
+        setLastRenderedTaskId(res.task_id);
+      }
       void queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
       void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
       toast.success(quality === "preview" ? "Đã xuất bản xem thử" : "Đã xuất video hoàn chỉnh");
       if (backendInfo) {
-        setPreviewVideoUrl(
-          resolveMediaSrc(`/tasks/${encodeURIComponent(res.task_id)}/final-1.mp4`, backendInfo),
-        );
+        const mediaPath =
+          quality === "preview"
+            ? res.preview_url || `/tasks/${encodeURIComponent(res.task_id)}/final-1.mp4`
+            : refreshed.timeline.exported_video_url ||
+              `/tasks/${encodeURIComponent(res.task_id)}/final-1.mp4`;
+        setPreviewVideoUrl(resolveMediaSrc(mediaPath, backendInfo));
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Xuất video thất bại");
@@ -870,17 +888,36 @@ export function CanvasEditorPage({
       setDraft(refreshed.timeline);
       setLastRenderedTaskId(res.task_id);
       void queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
       void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
       toast.success("Đã ghép nhanh MP4 trên Cloud");
       if (backendInfo) {
-        setPreviewVideoUrl(
-          resolveMediaSrc(`/tasks/${encodeURIComponent(res.task_id)}/final-1.mp4`, backendInfo),
-        );
+        const mediaPath =
+          refreshed.timeline.exported_video_url ||
+          `/tasks/${encodeURIComponent(res.task_id)}/final-1.mp4`;
+        setPreviewVideoUrl(resolveMediaSrc(mediaPath, backendInfo));
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Ghép nhanh Cloud thất bại");
     } finally {
       setRendering(false);
+    }
+  }
+
+  async function handleDownloadExportZip(taskIdOverride?: string) {
+    if (!draft || !backendInfo || downloadingZip) return;
+    const targetTaskId = taskIdOverride || lastRenderedTaskId || draft.last_task_id;
+    if (!targetTaskId) return;
+    setDownloadingZip(true);
+    try {
+      await downloadTaskExportZip(targetTaskId, draft.name, backendInfo);
+      toast.success("Đã tải xuống gói ZIP");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Tải xuống gói ZIP thất bại");
+    } finally {
+      setDownloadingZip(false);
     }
   }
 
@@ -1516,22 +1553,36 @@ export function CanvasEditorPage({
             ))}
 
           {draft.last_task_id && backendInfo && (
-            <AppButton
-              size="sm"
-              variant="ghost"
-              aria-label="Mở video đã xuất"
-              title="Mở video đã xuất"
-              iconLeft={<Eye className="size-3.5" />}
-              onClick={() => {
-                setLastRenderedTaskId(draft.last_task_id);
-                setPreviewVideoUrl(
-                  resolveMediaSrc(
-                    `/tasks/${encodeURIComponent(draft.last_task_id)}/final-1.mp4`,
-                    backendInfo,
-                  ),
-                );
-              }}
-            />
+            <>
+              <AppButton
+                size="sm"
+                variant="ghost"
+                aria-label="Mở video đã xuất"
+                title="Mở video đã xuất"
+                iconLeft={<Eye className="size-3.5" />}
+                onClick={() => {
+                  setLastRenderedTaskId(draft.last_task_id);
+                  setPreviewVideoUrl(
+                    resolveMediaSrc(
+                      draft.exported_video_url ||
+                        `/tasks/${encodeURIComponent(draft.last_task_id)}/final-1.mp4`,
+                      backendInfo,
+                    ),
+                  );
+                }}
+              />
+              <AppButton
+                size="sm"
+                variant="outline"
+                loading={downloadingZip}
+                aria-label="Tải xuống"
+                title="Tải xuống gói ZIP (MP4 + thumbnail + metadata)"
+                iconLeft={<Download className="size-3.5" />}
+                onClick={() => void handleDownloadExportZip(draft.last_task_id)}
+              >
+                Tải xuống
+              </AppButton>
+            </>
           )}
 
           <AppButton
@@ -1679,6 +1730,8 @@ export function CanvasEditorPage({
               onSwapTake={handleSwapTake}
               onOpenFullPreview={() => setFullPreviewOpen(true)}
               onExportFinal={() => void handleRender("final")}
+              onDownloadExportZip={() => void handleDownloadExportZip(draft.last_task_id)}
+              downloadingZip={downloadingZip}
               onOpenNle={() => setWorkspaceMode("nle")}
             />
           </div>
@@ -1990,17 +2043,28 @@ export function CanvasEditorPage({
         footer={
           <div className="flex w-full items-center justify-between gap-2">
             {lastRenderedTaskId || draft.last_task_id ? (
-              <AppButton
-                size="sm"
-                variant="outline"
-                iconLeft={<Share2 className="size-3.5" />}
-                onClick={() => {
-                  setPreviewVideoUrl(null);
-                  setPublishOpen(true);
-                }}
-              >
-                Đăng lên kênh
-              </AppButton>
+              <div className="flex flex-wrap items-center gap-2">
+                <AppButton
+                  size="sm"
+                  variant="outline"
+                  iconLeft={<Share2 className="size-3.5" />}
+                  onClick={() => {
+                    setPreviewVideoUrl(null);
+                    setPublishOpen(true);
+                  }}
+                >
+                  Đăng lên kênh
+                </AppButton>
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  loading={downloadingZip}
+                  iconLeft={<Download className="size-3.5" />}
+                  onClick={() => void handleDownloadExportZip()}
+                >
+                  Tải xuống
+                </AppButton>
+              </div>
             ) : (
               <span />
             )}

@@ -61,9 +61,15 @@ def _execute_claimed_job(client: httpx.Client, worker_id: str, job: dict[str, An
         local_video = Path(str(res.get("video_path") or ""))
         out_keys: list[str] = []
         if local_video.is_file() and r2_storage.is_r2_enabled():
-            r2_key = r2_storage.build_r2_key("task", str(job["task_id"] or res["task_id"]), local_video.name)
-            r2_storage.upload_file(local_video, r2_key, category="task", entity_id=str(job["task_id"] or res["task_id"]))
+            target_tid = str(job["task_id"] or res["task_id"])
+            r2_key = r2_storage.build_r2_key("task", target_tid, local_video.name)
+            r2_storage.upload_file(local_video, r2_key, category="task", entity_id=target_tid)
             out_keys.append(r2_key)
+            local_thumb = local_video.parent / "thumbnail-1.jpg"
+            if local_thumb.is_file():
+                thumb_key = r2_storage.build_r2_key("task", target_tid, local_thumb.name)
+                r2_storage.upload_file(local_thumb, thumb_key, category="task", entity_id=target_tid)
+                out_keys.append(thumb_key)
         tl = timeline_store.get_timeline(timeline_id, run_audit=False)
         _api_call(
             client,

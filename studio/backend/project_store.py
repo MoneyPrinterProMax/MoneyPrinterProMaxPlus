@@ -635,6 +635,19 @@ def _sanitize_publish_draft(raw: Any) -> dict[str, Any] | None:
         fb_mode = "auto"
     tags = _normalize_str_list(raw.get("tags") or [], 30)
     made_for_kids = raw.get("youtube_made_for_kids")
+    raw_copy = raw.get("platform_copy")
+    platform_copy: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_copy, dict):
+        for plat_key in ("youtube", "facebook"):
+            entry = raw_copy.get(plat_key)
+            if not isinstance(entry, dict):
+                continue
+            entry_tags = _normalize_str_list(entry.get("hashtags") or [], 30)
+            platform_copy[plat_key] = {
+                "title": str(entry.get("title") or "").strip()[:255],
+                "description": str(entry.get("description") or "").strip()[:5000],
+                "hashtags": [t.lstrip("#")[:64] for t in entry_tags if t.lstrip("#")],
+            }
     return {
         "platforms": dedup_platforms,
         "title": str(raw.get("title") or "").strip()[:255],
@@ -645,6 +658,7 @@ def _sanitize_publish_draft(raw: Any) -> dict[str, Any] | None:
         "facebook_page_id": str(raw.get("facebook_page_id") or "").strip()[:128],
         "facebook_mode": fb_mode,
         "video_file": str(raw.get("video_file") or "").strip()[:1024],
+        "platform_copy": platform_copy,
         "staged_by": str(raw.get("staged_by") or "mcp").strip()[:64] or "mcp",
         "staged_at": float(raw.get("staged_at") or time.time()),
     }

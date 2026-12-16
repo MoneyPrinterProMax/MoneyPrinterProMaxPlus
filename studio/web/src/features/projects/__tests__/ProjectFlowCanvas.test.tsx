@@ -171,6 +171,10 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
         total_duration: 32,
         strict_continuity: true,
         last_task_id: "task_done_1",
+        exported_video_filename: "final-1.mp4",
+        exported_thumbnail_filename: "thumbnail-1.jpg",
+        exported_video_url: "/tasks/task_done_1/final-1.mp4",
+        exported_thumbnail_url: "/tasks/task_done_1/thumbnail-1.jpg",
         created_at: 10,
         updated_at: 20,
       },
@@ -220,13 +224,22 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     const onOpenTimeline = vi.fn();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
+    const zipSpy = vi.spyOn(tauri, "downloadTaskExportZip").mockResolvedValue(undefined);
+    const localBackend = {
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local" as const,
+      isRemote: false,
+    };
+
     render(
       <QueryClientProvider client={client}>
         <ProjectVideosPage
           serverId="local"
           project={SAMPLE_PROJECT}
           ingredients={[SAMPLE_INGREDIENT]}
-          backendInfo={null}
+          backendInfo={localBackend}
           onBackToProjects={vi.fn()}
           onOpenTimeline={onOpenTimeline}
           onEditProject={vi.fn()}
@@ -235,6 +248,16 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
         />
       </QueryClientProvider>,
     );
+
+    const thumbImg = await screen.findByAltText("Video đã xuất");
+    expect(thumbImg).toHaveAttribute(
+      "src",
+      "http://127.0.0.1:23262/tasks/task_done_1/thumbnail-1.jpg",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Tải xuống" }));
+    await waitFor(() => {
+      expect(zipSpy).toHaveBeenCalledWith("task_done_1", "Video đã xuất", localBackend);
+    });
 
     await waitFor(() => {
       expect(screen.getByText("Video đã xuất")).toBeInTheDocument();

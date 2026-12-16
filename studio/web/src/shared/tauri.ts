@@ -427,6 +427,11 @@ export function resolveMediaSrc(pathOrUrl: string, backend: BackendInfo): string
   if (/^[a-zA-Z]:[\\/]/.test(trimmed)) {
     return "";
   }
+  if (trimmed.startsWith("r2://tasks/")) {
+    const rest = trimmed.slice("r2://tasks/".length).replace(/^\/+/, "");
+    const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
+    return appendStudioToken(`${base}/tasks/${rest}`, backend.token);
+  }
   const normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
   const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
   return appendStudioToken(`${base}${normalizedPath}`, backend.token);
@@ -462,25 +467,60 @@ export function resolveDownloadUrl(pathOrUrl: string, backend: BackendInfo): str
   return appendStudioToken(`${base}/api/v1/download/${rel}`, backend.token);
 }
 
+function slugifyDownloadName(raw: string): string {
+  const ascii = raw
+    .trim()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "d")
+    .toLowerCase();
+  return (
+    ascii
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 80) || "video"
+  );
+}
+
+function parseContentDispositionFilename(header: string | null): string {
+  if (!header) return "";
+  const match = /filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i.exec(header);
+  if (!match?.[1]) return "";
+  try {
+    return decodeURIComponent(match[1].trim());
+  } catch {
+    return match[1].trim();
+  }
+}
+
 /**
  * Fetch an authenticated media/image file and trigger a same-origin `blob:` save without navigating the window.
  */
-export async function downloadMediaFile(url: string, filename: string): Promise<void> {
+export async function downloadMediaFile(
+  url: string,
+  filename: string,
+  headers?: Record<string, string>,
+): Promise<void> {
   const cleanUrl = url.trim();
   const cleanName = filename.trim() || "download";
   if (!cleanUrl) {
     throw new Error("Không tìm thấy đường dẫn tệp để tải xuống");
   }
-  const response = await fetch(cleanUrl, { credentials: "include" });
+  const response = await fetch(cleanUrl, {
+    credentials: "include",
+    ...(headers ? { headers } : {}),
+  });
   if (!response.ok) {
     throw new Error(`Không thể tải tệp (HTTP ${response.status})`);
   }
+  const serverName = parseContentDispositionFilename(response.headers.get("content-disposition"));
   const blob = await response.blob();
   const blobUrl = URL.createObjectURL(blob);
   try {
     const link = document.createElement("a");
     link.href = blobUrl;
-    link.download = cleanName;
+    link.download = serverName || cleanName;
     link.rel = "noopener";
     document.body.appendChild(link);
     link.click();
@@ -488,6 +528,27 @@ export async function downloadMediaFile(url: string, filename: string): Promise<
   } finally {
     window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
   }
+}
+
+/**
+ * Download `<slug>.zip` containing final MP4, thumbnail-1.jpg, and YT/FB metadata.md.
+ */
+export async function downloadTaskExportZip(
+  taskId: string,
+  fallbackTitle: string,
+  backend: BackendInfo,
+): Promise<void> {
+  const cleanTaskId = taskId.trim();
+  if (!cleanTaskId) {
+    throw new Error("Chưa có video đã xuất để tải xuống");
+  }
+  const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
+  const url = `${base}/api/studio/tasks/${encodeURIComponent(cleanTaskId)}/export-zip`;
+  const headers: Record<string, string> = {};
+  if (backend.token) {
+    headers["x-studio-token"] = backend.token;
+  }
+  await downloadMediaFile(url, `${slugifyDownloadName(fallbackTitle)}.zip`, headers);
 }
 
 export async function startWindowDrag(): Promise<void> {}

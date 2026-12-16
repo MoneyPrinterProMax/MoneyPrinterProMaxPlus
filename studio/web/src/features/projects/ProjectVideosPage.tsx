@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Check,
+  Download,
   ExternalLink,
   Eye,
   FolderOpen,
@@ -36,7 +37,12 @@ import {
   type TimelineSummary,
 } from "../../shared/api";
 import { formatDateTime, resolveTaskTimestamp } from "../../shared/dateTime";
-import { type BackendInfo, openExternalUrl, resolveMediaSrc } from "../../shared/tauri";
+import {
+  type BackendInfo,
+  downloadTaskExportZip,
+  openExternalUrl,
+  resolveMediaSrc,
+} from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { FlowIngredientPicker } from "../canvas/FlowIngredientPicker";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
@@ -84,7 +90,9 @@ interface ProjectVideoRow {
   publishLabel: string;
   publishVariant: AppBadgeVariant;
   publishLinks: Array<{ platform: string; url: string }>;
+  exportTaskId: string;
   videoSrc: string;
+  thumbnailSrc: string;
   updatedAt: number;
 }
 
@@ -118,6 +126,11 @@ function buildVideoRow(
       statusVariant = "warning";
       progress = Math.max(10, Math.min(99, Number(task.progress) || 0));
     }
+  } else if (tl?.exported_video_url) {
+    statusLabel = "Hoàn tất";
+    statusVariant = "success";
+    progress = 100;
+    isDone = true;
   } else if (slotsCount > 0) {
     if (matchedCount >= slotsCount) {
       statusLabel = "Đủ cảnh";
@@ -161,8 +174,13 @@ function buildVideoRow(
     publishVariant = "default";
   }
 
-  const rawVideo = task?.videos?.[0] ?? task?.combined_videos?.[0];
+  const exportTaskId = tl?.last_task_id || task?.task_id || "";
+  const rawVideo = tl?.exported_video_url || task?.videos?.[0] || task?.combined_videos?.[0] || "";
   const videoSrc = rawVideo && backendInfo ? resolveMediaSrc(rawVideo, backendInfo) : "";
+  const thumbnailSrc =
+    tl?.exported_thumbnail_url && backendInfo
+      ? resolveMediaSrc(tl.exported_thumbnail_url, backendInfo)
+      : "";
 
   const duration = Math.round(tl?.total_duration || tl?.target_duration_sec || 0);
   const aspect = tl?.aspect || String(task?.params?.video_aspect || "9:16");
@@ -192,7 +210,9 @@ function buildVideoRow(
     publishLabel,
     publishVariant,
     publishLinks: successLinks,
+    exportTaskId,
     videoSrc,
+    thumbnailSrc,
     updatedAt,
   };
 }
@@ -218,7 +238,13 @@ export function ProjectVideosPage({
   const [renameBusyKey, setRenameBusyKey] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [deleteBusyKey, setDeleteBusyKey] = useState<string | null>(null);
-  const [previewRow, setPreviewRow] = useState<{ title: string; src: string } | null>(null);
+  const [previewRow, setPreviewRow] = useState<{
+    title: string;
+    src: string;
+    exportTaskId: string;
+    rowKey: string;
+  } | null>(null);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [publishTarget, setPublishTarget] = useState<ProjectVideoRow | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -377,6 +403,19 @@ export function ProjectVideosPage({
   function cancelRenameRow() {
     setEditingKey(null);
     setEditingTitle("");
+  }
+
+  async function handleDownloadZip(taskId: string, title: string, key: string) {
+    if (!backendInfo || !taskId || downloadingKey) return;
+    setDownloadingKey(key);
+    try {
+      await downloadTaskExportZip(taskId, title, backendInfo);
+      toast.success("Đã tải xuống gói ZIP");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Tải xuống gói ZIP thất bại");
+    } finally {
+      setDownloadingKey(null);
+    }
   }
 
   async function handleSaveRowTitle(row: ProjectVideoRow) {
@@ -614,7 +653,14 @@ export function ProjectVideosPage({
                               </div>
                             </div>
                           ) : (
-                            <div className="flex items-start justify-between gap-1.5 md:justify-start">
+                            <div className="flex items-start justify-between gap-2 md:justify-start">
+                              {row.thumbnailSrc && (
+                                <img
+                                  src={row.thumbnailSrc}
+                                  alt={row.title}
+                                  className="h-11 w-7 shrink-0 rounded-[5px] border border-border object-cover"
+                                />
+                              )}
                               {timelineRow ? (
                                 <button
                                   type="button"
@@ -718,10 +764,28 @@ export function ProjectVideosPage({
                                 variant="outline"
                                 iconLeft={<Eye className="size-3.5" />}
                                 onClick={() =>
-                                  setPreviewRow({ title: row.title, src: row.videoSrc })
+                                  setPreviewRow({
+                                    title: row.title,
+                                    src: row.videoSrc,
+                                    exportTaskId: row.exportTaskId,
+                                    rowKey: row.key,
+                                  })
                                 }
                               >
                                 Xem
+                              </AppButton>
+                            )}
+                            {row.isDone && row.exportTaskId && backendInfo && (
+                              <AppButton
+                                size="sm"
+                                variant="outline"
+                                loading={downloadingKey === row.key}
+                                iconLeft={<Download className="size-3.5" />}
+                                onClick={() =>
+                                  void handleDownloadZip(row.exportTaskId, row.title, row.key)
+                                }
+                              >
+                                Tải xuống
                               </AppButton>
                             )}
                             {row.task && row.task.state === 1 && row.videoSrc && (
@@ -764,9 +828,30 @@ export function ProjectVideosPage({
         size="md"
         title={previewRow?.title ?? ""}
         footer={
-          <AppButton size="sm" variant="secondary" onClick={() => setPreviewRow(null)}>
-            Đóng
-          </AppButton>
+          <div className="flex w-full items-center justify-between gap-2">
+            {previewRow?.exportTaskId && backendInfo ? (
+              <AppButton
+                size="sm"
+                variant="primary"
+                loading={downloadingKey === previewRow.rowKey}
+                iconLeft={<Download className="size-3.5" />}
+                onClick={() =>
+                  void handleDownloadZip(
+                    previewRow.exportTaskId,
+                    previewRow.title,
+                    previewRow.rowKey,
+                  )
+                }
+              >
+                Tải xuống
+              </AppButton>
+            ) : (
+              <span />
+            )}
+            <AppButton size="sm" variant="secondary" onClick={() => setPreviewRow(null)}>
+              Đóng
+            </AppButton>
+          </div>
         }
       >
         {previewRow && (

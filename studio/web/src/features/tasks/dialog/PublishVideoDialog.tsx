@@ -6,6 +6,7 @@ import {
   Download,
   ExternalLink,
   RefreshCw,
+  Save,
   Share2,
   Sparkles,
 } from "lucide-react";
@@ -24,12 +25,14 @@ import {
   type ProjectSocialDefaults,
   type PublishDraft,
   publishTaskVideo,
+  saveTaskPublishDraft,
   type TaskStatusRecord,
   type TaskVideoPayload,
 } from "../../../shared/api";
 import { CROSS_POST_STATE_VI, VI } from "../../../shared/i18n";
 import {
   type BackendInfo,
+  downloadTaskExportZip,
   getBackendInfo,
   openExternalUrl,
   resolveDownloadUrl,
@@ -102,6 +105,8 @@ export function PublishVideoDialog({
   const [submitting, setSubmitting] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [quickBusy, setQuickBusy] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
   const [copiedQuick, setCopiedQuick] = useState(false);
 
   const [useYoutube, setUseYoutube] = useState(false);
@@ -197,6 +202,7 @@ export function PublishVideoDialog({
         const draftTags = activeDraft.tags ?? projectSocialDefaults?.default_hashtags ?? [];
         const hasYt = activeDraft.platforms.includes("youtube");
         const hasFb = activeDraft.platforms.includes("facebook");
+        const fbCopyDesc = activeDraft.platform_copy?.facebook?.description?.trim() ?? "";
         setTitle((activeDraft.title || initialSubject).slice(0, 100));
         setDescription(activeDraft.description || "");
         setTagsText(formatTagsInput(draftTags));
@@ -207,6 +213,10 @@ export function PublishVideoDialog({
         setFbMode(activeDraft.facebook_mode ?? "auto");
         setVideoFile(activeDraft.video_file || videoOptions[0]?.value || "");
         setAiPlatform(hasFb && !hasYt ? "facebook_reels" : "youtube_shorts");
+        if (fbCopyDesc && fbCopyDesc !== (activeDraft.description || "").trim()) {
+          setUseCustomFbCopy(true);
+          setFbDescriptionOverride(fbCopyDesc);
+        }
       } else {
         const defaultTags = projectSocialDefaults?.default_hashtags ?? [];
         setTitle(initialSubject.slice(0, 100));
@@ -413,6 +423,65 @@ export function PublishVideoDialog({
     }
   }
 
+  function buildDraftPayload() {
+    const selectedPlatforms: Array<"youtube" | "facebook"> = [];
+    if (useYoutube) selectedPlatforms.push("youtube");
+    if (useFacebook) selectedPlatforms.push("facebook");
+    if (selectedPlatforms.length === 0) {
+      selectedPlatforms.push("youtube", "facebook");
+    }
+    const cleanTitle = title.trim().slice(0, 100);
+    const cleanDesc = description.trim();
+    const fbDesc =
+      useCustomFbCopy && fbDescriptionOverride.trim() ? fbDescriptionOverride.trim() : cleanDesc;
+    return {
+      platforms: selectedPlatforms,
+      title: cleanTitle,
+      description: cleanDesc,
+      tags: parsedTags,
+      youtube_privacy: ytPrivacy as "private" | "unlisted" | "public",
+      youtube_made_for_kids: socialQuery.data?.youtube.made_for_kids ?? false,
+      facebook_page_id: fbPageId,
+      facebook_mode: fbMode as "auto" | "reels" | "video",
+      video_file: videoFile,
+      platform_copy: {
+        youtube: { title: cleanTitle, description: cleanDesc, hashtags: parsedTags },
+        facebook: { title: cleanTitle, description: fbDesc, hashtags: parsedTags },
+      },
+      staged_by: "ui",
+    };
+  }
+
+  async function handleSaveDraft() {
+    if (!taskId || savingDraft) return;
+    setSavingDraft(true);
+    try {
+      await saveTaskPublishDraft(taskId, buildDraftPayload());
+      void queryClient.invalidateQueries({ queryKey: ["studio-task-links", serverId] });
+      void queryClient.invalidateQueries({ queryKey: ["publish-task-live", serverId, taskId] });
+      toast.success("Đã lưu nháp nội dung đăng");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể lưu nháp");
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
+  async function handleDownloadExportZip() {
+    if (!taskId || downloadingZip) return;
+    setDownloadingZip(true);
+    try {
+      const info = backendInfo ?? (await getBackendInfo());
+      setBackendInfo(info);
+      await downloadTaskExportZip(taskId, title.trim() || "video", info);
+      toast.success("Đã tải xuống gói ZIP");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Tải xuống gói ZIP thất bại");
+    } finally {
+      setDownloadingZip(false);
+    }
+  }
+
   async function handleSubmit(onlyPlatforms?: DirectPublishPlatform[]) {
     if (!taskId) return;
     const platforms: DirectPublishPlatform[] = [];
@@ -438,6 +507,7 @@ export function PublishVideoDialog({
     setSubmitting(true);
     try {
       terminalNotifiedRef.current = null;
+      await saveTaskPublishDraft(taskId, buildDraftPayload()).catch(() => undefined);
       await publishTaskVideo(taskId, {
         platforms,
         title: title.trim().slice(0, 100),
@@ -477,6 +547,16 @@ export function PublishVideoDialog({
           <AppButton variant="secondary" onClick={onClose}>
             {VI.closeLabel}
           </AppButton>
+          {taskId && (
+            <AppButton
+              variant="outline"
+              loading={savingDraft}
+              iconLeft={<Save className="size-3.5" />}
+              onClick={() => void handleSaveDraft()}
+            >
+              Lưu nháp
+            </AppButton>
+          )}
           {!neitherConnected && (
             <AppButton
               variant="primary"
@@ -843,15 +923,15 @@ export function PublishVideoDialog({
             >
               {copiedQuick ? "Đã chép" : "Chép nội dung"}
             </AppButton>
-            {downloadHref && (
+            {taskId && (
               <AppButton
                 size="sm"
                 variant="outline"
-                href={downloadHref}
-                download
+                loading={downloadingZip}
                 iconLeft={<Download className="size-3.5" />}
+                onClick={() => void handleDownloadExportZip()}
               >
-                Tải MP4
+                Tải xuống
               </AppButton>
             )}
             {typeof navigator !== "undefined" && typeof navigator.share === "function" && (

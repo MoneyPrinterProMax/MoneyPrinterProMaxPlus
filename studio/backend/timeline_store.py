@@ -445,6 +445,22 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         raw_flash = (project_defaults or {}).get("flash_hook_sec", 0.0)
     flash_hook_sec = round(_clamp_num(raw_flash, 0.0, 0.0, 1.5), 2)
 
+    last_task_id = str(raw.get("last_task_id") or "").strip()[:128]
+    exported_video_filename = str(raw.get("exported_video_filename") or "").strip()[:128]
+    if last_task_id and not exported_video_filename:
+        exported_video_filename = "final-1.mp4"
+    exported_thumbnail_filename = str(raw.get("exported_thumbnail_filename") or "").strip()[:128]
+    exported_video_url = (
+        f"/tasks/{quote(last_task_id, safe='')}/{quote(exported_video_filename, safe='')}"
+        if last_task_id and exported_video_filename
+        else ""
+    )
+    exported_thumbnail_url = (
+        f"/tasks/{quote(last_task_id, safe='')}/{quote(exported_thumbnail_filename, safe='')}"
+        if last_task_id and exported_thumbnail_filename
+        else ""
+    )
+
     return {
         "id": tl_id,
         "project_id": str(raw.get("project_id") or "default").strip()[:64] or "default",
@@ -474,8 +490,16 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         "flow_slots": flow_slots,
         "v1_layout": v1_layout,
         "total_duration": round(max_other, 3),
-        "last_task_id": str(raw.get("last_task_id") or "").strip()[:128],
+        "last_task_id": last_task_id,
+        "preview_task_id": str(raw.get("preview_task_id") or "").strip()[:128],
         "preview_filename": str(raw.get("preview_filename") or "").strip()[:128],
+        "exported_video_filename": exported_video_filename,
+        "exported_thumbnail_filename": exported_thumbnail_filename,
+        "exported_video_url": exported_video_url,
+        "exported_thumbnail_url": exported_thumbnail_url,
+        "exported_at": float(raw.get("exported_at") or 0.0),
+        "exported_size_bytes": max(0, int(raw.get("exported_size_bytes") or 0)),
+        "exported_duration_sec": round(max(0.0, float(raw.get("exported_duration_sec") or 0.0)), 2),
         "created_at": float(raw.get("created_at") or now),
         "updated_at": float(raw.get("updated_at") or now),
     }
@@ -556,6 +580,13 @@ def list_timelines(project_id: str = "") -> list[dict[str, Any]]:
                 "total_duration": tl["total_duration"],
                 "strict_continuity": tl["strict_continuity"],
                 "last_task_id": tl["last_task_id"],
+                "exported_video_filename": tl["exported_video_filename"],
+                "exported_thumbnail_filename": tl["exported_thumbnail_filename"],
+                "exported_video_url": tl["exported_video_url"],
+                "exported_thumbnail_url": tl["exported_thumbnail_url"],
+                "exported_at": tl["exported_at"],
+                "exported_size_bytes": tl["exported_size_bytes"],
+                "exported_duration_sec": tl["exported_duration_sec"],
                 "created_at": tl["created_at"],
                 "updated_at": tl["updated_at"],
             }
@@ -1113,17 +1144,35 @@ def synthesize_timeline_beats(
 
 
 def record_timeline_render_result(
-    timeline_id: str, *, task_id: str, preview_filename: str = ""
+    timeline_id: str,
+    *,
+    task_id: str,
+    quality: str = "",
+    preview_filename: str = "",
+    video_filename: str = "final-1.mp4",
+    thumbnail_filename: str = "",
+    size_bytes: int = 0,
+    duration_sec: float = 0.0,
 ) -> None:
-    """Persist the most recent render task_id or preview clip on a Timeline."""
+    """Persist final render artifacts or preview clip on a Timeline without preview overwriting final."""
+    is_preview = quality.strip().lower() == "preview" or (not quality and bool(preview_filename))
     with _timeline_lock(timeline_id):
         try:
             tl = _read_timeline_locked(timeline_id)
         except StudioHttpError:
             return
-        if task_id:
-            tl["last_task_id"] = task_id
-        if preview_filename:
-            tl["preview_filename"] = preview_filename
+        if is_preview:
+            if task_id:
+                tl["preview_task_id"] = task_id
+            if preview_filename:
+                tl["preview_filename"] = preview_filename
+        else:
+            if task_id:
+                tl["last_task_id"] = task_id
+            tl["exported_video_filename"] = (video_filename or "final-1.mp4").strip()[:128]
+            tl["exported_thumbnail_filename"] = thumbnail_filename.strip()[:128]
+            tl["exported_at"] = time.time()
+            tl["exported_size_bytes"] = max(0, int(size_bytes or 0))
+            tl["exported_duration_sec"] = round(max(0.0, float(duration_sec or 0.0)), 2)
         tl["updated_at"] = time.time()
         _write_timeline_locked(timeline_id, tl)

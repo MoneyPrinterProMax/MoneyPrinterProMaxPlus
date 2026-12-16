@@ -325,17 +325,33 @@ def complete_worker_job(job_id: str, body: WorkerCompleteRequest) -> dict[str, A
 
     task_id = str(job.get("task_id") or "")
     timeline_id = str(job.get("timeline_id") or "")
-    r2_uris: list[str] = []
+    try:
+        job_payload = json.loads(job.get("payload_json") or "{}")
+    except ValueError:
+        job_payload = {}
+    job_quality = str((job_payload or {}).get("quality") or "final").strip().lower()
+
+    video_r2_uris: list[str] = []
+    thumb_r2_uri = ""
+    video_filename = "final-1.mp4"
+    thumb_filename = ""
     for raw_key in body.output_r2_keys:
         clean_key = raw_key.strip().lstrip("/")
         if not clean_key:
             continue
-        r2_uris.append(f"r2://{clean_key}")
+        fname = clean_key.rsplit("/", 1)[-1]
+        uri = f"r2://{clean_key}"
+        if fname.lower().endswith((".jpg", ".jpeg", ".png")):
+            thumb_r2_uri = uri
+            thumb_filename = fname
+        else:
+            video_r2_uris.append(uri)
+            video_filename = fname
         r2_storage.record_media_object(
             r2_key=clean_key,
             category="task" if clean_key.startswith("tasks/") else "timeline",
             entity_id=task_id or timeline_id,
-            filename=clean_key.rsplit("/", 1)[-1],
+            filename=fname,
             storage_backend="r2",
         )
 
@@ -345,16 +361,21 @@ def complete_worker_job(job_id: str, body: WorkerCompleteRequest) -> dict[str, A
                 timeline_store.record_timeline_render_result(
                     timeline_id,
                     task_id=task_id,
+                    quality=job_quality,
                     preview_filename=body.preview_filename,
+                    video_filename=video_filename,
+                    thumbnail_filename=thumb_filename,
                 )
             sm.state.update_task(
                 task_id,
                 state=1,
                 progress=100,
-                videos=r2_uris,
-                combined_videos=r2_uris,
+                videos=video_r2_uris,
+                combined_videos=video_r2_uris,
+                thumbnail=thumb_r2_uri,
+                timeline_id=timeline_id,
             )
-            log_buffer.append(task_id, "INFO", f"Worker hoàn tất xuất video ({len(r2_uris)} tệp).")
+            log_buffer.append(task_id, "INFO", f"Worker hoàn tất xuất video ({len(video_r2_uris)} tệp).")
         else:
             sm.state.update_task(
                 task_id,

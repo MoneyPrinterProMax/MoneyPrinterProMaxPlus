@@ -1,0 +1,256 @@
+"""Tests for ASCII slugging, persistent timeline exports, thumbnail extraction, and ZIP export bundles."""
+
+from __future__ import annotations
+
+import io
+import subprocess
+import zipfile
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.config import config
+from app.services import state as sm
+from app.utils import utils
+from studio.backend import continuity, export_bundle, project_store, r2_storage, timeline_store
+from studio.backend.server import create_studio_app
+
+
+@pytest.fixture()
+def export_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    tmp_config = tmp_path / "config.toml"
+    tmp_config.write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("MPT_HOME", str(tmp_path))
+    monkeypatch.setenv("STUDIO_DB_PATH", str(tmp_path / "studio.db"))
+    monkeypatch.delenv("STUDIO_SESSION_TOKEN", raising=False)
+    monkeypatch.delenv("STUDIO_REQUIRE_AUTH", raising=False)
+    monkeypatch.delenv("STUDIO_ENV", raising=False)
+
+    monkeypatch.setattr(config, "root_dir", str(tmp_path))
+    monkeypatch.setattr(config, "config_file", str(tmp_config))
+    return tmp_path
+
+
+def _make_sample_jpeg(path: Path, color: tuple[int, int, int] = (40, 120, 200)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGB", (360, 640), color)
+    img.save(path, format="JPEG", quality=85)
+    return path
+
+
+def _make_sample_mp4(path: Path) -> bool:
+    ffmpeg_bin = utils.get_ffmpeg_binary()
+    if not ffmpeg_bin:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=navy:s=180x320:d=1.2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        timeout=30,
+        **continuity.subprocess_hidden_kwargs(),
+    )
+    return proc.returncode == 0 and path.is_file() and path.stat().st_size > 0
+
+
+def test_slugify_video_filename_vietnamese_ascii() -> None:
+    assert export_bundle.slugify_video_filename("Dọn Nhà Hoang Tua Nhanh") == "don_nha_hoang_tua_nhanh"
+    assert export_bundle.slugify_video_filename("  Đài Phun Nước!! 100% — Tập 1  ") == "dai_phun_nuoc_100_tap_1"
+    assert export_bundle.slugify_video_filename("___") == "video"
+    assert export_bundle.slugify_video_filename("") == "video"
+
+
+def test_preview_render_does_not_overwrite_final_export(export_env: Path) -> None:
+    tl = timeline_store.create_timeline({"name": "Dọn Hiên Cabin Gỗ"})
+    tl_id = tl["id"]
+
+    timeline_store.record_timeline_render_result(
+        tl_id,
+        task_id="task-final-1",
+        quality="final",
+        video_filename="final-1.mp4",
+        thumbnail_filename="thumbnail-1.jpg",
+        size_bytes=4096,
+        duration_sec=30.2,
+    )
+    timeline_store.record_timeline_render_result(
+        tl_id,
+        task_id="tlprev-1",
+        quality="preview",
+        preview_filename="preview_abc.mp4",
+    )
+
+    loaded = timeline_store.get_timeline(tl_id, run_audit=False)
+    assert loaded["last_task_id"] == "task-final-1"
+    assert loaded["exported_video_filename"] == "final-1.mp4"
+    assert loaded["exported_thumbnail_filename"] == "thumbnail-1.jpg"
+    assert loaded["exported_video_url"] == "/tasks/task-final-1/final-1.mp4"
+    assert loaded["exported_thumbnail_url"] == "/tasks/task-final-1/thumbnail-1.jpg"
+    assert loaded["exported_size_bytes"] == 4096
+    assert loaded["exported_duration_sec"] == 30.2
+    assert loaded["preview_task_id"] == "tlprev-1"
+    assert loaded["preview_filename"] == "preview_abc.mp4"
+
+    summaries = timeline_store.list_timelines()
+    summary = next(s for s in summaries if s["id"] == tl_id)
+    assert summary["exported_video_url"] == "/tasks/task-final-1/final-1.mp4"
+    assert summary["exported_thumbnail_url"] == "/tasks/task-final-1/thumbnail-1.jpg"
+
+
+def test_ensure_task_thumbnail_prefers_custom_and_falls_back_to_ffmpeg(export_env: Path) -> None:
+    tl = timeline_store.create_timeline({"name": "Hồ Cá Koi Cổ"})
+    tl_id = tl["id"]
+    inbox_dir = continuity.timeline_dir(tl_id) / "inbox"
+    _make_sample_jpeg(inbox_dir / "thumbnail-ep2.jpg", color=(220, 80, 30))
+
+    fake_video = Path(utils.task_dir("task-custom-thumb")) / "final-1.mp4"
+    fake_video.parent.mkdir(parents=True, exist_ok=True)
+    fake_video.write_bytes(b"fake-mp4")
+
+    thumb = export_bundle.ensure_task_thumbnail("task-custom-thumb", fake_video, timeline_id=tl_id)
+    assert thumb is not None and thumb.is_file()
+    with Image.open(thumb) as img:
+        # Center pixel must match our custom orange-red thumbnail rather than ffmpeg navy video.
+        r, g, b = img.convert("RGB").getpixel((img.width // 2, img.height // 2))
+        assert r > 180 and b < 80
+
+    # Fallback to ffmpeg frame extraction when no custom thumbnail exists.
+    real_video = Path(utils.task_dir("task-ffmpeg-thumb")) / "final-1.mp4"
+    if _make_sample_mp4(real_video):
+        extracted = export_bundle.ensure_task_thumbnail("task-ffmpeg-thumb", real_video, timeline_id="")
+        assert extracted is not None and extracted.is_file()
+        assert extracted.stat().st_size > 0
+        with Image.open(extracted) as img:
+            assert img.format == "JPEG"
+            assert img.size == (180, 320)
+
+
+def test_export_zip_endpoint_with_platform_copy_and_r2_fallback(
+    export_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proj = project_store.create_project(name="Dr Cleaner ASMR", template_id="custom")
+    project_store.update_project(
+        proj["id"],
+        {
+            "social_defaults": {
+                "youtube_privacy": "private",
+                "facebook_mode": "reels",
+                "default_hashtags": ["cleaningasmr", "timelapse", "reels", "shorts", "reelsviral"],
+            }
+        },
+    )
+    tl = timeline_store.create_timeline(
+        {"project_id": proj["id"], "name": "Dọn Nhà Hoang Tập 2", "aspect": "9:16"}
+    )
+    task_id = "task-export-zip-1"
+    timeline_store.record_timeline_render_result(
+        tl["id"],
+        task_id=task_id,
+        quality="final",
+        video_filename="final-1.mp4",
+        thumbnail_filename="thumbnail-1.jpg",
+        size_bytes=1234,
+        duration_sec=29.8,
+    )
+
+    video_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+    thumb_buf = io.BytesIO()
+    Image.new("RGB", (180, 320), (30, 160, 90)).save(thumb_buf, format="JPEG", quality=85)
+    thumb_bytes = thumb_buf.getvalue()
+
+    r2_objects = {
+        r2_storage.build_r2_key("task", task_id, "final-1.mp4"): video_bytes,
+        r2_storage.build_r2_key("task", task_id, "thumbnail-1.jpg"): thumb_bytes,
+    }
+
+    monkeypatch.setattr(r2_storage, "is_r2_enabled", lambda: True)
+
+    def _fake_download(key: str, dest: Path) -> Path:
+        data = r2_objects[key]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        return dest
+
+    monkeypatch.setattr(r2_storage, "download_to_path", _fake_download)
+
+    client = TestClient(create_studio_app(session_token=""))
+
+    sm.state.update_task(
+        task_id,
+        state=1,
+        progress=100,
+        params={"video_subject": "Dọn Nhà Hoang Tập 2", "video_aspect": "9:16"},
+        videos=[f"r2://tasks/{task_id}/final-1.mp4"],
+        combined_videos=[f"r2://tasks/{task_id}/final-1.mp4"],
+        timeline_id=tl["id"],
+    )
+    project_store.link_task_to_project(
+        task_id=task_id,
+        project_id=proj["id"],
+        params_snapshot={"video_subject": "Dọn Nhà Hoang Tập 2", "timeline_id": tl["id"]},
+    )
+    project_store.save_task_publish_draft(
+        task_id,
+        {
+            "platforms": ["youtube", "facebook"],
+            "title": "Dọn Nhà Hoang Tập 2",
+            "description": "Watch this overgrown pond turn spotless #shorts",
+            "tags": ["cleaningasmr", "restoration"],
+            "youtube_privacy": "private",
+            "facebook_mode": "reels",
+            "platform_copy": {
+                "youtube": {
+                    "title": "Abandoned Koi Pond Transformation",
+                    "description": "Full ASMR restoration of a mossy koi pond.",
+                    "hashtags": ["cleaningasmr", "restoration", "reels"],
+                },
+                "facebook": {
+                    "title": "Satisfying Koi Pond Makeover",
+                    "description": "From algae ruin to crystal clear water.",
+                    "hashtags": ["cleaningasmr", "shorts", "reelsviral"],
+                },
+            },
+            "staged_by": "ui",
+        },
+    )
+
+    resp = client.get(f"/api/studio/tasks/{task_id}/export-zip")
+    assert resp.status_code == 200
+    assert resp.headers.get("content-type", "").startswith("application/zip")
+    assert 'filename="don_nha_hoang_tap_2.zip"' in resp.headers.get("content-disposition", "")
+
+    with zipfile.ZipFile(io.BytesIO(resp.content), "r") as zf:
+        names = set(zf.namelist())
+        assert names == {"don_nha_hoang_tap_2.mp4", "thumbnail-1.jpg", "metadata.md"}
+        assert zf.read("don_nha_hoang_tap_2.mp4") == video_bytes
+        assert zf.read("thumbnail-1.jpg") == thumb_bytes
+        md = zf.read("metadata.md").decode("utf-8")
+
+    assert "## YouTube Shorts" in md
+    assert "Abandoned Koi Pond Transformation" in md
+    assert "Full ASMR restoration of a mossy koi pond." in md
+    assert "#shorts" in md.split("## Facebook Reels")[0]
+    assert "#reels" not in md.split("## Facebook Reels")[0]
+
+    fb_section = md.split("## Facebook Reels")[1]
+    assert "Satisfying Koi Pond Makeover" in fb_section
+    assert "From algae ruin to crystal clear water." in fb_section
+    assert "#reels" in fb_section
+    assert "#shorts" not in fb_section
+    assert "reelsviral" not in fb_section
