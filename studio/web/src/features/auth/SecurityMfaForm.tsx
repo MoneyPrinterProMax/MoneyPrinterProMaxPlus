@@ -84,6 +84,11 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    if (mandatoryReason === "CHANGE_PASSWORD_REQUIRED") {
+      setLoading(false);
+      setErrorMsg("");
+      return;
+    }
     setLoading(true);
     setErrorMsg("");
     try {
@@ -94,7 +99,7 @@ export function SecurityMfaForm({ mandatoryReason, onSecurityUpdated }: Security
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [mandatoryReason]);
 
   useEffect(() => {
     void load();

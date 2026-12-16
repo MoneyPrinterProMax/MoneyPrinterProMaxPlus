@@ -164,11 +164,7 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
             request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
             or request.url.scheme.strip().lower()
         )
-        host = (
-            request.headers.get("x-forwarded-host", "").split(",")[0].strip()
-            or request.headers.get("host", "").strip()
-            or request.url.netloc
-        )
+        host = request.headers.get("host", "").strip() or request.url.netloc
         self_origin = f"{proto}://{host}".rstrip("/") if host else ""
         return bool(self_origin and origin == self_origin)
 
@@ -218,7 +214,10 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                 and path != "/mcp"
             )
         ):
-            return self._apply_security_headers(await call_next(request))
+            response = await call_next(request)
+            if path.startswith("/api/studio/") or path == "/mcp":
+                response.headers.setdefault("Cache-Control", "no-store")
+            return self._apply_security_headers(response)
 
         # Reject duplicate Authorization headers deterministically.
         auth_values = (

@@ -176,4 +176,17 @@ describe("AuthScreen and SecurityMfaForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Đã lưu mã khôi phục, vào Studio" }));
     expect(onSecurityUpdated).toHaveBeenCalledTimes(1);
   });
+
+  it("skips profile fetch and hides MFA/API Token cards in CHANGE_PASSWORD_REQUIRED mode", () => {
+    render(
+      <SecurityMfaForm mandatoryReason="CHANGE_PASSWORD_REQUIRED" onSecurityUpdated={vi.fn()} />,
+    );
+
+    expect(apiMocks.fetchSecurityProfile).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Lưu mật khẩu mới" })).toBeInTheDocument();
+    expect(screen.queryByText("2FA TOTP")).not.toBeInTheDocument();
+    expect(screen.queryByText("Passkey")).not.toBeInTheDocument();
+    expect(screen.queryByText("Token API")).not.toBeInTheDocument();
+    expect(screen.getByText("Cần đổi mật khẩu")).toBeInTheDocument();
+  });
 });

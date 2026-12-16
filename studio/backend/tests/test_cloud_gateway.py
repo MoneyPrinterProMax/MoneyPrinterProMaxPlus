@@ -604,7 +604,11 @@ def test_security_gates_csrf_headers_cli_and_production_failfast(
 
     client, tmp_path = gateway_env
 
-    # 1. Security headers + CSRF origin guard on public mutating auth routes
+    # 1. Security headers, Cache-Control: no-store, + CSRF origin guard on public auth routes
+    status_resp = client.get("/api/studio/auth/status")
+    assert status_resp.status_code == 200
+    assert status_resp.headers.get("cache-control") == "no-store"
+
     bad_login = client.post(
         "/api/studio/auth/login",
         headers={"Origin": "https://evil.example"},
@@ -616,13 +620,25 @@ def test_security_gates_csrf_headers_cli_and_production_failfast(
     assert bad_login.headers["x-frame-options"] == "DENY"
     assert bad_login.headers["referrer-policy"] == "strict-origin-when-cross-origin"
 
-    # Login with matching same-origin succeeds
+    spoofed_host_login = client.post(
+        "/api/studio/auth/login",
+        headers={
+            "Origin": "https://evil.example",
+            "X-Forwarded-Host": "evil.example",
+        },
+        json={"username": _TEST_ADMIN_USER, "password": _TEST_ADMIN_PASS},
+    )
+    assert spoofed_host_login.status_code == 403
+    assert spoofed_host_login.json()["code"] == "FORBIDDEN_ORIGIN"
+
+    # Login with matching same-origin succeeds and is non-cacheable
     ok_login = client.post(
         "/api/studio/auth/login",
         headers={"Origin": "http://testserver"},
         json={"username": _TEST_ADMIN_USER, "password": _TEST_ADMIN_PASS},
     )
     assert ok_login.status_code == 200
+    assert ok_login.headers.get("cache-control") == "no-store"
 
     # Cross-origin cookie mutation is rejected
     csrf_res = client.post(
