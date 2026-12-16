@@ -73,6 +73,14 @@ def _resolve_ffprobe_binary(ffmpeg_bin: str) -> str | None:
     return found
 
 
+def _parse_positive_float(raw: Any) -> float:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    return val if val > 0.0 else 0.0
+
+
 def probe_media_file(file_path: Path) -> dict[str, Any]:
     """Probe dimensions, duration, fps, and audio presence without requiring external packages."""
     if not file_path.is_file():
@@ -121,7 +129,18 @@ def probe_media_file(file_path: Path) -> dict[str, Any]:
                 fmt = parsed.get("format") or {}
                 v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
                 a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
-                dur = float(fmt.get("duration") or (v_stream or {}).get("duration") or 0.0)
+                fmt_dur = _parse_positive_float(fmt.get("duration"))
+                v_dur = _parse_positive_float((v_stream or {}).get("duration"))
+                a_dur = _parse_positive_float((a_stream or {}).get("duration"))
+                if not is_audio_only and v_stream is not None:
+                    # Prefer video duration so trailing AAC padding never overshoots the last video frame.
+                    dur = (
+                        min(v_dur, fmt_dur)
+                        if (v_dur > 0.0 and fmt_dur > 0.0)
+                        else (v_dur or fmt_dur or a_dur)
+                    )
+                else:
+                    dur = fmt_dur or a_dur
                 w = int((v_stream or {}).get("width") or 0)
                 h = int((v_stream or {}).get("height") or 0)
                 fps = 30.0
@@ -359,6 +378,71 @@ def _crop_motion_viewport(img: Image.Image, motion: str, *, end_frame: bool) -> 
     return img
 
 
+def extract_video_frame(
+    src_path: Path,
+    dest_path: Path,
+    *,
+    seek_sec: float,
+    min_seek: float = 0.0,
+    fallback_offsets: tuple[float, ...] = (0.0, 0.12, 0.40),
+    try_sseof: bool = False,
+    scale_max_width: int = 0,
+    timeout: int = 12,
+) -> bool:
+    """Extract a single video frame with progressive seek backoff and optional -sseof fallback."""
+    ffmpeg_bin = utils.get_ffmpeg_binary()
+    if not ffmpeg_bin or not src_path.is_file():
+        return False
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    dest_path.unlink(missing_ok=True)
+
+    vf_args = ["-vf", f"scale='min({scale_max_width},iw)':-2"] if scale_max_width > 0 else []
+
+    def _run_seek(flag: str, value: str) -> bool:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                flag,
+                value,
+                "-i",
+                str(src_path),
+                "-frames:v",
+                "1",
+                *vf_args,
+                str(dest_path),
+            ],
+            timeout=timeout,
+            **subprocess_hidden_kwargs(),
+        )
+        return proc.returncode == 0 and dest_path.is_file() and dest_path.stat().st_size > 0
+
+    floor_sec = max(0.0, float(min_seek))
+    tried: set[float] = set()
+    for off in fallback_offsets:
+        ss_val = round(max(floor_sec, float(seek_sec) - float(off)), 3)
+        if ss_val in tried:
+            continue
+        tried.add(ss_val)
+        if _run_seek("-ss", f"{ss_val:.3f}"):
+            return True
+
+    if try_sseof and _run_seek("-sseof", "-0.15"):
+        return True
+
+    for ss_val in (round(floor_sec, 3), 0.0):
+        if ss_val in tried:
+            continue
+        tried.add(ss_val)
+        if _run_seek("-ss", f"{ss_val:.3f}"):
+            return True
+    return False
+
+
 def extract_clip_boundary_frames(
     clip: dict[str, Any], *, timeline_id: str, force: bool = False
 ) -> dict[str, str]:
@@ -425,29 +509,29 @@ def extract_clip_boundary_frames(
         first_img.save(first_path, format="JPEG", quality=86)
         last_img.save(last_path, format="JPEG", quality=86)
     else:
-        ffmpeg_bin = utils.get_ffmpeg_binary()
-        if not ffmpeg_bin:
-            return {"first_frame": "", "last_frame": "", "first_url": "", "last_url": ""}
         end_seek = max(trim_start, trim_end - 0.08)
-        for seek_sec, dest in ((trim_start, first_path), (end_seek, last_path)):
-            cmd = [
-                ffmpeg_bin,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                f"{seek_sec:.3f}",
-                "-i",
-                str(src_path),
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale='min(320,iw)':-2",
-                str(dest),
-            ]
-            subprocess.run(cmd, timeout=12, **subprocess_hidden_kwargs())
-            if dest.is_file() and auto_match and adjust:
+        extract_video_frame(
+            src_path,
+            first_path,
+            seek_sec=trim_start,
+            min_seek=0.0,
+            fallback_offsets=(0.0,),
+            try_sseof=False,
+            scale_max_width=320,
+            timeout=12,
+        )
+        extract_video_frame(
+            src_path,
+            last_path,
+            seek_sec=end_seek,
+            min_seek=trim_start,
+            fallback_offsets=(0.0, 0.12, 0.40),
+            try_sseof=True,
+            scale_max_width=320,
+            timeout=12,
+        )
+        for dest in (first_path, last_path):
+            if dest.is_file() and dest.stat().st_size > 0 and auto_match and adjust:
                 try:
                     with Image.open(dest) as opened:
                         opened.load()
@@ -456,7 +540,12 @@ def extract_clip_boundary_frames(
                 except (UnidentifiedImageError, OSError):
                     pass
 
-    if not first_path.is_file() or not last_path.is_file():
+    if (
+        not first_path.is_file()
+        or first_path.stat().st_size == 0
+        or not last_path.is_file()
+        or last_path.stat().st_size == 0
+    ):
         return {"first_frame": "", "last_frame": "", "first_url": "", "last_url": ""}
 
     stamp_path.write_text(stamp_key, encoding="utf-8")

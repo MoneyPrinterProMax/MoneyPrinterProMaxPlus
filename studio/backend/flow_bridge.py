@@ -6,7 +6,6 @@ import copy
 import json
 import os
 import re
-import subprocess
 import time
 import unicodedata
 import uuid
@@ -18,7 +17,6 @@ from PIL import Image, ImageOps
 from app.config import config
 from app.models.llm_provider import get_llm_provider
 from app.services import llm as llm_service
-from app.utils import utils
 from studio.backend import continuity, project_store, timeline_store
 from studio.backend.errors import StudioHttpError
 
@@ -199,8 +197,7 @@ def extract_slot_end_frame(src_path: Path, dest_png: Path) -> bool:
         except OSError:
             return False
 
-    ffmpeg_bin = utils.get_ffmpeg_binary()
-    if not ffmpeg_bin or not src_path.is_file():
+    if not src_path.is_file():
         return False
 
     try:
@@ -210,28 +207,15 @@ def extract_slot_end_frame(src_path: Path, dest_png: Path) -> bool:
         dur = 0.0
     seek_at = max(0.0, dur - 0.08)
 
-    for ss_val in (seek_at, 0.0):
-        proc = subprocess.run(
-            [
-                ffmpeg_bin,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                f"{ss_val:.3f}",
-                "-i",
-                str(src_path),
-                "-frames:v",
-                "1",
-                str(dest_png),
-            ],
-            timeout=25,
-            **continuity.subprocess_hidden_kwargs(),
-        )
-        if proc.returncode == 0 and dest_png.is_file() and dest_png.stat().st_size > 0:
-            return True
-    return False
+    return continuity.extract_video_frame(
+        src_path,
+        dest_png,
+        seek_sec=seek_at,
+        min_seek=0.0,
+        fallback_offsets=(0.0, 0.12, 0.40),
+        try_sseof=True,
+        timeout=25,
+    )
 
 
 def _has_configured_llm() -> bool:

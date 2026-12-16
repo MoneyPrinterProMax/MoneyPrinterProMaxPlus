@@ -278,3 +278,94 @@ def test_timeline_rename_preserves_name_on_blank_patch(tl_env: tuple[TestClient,
     )
     assert blank_patch.status_code == 200
     assert blank_patch.json()["timeline"]["name"] == "Tập 2 - Dọn Sân Vườn"
+
+
+def _avg_rgb(img_path: Path) -> tuple[float, float, float]:
+    with Image.open(img_path) as img:
+        pixels = list(img.convert("RGB").resize((16, 16)).getdata())
+    count = len(pixels)
+    return (
+        sum(p[0] for p in pixels) / count,
+        sum(p[1] for p in pixels) / count,
+        sum(p[2] for p in pixels) / count,
+    )
+
+
+def test_aac_tail_padding_video_duration_and_boundary_frame_extraction(
+    tl_env: tuple[TestClient, Path],
+):
+    from studio.backend import flow_bridge
+
+    _, tmp_path = tl_env
+    ffmpeg_bin = utils.get_ffmpeg_binary()
+    mp4_path = tmp_path / "padded_clip.mp4"
+
+    # 2.0s video (red 1s -> blue 1s) muxed with 2.2s AAC audio without -shortest (mimics Veo padding).
+    proc = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=160x284:r=24:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=160x284:r=24:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2.2",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "2:a",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(mp4_path),
+        ],
+        timeout=30,
+        **continuity.subprocess_hidden_kwargs(),
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    probed = continuity.probe_media_file(mp4_path)
+    assert 1.9 <= probed["duration"] <= 2.05, probed
+
+    end_png = tmp_path / "end_frame.png"
+    assert flow_bridge.extract_slot_end_frame(mp4_path, end_png) is True
+    r_end, _, b_end = _avg_rgb(end_png)
+    assert b_end > r_end + 100, (r_end, b_end)
+
+    # Simulate a pre-fix timeline whose trim_end still equals the 2.20s audio-padded duration.
+    inbox_dir = continuity.timeline_dir("tl_pad_test") / "inbox"
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+    clip_file = inbox_dir / "S01_pad.mp4"
+    clip_file.write_bytes(mp4_path.read_bytes())
+    info = continuity.extract_clip_boundary_frames(
+        {
+            "id": "v1_pad_1",
+            "source_type": "flow_inbox",
+            "filename": "S01_pad.mp4",
+            "trim_start": 0.0,
+            "trim_end": 2.20,
+            "motion": "none",
+        },
+        timeline_id="tl_pad_test",
+        force=True,
+    )
+    assert info["first_frame"] and info["last_frame"]
+    r_first, _, b_first = _avg_rgb(Path(info["first_frame"]))
+    r_last, _, b_last = _avg_rgb(Path(info["last_frame"]))
+    assert r_first > b_first + 100, (r_first, b_first)
+    assert b_last > r_last + 100, (r_last, b_last)
