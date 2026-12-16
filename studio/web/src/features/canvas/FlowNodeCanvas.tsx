@@ -90,7 +90,7 @@ function defaultNodePos(
   const zero = Math.max(0, slotIndex - 1);
   const col = zero % 3;
   const row = Math.floor(zero / 3);
-  const rowStep = aspect === "16:9" ? 340 : aspect === "1:1" ? 400 : 480;
+  const rowStep = aspect === "16:9" ? 370 : aspect === "1:1" ? 440 : 520;
   return {
     x: 348 + col * 376,
     y: 44 + row * rowStep,
@@ -235,6 +235,14 @@ export function FlowNodeCanvas({
       for (const asset of ing.reference_assets ?? []) {
         map.set(asset.id, { ing, asset });
       }
+    }
+    return map;
+  }, [ingredients]);
+
+  const ingredientByTag = useMemo(() => {
+    const map = new Map<string, StudioIngredient>();
+    for (const ing of ingredients) {
+      if (ing.tag) map.set(ing.tag.toLowerCase(), ing);
     }
     return map;
   }, [ingredients]);
@@ -481,6 +489,24 @@ export function FlowNodeCanvas({
     const nextMode: FlowMode = nextSlot.flow_mode === "scene_break" ? "frame_relay" : "scene_break";
     await onPatchSlots(
       slots.map((s) => (s.slot_index === nextSlot.slot_index ? { ...s, flow_mode: nextMode } : s)),
+    );
+  }
+
+  async function handleRemoveSlotTag(slotIndex: number, tagToRemove: string) {
+    const lowerRemove = tagToRemove.toLowerCase();
+    await onPatchSlots(
+      slots.map((s) => {
+        if (s.slot_index !== slotIndex) return s;
+        const nextTags = s.ingredient_tags.filter((t) => t.toLowerCase() !== lowerRemove);
+        const firstIng = nextTags
+          .map((t) => ingredientByTag.get(t.toLowerCase()))
+          .find((item): item is StudioIngredient => Boolean(item));
+        return {
+          ...s,
+          ingredient_tags: nextTags,
+          anchor_ingredient_id: firstIng?.id ?? "",
+        };
+      }),
     );
   }
 
@@ -842,18 +868,6 @@ export function FlowNodeCanvas({
             <p className="m-0 line-clamp-3 font-mono text-[11px] leading-snug text-foreground">
               {slot.veo_prompt_en || "Chưa có prompt"}
             </p>
-            {slot.ingredient_tags.length > 0 && (
-              <div className="flex flex-wrap gap-1">
-                {slot.ingredient_tags.slice(0, 4).map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-full bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
-                  >
-                    @{tag}
-                  </span>
-                ))}
-              </div>
-            )}
             {slot.status === "failed" && slot.status_note && (
               <p className="m-0 text-[11px] font-medium text-destructive">{slot.status_note}</p>
             )}
@@ -890,6 +904,57 @@ export function FlowNodeCanvas({
             )}
           </div>
         )}
+
+        {/* Attached Scene Ingredients Strip (always visible with or without clip) */}
+        <div className="flex flex-wrap items-center gap-1">
+          {slot.ingredient_tags.map((tag) => {
+            const ing = ingredientByTag.get(tag.toLowerCase());
+            const primary =
+              ing?.reference_assets.find((a) => a.is_primary) ?? ing?.reference_assets[0];
+            const thumb =
+              primary && backendInfo
+                ? resolveMediaSrc(primary.thumb_url || primary.media_url, backendInfo)
+                : "";
+            const pad = String(slot.slot_index).padStart(2, "0");
+            return (
+              <span
+                key={tag}
+                className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-muted/60 py-0.5 pr-1 pl-1.5 text-[10px] font-medium text-foreground"
+              >
+                {thumb && (
+                  <img
+                    src={thumb}
+                    alt={ing?.name || tag}
+                    loading="lazy"
+                    className="size-3.5 shrink-0 rounded-[3px] bg-stage object-contain"
+                  />
+                )}
+                <span className="truncate">@{tag}</span>
+                <button
+                  type="button"
+                  aria-label={`Bỏ @${tag} khỏi S${pad}`}
+                  onClick={() => void handleRemoveSlotTag(slot.slot_index, tag)}
+                  className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
+                >
+                  <X className="size-2.5" />
+                </button>
+              </span>
+            );
+          })}
+          <button
+            type="button"
+            aria-label={`Gắn nguyên liệu S${String(slot.slot_index).padStart(2, "0")}`}
+            title="Gắn nguyên liệu cho cảnh"
+            onClick={() => {
+              setConfirmDeleteSlot(false);
+              setSelectedSlotIdx(slot.slot_index);
+            }}
+            className="ui-transition inline-flex h-5 items-center gap-1 rounded-full border border-dashed border-border-strong bg-muted/40 px-1.5 text-[10px] font-medium text-muted-foreground hover:border-primary hover:bg-secondary hover:text-foreground"
+          >
+            <Plus className={slot.ingredient_tags.length === 0 ? "size-2.5" : "size-3"} />
+            {slot.ingredient_tags.length === 0 && <span>Nguyên liệu</span>}
+          </button>
+        </div>
 
         {/* Keyframe Start/End download strip for Google Flow Frames to Video */}
         {(startEntry || endEntry) && (

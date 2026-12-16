@@ -276,6 +276,64 @@ def _resolve_slot_end_image(tl: dict[str, Any], slot: dict[str, Any]) -> Path | 
     return _find_asset_path_across_ingredients(all_ing, end_id, candidate_ing_ids)
 
 
+def _ingredient_id_for_asset(all_ing: list[dict[str, Any]], asset_id: str) -> str:
+    clean_aid = str(asset_id or "").strip()
+    if not clean_aid:
+        return ""
+    for ing in all_ing:
+        assets = ing.get("reference_assets") or []
+        if any(str(a.get("id") or "") == clean_aid for a in assets):
+            return str(ing.get("id") or "").strip()
+    return ""
+
+
+def _resolve_slot_reference_images(
+    tl: dict[str, Any],
+    slot: dict[str, Any],
+    *,
+    exclude_paths: list[Path] | tuple[Path, ...] = (),
+    exclude_ing_ids: set[str] | None = None,
+    max_refs: int = 3,
+) -> list[dict[str, Any]]:
+    """Resolve primary images of attached non-audio ingredients excluding already-bound ones."""
+    all_ing, candidate_ing_ids = _candidate_ingredient_ids(tl, slot)
+    by_id = {str(ing.get("id") or ""): ing for ing in all_ing}
+    excluded_resolved = {p.resolve() for p in exclude_paths if p and p.is_file()}
+    excluded_ids = {i for i in (exclude_ing_ids or set()) if i}
+    refs: list[dict[str, Any]] = []
+    for iid in candidate_ing_ids:
+        if len(refs) >= max_refs:
+            break
+        if iid in excluded_ids:
+            continue
+        ing = by_id.get(iid)
+        if not ing or ing.get("kind") == "audio":
+            continue
+        assets = ing.get("reference_assets") or []
+        primary = next((a for a in assets if a.get("is_primary")), assets[0] if assets else None)
+        if not primary:
+            continue
+        try:
+            _, _, asset_path = project_store.resolve_ingredient_asset_file(iid, primary["id"])
+        except Exception:
+            continue
+        if not asset_path.is_file() or asset_path.stat().st_size <= 0:
+            continue
+        resolved = asset_path.resolve()
+        if resolved in excluded_resolved:
+            continue
+        excluded_resolved.add(resolved)
+        refs.append(
+            {
+                "id": iid,
+                "tag": str(ing.get("tag") or "").strip(),
+                "name": str(ing.get("name") or "").strip(),
+                "path": asset_path,
+            }
+        )
+    return refs
+
+
 def _resolve_gemini_video_model() -> str:
     explicit_video = str(config.app.get("gemini_veo_model") or "").strip()
     if explicit_video:
@@ -342,6 +400,7 @@ def _run_gemini_omni_interaction(
     aspect: str,
     start_image: Path | None,
     end_image: Path | None,
+    reference_images: list[dict[str, Any]] | None = None,
     dest_path: Path,
     cancel_event: threading.Event,
 ) -> None:
@@ -358,24 +417,76 @@ def _run_gemini_omni_interaction(
     )
     omni_aspect = aspect if aspect in {"16:9", "9:16"} else "9:16"
 
+    parts: list[dict[str, Any]] = []
+    seen_paths: set[Path] = set()
+    ref_labels: list[tuple[int, str, str]] = []
+
     if has_start:
         assert start_image is not None
         start_mime = mimetypes.guess_type(str(start_image))[0] or "image/png"
         start_b64 = base64.b64encode(start_image.read_bytes()).decode("ascii")
-        parts: list[dict[str, Any]] = [
-            {"type": "image", "data": start_b64, "mime_type": start_mime}
-        ]
-        text_prompt = prompt
-        if has_distinct_end:
-            assert end_image is not None
-            end_mime = mimetypes.guess_type(str(end_image))[0] or "image/png"
-            end_b64 = base64.b64encode(end_image.read_bytes()).decode("ascii")
-            parts.append({"type": "image", "data": end_b64, "mime_type": end_mime})
-            if "second image" not in prompt.lower() and "last frame" not in prompt.lower():
+        parts.append({"type": "image", "data": start_b64, "mime_type": start_mime})
+        seen_paths.add(start_image.resolve())
+
+    if has_distinct_end:
+        assert end_image is not None
+        end_mime = mimetypes.guess_type(str(end_image))[0] or "image/png"
+        end_b64 = base64.b64encode(end_image.read_bytes()).decode("ascii")
+        parts.append({"type": "image", "data": end_b64, "mime_type": end_mime})
+        seen_paths.add(end_image.resolve())
+
+    for item in reference_images or []:
+        if len(parts) >= 6:
+            break
+        p = item.get("path")
+        if not isinstance(p, Path) or not p.is_file():
+            continue
+        resolved = p.resolve()
+        if resolved in seen_paths:
+            continue
+        seen_paths.add(resolved)
+        ref_mime = mimetypes.guess_type(str(p))[0] or "image/png"
+        ref_b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+        parts.append({"type": "image", "data": ref_b64, "mime_type": ref_mime})
+        ref_labels.append(
+            (
+                len(parts),
+                str(item.get("tag") or "").strip(),
+                str(item.get("name") or "").strip(),
+            )
+        )
+
+    if parts:
+        if not ref_labels:
+            text_prompt = prompt
+            if (
+                has_start
+                and has_distinct_end
+                and "second image" not in prompt.lower()
+                and "last frame" not in prompt.lower()
+            ):
                 text_prompt = (
                     "Use the first image as the exact opening start frame (0%) and the second image "
                     f"as the exact closing end frame (100%). {prompt}"
                 )
+        else:
+            prefix_parts: list[str] = []
+            if has_start and has_distinct_end:
+                prefix_parts.append(
+                    "Image 1 is the exact opening start frame (0%). "
+                    "Image 2 is the exact closing end frame (100%)."
+                )
+            elif has_start:
+                prefix_parts.append("Image 1 is the opening scene/frame reference.")
+            ref_desc = ", ".join(
+                f"Image {idx} is @{tag}" + (f" ({name})" if name and name != tag else "")
+                for idx, tag, name in ref_labels
+            )
+            prefix_parts.append(
+                f"Reference ingredients: {ref_desc}. "
+                "Preserve the exact visual identity of all reference ingredients."
+            )
+            text_prompt = " ".join([*prefix_parts, prompt])
         parts.append({"type": "text", "text": text_prompt})
         input_payload: Any = parts
     else:
@@ -435,6 +546,8 @@ def _run_gemini_veo(
     resolution: str,
     start_image: Path | None,
     end_image: Path | None = None,
+    reference_images: list[dict[str, Any]] | None = None,
+    prefer_reference_images: bool = False,
     dest_path: Path,
     cancel_event: threading.Event,
 ) -> None:
@@ -457,26 +570,71 @@ def _run_gemini_veo(
             aspect=aspect,
             start_image=start_image,
             end_image=end_image,
+            reference_images=reference_images,
             dest_path=dest_path,
             cancel_event=cancel_event,
         )
         return
 
-    veo_dur = 8 if duration_sec >= 6 else 5
     veo_aspect = aspect if aspect in {"16:9", "9:16"} else "16:9"
+    has_start = bool(start_image and start_image.is_file())
+    has_distinct_end = bool(
+        end_image
+        and end_image.is_file()
+        and (not has_start or end_image.resolve() != start_image.resolve())  # type: ignore[union-attr]
+    )
+
+    valid_ref_paths: list[Path] = []
+    seen_ref_paths: set[Path] = set()
+    for item in reference_images or []:
+        p = item.get("path")
+        if not isinstance(p, Path) or not p.is_file():
+            continue
+        resolved = p.resolve()
+        if resolved in seen_ref_paths:
+            continue
+        seen_ref_paths.add(resolved)
+        valid_ref_paths.append(p)
+        if len(valid_ref_paths) >= 3:
+            break
+
+    # Veo 3.1 disallows combining reference_images with image/last_frame, and requires 8s for both.
+    use_veo_refs = (
+        "veo-3" in model_id.lower()
+        and bool(valid_ref_paths)
+        and (prefer_reference_images or (not has_start and not has_distinct_end))
+    )
 
     image_arg = None
-    if start_image and start_image.is_file():
-        mime = mimetypes.guess_type(str(start_image))[0] or "image/png"
-        image_arg = types.Image(image_bytes=start_image.read_bytes(), mime_type=mime)
-
     cfg_kwargs: dict[str, Any] = {
         "aspect_ratio": veo_aspect,
-        "duration_seconds": veo_dur,
     }
-    if end_image and end_image.is_file():
-        end_mime = mimetypes.guess_type(str(end_image))[0] or "image/png"
-        cfg_kwargs["last_frame"] = types.Image(image_bytes=end_image.read_bytes(), mime_type=end_mime)
+    if use_veo_refs:
+        cfg_kwargs["duration_seconds"] = 8
+        cfg_kwargs["reference_images"] = [
+            types.VideoGenerationReferenceImage(
+                image=types.Image(
+                    image_bytes=p.read_bytes(),
+                    mime_type=mimetypes.guess_type(str(p))[0] or "image/png",
+                ),
+                reference_type=types.VideoGenerationReferenceType.ASSET,
+            )
+            for p in valid_ref_paths
+        ]
+    else:
+        cfg_kwargs["duration_seconds"] = 8 if (duration_sec >= 6 or (has_start and has_distinct_end)) else 5
+        if has_start:
+            assert start_image is not None
+            mime = mimetypes.guess_type(str(start_image))[0] or "image/png"
+            image_arg = types.Image(image_bytes=start_image.read_bytes(), mime_type=mime)
+            if has_distinct_end:
+                assert end_image is not None
+                end_mime = mimetypes.guess_type(str(end_image))[0] or "image/png"
+                cfg_kwargs["last_frame"] = types.Image(
+                    image_bytes=end_image.read_bytes(),
+                    mime_type=end_mime,
+                )
+
     if resolution in {"720p", "1080p"} and "veo-3" in model_id.lower():
         cfg_kwargs["resolution"] = resolution
 
@@ -562,8 +720,39 @@ def _generate_one_slot_clip(
     inbox_dir = flow_bridge.flow_inbox_dir(timeline_id, create=True)
     start_img = _resolve_slot_start_image(tl, slot, inbox_dir, execution_mode)
     end_img = _resolve_slot_end_image(tl, slot)
+    all_ing, _ = _candidate_ingredient_ids(tl, slot)
+    represented_ing_ids = {
+        iid
+        for iid in (
+            _ingredient_id_for_asset(all_ing, str(slot.get("start_asset_id") or "")),
+            _ingredient_id_for_asset(all_ing, str(slot.get("end_asset_id") or "")),
+        )
+        if iid
+    }
+    extra_ref_images = _resolve_slot_reference_images(
+        tl,
+        slot,
+        exclude_paths=[p for p in (start_img, end_img) if p],
+        exclude_ing_ids=represented_ing_ids,
+        max_refs=3,
+    )
     prompt = str(slot.get("veo_prompt_en") or slot.get("title_vi") or f"Scene {slot_index}").strip()
-    if start_img and execution_mode == "chained" and "continue seamlessly" not in prompt.lower():
+    is_veo3_ingredients = (
+        generator_id == "gemini_veo"
+        and "veo-3" in _resolve_gemini_video_model().lower()
+        and slot.get("flow_mode") == "ingredients"
+        and not str(slot.get("start_asset_id") or "").strip()
+        and not str(slot.get("end_asset_id") or "").strip()
+        and not (execution_mode == "chained" and slot_index > 1)
+    )
+    all_ing_refs = _resolve_slot_reference_images(tl, slot, max_refs=3) if is_veo3_ingredients else []
+    use_multi_refs = is_veo3_ingredients and len(all_ing_refs) >= 2
+    if (
+        start_img
+        and not use_multi_refs
+        and execution_mode == "chained"
+        and "continue seamlessly" not in prompt.lower()
+    ):
         prompt = f"Continue seamlessly from the reference start frame. {prompt}"
     dur_sec = max(4, int(slot.get("recommended_flow_seconds") or 5))
     dest_path = flow_bridge.reserve_slot_take_path(inbox_dir, slot_index, generator_id, ".mp4")
@@ -588,6 +777,8 @@ def _generate_one_slot_clip(
                 resolution=tl["resolution"],
                 start_image=start_img,
                 end_image=end_img,
+                reference_images=all_ing_refs if use_multi_refs else extra_ref_images,
+                prefer_reference_images=use_multi_refs,
                 dest_path=dest_path,
                 cancel_event=cancel_event,
             )

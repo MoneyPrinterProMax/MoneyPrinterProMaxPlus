@@ -1125,6 +1125,255 @@ def test_shopee_ai_kol_template_4_scene_hybrid_and_safe_subtitle_y(
     assert len(synced["t1_items"]) == 4
 
 
+def test_gemini_omni_and_veo3_send_scene_ingredient_reference_images(
+    flow_env: tuple[TestClient, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import base64
+    import io
+    import threading
+    from types import SimpleNamespace
+
+    from google import genai
+    from PIL import Image
+
+    from studio.backend import flow_generator
+
+    client, _ = flow_env
+
+    def _png(color: tuple[int, int, int]) -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", (128, 128), color=color).save(buf, format="PNG")
+        return buf.getvalue()
+
+    pond = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={"name": "Hồ cá", "tag": "ho_ca_san_da", "kind": "location"},
+    ).json()["ingredient"]
+    worker = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={"name": "Thợ dọn", "tag": "tho_don_dep", "kind": "character"},
+    ).json()["ingredient"]
+    tools = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={"name": "Dụng cụ ASMR", "tag": "dung_cu_asmr", "kind": "product"},
+    ).json()["ingredient"]
+
+    k1_bytes = _png((10, 10, 10))
+    k2_bytes = _png((10, 200, 10))
+    k3_bytes = _png((10, 10, 200))
+    worker_bytes = _png((220, 40, 40))
+    tools_bytes = _png((220, 220, 40))
+
+    client.post(
+        f"/api/studio/ingredients/{pond['id']}/assets?stage_label=K1",
+        headers=HEADERS,
+        files={"file": ("k1.png", k1_bytes, "image/png")},
+    )
+    k2 = client.post(
+        f"/api/studio/ingredients/{pond['id']}/assets?stage_label=K2",
+        headers=HEADERS,
+        files={"file": ("k2.png", k2_bytes, "image/png")},
+    ).json()["asset"]
+    k3 = client.post(
+        f"/api/studio/ingredients/{pond['id']}/assets?stage_label=K3",
+        headers=HEADERS,
+        files={"file": ("k3.png", k3_bytes, "image/png")},
+    ).json()["asset"]
+    client.post(
+        f"/api/studio/ingredients/{worker['id']}/assets?stage_label=Main",
+        headers=HEADERS,
+        files={"file": ("worker.png", worker_bytes, "image/png")},
+    )
+    client.post(
+        f"/api/studio/ingredients/{tools['id']}/assets?stage_label=Main",
+        headers=HEADERS,
+        files={"file": ("tools.png", tools_bytes, "image/png")},
+    )
+
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"name": "Multi Ref Test", "aspect": "9:16"},
+    ).json()["timeline"]
+    tid = tl["id"]
+    client.post(
+        f"/api/studio/timelines/{tid}/flow/storyboard",
+        headers=HEADERS,
+        json={
+            "idea": "Cleanup @ho_ca_san_da with @tho_don_dep and @dung_cu_asmr",
+            "scene_count": 1,
+            "ingredient_ids": [pond["id"], worker["id"], tools["id"]],
+            "slots": [
+                {
+                    "slot_index": 1,
+                    "title_vi": "Cạo rêu",
+                    "voiceover_vi": "",
+                    "veo_prompt_en": "Locked camera timelapse cleanup",
+                    "flow_mode": "frame_relay",
+                    "anchor_ingredient_id": pond["id"],
+                    "ingredient_tags": ["ho_ca_san_da", "tho_don_dep", "dung_cu_asmr"],
+                    "start_asset_id": k2["id"],
+                    "end_asset_id": k3["id"],
+                    "recommended_flow_seconds": 5,
+                }
+            ],
+            "auto_synthesize_tts": False,
+        },
+    )
+
+    tl_loaded = client.get(f"/api/studio/timelines/{tid}?audit=false", headers=HEADERS).json()["timeline"]
+    slot0 = tl_loaded["flow_slots"][0]
+    inbox_dir = flow_bridge.flow_inbox_dir(tid, create=True)
+    start_p = flow_generator._resolve_slot_start_image(tl_loaded, slot0, inbox_dir, "parallel")
+    end_p = flow_generator._resolve_slot_end_image(tl_loaded, slot0)
+    all_ing, _ = flow_generator._candidate_ingredient_ids(tl_loaded, slot0)
+    rep_ids = {
+        iid
+        for iid in (
+            flow_generator._ingredient_id_for_asset(all_ing, slot0["start_asset_id"]),
+            flow_generator._ingredient_id_for_asset(all_ing, slot0["end_asset_id"]),
+        )
+        if iid
+    }
+    extra_refs = flow_generator._resolve_slot_reference_images(
+        tl_loaded,
+        slot0,
+        exclude_paths=[p for p in (start_p, end_p) if p],
+        exclude_ing_ids=rep_ids,
+        max_refs=3,
+    )
+    assert [r["tag"] for r in extra_refs] == ["tho_don_dep", "dung_cu_asmr"]
+
+    sample_mp4 = tmp_path / "ref_clip.mp4"
+    _make_solid_mp4(sample_mp4, duration=3.0, color="#336699")
+    mp4_bytes = sample_mp4.read_bytes()
+    b64_mp4 = base64.b64encode(mp4_bytes).decode("ascii")
+
+    # 1. Gemini Omni sends start K2 + end K3 + extra refs (no K1) with labeled prompt.
+    omni_captured: dict[str, object] = {}
+
+    class _FakeInteractions:
+        def create(self, **kwargs):
+            omni_captured["create"] = kwargs
+            return SimpleNamespace(
+                id="ix_ref_1",
+                status="completed",
+                output_video=SimpleNamespace(data=b64_mp4, uri=None),
+            )
+
+    monkeypatch.setattr(
+        config,
+        "app",
+        {
+            **config.app,
+            "gemini_api_key": "test-key",
+            "gemini_model_name": "gemini-omni-1.2-flash",
+            "gemini_veo_model": "",
+        },
+    )
+    monkeypatch.setattr(genai, "Client", lambda **_kw: SimpleNamespace(interactions=_FakeInteractions()))
+
+    out_omni = inbox_dir / "S01_omni.mp4"
+    flow_generator._run_gemini_veo(
+        prompt=slot0["veo_prompt_en"],
+        duration_sec=5,
+        aspect="9:16",
+        resolution="720p",
+        start_image=start_p,
+        end_image=end_p,
+        reference_images=extra_refs,
+        dest_path=out_omni,
+        cancel_event=threading.Event(),
+    )
+    parts = omni_captured["create"]["input"]
+    assert len(parts) == 5
+    img_parts = parts[:4]
+    assert all(p["type"] == "image" for p in img_parts)
+    assert img_parts[0]["data"] == base64.b64encode(k2_bytes).decode("ascii")
+    assert img_parts[1]["data"] == base64.b64encode(k3_bytes).decode("ascii")
+    assert img_parts[2]["data"] == base64.b64encode(worker_bytes).decode("ascii")
+    assert img_parts[3]["data"] == base64.b64encode(tools_bytes).decode("ascii")
+    text_part = parts[4]["text"]
+    assert "Image 1" in text_part and "Image 2" in text_part
+    assert "Image 3 is @tho_don_dep" in text_part
+    assert "Image 4 is @dung_cu_asmr" in text_part
+
+    # 2. Gemini Veo 3.1 frame conditioning: start+end -> duration 8, no reference_images.
+    veo_calls: list[dict[str, object]] = []
+
+    class _FakeModels:
+        def generate_videos(self, **kwargs):
+            veo_calls.append(kwargs)
+            return SimpleNamespace(
+                done=True,
+                response=SimpleNamespace(generated_videos=[SimpleNamespace(video="vid_1")]),
+            )
+
+    class _FakeFiles:
+        def download(self, *, file):
+            _ = file
+            return mp4_bytes
+
+    monkeypatch.setattr(
+        config,
+        "app",
+        {
+            **config.app,
+            "gemini_api_key": "test-key",
+            "gemini_veo_model": "veo-3.1-generate-preview",
+        },
+    )
+    monkeypatch.setattr(
+        genai,
+        "Client",
+        lambda **_kw: SimpleNamespace(models=_FakeModels(), files=_FakeFiles()),
+    )
+
+    flow_generator._run_gemini_veo(
+        prompt="Frame interpolation",
+        duration_sec=5,
+        aspect="9:16",
+        resolution="720p",
+        start_image=start_p,
+        end_image=end_p,
+        reference_images=extra_refs,
+        prefer_reference_images=False,
+        dest_path=inbox_dir / "S01_veo_frames.mp4",
+        cancel_event=threading.Event(),
+    )
+    assert veo_calls[-1]["image"] is not None
+    cfg_frames = veo_calls[-1]["config"]
+    assert cfg_frames.last_frame is not None
+    assert cfg_frames.duration_seconds == 8
+    assert not cfg_frames.reference_images
+
+    # 3. Gemini Veo 3.1 pure multi-ingredient mode: reference_images only, image=None, duration 8.
+    flow_generator._run_gemini_veo(
+        prompt="Multi ingredient scene",
+        duration_sec=5,
+        aspect="9:16",
+        resolution="720p",
+        start_image=start_p,
+        end_image=None,
+        reference_images=extra_refs,
+        prefer_reference_images=True,
+        dest_path=inbox_dir / "S01_veo_refs.mp4",
+        cancel_event=threading.Event(),
+    )
+    assert veo_calls[-1]["image"] is None
+    cfg_refs = veo_calls[-1]["config"]
+    assert cfg_refs.last_frame is None
+    assert cfg_refs.duration_seconds == 8
+    assert len(cfg_refs.reference_images) == 2
+    assert all(str(r.reference_type).endswith("ASSET") for r in cfg_refs.reference_images)
+
+
+
 
 
 

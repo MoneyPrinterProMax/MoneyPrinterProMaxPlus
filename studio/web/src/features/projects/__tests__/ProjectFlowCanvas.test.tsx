@@ -1059,7 +1059,26 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     expect(portraitVideo?.className).toContain("object-contain");
     expect(portraitVideo).toHaveAttribute("preload", "metadata");
     const s04Portrait = container.querySelector('article[data-slot-index="4"]') as HTMLElement;
-    expect(s04Portrait?.style.top).toBe("524px");
+    expect(s04Portrait?.style.top).toBe("564px");
+
+    // Matched-video nodes always show attached @tag chips with detach & attach controls.
+    expect(screen.getAllByText("@nhahoang").length).toBeGreaterThanOrEqual(2);
+    const removeTagBtns = screen.getAllByRole("button", { name: "Bỏ @nhahoang khỏi S01" });
+    expect(removeTagBtns[0]).toBeDefined();
+    if (removeTagBtns[0]) fireEvent.click(removeTagBtns[0]);
+    expect(commonProps.onPatchSlots).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          slot_index: 1,
+          ingredient_tags: [],
+          anchor_ingredient_id: "",
+        }),
+      ]),
+    );
+    const attachBtns = screen.getAllByRole("button", { name: "Gắn nguyên liệu S01" });
+    expect(attachBtns[0]).toBeDefined();
+    if (attachBtns[0]) fireEvent.click(attachBtns[0]);
+    expect(screen.getByLabelText("Chi tiết cảnh S01")).toBeInTheDocument();
 
     rerender(
       <FlowNodeCanvas
@@ -1074,6 +1093,6 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     const landscapeVideo = landscapeFrames[0]?.querySelector("video");
     expect(landscapeVideo?.className).toContain("object-contain");
     const s04Landscape = container.querySelector('article[data-slot-index="4"]') as HTMLElement;
-    expect(s04Landscape?.style.top).toBe("384px");
+    expect(s04Landscape?.style.top).toBe("414px");
   });
 });
