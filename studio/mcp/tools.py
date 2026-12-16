@@ -527,6 +527,54 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "studio_generate_thumbnail",
+        "description": (
+            "Generate a normalized cover thumbnail (1080x1920 for 9:16, 1920x1080 for 16:9, "
+            "1080x1080 for 1:1, progressive JPEG < 1.8 MB) via AI from up to 4 Studio ingredient "
+            "images, local materials, Flow slot clips, or timeline clips. Supports display text "
+            "when allow_text=true and refreshes the latest exported task thumbnail automatically."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeline_id": {"type": "string", "minLength": 1},
+                "prompt": {"type": "string", "minLength": 1},
+                "aspect_ratio": {"type": "string", "enum": ["", "9:16", "16:9", "1:1"], "default": ""},
+                "allow_text": {"type": "boolean", "default": True},
+                "references": {
+                    "type": "array",
+                    "maxItems": 4,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "source_type": {
+                                "type": "string",
+                                "enum": ["ingredient", "local_material", "flow_slot", "timeline_clip"],
+                            },
+                            "ingredient_id": {"type": "string", "default": ""},
+                            "asset_id": {"type": "string", "default": ""},
+                            "stage_label": {"type": "string", "default": ""},
+                            "filename": {"type": "string", "default": ""},
+                            "slot_index": {"type": "integer", "minimum": 1, "maximum": 99},
+                            "clip_id": {"type": "string", "default": ""},
+                            "frame": {"type": "string", "enum": ["first", "last"], "default": "first"},
+                        },
+                        "required": ["source_type"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["timeline_id", "prompt"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+    },
+    {
         "name": "studio_list_projects",
         "description": "List Studio projects, active project ID, archetype templates, and task counts.",
         "inputSchema": {
@@ -1038,13 +1086,13 @@ _LOCAL_FILE_TOOLS: list[dict[str, Any]] = [
                 "file_path": {"type": "string", "minLength": 1},
                 "kind": {
                     "type": "string",
-                    "enum": ["video_material", "bgm", "ingredient_asset", "flow_inbox"],
+                    "enum": ["video_material", "bgm", "ingredient_asset", "flow_inbox", "timeline_thumbnail"],
                     "default": "video_material",
                 },
                 "timeline_id": {
                     "type": "string",
                     "default": "",
-                    "description": "Required when kind='flow_inbox'.",
+                    "description": "Required when kind='flow_inbox' or kind='timeline_thumbnail'.",
                 },
                 "ingredient_id": {
                     "type": "string",
@@ -2215,6 +2263,28 @@ async def _handle_generate_flow_scenes(
     return latest
 
 
+async def _handle_generate_thumbnail(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    tid = str(args.get("timeline_id") or "").strip()
+    if not tid:
+        raise McpToolError("timeline_id is required")
+    prompt = str(args.get("prompt") or "").strip()
+    if not prompt:
+        raise McpToolError("prompt is required")
+    body: dict[str, Any] = {
+        "prompt": prompt,
+        "aspect_ratio": str(args.get("aspect_ratio") or "").strip(),
+        "allow_text": bool(args.get("allow_text", True)),
+        "references": args.get("references") if isinstance(args.get("references"), list) else [],
+    }
+    return await requester.request_json(
+        "POST",
+        f"/api/studio/timelines/{quote(tid, safe='')}/thumbnail/generate",
+        json_body=body,
+    )
+
+
 async def _handle_list_projects(requester: StudioRequester) -> dict[str, Any]:
     return await requester.request_json("GET", "/api/studio/projects")
 
@@ -2381,6 +2451,23 @@ async def _handle_upload_local_file(requester: StudioRequester, args: dict[str, 
             "matched_count": resp.get("matched_count", 0),
             "total_slots": resp.get("total_slots", 0),
             "size_bytes": size_bytes,
+        }
+    if kind == "timeline_thumbnail":
+        if not timeline_id:
+            raise McpToolError("timeline_id is required when kind='timeline_thumbnail'")
+        resp = await requester.request_json(
+            "POST",
+            f"/api/studio/timelines/{quote(timeline_id, safe='')}/thumbnail/upload",
+            multipart_file=("file", resolved.name, data, mime_type or "image/jpeg"),
+        )
+        return {
+            "kind": kind,
+            "timeline_id": timeline_id,
+            "source_name": resolved.name,
+            "thumbnail_url": resp.get("thumbnail_url") or "",
+            "width": resp.get("width", 0),
+            "height": resp.get("height", 0),
+            "size_bytes": resp.get("size_bytes", size_bytes),
         }
     if kind == "ingredient_asset":
         query: dict[str, Any] = {}
@@ -2621,6 +2708,8 @@ async def call_tool(
         return await _handle_sync_flow_inbox(requester, arguments, public_base_url=public_base_url)
     if name == "studio_generate_flow_scenes":
         return await _handle_generate_flow_scenes(requester, arguments)
+    if name == "studio_generate_thumbnail":
+        return await _handle_generate_thumbnail(requester, arguments)
     if name == "studio_upload_local_file":
         return await _handle_upload_local_file(requester, arguments)
     if name == "studio_download_artifact":

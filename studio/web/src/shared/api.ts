@@ -1363,6 +1363,9 @@ export interface TimelineSequence {
   exported_thumbnail_filename?: string;
   exported_video_url?: string;
   exported_thumbnail_url?: string;
+  custom_thumbnail_filename?: string;
+  custom_thumbnail_updated_at?: number;
+  thumbnail_url?: string;
   exported_at?: number;
   exported_size_bytes?: number;
   exported_duration_sec?: number;
@@ -1392,6 +1395,9 @@ export interface TimelineSummary {
   exported_thumbnail_filename?: string;
   exported_video_url?: string;
   exported_thumbnail_url?: string;
+  custom_thumbnail_filename?: string;
+  custom_thumbnail_updated_at?: number;
+  thumbnail_url?: string;
   exported_at?: number;
   exported_size_bytes?: number;
   exported_duration_sec?: number;
@@ -1786,6 +1792,21 @@ export const syncFlowInbox = (
       body: JSON.stringify(payload ?? {}),
     },
   );
+
+export const uploadTimelineThumbnail = (timelineId: string, file: File) => {
+  const form = new FormData();
+  form.append("file", file);
+  return apiRequest<{
+    timeline: TimelineSequence;
+    thumbnail_url: string;
+    width: number;
+    height: number;
+    size_bytes: number;
+  }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/thumbnail/upload`, {
+    method: "POST",
+    body: form,
+  });
+};
 
 export const swapFlowSlotTake = (
   timelineId: string,

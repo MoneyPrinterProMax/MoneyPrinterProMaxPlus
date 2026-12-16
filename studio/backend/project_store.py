@@ -1741,8 +1741,10 @@ def generate_gemini_reference_image(
     aspect_ratio: str = "9:16",
     reference_image_bytes: bytes | None = None,
     reference_mime_type: str = "image/png",
+    reference_images: list[tuple[bytes, str]] | None = None,
+    allow_text: bool = False,
 ) -> tuple[bytes, str, str]:
-    """Generate a clean ingredient reference image using custom Image API (if default) or Gemini image model."""
+    """Generate a clean ingredient reference image or cover thumbnail via custom Image API or Gemini."""
     from studio.backend import provider_registry
 
     custom_imgs = [p for p in provider_registry.list_provider_profiles(category="image") if p.get("enabled")]
@@ -1772,26 +1774,48 @@ def generate_gemini_reference_image(
     if clean_aspect not in VALID_IMAGE_ASPECTS:
         clean_aspect = "9:16"
 
-    if reference_image_bytes:
+    refs: list[tuple[bytes, str]] = []
+    if reference_images:
+        for img_b, img_m in reference_images:
+            if img_b:
+                refs.append((img_b, img_m or "image/png"))
+            if len(refs) >= 4:
+                break
+    elif reference_image_bytes:
+        refs.append((reference_image_bytes, reference_mime_type or "image/png"))
+
+    if allow_text:
+        if refs:
+            full_prompt = (
+                "Keep the exact same core subject identity, architectural geometry, outfit, "
+                f"and visual style from the attached reference images. {clean_prompt}. "
+                f"High-impact photorealistic {clean_aspect} video cover thumbnail. "
+                "Render only the exact requested display text cleanly inside the safe zone; "
+                "do not add extra subtitles, logos, or watermarks."
+            )
+        else:
+            full_prompt = (
+                f"{clean_prompt}. High-impact photorealistic {clean_aspect} video cover thumbnail. "
+                "Render only the exact requested display text cleanly inside the safe zone; "
+                "do not add extra subtitles, logos, or watermarks."
+            )
+    elif refs:
         full_prompt = (
             "Keep the exact same core subject identity, architectural geometry, outfit, "
             f"and visual style from the reference image. {clean_prompt}. "
             f"Clean photorealistic {clean_aspect} reference frame, "
             "no text overlay, no subtitles, no watermarks."
         )
-        contents: list[Any] = [
-            types.Part.from_bytes(
-                data=reference_image_bytes,
-                mime_type=reference_mime_type or "image/png",
-            ),
-            full_prompt,
-        ]
     else:
         full_prompt = (
             f"{clean_prompt}. Clean photorealistic {clean_aspect} reference anchor frame, "
             "consistent subject identity, sharp lighting, no text overlay, no subtitles, no watermarks."
         )
-        contents = [full_prompt]
+
+    contents: list[Any] = [
+        *[types.Part.from_bytes(data=b, mime_type=m) for b, m in refs],
+        full_prompt,
+    ]
 
     configured_model = str(config.app.get("gemini_image_model") or "").strip()
     candidates: list[str] = []

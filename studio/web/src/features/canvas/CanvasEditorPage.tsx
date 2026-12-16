@@ -57,6 +57,7 @@ import {
   type TimelineV1Clip,
   type TimelineV2Clip,
   uploadFlowInboxFiles,
+  uploadTimelineThumbnail,
 } from "../../shared/api";
 import {
   type BackendInfo,
@@ -174,6 +175,8 @@ export function CanvasEditorPage({
   const [synthesizing, setSynthesizing] = useState(false);
   const [autoBuilding, setAutoBuilding] = useState(false);
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
+  const [previewThumbUrl, setPreviewThumbUrl] = useState<string | null>(null);
+  const [uploadingThumb, setUploadingThumb] = useState(false);
   const [lastRenderedTaskId, setLastRenderedTaskId] = useState<string | null>(null);
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -275,36 +278,52 @@ export function CanvasEditorPage({
       dirtyRef.current || saveTimerRef.current !== null || inflightPersistRef.current !== null;
     const statusChanged =
       slotStatusSignature(draft?.flow_slots) !== slotStatusSignature(remote.flow_slots);
+    const thumbChanged =
+      draft?.thumbnail_url !== remote.thumbnail_url ||
+      draft?.custom_thumbnail_updated_at !== remote.custom_thumbnail_updated_at ||
+      draft?.exported_thumbnail_url !== remote.exported_thumbnail_url;
     if (isSameTimeline && isDirty) {
-      if (statusChanged) {
+      if (statusChanged || thumbChanged) {
         const remoteByIdx = new Map((remote.flow_slots ?? []).map((s) => [s.slot_index, s]));
         setDraft((cur) => {
           if (!cur || cur.id !== remote.id) return cur;
           return {
             ...cur,
-            flow_slots: (cur.flow_slots ?? []).map((slot) => {
-              const rs = remoteByIdx.get(slot.slot_index);
-              if (!rs) return slot;
-              return {
-                ...slot,
-                status: rs.status,
-                status_note: rs.status_note,
-                matched_files: rs.matched_files,
-                selected_file: rs.selected_file,
-                alternate_takes: rs.alternate_takes,
-                matched_duration_sec: rs.matched_duration_sec,
-                end_frame_url: rs.end_frame_url,
-                prev_end_frame_url: rs.prev_end_frame_url,
-                video_url: rs.video_url,
-                audio_url: rs.audio_url,
-              };
-            }),
+            custom_thumbnail_filename: remote.custom_thumbnail_filename,
+            custom_thumbnail_updated_at: remote.custom_thumbnail_updated_at,
+            exported_thumbnail_filename: remote.exported_thumbnail_filename,
+            exported_thumbnail_url: remote.exported_thumbnail_url,
+            thumbnail_url: remote.thumbnail_url,
+            flow_slots: statusChanged
+              ? (cur.flow_slots ?? []).map((slot) => {
+                  const rs = remoteByIdx.get(slot.slot_index);
+                  if (!rs) return slot;
+                  return {
+                    ...slot,
+                    status: rs.status,
+                    status_note: rs.status_note,
+                    matched_files: rs.matched_files,
+                    selected_file: rs.selected_file,
+                    alternate_takes: rs.alternate_takes,
+                    matched_duration_sec: rs.matched_duration_sec,
+                    end_frame_url: rs.end_frame_url,
+                    prev_end_frame_url: rs.prev_end_frame_url,
+                    video_url: rs.video_url,
+                    audio_url: rs.audio_url,
+                  };
+                })
+              : cur.flow_slots,
           };
         });
       }
       return;
     }
-    if (!isSameTimeline || remote.updated_at !== lastRemoteUpdatedAtRef.current || statusChanged) {
+    if (
+      !isSameTimeline ||
+      remote.updated_at !== lastRemoteUpdatedAtRef.current ||
+      statusChanged ||
+      thumbChanged
+    ) {
       if (!isSameTimeline) {
         setEditingVideoName(false);
         dirtyRef.current = false;
@@ -322,7 +341,14 @@ export function CanvasEditorPage({
         setWorkspaceMode("flow");
       }
     }
-  }, [timelineQuery.data, draft?.id, draft?.flow_slots]);
+  }, [
+    timelineQuery.data,
+    draft?.id,
+    draft?.flow_slots,
+    draft?.thumbnail_url,
+    draft?.custom_thumbnail_updated_at,
+    draft?.exported_thumbnail_url,
+  ]);
 
   // Playback loop
   useEffect(() => {
@@ -1037,6 +1063,21 @@ export function CanvasEditorPage({
       toast.error(err instanceof Error ? err.message : "Tải xuống gói ZIP thất bại");
     } finally {
       setDownloadingZip(false);
+    }
+  }
+
+  async function handleUploadThumbnail(file: File) {
+    if (!draft || uploadingThumb) return;
+    setUploadingThumb(true);
+    try {
+      await flushPendingPersist();
+      const res = await uploadTimelineThumbnail(draft.id, file);
+      applyRemoteTimeline(res.timeline);
+      toast.success("Đã cập nhật ảnh bìa");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Tải ảnh bìa thất bại");
+    } finally {
+      setUploadingThumb(false);
     }
   }
 
@@ -1781,6 +1822,17 @@ export function CanvasEditorPage({
           rendering={rendering}
           slotUploadProgress={slotUploadProgress}
           batchUploadStatus={batchUploadStatus}
+          thumbnailSrc={
+            (draft.thumbnail_url || draft.exported_thumbnail_url) && backendInfo
+              ? resolveMediaSrc(
+                  draft.thumbnail_url || draft.exported_thumbnail_url || "",
+                  backendInfo,
+                )
+              : ""
+          }
+          uploadingThumbnail={uploadingThumb}
+          onUploadThumbnail={handleUploadThumbnail}
+          onPreviewThumbnail={setPreviewThumbUrl}
           onUploadSlotFile={handleUploadFlowSlotFile}
           onBatchUploadFiles={handleBatchUploadFlowFiles}
           onSwapTake={handleSwapTake}
@@ -1869,6 +1921,17 @@ export function CanvasEditorPage({
               onExportFinal={() => void handleRender("final")}
               onDownloadExportZip={() => void handleDownloadExportZip(draft.last_task_id)}
               downloadingZip={downloadingZip}
+              thumbnailSrc={
+                (draft.thumbnail_url || draft.exported_thumbnail_url) && backendInfo
+                  ? resolveMediaSrc(
+                      draft.thumbnail_url || draft.exported_thumbnail_url || "",
+                      backendInfo,
+                    )
+                  : ""
+              }
+              uploadingThumbnail={uploadingThumb}
+              onUploadThumbnail={handleUploadThumbnail}
+              onPreviewThumbnail={setPreviewThumbUrl}
               onOpenNle={() => setWorkspaceMode("nle")}
             />
           </div>
@@ -2220,6 +2283,26 @@ export function CanvasEditorPage({
           >
             <track kind="captions" />
           </video>
+        )}
+      </AppDialog>
+
+      <AppDialog
+        open={Boolean(previewThumbUrl)}
+        onClose={() => setPreviewThumbUrl(null)}
+        size="md"
+        title="Ảnh bìa"
+        footer={
+          <AppButton size="sm" variant="secondary" onClick={() => setPreviewThumbUrl(null)}>
+            Đóng
+          </AppButton>
+        }
+      >
+        {previewThumbUrl && (
+          <img
+            src={previewThumbUrl}
+            alt="Ảnh bìa"
+            className="mx-auto max-h-[72vh] w-auto max-w-full rounded-[8px] bg-stage object-contain"
+          />
         )}
       </AppDialog>
 

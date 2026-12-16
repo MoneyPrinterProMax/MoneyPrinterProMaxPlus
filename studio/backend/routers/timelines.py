@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from app import desktop_storage
 from app.services import bgm as bgm_service
 from app.utils import utils
-from studio.backend import cloud_concat, continuity, flow_bridge, flow_generator, project_store, r2_storage, timeline_renderer, timeline_store
+from studio.backend import cloud_concat, continuity, export_bundle, flow_bridge, flow_generator, project_store, r2_storage, timeline_renderer, timeline_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.routers import worker as worker_router
 
@@ -745,3 +745,67 @@ def manage_local_media(body: MediaManageRequest) -> dict[str, Any]:
         }
 
     raise StudioHttpError(400, f"Thao tác không hỗ trợ: {action}", "INVALID_MEDIA_ACTION")
+
+
+class ThumbnailReferenceItem(BaseModel):
+    source_type: str = Field(min_length=1, max_length=32)
+    ingredient_id: str = Field(default="", max_length=64)
+    asset_id: str = Field(default="", max_length=64)
+    stage_label: str = Field(default="", max_length=80)
+    filename: str = Field(default="", max_length=256)
+    slot_index: int | None = Field(default=None, ge=1, le=99)
+    clip_id: str = Field(default="", max_length=64)
+    frame: str = Field(default="first", max_length=16)
+
+
+class TimelineThumbnailGenerateRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    aspect_ratio: str = Field(default="", max_length=16)
+    allow_text: bool = True
+    references: list[ThumbnailReferenceItem] = Field(default_factory=list, max_length=4)
+
+
+_MAX_THUMBNAIL_UPLOAD_BYTES = 32 * 1024 * 1024
+
+
+@router.post("/timelines/{timeline_id}/thumbnail/generate")
+async def generate_timeline_thumbnail_route(
+    timeline_id: str,
+    body: TimelineThumbnailGenerateRequest,
+) -> dict[str, Any]:
+    """Generate a normalized cover thumbnail via AI from Studio ingredients, materials, or frames."""
+    refs = [item.model_dump() for item in body.references]
+    return await anyio.to_thread.run_sync(
+        lambda: export_bundle.generate_timeline_ai_thumbnail(
+            timeline_id,
+            prompt=body.prompt,
+            aspect_ratio=body.aspect_ratio,
+            allow_text=body.allow_text,
+            references=refs,
+        )
+    )
+
+
+@router.post("/timelines/{timeline_id}/thumbnail/upload")
+async def upload_timeline_thumbnail_route(
+    timeline_id: str,
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    """Upload and normalize a dedicated cover thumbnail without altering Flow scene slots."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _MAX_THUMBNAIL_UPLOAD_BYTES:
+                raise StudioHttpError(413, "Ảnh bìa vượt quá giới hạn 32 MiB", "UPLOAD_TOO_LARGE")
+            chunks.append(chunk)
+    finally:
+        await file.close()
+    raw_bytes = b"".join(chunks)
+    return await anyio.to_thread.run_sync(
+        lambda: export_bundle.save_timeline_custom_thumbnail(timeline_id, raw_bytes)
+    )

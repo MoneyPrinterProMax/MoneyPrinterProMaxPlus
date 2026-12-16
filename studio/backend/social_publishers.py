@@ -20,7 +20,7 @@ import requests
 
 from app.services import state as sm
 from app.utils import utils
-from studio.backend import social_store
+from studio.backend import r2_storage, social_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.log_buffer import log_buffer
 
@@ -364,6 +364,28 @@ def _parse_committed_offset(range_header: str | None) -> int | None:
     if not match:
         return None
     return int(match.group(1)) + 1
+
+
+def set_youtube_video_thumbnail(video_id: str, thumb_path: Path) -> bool:
+    """Best-effort YouTube thumbnails.set call using existing youtube.upload OAuth scope."""
+    clean_vid = str(video_id or "").strip()
+    if not clean_vid or not thumb_path.is_file():
+        return False
+    try:
+        token = ensure_youtube_access_token()
+        resp = requests.post(
+            "https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
+            params={"videoId": clean_vid, "uploadType": "media"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "image/jpeg",
+            },
+            data=thumb_path.read_bytes(),
+            timeout=60,
+        )
+        return 200 <= resp.status_code < 300
+    except Exception:
+        return False
 
 
 def upload_to_youtube(
@@ -1149,6 +1171,26 @@ def schedule_task_publish(
                             )
                         if isinstance(res, dict) and res.get("success"):
                             res["published_at"] = time.time()
+                            if plat == "youtube" and res.get("video_id"):
+                                thumb_file = target_file.parent / "thumbnail-1.jpg"
+                                if not thumb_file.is_file() and r2_storage.is_r2_enabled():
+                                    try:
+                                        r2_storage.download_to_path(
+                                            r2_storage.build_r2_key("task", task_id, "thumbnail-1.jpg"),
+                                            thumb_file,
+                                        )
+                                    except StudioHttpError:
+                                        pass
+                                if thumb_file.is_file():
+                                    res["thumbnail_uploaded"] = set_youtube_video_thumbnail(
+                                        str(res["video_id"]), thumb_file
+                                    )
+                                    if not res["thumbnail_uploaded"]:
+                                        log_buffer.append(
+                                            task_id,
+                                            "WARN",
+                                            "[Publish] Không đặt được thumbnail tự động cho YouTube (video vẫn đăng thành công)",
+                                        )
                         run_results.append(res)
                         log_buffer.append(
                             task_id, "INFO", f"[Publish] {plat} hoàn tất: {res.get('url', '')}"

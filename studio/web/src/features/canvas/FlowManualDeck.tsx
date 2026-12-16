@@ -18,6 +18,10 @@ interface FlowManualDeckProps {
   rendering: boolean;
   slotUploadProgress: Record<number, number>;
   batchUploadStatus: string;
+  thumbnailSrc?: string;
+  uploadingThumbnail?: boolean;
+  onUploadThumbnail?: (file: File) => Promise<void> | void;
+  onPreviewThumbnail?: (url: string) => void;
   onUploadSlotFile: (slotIndex: number, file: File) => Promise<void> | void;
   onBatchUploadFiles: (files: File[]) => Promise<void> | void;
   onSwapTake: (slotIndex: number, filename: string) => Promise<void> | void;
@@ -37,6 +41,10 @@ export function FlowManualDeck({
   rendering,
   slotUploadProgress,
   batchUploadStatus,
+  thumbnailSrc = "",
+  uploadingThumbnail = false,
+  onUploadThumbnail,
+  onPreviewThumbnail,
   onUploadSlotFile,
   onBatchUploadFiles,
   onSwapTake,
@@ -46,6 +54,7 @@ export function FlowManualDeck({
   const [copiedSlots, setCopiedSlots] = useState<Record<number, boolean>>({});
   const [copiedGuide, setCopiedGuide] = useState(false);
   const batchInputRef = useRef<HTMLInputElement | null>(null);
+  const thumbInputRef = useRef<HTMLInputElement | null>(null);
   const slotInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
 
   const slots = [...(timeline.flow_slots ?? [])].sort((a, b) => a.slot_index - b.slot_index);
@@ -168,6 +177,45 @@ export function FlowManualDeck({
             >
               {VI.flowBatchUploadBtn}
             </AppButton>
+
+            {onUploadThumbnail && (
+              <>
+                <input
+                  ref={thumbInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) void onUploadThumbnail(file);
+                  }}
+                />
+                <AppButton
+                  size="sm"
+                  variant="outline"
+                  loading={uploadingThumbnail}
+                  iconLeft={<Upload className="size-3.5" />}
+                  onClick={() => thumbInputRef.current?.click()}
+                >
+                  {thumbnailSrc ? "Đổi ảnh" : "Ảnh bìa"}
+                </AppButton>
+              </>
+            )}
+            {thumbnailSrc && onPreviewThumbnail && (
+              <button
+                type="button"
+                aria-label="Xem ảnh bìa"
+                onClick={() => onPreviewThumbnail(thumbnailSrc)}
+                className="overflow-hidden rounded-[6px] border border-border bg-stage p-0.5 hover:border-border-strong"
+              >
+                <img
+                  src={thumbnailSrc}
+                  alt="Ảnh bìa"
+                  className="h-7 w-7 rounded-[4px] object-contain"
+                />
+              </button>
+            )}
 
             <AppButton
               size="sm"

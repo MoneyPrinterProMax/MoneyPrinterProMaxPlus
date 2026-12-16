@@ -75,6 +75,10 @@ interface FlowNodeCanvasProps {
   onExportFinal: () => void;
   onDownloadExportZip?: () => void;
   downloadingZip?: boolean;
+  thumbnailSrc?: string;
+  uploadingThumbnail?: boolean;
+  onUploadThumbnail?: (file: File) => Promise<void> | void;
+  onPreviewThumbnail?: (url: string) => void;
   onOpenNle: () => void;
 }
 
@@ -179,6 +183,10 @@ export function FlowNodeCanvas({
   onExportFinal,
   onDownloadExportZip,
   downloadingZip = false,
+  thumbnailSrc = "",
+  uploadingThumbnail = false,
+  onUploadThumbnail,
+  onPreviewThumbnail,
   onOpenNle,
 }: FlowNodeCanvasProps) {
   const slots = timeline.flow_slots ?? [];
@@ -210,6 +218,7 @@ export function FlowNodeCanvas({
   const [confirmDeleteSlot, setConfirmDeleteSlot] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const thumbInputRef = useRef<HTMLInputElement | null>(null);
   const panDragRef = useRef<{
     startX: number;
     startY: number;
@@ -1495,6 +1504,49 @@ export function FlowNodeCanvas({
               <span>·</span>
               <span>{timeline.aspect}</span>
             </div>
+            {(thumbnailSrc || onUploadThumbnail) && (
+              <div className="flex flex-col gap-1.5">
+                {onUploadThumbnail && (
+                  <input
+                    ref={thumbInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (file) void onUploadThumbnail(file);
+                    }}
+                  />
+                )}
+                {thumbnailSrc && (
+                  <button
+                    type="button"
+                    aria-label="Xem ảnh bìa"
+                    onClick={() => onPreviewThumbnail?.(thumbnailSrc)}
+                    className="overflow-hidden rounded-[7px] border border-border bg-stage p-0.5 hover:border-border-strong"
+                  >
+                    <img
+                      src={thumbnailSrc}
+                      alt="Ảnh bìa"
+                      className="max-h-36 w-full rounded-[5px] object-contain"
+                    />
+                  </button>
+                )}
+                {onUploadThumbnail && (
+                  <AppButton
+                    size="sm"
+                    variant="outline"
+                    fullWidth
+                    loading={uploadingThumbnail}
+                    iconLeft={<Upload className="size-3.5" />}
+                    onClick={() => thumbInputRef.current?.click()}
+                  >
+                    {thumbnailSrc ? "Đổi ảnh" : "Ảnh bìa"}
+                  </AppButton>
+                )}
+              </div>
+            )}
             <div className="flex items-center gap-1.5">
               <AppButton
                 size="sm"

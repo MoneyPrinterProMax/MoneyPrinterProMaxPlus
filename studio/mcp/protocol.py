@@ -22,7 +22,8 @@ _SERVER_INSTRUCTIONS = (
     "storyboards, non-secret Studio settings, local media, and human-reviewed publish drafts. "
     "Prefer studio_get_status and studio_list_catalogs first. For Google Flow user-generated clips, "
     "prepare S01..SN prompts and TTS beats via studio_upsert_flow_storyboard and assemble numbered "
-    "inbox clips via studio_sync_flow_inbox. For seamless multi-clip videos, assemble scenes via "
+    "inbox clips via studio_sync_flow_inbox. Generate cover thumbnails from Studio ingredients, "
+    "materials, or timeline frames via studio_generate_thumbnail. For seamless multi-clip videos, assemble scenes via "
     "studio_upsert_timeline, generate beat voiceovers via studio_synthesize_timeline_beats, "
     "audit continuity via studio_audit_timeline_continuity, and render via studio_render_timeline. "
     "Autonomous social publishing is disabled: call studio_stage_publish_draft so the user approves "
@@ -57,6 +58,7 @@ _TOOL_SUMMARY_VI: dict[str, str] = {
     "studio_upsert_flow_storyboard": "Soạn bảng phân cảnh Google Flow",
     "studio_sync_flow_inbox": "Quét và tự ghép clip Google Flow",
     "studio_generate_flow_scenes": "Sinh video AI cho các Node phân cảnh",
+    "studio_generate_thumbnail": "Sinh ảnh bìa AI từ Nguyên liệu",
     "studio_upload_local_file": "Tải tệp từ máy lên Studio",
     "studio_download_artifact": "Tải video thành phẩm về máy",
     "studio_export_ingredient_asset": "Xuất ảnh gốc ra máy để chỉnh sửa",
@@ -94,7 +96,12 @@ def summarize_tool_activity(
 
     entity_type = ""
     entity_id = ""
-    if "timeline" in tool_name or "flow" in tool_name or arguments.get("kind") == "flow_inbox":
+    if (
+        "timeline" in tool_name
+        or "flow" in tool_name
+        or tool_name == "studio_generate_thumbnail"
+        or arguments.get("kind") in {"flow_inbox", "timeline_thumbnail"}
+    ):
         entity_type = "timeline"
         entity_id = (
             _extract_id(res, "timeline_id")

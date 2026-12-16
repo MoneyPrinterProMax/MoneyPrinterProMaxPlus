@@ -1095,5 +1095,20 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     const s04Landscape = container.querySelector('article[data-slot-index="4"]') as HTMLElement;
     expect(s04Landscape?.style.top).toBe("414px");
     expect(screen.getByRole("button", { name: "Xuất MP4" })).toBeEnabled();
+
+    const onPreviewThumbnail = vi.fn();
+    const onUploadThumbnail = vi.fn();
+    rerender(
+      <FlowNodeCanvas
+        {...commonProps}
+        timeline={{ ...SAMPLE_TIMELINE, aspect: "9:16", flow_slots: fourSlots }}
+        thumbnailSrc="https://example.test/thumb.jpg"
+        onPreviewThumbnail={onPreviewThumbnail}
+        onUploadThumbnail={onUploadThumbnail}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Đổi ảnh" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Xem ảnh bìa" }));
+    expect(onPreviewThumbnail).toHaveBeenCalledWith("https://example.test/thumb.jpg");
   });
 });

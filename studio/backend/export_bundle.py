@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import mimetypes
 import os
 import re
 import subprocess
@@ -11,7 +13,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from app.services import state as sm
 from app.utils import utils
@@ -26,6 +28,7 @@ from studio.backend import (
 from studio.backend.errors import StudioHttpError
 
 THUMBNAIL_FILENAME = "thumbnail-1.jpg"
+CUSTOM_THUMBNAIL_FILENAME = "thumbnail-custom.jpg"
 _MAX_THUMB_BYTES = 1_800_000
 _CUSTOM_THUMB_RE = re.compile(r"^(thumbnail|thumb).*\.(jpg|jpeg|png)$", re.IGNORECASE)
 _SPAM_HASHTAGS = frozenset({"reelsviral", "viralreels", "fyp", "fbreelsviral", "virals"})
@@ -34,21 +37,42 @@ _FB_EXCLUDED_TAGS = frozenset({"shorts", "youtubeshorts", "ytshorts"})
 _SHORT_TAG_RE = re.compile(r"(?i)(?<!\w)#(?:shorts|youtubeshorts|ytshorts)\b")
 
 
+def target_thumbnail_size_for_aspect(aspect: str) -> tuple[int, int]:
+    """Return canonical cover thumbnail dimensions for the timeline aspect ratio."""
+    clean = str(aspect or "9:16").strip()
+    if clean == "16:9":
+        return (1920, 1080)
+    if clean == "1:1":
+        return (1080, 1080)
+    return (1080, 1920)
+
+
 def slugify_video_filename(raw: str, max_len: int = 80) -> str:
     """Convert a video title into a lowercase ASCII underscore slug."""
     return project_store._slugify_ascii_slug(raw, max_len=max_len) or "video"
 
 
 def _save_progressive_jpeg(
-    src_img: Image.Image, dest: Path, max_bytes: int = _MAX_THUMB_BYTES
+    src_img: Image.Image,
+    dest: Path,
+    max_bytes: int = _MAX_THUMB_BYTES,
+    *,
+    target_size: tuple[int, int] | None = None,
 ) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    img = src_img.convert("RGB")
-    max_edge = max(img.size)
-    if max_edge > 1920:
-        ratio = 1920.0 / max_edge
-        new_size = (max(1, int(round(img.width * ratio))), max(1, int(round(img.height * ratio))))
-        img = img.resize(new_size, Image.Resampling.LANCZOS)
+    img = ImageOps.exif_transpose(src_img).convert("RGB")
+    if target_size is not None:
+        if img.size != target_size:
+            img = ImageOps.fit(img, target_size, method=Image.Resampling.LANCZOS)
+    else:
+        max_edge = max(img.size)
+        if max_edge > 1920:
+            ratio = 1920.0 / max_edge
+            new_size = (
+                max(1, int(round(img.width * ratio))),
+                max(1, int(round(img.height * ratio))),
+            )
+            img = img.resize(new_size, Image.Resampling.LANCZOS)
 
     for quality in (90, 84, 76, 68):
         fd, tmp_name = tempfile.mkstemp(prefix="mppm-thumb-", suffix=".jpg", dir=str(dest.parent))
@@ -75,7 +99,7 @@ def _find_timeline_custom_thumbnail(timeline_id: str) -> Path | None:
         return None
 
     candidates: list[Path] = []
-    for bucket in ("inbox", "media"):
+    for bucket in ("media", "inbox"):
         folder = tl_dir / bucket
         if not folder.is_dir():
             continue
@@ -115,7 +139,9 @@ def _find_timeline_custom_thumbnail(timeline_id: str) -> Path | None:
     return None
 
 
-def _extract_video_frame_to_jpeg(video_path: Path, dest: Path) -> bool:
+def _extract_video_frame_to_jpeg(
+    video_path: Path, dest: Path, *, target_size: tuple[int, int] | None = None
+) -> bool:
     ffmpeg_bin = utils.get_ffmpeg_binary()
     if not ffmpeg_bin:
         return False
@@ -153,7 +179,7 @@ def _extract_video_frame_to_jpeg(video_path: Path, dest: Path) -> bool:
             proc = subprocess.run(cmd, timeout=30, **continuity.subprocess_hidden_kwargs())
             if proc.returncode == 0 and raw_path.is_file() and raw_path.stat().st_size > 0:
                 with Image.open(raw_path) as img:
-                    _save_progressive_jpeg(img, dest)
+                    _save_progressive_jpeg(img, dest, target_size=target_size)
                 return dest.is_file() and dest.stat().st_size > 0
         except Exception:
             continue
@@ -163,7 +189,7 @@ def _extract_video_frame_to_jpeg(video_path: Path, dest: Path) -> bool:
 
 
 def ensure_task_thumbnail(task_id: str, video_path: Path, timeline_id: str = "") -> Path | None:
-    """Resolve, generate (if missing), and persist `thumbnail-1.jpg` beside the final task video."""
+    """Resolve, generate (if missing or older than custom cover), and persist `thumbnail-1.jpg`."""
     base_dir = Path(utils.task_dir()).resolve()
     task_root = (base_dir / task_id).resolve()
     if task_root.parent != base_dir:
@@ -171,10 +197,23 @@ def ensure_task_thumbnail(task_id: str, video_path: Path, timeline_id: str = "")
     task_root.mkdir(parents=True, exist_ok=True)
     dest = task_root / THUMBNAIL_FILENAME
 
-    if dest.is_file() and dest.stat().st_size > 0:
-        return dest
+    tl: dict[str, Any] | None = None
+    if timeline_id:
+        try:
+            tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+        except StudioHttpError:
+            tl = None
 
-    if r2_storage.is_r2_enabled():
+    custom_thumb = _find_timeline_custom_thumbnail(timeline_id)
+    custom_ts = max(
+        float((tl or {}).get("custom_thumbnail_updated_at") or 0.0),
+        custom_thumb.stat().st_mtime if custom_thumb and custom_thumb.is_file() else 0.0,
+    )
+
+    if dest.is_file() and dest.stat().st_size > 0:
+        if custom_thumb is None or dest.stat().st_mtime >= custom_ts - 0.001:
+            return dest
+    elif custom_thumb is None and r2_storage.is_r2_enabled():
         r2_key = r2_storage.build_r2_key("task", task_id, THUMBNAIL_FILENAME)
         try:
             r2_storage.download_to_path(r2_key, dest)
@@ -183,18 +222,30 @@ def ensure_task_thumbnail(task_id: str, video_path: Path, timeline_id: str = "")
         except StudioHttpError:
             pass
 
+    if tl is not None:
+        eff_target_size = target_thumbnail_size_for_aspect(str(tl.get("aspect") or "9:16"))
+    elif video_path.is_file():
+        vw, vh, _ = social_publishers.probe_video_stream(video_path)
+        if vw > vh:
+            eff_target_size = (1920, 1080)
+        elif vw > 0 and vw == vh:
+            eff_target_size = (1080, 1080)
+        else:
+            eff_target_size = (1080, 1920)
+    else:
+        eff_target_size = (1080, 1920)
+
     wrote_new = False
-    custom_thumb = _find_timeline_custom_thumbnail(timeline_id)
     if custom_thumb is not None:
         try:
             with Image.open(custom_thumb) as img:
-                _save_progressive_jpeg(img, dest)
+                _save_progressive_jpeg(img, dest, target_size=eff_target_size)
             wrote_new = dest.is_file() and dest.stat().st_size > 0
         except Exception:
             wrote_new = False
 
     if not wrote_new and video_path.is_file():
-        wrote_new = _extract_video_frame_to_jpeg(video_path, dest)
+        wrote_new = _extract_video_frame_to_jpeg(video_path, dest, target_size=eff_target_size)
 
     if wrote_new and r2_storage.is_r2_enabled():
         try:
@@ -208,6 +259,156 @@ def ensure_task_thumbnail(task_id: str, video_path: Path, timeline_id: str = "")
             pass
 
     return dest if dest.is_file() and dest.stat().st_size > 0 else None
+
+
+def save_timeline_custom_thumbnail(timeline_id: str, raw_image_bytes: bytes) -> dict[str, Any]:
+    """Normalize an uploaded/generated cover image, persist on timeline + R2, and refresh last export."""
+    if not raw_image_bytes:
+        raise StudioHttpError(400, "Tệp ảnh bìa bị rỗng", "INVALID_THUMBNAIL_IMAGE")
+    tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+    target_size = target_thumbnail_size_for_aspect(str(tl.get("aspect") or "9:16"))
+    media_dest = continuity.timeline_dir(timeline_id) / "media" / CUSTOM_THUMBNAIL_FILENAME
+    try:
+        with Image.open(io.BytesIO(raw_image_bytes)) as img:
+            _save_progressive_jpeg(img, media_dest, target_size=target_size)
+    except (OSError, ValueError) as exc:
+        raise StudioHttpError(400, "Tệp ảnh bìa không hợp lệ", "INVALID_THUMBNAIL_IMAGE") from exc
+
+    if r2_storage.is_r2_enabled():
+        r2_storage.upload_file(
+            media_dest,
+            r2_storage.build_r2_key("timeline", timeline_id, CUSTOM_THUMBNAIL_FILENAME, bucket="media"),
+            category="timeline",
+            entity_id=timeline_id,
+        )
+
+    last_task_id = str(tl.get("last_task_id") or "").strip()
+    if last_task_id:
+        tasks_base = Path(utils.task_dir()).resolve()
+        task_dest = (tasks_base / last_task_id / THUMBNAIL_FILENAME).resolve()
+        if task_dest.parent.parent == tasks_base:
+            task_dest.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=".thumb-", suffix=".jpg", dir=str(task_dest.parent))
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                tmp_path.write_bytes(media_dest.read_bytes())
+                os.replace(tmp_path, task_dest)
+            finally:
+                tmp_path.unlink(missing_ok=True)
+            if r2_storage.is_r2_enabled():
+                r2_storage.upload_file(
+                    task_dest,
+                    r2_storage.build_r2_key("task", last_task_id, THUMBNAIL_FILENAME),
+                    category="task",
+                    entity_id=last_task_id,
+                )
+
+    updated_tl = timeline_store.record_timeline_custom_thumbnail(
+        timeline_id,
+        filename=CUSTOM_THUMBNAIL_FILENAME,
+        also_mark_exported=bool(last_task_id),
+    )
+    return {
+        "timeline": updated_tl,
+        "thumbnail_url": updated_tl["thumbnail_url"],
+        "width": target_size[0],
+        "height": target_size[1],
+        "size_bytes": media_dest.stat().st_size,
+    }
+
+
+def _path_to_image_bytes(file_path: Path, frame: str = "first") -> tuple[bytes, str]:
+    if file_path.suffix.lower() in continuity.IMAGE_EXTENSIONS:
+        mime = mimetypes.guess_type(file_path.name)[0] or "image/jpeg"
+        return file_path.read_bytes(), mime
+    fd, tmp_name = tempfile.mkstemp(prefix="mppm-tref-", suffix=".jpg")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        ok = continuity.extract_video_frame(
+            file_path, tmp_path, at_end=(str(frame).lower() == "last"), scale_max_width=1440
+        )
+        if not ok or not tmp_path.is_file() or tmp_path.stat().st_size <= 0:
+            raise StudioHttpError(400, f"Không trích được khung hình từ '{file_path.name}'", "FRAME_EXTRACT_FAILED")
+        return tmp_path.read_bytes(), "image/jpeg"
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def generate_timeline_ai_thumbnail(
+    timeline_id: str,
+    *,
+    prompt: str,
+    aspect_ratio: str = "",
+    allow_text: bool = True,
+    references: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Generate a cover thumbnail via Gemini/custom Image API from up to 4 Studio references."""
+    tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+    clean_aspect = str(aspect_ratio or tl.get("aspect") or "9:16").strip()
+    resolved_refs: list[tuple[bytes, str]] = []
+
+    for ref in (references or [])[:4]:
+        if not isinstance(ref, dict):
+            continue
+        stype = str(ref.get("source_type") or "").strip().lower()
+        frame = str(ref.get("frame") or "first").strip().lower()
+        if stype == "ingredient":
+            iid = str(ref.get("ingredient_id") or "").strip()
+            aid = str(ref.get("asset_id") or "").strip()
+            stage_lbl = str(ref.get("stage_label") or "").strip().lower()
+            if not iid:
+                raise StudioHttpError(400, "Thiếu ingredient_id trong references", "INVALID_THUMBNAIL_REF")
+            if not aid and stage_lbl:
+                ing = project_store.get_ingredient(iid)
+                for asset in ing.get("reference_assets") or []:
+                    lbl = str(asset.get("stage_label") or "").lower()
+                    fn = str(asset.get("filename") or "").lower()
+                    if stage_lbl in lbl or stage_lbl in fn:
+                        aid = str(asset.get("id") or "")
+                        break
+            _, _, fpath = project_store.resolve_ingredient_asset_file(iid, aid)
+            mime = mimetypes.guess_type(fpath.name)[0] or "image/jpeg"
+            resolved_refs.append((fpath.read_bytes(), mime))
+        elif stype == "local_material":
+            fname = str(ref.get("filename") or "").strip()
+            if not fname:
+                raise StudioHttpError(400, "Thiếu filename trong references", "INVALID_THUMBNAIL_REF")
+            fpath, _ = continuity.resolve_clip_source_path(
+                {"source_type": "local_material", "filename": fname}, timeline_id=timeline_id
+            )
+            resolved_refs.append(_path_to_image_bytes(fpath, frame))
+        elif stype == "flow_slot":
+            sidx = int(ref.get("slot_index") or 0)
+            slot = next((s for s in (tl.get("flow_slots") or []) if int(s.get("slot_index") or 0) == sidx), None)
+            if slot is None:
+                raise StudioHttpError(404, f"Không tìm thấy cảnh S{sidx:02d}", "SLOT_NOT_FOUND")
+            fname = str(slot.get("selected_file") or ((slot.get("matched_files") or [""])[0])).strip()
+            if not fname:
+                raise StudioHttpError(404, f"Cảnh S{sidx:02d} chưa có clip", "MEDIA_NOT_FOUND")
+            fpath = continuity.resolve_timeline_media_file(timeline_id, "inbox", fname)
+            resolved_refs.append(_path_to_image_bytes(fpath, frame))
+        elif stype == "timeline_clip":
+            cid = str(ref.get("clip_id") or "").strip()
+            clip = next(
+                (c for c in [*(tl.get("v1_clips") or []), *(tl.get("v2_clips") or [])] if c.get("id") == cid),
+                None,
+            )
+            if clip is None:
+                raise StudioHttpError(404, f"Không tìm thấy clip '{cid}'", "CLIP_NOT_FOUND")
+            fpath, _ = continuity.resolve_clip_source_path(clip, timeline_id=timeline_id)
+            resolved_refs.append(_path_to_image_bytes(fpath, frame))
+        else:
+            raise StudioHttpError(400, f"Nguồn tham chiếu không hợp lệ: {stype}", "INVALID_THUMBNAIL_REF")
+
+    raw_bytes, _, _ = project_store.generate_gemini_reference_image(
+        prompt=prompt,
+        aspect_ratio=clean_aspect,
+        reference_images=resolved_refs,
+        allow_text=allow_text,
+    )
+    return save_timeline_custom_thumbnail(timeline_id, raw_bytes)
 
 
 def _clean_hashtags(raw_tags: list[str], *, platform: str) -> list[str]:

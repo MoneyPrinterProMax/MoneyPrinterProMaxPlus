@@ -460,6 +460,15 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         if last_task_id and exported_thumbnail_filename
         else ""
     )
+    custom_thumbnail_filename = str(raw.get("custom_thumbnail_filename") or "").strip()[:128]
+    custom_thumbnail_updated_at = float(raw.get("custom_thumbnail_updated_at") or 0.0)
+    custom_thumbnail_url = (
+        f"/api/studio/timelines/media/{quote(tl_id, safe='')}/media/{quote(custom_thumbnail_filename, safe='')}"
+        + (f"?v={int(custom_thumbnail_updated_at * 1000)}" if custom_thumbnail_updated_at > 0 else "")
+        if tl_id and custom_thumbnail_filename
+        else ""
+    )
+    thumbnail_url = custom_thumbnail_url or exported_thumbnail_url
 
     return {
         "id": tl_id,
@@ -497,6 +506,9 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         "exported_thumbnail_filename": exported_thumbnail_filename,
         "exported_video_url": exported_video_url,
         "exported_thumbnail_url": exported_thumbnail_url,
+        "custom_thumbnail_filename": custom_thumbnail_filename,
+        "custom_thumbnail_updated_at": custom_thumbnail_updated_at,
+        "thumbnail_url": thumbnail_url,
         "exported_at": float(raw.get("exported_at") or 0.0),
         "exported_size_bytes": max(0, int(raw.get("exported_size_bytes") or 0)),
         "exported_duration_sec": round(max(0.0, float(raw.get("exported_duration_sec") or 0.0)), 2),
@@ -584,6 +596,9 @@ def list_timelines(project_id: str = "") -> list[dict[str, Any]]:
                 "exported_thumbnail_filename": tl["exported_thumbnail_filename"],
                 "exported_video_url": tl["exported_video_url"],
                 "exported_thumbnail_url": tl["exported_thumbnail_url"],
+                "custom_thumbnail_filename": tl["custom_thumbnail_filename"],
+                "custom_thumbnail_updated_at": tl["custom_thumbnail_updated_at"],
+                "thumbnail_url": tl["thumbnail_url"],
                 "exported_at": tl["exported_at"],
                 "exported_size_bytes": tl["exported_size_bytes"],
                 "exported_duration_sec": tl["exported_duration_sec"],
@@ -1206,3 +1221,22 @@ def record_timeline_render_result(
             tl["exported_duration_sec"] = round(max(0.0, float(duration_sec or 0.0)), 2)
         tl["updated_at"] = time.time()
         _write_timeline_locked(timeline_id, tl)
+
+
+def record_timeline_custom_thumbnail(
+    timeline_id: str,
+    *,
+    filename: str,
+    also_mark_exported: bool = False,
+) -> dict[str, Any]:
+    """Persist custom cover thumbnail filename and timestamp on a Timeline."""
+    now = time.time()
+    with _timeline_lock(timeline_id):
+        tl = _read_timeline_locked(timeline_id)
+        tl["custom_thumbnail_filename"] = filename.strip()[:128]
+        tl["custom_thumbnail_updated_at"] = now
+        if also_mark_exported:
+            tl["exported_thumbnail_filename"] = "thumbnail-1.jpg"
+        tl["updated_at"] = now
+        _write_timeline_locked(timeline_id, tl)
+    return get_timeline(timeline_id, run_audit=False)

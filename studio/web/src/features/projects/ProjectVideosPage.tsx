@@ -177,10 +177,8 @@ function buildVideoRow(
   const exportTaskId = tl?.last_task_id || task?.task_id || "";
   const rawVideo = tl?.exported_video_url || task?.videos?.[0] || task?.combined_videos?.[0] || "";
   const videoSrc = rawVideo && backendInfo ? resolveMediaSrc(rawVideo, backendInfo) : "";
-  const thumbnailSrc =
-    tl?.exported_thumbnail_url && backendInfo
-      ? resolveMediaSrc(tl.exported_thumbnail_url, backendInfo)
-      : "";
+  const rawThumb = tl?.thumbnail_url || tl?.exported_thumbnail_url || "";
+  const thumbnailSrc = rawThumb && backendInfo ? resolveMediaSrc(rawThumb, backendInfo) : "";
 
   const duration = Math.round(tl?.total_duration || tl?.target_duration_sec || 0);
   const aspect = tl?.aspect || String(task?.params?.video_aspect || "9:16");
