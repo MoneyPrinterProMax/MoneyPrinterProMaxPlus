@@ -254,6 +254,35 @@ def authenticate_api_token(raw_token: str) -> dict[str, Any] | None:
     return dict(row)
 
 
+def client_ip_from_request(request: Request) -> str:
+    return (
+        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or (request.client.host if request.client else "")
+    )[:64]
+
+
+def require_human_approval_session(request: Request) -> str:
+    """Block MCP/worker tokens and require a browser session cookie on gateway/user deployments."""
+    auth_kind = getattr(request.state, "auth_kind", "")
+    is_mcp_internal = request.headers.get("x-studio-mcp-internal", "").strip() == "1"
+    if auth_kind in {"mcp", "worker"} or is_mcp_internal:
+        raise StudioHttpError(
+            403,
+            "MCP không có quyền thực hiện thao tác duyệt hoặc cấu hình nhạy cảm",
+            "FORBIDDEN_MCP_ACTION",
+        )
+    if os.environ.get("STUDIO_ROLE", "").strip().lower() == "gateway" or user_count() > 0:
+        user = getattr(request.state, "auth_user", None)
+        if auth_kind != "session" or not isinstance(user, dict):
+            raise StudioHttpError(
+                403,
+                "Thao tác nhạy cảm trên máy chủ yêu cầu đăng nhập trực tiếp trên trình duyệt Web",
+                "HUMAN_WEB_SESSION_REQUIRED",
+            )
+        return str(user.get("username") or user.get("id") or "owner")
+    return "local_owner"
+
+
 def _require_web_session_user(request: Request) -> dict[str, Any]:
     user = getattr(request.state, "auth_user", None)
     auth_kind = getattr(request.state, "auth_kind", "")

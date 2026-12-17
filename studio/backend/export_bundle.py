@@ -303,6 +303,11 @@ def save_timeline_custom_thumbnail(timeline_id: str, raw_image_bytes: bytes) -> 
                     category="task",
                     entity_id=last_task_id,
                 )
+            project_store.revoke_task_publish_approval(
+                last_task_id,
+                actor="system",
+                reason="Ảnh bìa timeline vừa được cập nhật",
+            )
 
     updated_tl = timeline_store.record_timeline_custom_thumbnail(
         timeline_id,

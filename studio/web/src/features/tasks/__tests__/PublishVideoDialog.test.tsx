@@ -276,4 +276,108 @@ describe("PublishVideoDialog multi-platform & MCP draft integrity", () => {
       );
     });
   });
+
+  it("supports human approval for Agent scheduling and manual scheduled_at ISO submission", async () => {
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: true,
+        client_id: "cid",
+        has_client_secret: true,
+        channel_id: "ch1",
+        channel_title: "Kênh YT",
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: false,
+        app_id: "",
+        has_app_secret: false,
+        default_page_id: "",
+        default_mode: "auto",
+        pages: [],
+      },
+    });
+    vi.spyOn(api, "fetchTaskLive").mockResolvedValue({
+      task_id: "task_sched_1",
+      task: {
+        task_id: "task_sched_1",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_sched_1/final-1.mp4"],
+      },
+      task_dir: "/tasks/task_sched_1",
+      local_files: ["final-1.mp4"],
+      next_seq: 0,
+      lines: [],
+    });
+    vi.spyOn(api, "saveTaskPublishDraft").mockResolvedValue({
+      link: {
+        task_id: "task_sched_1",
+        project_id: "default",
+        ingredient_ids: [],
+        params_snapshot: {},
+        created_at: 1,
+      },
+      publish_draft: null,
+    });
+    const approveSpy = vi.spyOn(api, "approveTaskPublishDraft").mockResolvedValue({
+      link: {
+        task_id: "task_sched_1",
+        project_id: "default",
+        ingredient_ids: [],
+        params_snapshot: {},
+        created_at: 1,
+      },
+      publish_draft: null,
+    });
+    const publishSpy = vi.spyOn(api, "publishTaskVideo").mockResolvedValue({
+      task_id: "task_sched_1",
+      platforms: ["youtube"],
+      video_file: "final-1.mp4",
+      cross_post_state: "pending",
+    });
+
+    renderWithQuery(
+      <PublishVideoDialog
+        open
+        serverId="local"
+        taskId="task_sched_1"
+        paramsSnapshot={{ video_aspect: "9:16", video_subject: "Tập hẹn giờ" }}
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("switch", { name: "YouTube" }).getAttribute("aria-checked")).toBe(
+        "true",
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Duyệt cho Agent" }));
+    await waitFor(() => {
+      expect(approveSpy).toHaveBeenCalledWith(
+        "task_sched_1",
+        expect.objectContaining({ platforms: ["youtube"] }),
+      );
+    });
+
+    const schedInput = screen.getByLabelText("Hẹn giờ đăng");
+    fireEvent.change(schedInput, { target: { value: "2027-01-10T08:30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Hẹn giờ đăng" }));
+    await waitFor(() => {
+      expect(publishSpy).toHaveBeenCalledWith(
+        "task_sched_1",
+        expect.objectContaining({
+          platforms: ["youtube"],
+          scheduled_at: expect.stringMatching(/Z$/),
+        }),
+      );
+    });
+  });
 });

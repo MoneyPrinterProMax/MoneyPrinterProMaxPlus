@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import io
 import json
 import mimetypes
@@ -537,7 +538,9 @@ def _normalize_store(raw: Any) -> dict[str, Any]:
                     if isinstance(entry.get("params_snapshot"), dict)
                     else {}
                 ),
-                "publish_draft": _sanitize_publish_draft(entry.get("publish_draft")),
+                "publish_draft": _sanitize_publish_draft(
+                    entry.get("publish_draft"), trust_stored_approval=True
+                ),
                 "created_at": float(entry.get("created_at") or time.time()),
             }
 
@@ -613,7 +616,131 @@ def _normalize_reference_assets(raw_assets: list[dict[str, Any]]) -> list[dict[s
     return normalized
 
 
-def _sanitize_publish_draft(raw: Any) -> dict[str, Any] | None:
+VALID_APPROVAL_STATES = frozenset(
+    {"pending", "approved", "scheduling", "scheduled", "schedule_failed"}
+)
+_DRAFT_CONTENT_KEYS = (
+    "platforms",
+    "title",
+    "description",
+    "tags",
+    "youtube_privacy",
+    "youtube_made_for_kids",
+    "facebook_page_id",
+    "facebook_mode",
+    "video_file",
+    "platform_copy",
+)
+
+
+def compute_file_sha256_and_size(path: Path) -> tuple[str, int]:
+    """Stream SHA-256 and byte length for a file; returns ('', 0) if missing."""
+    if not path.is_file():
+        return ("", 0)
+    digest = hashlib.sha256()
+    total = 0
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(256 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+            total += len(chunk)
+    return (digest.hexdigest(), total)
+
+
+def resolve_task_media_digests(
+    task_id: str, video_file: str = "", *, ensure_thumb: bool = False
+) -> dict[str, Any]:
+    """Resolve final task video + thumbnail-1.jpg digests for media-bound approval."""
+    from app.services import state as sm
+    from studio.backend import export_bundle, r2_storage, social_publishers
+
+    task = sm.state.get_task(task_id)
+    if task is None:
+        raise StudioHttpError(404, "Không tìm thấy tác vụ", "TASK_NOT_FOUND")
+    if int(task.get("state") or 0) != 1:
+        raise StudioHttpError(400, "Video chưa render xong", "TASK_NOT_COMPLETED")
+
+    target_video = social_publishers._resolve_task_video_file(task_id, task, video_file)
+    thumb_file = target_video.parent / "thumbnail-1.jpg"
+    if ensure_thumb and not thumb_file.is_file():
+        export_bundle.ensure_task_thumbnail(
+            task_id, target_video, timeline_id=str(task.get("timeline_id") or "")
+        )
+    elif not thumb_file.is_file() and r2_storage.is_r2_enabled():
+        try:
+            r2_storage.download_to_path(
+                r2_storage.build_r2_key("task", task_id, "thumbnail-1.jpg"),
+                thumb_file,
+            )
+        except StudioHttpError:
+            pass
+
+    v_sha, v_size = compute_file_sha256_and_size(target_video)
+    t_sha, t_size = compute_file_sha256_and_size(thumb_file)
+    return {
+        "resolved_video_name": target_video.name,
+        "video_sha256": v_sha,
+        "video_size_bytes": v_size,
+        "thumbnail_sha256": t_sha,
+        "thumbnail_size_bytes": t_size,
+    }
+
+
+def compute_publish_draft_fingerprint(
+    draft: dict[str, Any], media_digests: dict[str, Any]
+) -> str:
+    """Compute canonical SHA-256 fingerprint over draft content and actual media bytes."""
+    canonical = {
+        "platforms": list(draft.get("platforms") or []),
+        "title": str(draft.get("title") or ""),
+        "description": str(draft.get("description") or ""),
+        "tags": list(draft.get("tags") or []),
+        "youtube_privacy": str(draft.get("youtube_privacy") or "private"),
+        "youtube_made_for_kids": draft.get("youtube_made_for_kids"),
+        "facebook_page_id": str(draft.get("facebook_page_id") or ""),
+        "facebook_mode": str(draft.get("facebook_mode") or "auto"),
+        "platform_copy": draft.get("platform_copy") or {},
+        "resolved_video_name": str(media_digests.get("resolved_video_name") or ""),
+        "video_sha256": str(media_digests.get("video_sha256") or ""),
+        "video_size_bytes": int(media_digests.get("video_size_bytes") or 0),
+        "thumbnail_sha256": str(media_digests.get("thumbnail_sha256") or ""),
+        "thumbnail_size_bytes": int(media_digests.get("thumbnail_size_bytes") or 0),
+    }
+    blob = json.dumps(
+        canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _sanitize_stored_media_digests(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        "resolved_video_name": str(raw.get("resolved_video_name") or "")[:255],
+        "video_sha256": str(raw.get("video_sha256") or "")[:64],
+        "video_size_bytes": int(raw.get("video_size_bytes") or 0),
+        "thumbnail_sha256": str(raw.get("thumbnail_sha256") or "")[:64],
+        "thumbnail_size_bytes": int(raw.get("thumbnail_size_bytes") or 0),
+    }
+
+
+def _draft_content_slice(draft: dict[str, Any]) -> dict[str, Any]:
+    return {k: draft.get(k) for k in _DRAFT_CONTENT_KEYS}
+
+
+def _clear_draft_approval_fields(draft: dict[str, Any]) -> None:
+    draft["approval_state"] = "pending"
+    draft["approved_at"] = None
+    draft["approved_by"] = ""
+    draft["approved_fingerprint"] = ""
+    draft["media_digests"] = {}
+    draft["scheduled_at"] = ""
+    draft["scheduled_by"] = ""
+
+
+def _sanitize_publish_draft(raw: Any, *, trust_stored_approval: bool = False) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     platforms = [
@@ -648,7 +775,7 @@ def _sanitize_publish_draft(raw: Any) -> dict[str, Any] | None:
                 "description": str(entry.get("description") or "").strip()[:5000],
                 "hashtags": [t.lstrip("#")[:64] for t in entry_tags if t.lstrip("#")],
             }
-    return {
+    sanitized: dict[str, Any] = {
         "platforms": dedup_platforms,
         "title": str(raw.get("title") or "").strip()[:255],
         "description": str(raw.get("description") or "").strip()[:5000],
@@ -661,7 +788,28 @@ def _sanitize_publish_draft(raw: Any) -> dict[str, Any] | None:
         "platform_copy": platform_copy,
         "staged_by": str(raw.get("staged_by") or "mcp").strip()[:64] or "mcp",
         "staged_at": float(raw.get("staged_at") or time.time()),
+        "approval_state": "pending",
+        "approved_at": None,
+        "approved_by": "",
+        "approved_fingerprint": "",
+        "media_digests": {},
+        "scheduled_at": "",
+        "scheduled_by": "",
     }
+    if trust_stored_approval:
+        a_state = str(raw.get("approval_state") or "pending").strip().lower()
+        sanitized["approval_state"] = a_state if a_state in VALID_APPROVAL_STATES else "pending"
+        raw_at = raw.get("approved_at")
+        try:
+            sanitized["approved_at"] = float(raw_at) if raw_at is not None else None
+        except (TypeError, ValueError):
+            sanitized["approved_at"] = None
+        sanitized["approved_by"] = str(raw.get("approved_by") or "")[:64]
+        sanitized["approved_fingerprint"] = str(raw.get("approved_fingerprint") or "")[:64]
+        sanitized["media_digests"] = _sanitize_stored_media_digests(raw.get("media_digests"))
+        sanitized["scheduled_at"] = str(raw.get("scheduled_at") or "")[:64]
+        sanitized["scheduled_by"] = str(raw.get("scheduled_by") or "")[:96]
+    return sanitized
 
 
 def _collect_asset_warnings(assets: list[dict[str, Any]]) -> list[str]:
@@ -2264,11 +2412,11 @@ def get_task_link(task_id: str) -> dict[str, Any] | None:
 
 
 def save_task_publish_draft(task_id: str, draft_payload: dict[str, Any]) -> dict[str, Any]:
-    """Attach or clear a human-review publish draft for a completed task."""
+    """Attach or replace a human-review publish draft; always drops approval on change or MCP write."""
     tid = task_id.strip()
     if not tid:
         raise StudioHttpError(400, "Mã tác vụ không được để trống", "INVALID_TASK_ID")
-    sanitized = _sanitize_publish_draft(draft_payload)
+    sanitized = _sanitize_publish_draft(draft_payload, trust_stored_approval=False)
     if sanitized is None:
         raise StudioHttpError(
             400, "Bản nháp phải chọn ít nhất youtube hoặc facebook", "INVALID_PUBLISH_DRAFT"
@@ -2287,9 +2435,261 @@ def save_task_publish_draft(task_id: str, draft_payload: dict[str, Any]) -> dict
                 "created_at": time.time(),
             }
             store["task_links"][tid] = link
+        existing = link.get("publish_draft")
+        if (
+            isinstance(existing, dict)
+            and sanitized.get("staged_by") != "mcp"
+            and existing.get("approval_state") in {"approved", "scheduled"}
+            and _draft_content_slice(existing) == _draft_content_slice(sanitized)
+        ):
+            for field in (
+                "approval_state",
+                "approved_at",
+                "approved_by",
+                "approved_fingerprint",
+                "media_digests",
+                "scheduled_at",
+                "scheduled_by",
+            ):
+                sanitized[field] = copy.deepcopy(existing.get(field))
         link["publish_draft"] = sanitized
         _write_locked(path, store)
         return copy.deepcopy(link)
+
+
+def approve_task_publish_draft(
+    task_id: str,
+    draft_payload: dict[str, Any] | None,
+    *,
+    actor: str,
+    client_ip: str = "",
+) -> dict[str, Any]:
+    """Approve a publish draft bound to exact SHA-256 digests of final video + thumbnail-1.jpg."""
+    from studio.backend.log_buffer import log_buffer
+
+    tid = task_id.strip()
+    if not tid:
+        raise StudioHttpError(400, "Mã tác vụ không được để trống", "INVALID_TASK_ID")
+
+    path = _db_path()
+    if draft_payload is not None:
+        draft = _sanitize_publish_draft(draft_payload, trust_stored_approval=False)
+        if draft is None:
+            raise StudioHttpError(
+                400, "Bản nháp phải chọn ít nhất youtube hoặc facebook", "INVALID_PUBLISH_DRAFT"
+            )
+    else:
+        with _db_lock(path):
+            store = _read_locked(path)
+            existing = (store["task_links"].get(tid) or {}).get("publish_draft")
+            draft = _sanitize_publish_draft(existing, trust_stored_approval=False)
+        if draft is None:
+            raise StudioHttpError(400, "Chưa có bản nháp để duyệt", "PUBLISH_DRAFT_MISSING")
+
+    digests = resolve_task_media_digests(tid, draft["video_file"], ensure_thumb=True)
+    fingerprint = compute_publish_draft_fingerprint(draft, digests)
+    now = time.time()
+    draft["approval_state"] = "approved"
+    draft["approved_at"] = now
+    draft["approved_by"] = str(actor or "owner")[:64]
+    draft["approved_fingerprint"] = fingerprint
+    draft["media_digests"] = digests
+    draft["scheduled_at"] = ""
+    draft["scheduled_by"] = ""
+
+    with _db_lock(path):
+        store = _read_locked(path)
+        link = store["task_links"].get(tid)
+        if link is None:
+            link = {
+                "task_id": tid,
+                "project_id": store["active_project_id"],
+                "ingredient_ids": [],
+                "params_snapshot": {},
+                "publish_draft": None,
+                "created_at": now,
+            }
+            store["task_links"][tid] = link
+        link["publish_draft"] = draft
+        _write_locked(path, store)
+        result = copy.deepcopy(link)
+
+    log_buffer.append(
+        tid,
+        "INFO",
+        f"[Audit] Đã duyệt cho phép hẹn giờ bởi {draft['approved_by']} "
+        f"(ip={client_ip or 'local'}, fp={fingerprint[:12]})",
+    )
+    return result
+
+
+def revoke_task_publish_approval(
+    task_id: str, *, actor: str = "system", reason: str = ""
+) -> dict[str, Any] | None:
+    """Revoke any pending human approval on task_id (e.g., manual revoke or media update)."""
+    from studio.backend.log_buffer import log_buffer
+
+    tid = task_id.strip()
+    if not tid:
+        return None
+    path = _db_path()
+    revoked = False
+    with _db_lock(path):
+        store = _read_locked(path)
+        link = store["task_links"].get(tid)
+        if link is None:
+            return None
+        draft = link.get("publish_draft")
+        if isinstance(draft, dict) and draft.get("approval_state") == "approved":
+            _clear_draft_approval_fields(draft)
+            _write_locked(path, store)
+            revoked = True
+        result = copy.deepcopy(link)
+    if revoked:
+        suffix = f": {reason}" if reason else ""
+        log_buffer.append(tid, "INFO", f"[Audit] Đã hủy duyệt hẹn giờ ({actor}{suffix})")
+    return result
+
+
+def consume_task_publish_approval_for_schedule(
+    task_id: str,
+    *,
+    requested_platforms: list[str] | None,
+    scheduled_at_utc: str,
+    actor: str,
+    client_ip: str = "",
+) -> tuple[dict[str, Any], list[str]]:
+    """Verify media-bound fingerprint and atomically consume one-time scheduling approval."""
+    from app.services import state as sm
+    from studio.backend.log_buffer import log_buffer
+
+    tid = task_id.strip()
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        link = store["task_links"].get(tid)
+        initial_draft = link.get("publish_draft") if isinstance(link, dict) else None
+        if not isinstance(initial_draft, dict):
+            raise StudioHttpError(
+                403, "Bản nháp chưa được người dùng duyệt để hẹn giờ", "PUBLISH_DRAFT_NOT_APPROVED"
+            )
+        state = str(initial_draft.get("approval_state") or "pending")
+        if state in {"scheduling", "scheduled"}:
+            raise StudioHttpError(
+                409,
+                "Bản nháp này đã được sử dụng để hẹn giờ; vui lòng duyệt lại nếu muốn đặt lịch mới",
+                "PUBLISH_ALREADY_SCHEDULED",
+            )
+        if (
+            state != "approved"
+            or not initial_draft.get("approved_at")
+            or not initial_draft.get("approved_fingerprint")
+        ):
+            raise StudioHttpError(
+                403, "Bản nháp chưa được người dùng duyệt để hẹn giờ", "PUBLISH_DRAFT_NOT_APPROVED"
+            )
+        video_file_hint = str(initial_draft.get("video_file") or "")
+
+    live_digests = resolve_task_media_digests(tid, video_file_hint, ensure_thumb=False)
+
+    with _db_lock(path):
+        store = _read_locked(path)
+        link = store["task_links"].get(tid)
+        draft = link.get("publish_draft") if isinstance(link, dict) else None
+        if not isinstance(draft, dict):
+            raise StudioHttpError(
+                403, "Bản nháp chưa được người dùng duyệt để hẹn giờ", "PUBLISH_DRAFT_NOT_APPROVED"
+            )
+        state = str(draft.get("approval_state") or "pending")
+        if state in {"scheduling", "scheduled"}:
+            raise StudioHttpError(
+                409,
+                "Bản nháp này đã được sử dụng để hẹn giờ; vui lòng duyệt lại nếu muốn đặt lịch mới",
+                "PUBLISH_ALREADY_SCHEDULED",
+            )
+        if state != "approved" or not draft.get("approved_at") or not draft.get("approved_fingerprint"):
+            raise StudioHttpError(
+                403, "Bản nháp chưa được người dùng duyệt để hẹn giờ", "PUBLISH_DRAFT_NOT_APPROVED"
+            )
+
+        expected_fp = str(draft.get("approved_fingerprint") or "")
+        actual_fp = compute_publish_draft_fingerprint(draft, live_digests)
+        if actual_fp != expected_fp:
+            _clear_draft_approval_fields(draft)
+            _write_locked(path, store)
+            log_buffer.append(
+                tid,
+                "WARN",
+                f"[Audit] Từ chối hẹn giờ do media/nội dung thay đổi sau khi duyệt (actor={actor})",
+            )
+            raise StudioHttpError(
+                403,
+                "Tệp video, ảnh bìa hoặc nội dung đã thay đổi sau khi duyệt. Vui lòng duyệt lại trên giao diện Web.",
+                "MEDIA_OR_DRAFT_MODIFIED_AFTER_APPROVAL",
+            )
+
+        approved_platforms = list(draft.get("platforms") or [])
+        if requested_platforms:
+            selected: list[str] = []
+            for p in requested_platforms:
+                norm = str(p).strip().lower()
+                if norm not in {"youtube", "facebook"}:
+                    raise StudioHttpError(400, f"Nền tảng không hợp lệ: {norm}", "INVALID_PLATFORM")
+                if norm not in approved_platforms:
+                    raise StudioHttpError(
+                        403,
+                        f"Nền tảng {norm} chưa được người dùng duyệt cho tác vụ này",
+                        "UNAPPROVED_PLATFORM",
+                    )
+                if norm not in selected:
+                    selected.append(norm)
+            if not selected:
+                selected = approved_platforms
+        else:
+            selected = approved_platforms
+
+        task = sm.state.get_task(tid) or {}
+        already_done = {
+            str(entry.get("platform"))
+            for entry in (task.get("cross_post_results") or [])
+            if isinstance(entry, dict) and entry.get("success") is True
+        }
+        dup = [p for p in selected if p in already_done]
+        if dup:
+            raise StudioHttpError(
+                409,
+                f"Nền tảng đã được đăng/hẹn trước đó: {', '.join(dup)}",
+                "PLATFORM_ALREADY_PUBLISHED",
+            )
+
+        draft["approval_state"] = "scheduling"
+        draft["scheduled_at"] = scheduled_at_utc
+        draft["scheduled_by"] = str(actor or "unknown")[:96]
+        _write_locked(path, store)
+        snapshot = copy.deepcopy(draft)
+
+    log_buffer.append(
+        tid,
+        "INFO",
+        f"[Audit] Tiêu thụ vé duyệt & bắt đầu hẹn giờ ({scheduled_at_utc}) bởi {snapshot['scheduled_by']} "
+        f"(ip={client_ip or 'local'}, fp={str(snapshot['approved_fingerprint'])[:12]})",
+    )
+    return snapshot, selected
+
+
+def finalize_scheduled_draft_state(task_id: str, *, success: bool) -> None:
+    """Transition a consumed scheduling approval to scheduled or schedule_failed."""
+    tid = task_id.strip()
+    if not tid:
+        return
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        link = store["task_links"].get(tid)
+        draft = link.get("publish_draft") if isinstance(link, dict) else None
+        if isinstance(draft, dict) and draft.get("approval_state") == "scheduling":
+            draft["approval_state"] = "scheduled" if success else "schedule_failed"
+            _write_locked(path, store)
 
 
 def clear_task_publish_draft(task_id: str) -> dict[str, Any] | None:

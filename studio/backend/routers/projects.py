@@ -5,12 +5,13 @@ from __future__ import annotations
 import base64
 from typing import Any
 
-from fastapi import APIRouter, File, Query, UploadFile
+from fastapi import APIRouter, File, Query, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from studio.backend import project_store, r2_storage, timeline_store
 from studio.backend.errors import StudioHttpError
+from studio.backend.routers import auth as auth_router
 
 router = APIRouter()
 
@@ -419,6 +420,32 @@ def stage_task_publish_draft(task_id: str, body: TaskPublishDraftRequest) -> dic
     """Save human-review publish metadata prepared by an MCP agent or UI draft."""
     record = project_store.save_task_publish_draft(task_id, body.model_dump())
     return {"link": record, "publish_draft": record.get("publish_draft")}
+
+
+@router.post("/tasks/{task_id}/publish-draft/approve")
+def approve_task_publish_draft(
+    task_id: str, request: Request, body: TaskPublishDraftRequest | None = None
+) -> dict[str, Any]:
+    """Approve a publish draft bound to current media SHA-256 digests (human Web session only)."""
+    actor = auth_router.require_human_approval_session(request)
+    client_ip = auth_router.client_ip_from_request(request)
+    record = project_store.approve_task_publish_draft(
+        task_id,
+        body.model_dump() if body is not None else None,
+        actor=actor,
+        client_ip=client_ip,
+    )
+    return {"link": record, "publish_draft": record.get("publish_draft")}
+
+
+@router.post("/tasks/{task_id}/publish-draft/revoke")
+def revoke_task_publish_draft_approval(task_id: str, request: Request) -> dict[str, Any]:
+    """Revoke pending scheduling approval on a task draft (human Web session only)."""
+    actor = auth_router.require_human_approval_session(request)
+    record = project_store.revoke_task_publish_approval(
+        task_id, actor=actor, reason="Người dùng thu hồi duyệt"
+    )
+    return {"link": record, "publish_draft": (record or {}).get("publish_draft")}
 
 
 @router.delete("/tasks/{task_id}/publish-draft")

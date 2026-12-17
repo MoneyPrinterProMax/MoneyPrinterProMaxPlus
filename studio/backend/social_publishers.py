@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -12,6 +13,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -27,16 +29,26 @@ from studio.backend.log_buffer import log_buffer
 YOUTUBE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 YOUTUBE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 YOUTUBE_CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels"
+YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
+YOUTUBE_ANALYTICS_URL = "https://youtubeanalytics.googleapis.com/v2/reports"
 YOUTUBE_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 YOUTUBE_SCOPES = (
     "https://www.googleapis.com/auth/youtube.upload "
-    "https://www.googleapis.com/auth/youtube.readonly"
+    "https://www.googleapis.com/auth/youtube.readonly "
+    "https://www.googleapis.com/auth/yt-analytics.readonly"
 )
 YOUTUBE_CHUNK_BYTES = 8 * 1024 * 1024
 
 FB_GRAPH_VERSION = "v26.0"
 FB_GRAPH_BASE = f"https://graph.facebook.com/{FB_GRAPH_VERSION}"
 FB_GRAPH_VIDEO_BASE = f"https://graph-video.facebook.com/{FB_GRAPH_VERSION}"
+
+MIN_SCHEDULE_LEAD_SEC = 15 * 60
+MAX_SCHEDULE_HORIZON_SEC = 28 * 86400
+_ANALYTICS_CACHE_TTL_SEC = 120.0
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+_WS_RE = re.compile(r"\s+")
+_YOUTUBE_OAUTH_CALLBACK_PATH = "/api/studio/social/youtube/oauth/callback"
 
 _OAUTH_FLOW_TTL_SECONDS = 600.0
 _MAX_PENDING_FLOWS = 32
@@ -45,6 +57,8 @@ _RANGE_HEADER_RE = re.compile(r"bytes=\d+-(\d+)")
 _pending_lock = threading.Lock()
 _pending_yt_flows: dict[str, dict[str, Any]] = {}
 _yt_token_lock = threading.Lock()
+_analytics_lock = threading.Lock()
+_analytics_cache: dict[tuple[str, int, int], tuple[float, dict[str, Any]]] = {}
 
 _publish_lock = threading.Lock()
 _active_publishes: dict[str, Future[None]] = {}
@@ -54,11 +68,111 @@ _publish_executor = ThreadPoolExecutor(
 
 
 def clear_runtime_state() -> None:
-    """Clear in-memory pending OAuth flows and publish trackers (for tests)."""
+    """Clear in-memory pending OAuth flows, analytics cache, and publish trackers (for tests)."""
     with _pending_lock:
         _pending_yt_flows.clear()
     with _publish_lock:
         _active_publishes.clear()
+    with _analytics_lock:
+        _analytics_cache.clear()
+
+
+def _assert_pinned_https_url(
+    url: str, allowed_domains: tuple[str, ...], code: str = "UNTRUSTED_UPSTREAM_URL"
+) -> str:
+    clean = str(url or "").strip()
+    parsed = urlsplit(clean)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if parsed.scheme != "https" or not host:
+        raise StudioHttpError(502, "URL tải lên từ nền tảng không hợp lệ", code)
+    if not any(host == d or host.endswith(f".{d}") for d in allowed_domains):
+        raise StudioHttpError(
+            502, f"Từ chối gửi token tới tên miền không nằm trong danh sách cho phép: {host}", code
+        )
+    return clean
+
+
+def _fb_proof_params(token: str, app_secret: str) -> dict[str, str]:
+    clean_secret = str(app_secret or "").strip()
+    clean_tok = str(token or "").strip()
+    if not clean_secret or not clean_tok:
+        return {}
+    proof = hmac.new(
+        clean_secret.encode("utf-8"),
+        clean_tok.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return {"appsecret_proof": proof}
+
+
+def _sanitize_untrusted_label(value: Any, max_len: int = 120) -> str:
+    text = _CONTROL_CHARS_RE.sub(" ", str(value or ""))
+    text = _WS_RE.sub(" ", text).strip()
+    return text[:max_len]
+
+
+def _validate_youtube_redirect_uri(redirect_uri: str, *, extra_origin: str = "") -> str:
+    clean_redirect = redirect_uri.strip()
+    parsed = urlsplit(clean_redirect)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.path != _YOUTUBE_OAUTH_CALLBACK_PATH
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise StudioHttpError(
+            400,
+            f"Redirect URI phải có đường dẫn {_YOUTUBE_OAUTH_CALLBACK_PATH} và không chứa tham số",
+            "INVALID_REDIRECT_URI",
+        )
+    host = (parsed.hostname or "").lower().strip("[]")
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return clean_redirect
+    from studio.backend.server import _build_allowed_origins
+
+    origin = f"{parsed.scheme}://{parsed.netloc}".rstrip("/").lower()
+    allowed = {o.rstrip("/").lower() for o in _build_allowed_origins() if o and o != "*"}
+    if extra_origin:
+        allowed.add(extra_origin.rstrip("/").lower())
+    if origin in allowed:
+        return clean_redirect
+    raise StudioHttpError(
+        400,
+        "Redirect URI không thuộc tên miền được phép của Studio",
+        "INVALID_REDIRECT_URI",
+    )
+
+
+def parse_and_validate_scheduled_at(raw_value: str) -> tuple[str, int]:
+    """Parse timezone-aware ISO-8601 scheduled_at and enforce [+15m, +28d] window."""
+    raw = str(raw_value or "").strip()
+    if not raw:
+        raise StudioHttpError(400, "Thiếu thời gian hẹn giờ đăng", "INVALID_SCHEDULE_TIME")
+    normalized = f"{raw[:-1]}+00:00" if raw.endswith(("Z", "z")) else raw
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise StudioHttpError(
+            400, "Thời gian hẹn giờ phải theo chuẩn ISO-8601 có múi giờ", "INVALID_SCHEDULE_TIME"
+        ) from exc
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise StudioHttpError(
+            400,
+            "Thời gian hẹn giờ bắt buộc kèm múi giờ (ví dụ Z hoặc +07:00)",
+            "INVALID_SCHEDULE_TIME",
+        )
+    dt_utc = dt.astimezone(timezone.utc)
+    ts = dt_utc.timestamp()
+    delta = ts - time.time()
+    if delta < MIN_SCHEDULE_LEAD_SEC or delta > MAX_SCHEDULE_HORIZON_SEC:
+        raise StudioHttpError(
+            400,
+            "Thời gian hẹn giờ phải cách hiện tại từ 15 phút đến 28 ngày",
+            "SCHEDULE_TIME_OUT_OF_RANGE",
+        )
+    utc_iso = dt_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return utc_iso, int(round(ts))
 
 
 def wait_for_publish(task_id: str, timeout: float = 10.0) -> None:
@@ -106,13 +220,9 @@ def _prune_pending_flows(now: float) -> None:
         _pending_yt_flows.pop(oldest, None)
 
 
-def start_youtube_oauth(redirect_uri: str) -> dict[str, Any]:
+def start_youtube_oauth(redirect_uri: str, *, extra_origin: str = "") -> dict[str, Any]:
     """Create a single-use PKCE OAuth authorization URL for Google/YouTube."""
-    clean_redirect = redirect_uri.strip()
-    if not clean_redirect.startswith(("http://", "https://")):
-        raise StudioHttpError(
-            400, "Redirect URI phải bắt đầu bằng http:// hoặc https://", "INVALID_REDIRECT_URI"
-        )
+    clean_redirect = _validate_youtube_redirect_uri(redirect_uri, extra_origin=extra_origin)
 
     store = social_store.load_store()
     yt = store["youtube"]
@@ -208,6 +318,7 @@ def complete_youtube_oauth(*, code: str, state: str) -> dict[str, Any]:
                 "grant_type": "authorization_code",
             },
             timeout=20,
+            allow_redirects=False,
         )
     except requests.RequestException as exc:
         raise StudioHttpError(
@@ -236,6 +347,7 @@ def complete_youtube_oauth(*, code: str, state: str) -> dict[str, Any]:
             params={"part": "snippet", "mine": "true"},
             headers={"Authorization": f"Bearer {access_token}"},
             timeout=15,
+            allow_redirects=False,
         )
     except requests.RequestException as exc:
         raise StudioHttpError(
@@ -317,6 +429,7 @@ def ensure_youtube_access_token(*, force_refresh: bool = False) -> str:
                 "grant_type": "refresh_token",
             },
             timeout=20,
+            allow_redirects=False,
         )
         if resp.status_code != 200:
             raise RuntimeError(
@@ -382,6 +495,7 @@ def set_youtube_video_thumbnail(video_id: str, thumb_path: Path) -> bool:
             },
             data=thumb_path.read_bytes(),
             timeout=60,
+            allow_redirects=False,
         )
         return 200 <= resp.status_code < 300
     except Exception:
@@ -396,6 +510,7 @@ def upload_to_youtube(
     tags: list[str],
     privacy_status: str,
     made_for_kids: bool,
+    publish_at_iso: str = "",
     on_progress: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Upload a local MP4 file to YouTube using resumable chunked uploads."""
@@ -412,17 +527,21 @@ def upload_to_youtube(
     safe_desc = description.strip()[:5000]
     safe_tags = _normalize_youtube_tags(tags)
 
+    status_payload: dict[str, Any] = {
+        "privacyStatus": "private" if publish_at_iso else privacy,
+        "selfDeclaredMadeForKids": bool(made_for_kids),
+        "containsSyntheticMedia": True,
+    }
+    if publish_at_iso:
+        status_payload["publishAt"] = publish_at_iso
+
     metadata = {
         "snippet": {
             "title": safe_title,
             "description": safe_desc,
             **({"tags": safe_tags} if safe_tags else {}),
         },
-        "status": {
-            "privacyStatus": privacy,
-            "selfDeclaredMadeForKids": bool(made_for_kids),
-            "containsSyntheticMedia": True,
-        },
+        "status": status_payload,
     }
 
     init_resp = requests.post(
@@ -435,15 +554,18 @@ def upload_to_youtube(
         },
         json=metadata,
         timeout=30,
+        allow_redirects=False,
     )
     if init_resp.status_code not in (200, 201):
         raise RuntimeError(
             f"Không thể khởi tạo phiên upload YouTube: {_extract_error_message(init_resp)}"
         )
 
-    session_uri = str(init_resp.headers.get("Location") or "").strip()
-    if not session_uri.startswith("https://"):
-        raise RuntimeError("YouTube không trả về Location URI hợp lệ")
+    session_uri = _assert_pinned_https_url(
+        str(init_resp.headers.get("Location") or "").strip(),
+        ("googleapis.com",),
+        "YOUTUBE_INVALID_SESSION_URI",
+    )
 
     offset = 0
     transient_failures = 0
@@ -456,13 +578,16 @@ def upload_to_youtube(
             raise RuntimeError("YouTube không trả về video id")
         if on_progress:
             on_progress(100)
-        return {
+        result_item: dict[str, Any] = {
             "platform": "youtube",
             "success": True,
             "video_id": video_id,
             "url": f"https://youtu.be/{video_id}",
-            "privacy_status": privacy,
+            "privacy_status": "scheduled" if publish_at_iso else privacy,
         }
+        if publish_at_iso:
+            result_item["scheduled_at"] = publish_at_iso
+        return result_item
 
     with file_path.open("rb") as handle:
         while offset < file_size:
@@ -481,7 +606,11 @@ def upload_to_youtube(
 
             try:
                 put_resp = requests.put(
-                    session_uri, headers=headers, data=chunk, timeout=180
+                    session_uri,
+                    headers=headers,
+                    data=chunk,
+                    timeout=180,
+                    allow_redirects=False,
                 )
             except requests.RequestException as exc:
                 transient_failures += 1
@@ -542,7 +671,7 @@ def _probe_youtube_offset(
     if session_uri.startswith("https://www.googleapis.com/"):
         headers["Authorization"] = f"Bearer {token}"
     try:
-        resp = requests.put(session_uri, headers=headers, timeout=30)
+        resp = requests.put(session_uri, headers=headers, timeout=30, allow_redirects=False)
     except requests.RequestException:
         return fallback_offset, None
     if resp.status_code in (200, 201):
@@ -591,15 +720,16 @@ def connect_facebook(
     working_token = clean_token
     if clean_app_id and clean_app_secret:
         try:
-            exchange_resp = requests.get(
+            exchange_resp = requests.post(
                 f"{FB_GRAPH_BASE}/oauth/access_token",
-                params={
+                data={
                     "grant_type": "fb_exchange_token",
                     "client_id": clean_app_id,
                     "client_secret": clean_app_secret,
                     "fb_exchange_token": clean_token,
                 },
                 timeout=15,
+                allow_redirects=False,
             )
             if exchange_resp.status_code == 200:
                 exchanged = str((exchange_resp.json() or {}).get("access_token") or "").strip()
@@ -613,9 +743,14 @@ def connect_facebook(
     try:
         acct_resp = requests.get(
             f"{FB_GRAPH_BASE}/me/accounts",
-            params={"fields": "id,name,access_token", "limit": "100"},
+            params={
+                "fields": "id,name,access_token",
+                "limit": "100",
+                **_fb_proof_params(working_token, clean_app_secret),
+            },
             headers={"Authorization": f"Bearer {working_token}"},
             timeout=15,
+            allow_redirects=False,
         )
     except requests.RequestException as exc:
         raise StudioHttpError(
@@ -636,9 +771,13 @@ def connect_facebook(
         try:
             me_resp = requests.get(
                 f"{FB_GRAPH_BASE}/me",
-                params={"fields": "id,name,category"},
+                params={
+                    "fields": "id,name,category",
+                    **_fb_proof_params(working_token, clean_app_secret),
+                },
                 headers={"Authorization": f"Bearer {working_token}"},
                 timeout=15,
+                allow_redirects=False,
             )
         except requests.RequestException as exc:
             raise StudioHttpError(
@@ -764,9 +903,11 @@ def upload_to_facebook(
     title: str,
     description: str,
     mode: str,
+    scheduled_publish_ts: int | None = None,
+    app_secret: str = "",
     on_progress: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
-    """Publish an MP4 to a Facebook Fanpage as a Reel or standard Page video."""
+    """Publish or natively schedule an MP4 on a Facebook Fanpage as a Reel or standard video."""
     file_size = file_path.stat().st_size
     if file_size <= 0:
         raise RuntimeError("Tệp video rỗng")
@@ -774,13 +915,24 @@ def upload_to_facebook(
     width, height, duration = probe_video_stream(file_path)
     effective_mode = resolve_facebook_mode(mode, width, height, duration)
     caption = description.strip() or title.strip() or file_path.stem
+    proof_params = _fb_proof_params(page_token, app_secret) or None
+    sched_iso = (
+        datetime.fromtimestamp(scheduled_publish_ts, tz=timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+        if scheduled_publish_ts
+        else ""
+    )
 
     if effective_mode == "reels":
         start_resp = requests.post(
             f"{FB_GRAPH_BASE}/{page_id}/video_reels",
             headers={"Authorization": f"Bearer {page_token}"},
+            params=proof_params,
             json={"upload_phase": "start"},
             timeout=30,
+            allow_redirects=False,
         )
         if start_resp.status_code != 200:
             raise RuntimeError(
@@ -788,9 +940,12 @@ def upload_to_facebook(
             )
         start_data = start_resp.json() or {}
         video_id = str(start_data.get("video_id") or "").strip()
-        upload_url = str(start_data.get("upload_url") or "").strip()
-        if not video_id or not upload_url.startswith("https://"):
+        raw_upload_url = str(start_data.get("upload_url") or "").strip()
+        if not video_id or not raw_upload_url:
             raise RuntimeError("Facebook không trả về video_id hoặc upload_url hợp lệ")
+        upload_url = _assert_pinned_https_url(
+            raw_upload_url, ("facebook.com",), "FB_UNTRUSTED_UPLOAD_URL"
+        )
 
         if on_progress:
             on_progress(15)
@@ -805,6 +960,7 @@ def upload_to_facebook(
                 },
                 data=handle,
                 timeout=600,
+                allow_redirects=False,
             )
         if up_resp.status_code not in (200, 201):
             raise RuntimeError(
@@ -813,16 +969,22 @@ def upload_to_facebook(
         if on_progress:
             on_progress(90)
 
+        finish_data: dict[str, Any] = {
+            "upload_phase": "finish",
+            "video_id": video_id,
+            "video_state": "SCHEDULED" if scheduled_publish_ts else "PUBLISHED",
+            "description": caption[:2200],
+        }
+        if scheduled_publish_ts:
+            finish_data["scheduled_publish_time"] = str(scheduled_publish_ts)
+
         finish_resp = requests.post(
             f"{FB_GRAPH_BASE}/{page_id}/video_reels",
             headers={"Authorization": f"Bearer {page_token}"},
-            data={
-                "upload_phase": "finish",
-                "video_id": video_id,
-                "video_state": "PUBLISHED",
-                "description": caption[:2200],
-            },
+            params=proof_params,
+            data=finish_data,
             timeout=60,
+            allow_redirects=False,
         )
         if finish_resp.status_code != 200 or finish_resp.json().get("success") is False:
             raise RuntimeError(
@@ -830,7 +992,7 @@ def upload_to_facebook(
             )
         if on_progress:
             on_progress(100)
-        return {
+        reel_res: dict[str, Any] = {
             "platform": "facebook",
             "mode": "reels",
             "page_id": page_id,
@@ -839,13 +1001,19 @@ def upload_to_facebook(
             "video_id": video_id,
             "url": f"https://www.facebook.com/reel/{video_id}",
         }
+        if scheduled_publish_ts:
+            reel_res["video_state"] = "SCHEDULED"
+            reel_res["scheduled_at"] = sched_iso
+        return reel_res
 
     # Standard Page video 3-phase resumable chunk upload via graph-video.facebook.com
     start_resp = requests.post(
         f"{FB_GRAPH_VIDEO_BASE}/{page_id}/videos",
         headers={"Authorization": f"Bearer {page_token}"},
+        params=proof_params,
         data={"upload_phase": "start", "file_size": str(file_size)},
         timeout=30,
+        allow_redirects=False,
     )
     if start_resp.status_code != 200:
         raise RuntimeError(
@@ -869,6 +1037,7 @@ def upload_to_facebook(
             tr_resp = requests.post(
                 f"{FB_GRAPH_VIDEO_BASE}/{page_id}/videos",
                 headers={"Authorization": f"Bearer {page_token}"},
+                params=proof_params,
                 data={
                     "upload_phase": "transfer",
                     "upload_session_id": session_id,
@@ -882,6 +1051,7 @@ def upload_to_facebook(
                     )
                 },
                 timeout=300,
+                allow_redirects=False,
             )
             if tr_resp.status_code != 200:
                 raise RuntimeError(
@@ -899,17 +1069,23 @@ def upload_to_facebook(
                 last_pct = pct
                 on_progress(pct)
 
+    vid_finish_data: dict[str, Any] = {
+        "upload_phase": "finish",
+        "upload_session_id": session_id,
+        "title": (title.strip() or file_path.stem)[:255],
+        "description": description.strip()[:5000],
+        "published": "false" if scheduled_publish_ts else "true",
+    }
+    if scheduled_publish_ts:
+        vid_finish_data["scheduled_publish_time"] = str(scheduled_publish_ts)
+
     finish_resp = requests.post(
         f"{FB_GRAPH_VIDEO_BASE}/{page_id}/videos",
         headers={"Authorization": f"Bearer {page_token}"},
-        data={
-            "upload_phase": "finish",
-            "upload_session_id": session_id,
-            "title": (title.strip() or file_path.stem)[:255],
-            "description": description.strip()[:5000],
-            "published": "true",
-        },
+        params=proof_params,
+        data=vid_finish_data,
         timeout=60,
+        allow_redirects=False,
     )
     if finish_resp.status_code != 200 or finish_resp.json().get("success") is False:
         raise RuntimeError(
@@ -917,7 +1093,7 @@ def upload_to_facebook(
         )
     if on_progress:
         on_progress(100)
-    return {
+    vid_res: dict[str, Any] = {
         "platform": "facebook",
         "mode": "video",
         "page_id": page_id,
@@ -926,6 +1102,10 @@ def upload_to_facebook(
         "video_id": video_id,
         "url": f"https://www.facebook.com/{page_id}/videos/{video_id}",
     }
+    if scheduled_publish_ts:
+        vid_res["video_state"] = "SCHEDULED"
+        vid_res["scheduled_at"] = sched_iso
+    return vid_res
 
 
 def _resolve_task_video_file(task_id: str, task: dict[str, Any], requested_file: str) -> Path:
@@ -1005,6 +1185,472 @@ def _patch_task_fields(task_id: str, **fields: Any) -> None:
     )
 
 
+def _build_studio_video_lookup() -> dict[tuple[str, str], dict[str, str]]:
+    from studio.backend import project_store
+
+    lookup: dict[tuple[str, str], dict[str, str]] = {}
+    links = project_store.list_task_links()
+    tasks, _ = sm.state.get_all_tasks(1, 200)
+    for task in tasks:
+        tid = str(task.get("task_id") or "")
+        link = links.get(tid) or {}
+        snap = link.get("params_snapshot") or {}
+        tl_id = str(task.get("timeline_id") or snap.get("timeline_id") or "")
+        proj_id = str(link.get("project_id") or "")
+        for entry in task.get("cross_post_results") or []:
+            if not isinstance(entry, dict) or not entry.get("success"):
+                continue
+            plat = str(entry.get("platform") or "").strip().lower()
+            vid = str(entry.get("video_id") or "").strip()
+            if plat in {"youtube", "facebook"} and vid:
+                lookup[(plat, vid)] = {
+                    "task_id": tid,
+                    "timeline_id": tl_id,
+                    "project_id": proj_id,
+                }
+    return lookup
+
+
+def _parse_int(val: Any) -> int:
+    try:
+        return int(float(val or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_float(val: Any) -> float:
+    try:
+        return round(float(val or 0.0), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _fetch_youtube_analytics(
+    store: dict[str, Any],
+    *,
+    days: int,
+    limit: int,
+    lookup: dict[tuple[str, str], dict[str, str]],
+) -> dict[str, Any]:
+    yt = store["youtube"]
+    if not yt.get("refresh_token") and not yt.get("access_token"):
+        return {"connected": False}
+    token = ensure_youtube_access_token()
+    headers = {"Authorization": f"Bearer {token}"}
+    out: dict[str, Any] = {
+        "connected": True,
+        "channel_id": str(yt.get("channel_id") or ""),
+        "channel_title": _sanitize_untrusted_label(yt.get("channel_title") or ""),
+        "channel_totals": {},
+        "period_metrics": {},
+        "traffic_sources": [],
+        "videos": [],
+        "analytics_warning": "",
+    }
+    try:
+        ch_resp = requests.get(
+            YOUTUBE_CHANNELS_URL,
+            params={"part": "snippet,statistics", "mine": "true"},
+            headers=headers,
+            timeout=15,
+            allow_redirects=False,
+        )
+        if ch_resp.status_code == 200:
+            items = (ch_resp.json() or {}).get("items") or []
+            if items:
+                item0 = items[0]
+                stats = item0.get("statistics") or {}
+                out["channel_id"] = str(item0.get("id") or out["channel_id"])
+                out["channel_title"] = _sanitize_untrusted_label(
+                    (item0.get("snippet") or {}).get("title") or out["channel_title"]
+                )
+                out["channel_totals"] = {
+                    "subscribers": _parse_int(stats.get("subscriberCount")),
+                    "views": _parse_int(stats.get("viewCount")),
+                    "videos": _parse_int(stats.get("videoCount")),
+                }
+    except requests.RequestException as exc:
+        out["analytics_warning"] = f"channel_stats_error: {str(exc)[:120]}"
+
+    end_date = datetime.now(tz=timezone.utc).date()
+    start_date = end_date - timedelta(days=max(0, days - 1))
+    s_iso, e_iso = start_date.isoformat(), end_date.isoformat()
+
+    period_video_metrics: dict[str, dict[str, Any]] = {}
+    try:
+        ov_resp = requests.get(
+            YOUTUBE_ANALYTICS_URL,
+            params={
+                "ids": "channel==MINE",
+                "startDate": s_iso,
+                "endDate": e_iso,
+                "metrics": (
+                    "views,estimatedMinutesWatched,averageViewDuration,"
+                    "averageViewPercentage,likes,comments,shares,"
+                    "subscribersGained,subscribersLost"
+                ),
+            },
+            headers=headers,
+            timeout=20,
+            allow_redirects=False,
+        )
+        if ov_resp.status_code == 200:
+            ov = ov_resp.json() or {}
+            cols = [c.get("name") for c in (ov.get("columnHeaders") or [])]
+            rows = ov.get("rows") or []
+            if rows and cols:
+                row_map = dict(zip(cols, rows[0]))
+                out["period_metrics"] = {
+                    "views": _parse_int(row_map.get("views")),
+                    "estimated_minutes_watched": _parse_float(row_map.get("estimatedMinutesWatched")),
+                    "average_view_duration_sec": _parse_float(row_map.get("averageViewDuration")),
+                    "average_view_percentage": _parse_float(row_map.get("averageViewPercentage")),
+                    "likes": _parse_int(row_map.get("likes")),
+                    "comments": _parse_int(row_map.get("comments")),
+                    "shares": _parse_int(row_map.get("shares")),
+                    "subscribers_gained": _parse_int(row_map.get("subscribersGained")),
+                    "subscribers_lost": _parse_int(row_map.get("subscribersLost")),
+                }
+        elif ov_resp.status_code in (401, 403):
+            out["analytics_warning"] = (
+                "Thiếu quyền yt-analytics.readonly hoặc chưa bật YouTube Analytics API; "
+                "hãy kết nối lại YouTube để xem chỉ số giữ chân."
+            )
+        else:
+            out["analytics_warning"] = _sanitize_untrusted_label(
+                _extract_error_message(ov_resp), 160
+            )
+    except requests.RequestException as exc:
+        out["analytics_warning"] = f"analytics_network_error: {str(exc)[:120]}"
+
+    if not out["analytics_warning"]:
+        try:
+            vid_rep = requests.get(
+                YOUTUBE_ANALYTICS_URL,
+                params={
+                    "ids": "channel==MINE",
+                    "startDate": s_iso,
+                    "endDate": e_iso,
+                    "dimensions": "video",
+                    "metrics": (
+                        "views,estimatedMinutesWatched,averageViewDuration,"
+                        "averageViewPercentage,likes,comments,shares"
+                    ),
+                    "sort": "-views",
+                    "maxResults": str(limit),
+                },
+                headers=headers,
+                timeout=20,
+                allow_redirects=False,
+            )
+            if vid_rep.status_code == 200:
+                vp = vid_rep.json() or {}
+                vcols = [c.get("name") for c in (vp.get("columnHeaders") or [])]
+                for row in vp.get("rows") or []:
+                    rmap = dict(zip(vcols, row))
+                    vid_id = str(rmap.get("video") or "").strip()
+                    if vid_id:
+                        period_video_metrics[vid_id] = {
+                            "views_period": _parse_int(rmap.get("views")),
+                            "estimated_minutes_watched": _parse_float(rmap.get("estimatedMinutesWatched")),
+                            "average_view_duration_sec": _parse_float(rmap.get("averageViewDuration")),
+                            "average_view_percentage": _parse_float(rmap.get("averageViewPercentage")),
+                            "likes_period": _parse_int(rmap.get("likes")),
+                            "comments_period": _parse_int(rmap.get("comments")),
+                            "shares_period": _parse_int(rmap.get("shares")),
+                        }
+        except requests.RequestException:
+            pass
+
+        try:
+            src_rep = requests.get(
+                YOUTUBE_ANALYTICS_URL,
+                params={
+                    "ids": "channel==MINE",
+                    "startDate": s_iso,
+                    "endDate": e_iso,
+                    "dimensions": "insightTrafficSourceType",
+                    "metrics": "views,estimatedMinutesWatched",
+                    "sort": "-views",
+                },
+                headers=headers,
+                timeout=20,
+                allow_redirects=False,
+            )
+            if src_rep.status_code == 200:
+                sp = src_rep.json() or {}
+                scols = [c.get("name") for c in (sp.get("columnHeaders") or [])]
+                for row in (sp.get("rows") or [])[:12]:
+                    rmap = dict(zip(scols, row))
+                    out["traffic_sources"].append(
+                        {
+                            "source": _sanitize_untrusted_label(rmap.get("insightTrafficSourceType"), 64),
+                            "views": _parse_int(rmap.get("views")),
+                            "estimated_minutes_watched": _parse_float(rmap.get("estimatedMinutesWatched")),
+                        }
+                    )
+        except requests.RequestException:
+            pass
+
+    studio_yt_ids = [vid for (plat, vid) in lookup if plat == "youtube"]
+    all_vid_ids: list[str] = []
+    for vid in [*period_video_metrics.keys(), *studio_yt_ids]:
+        if vid and vid not in all_vid_ids:
+            all_vid_ids.append(vid)
+    all_vid_ids = all_vid_ids[:limit]
+
+    meta_by_id: dict[str, dict[str, Any]] = {}
+    if all_vid_ids:
+        try:
+            v_resp = requests.get(
+                YOUTUBE_VIDEOS_URL,
+                params={
+                    "part": "snippet,statistics,status,contentDetails",
+                    "id": ",".join(all_vid_ids),
+                },
+                headers=headers,
+                timeout=15,
+                allow_redirects=False,
+            )
+            if v_resp.status_code == 200:
+                for item in (v_resp.json() or {}).get("items") or []:
+                    vid = str(item.get("id") or "").strip()
+                    if not vid:
+                        continue
+                    sn = item.get("snippet") or {}
+                    st = item.get("status") or {}
+                    stat = item.get("statistics") or {}
+                    meta_by_id[vid] = {
+                        "title": _sanitize_untrusted_label(sn.get("title"), 120),
+                        "published_at": str(sn.get("publishedAt") or ""),
+                        "publish_at": str(st.get("publishAt") or ""),
+                        "privacy_status": str(st.get("privacyStatus") or ""),
+                        "views_total": _parse_int(stat.get("viewCount")),
+                        "likes_total": _parse_int(stat.get("likeCount")),
+                        "comments_total": _parse_int(stat.get("commentCount")),
+                    }
+        except requests.RequestException:
+            pass
+
+    for vid in all_vid_ids:
+        link_meta = lookup.get(("youtube", vid)) or {}
+        out["videos"].append(
+            {
+                "video_id": vid,
+                "url": f"https://youtu.be/{vid}",
+                **meta_by_id.get(vid, {}),
+                **period_video_metrics.get(vid, {}),
+                **link_meta,
+            }
+        )
+    return out
+
+
+def _fetch_facebook_analytics(
+    store: dict[str, Any],
+    *,
+    limit: int,
+    lookup: dict[tuple[str, str], dict[str, str]],
+) -> dict[str, Any]:
+    fb = store["facebook"]
+    pages = fb.get("pages") or []
+    wanted_id = str(fb.get("default_page_id") or "")
+    page = next((p for p in pages if p["id"] == wanted_id), None) or (pages[0] if pages else None)
+    if page is None:
+        return {"connected": False}
+
+    page_id = str(page["id"])
+    page_tok = str(page["access_token"])
+    app_secret = str(fb.get("app_secret") or "")
+    headers = {"Authorization": f"Bearer {page_tok}"}
+    proof = _fb_proof_params(page_tok, app_secret)
+    out: dict[str, Any] = {
+        "connected": True,
+        "page_id": page_id,
+        "page_name": _sanitize_untrusted_label(page.get("name") or page_id),
+        "page_totals": {},
+        "videos": [],
+        "analytics_warning": "",
+    }
+    try:
+        pg_resp = requests.get(
+            f"{FB_GRAPH_BASE}/{page_id}",
+            params={"fields": "id,name,followers_count,fan_count", **proof},
+            headers=headers,
+            timeout=15,
+            allow_redirects=False,
+        )
+        if pg_resp.status_code == 200:
+            pg = pg_resp.json() or {}
+            out["page_name"] = _sanitize_untrusted_label(pg.get("name") or out["page_name"])
+            out["page_totals"] = {
+                "followers_count": _parse_int(pg.get("followers_count")),
+                "fan_count": _parse_int(pg.get("fan_count")),
+            }
+    except requests.RequestException as exc:
+        out["analytics_warning"] = f"page_stats_error: {str(exc)[:120]}"
+
+    vid_ids: list[str] = []
+    video_meta: dict[str, dict[str, Any]] = {}
+    try:
+        reels_resp = requests.get(
+            f"{FB_GRAPH_BASE}/{page_id}/video_reels",
+            params={
+                "fields": "id,description,created_time,length,permalink_url",
+                "limit": str(limit),
+                **proof,
+            },
+            headers=headers,
+            timeout=15,
+            allow_redirects=False,
+        )
+        if reels_resp.status_code == 200:
+            for item in (reels_resp.json() or {}).get("data") or []:
+                if not isinstance(item, dict):
+                    continue
+                vid = str(item.get("id") or "").strip()
+                if not vid:
+                    continue
+                vid_ids.append(vid)
+                video_meta[vid] = {
+                    "title": _sanitize_untrusted_label(item.get("description"), 120),
+                    "created_time": str(item.get("created_time") or ""),
+                    "length_sec": _parse_float(item.get("length")),
+                    "url": str(item.get("permalink_url") or f"https://www.facebook.com/reel/{vid}"),
+                }
+        elif reels_resp.status_code in (401, 403):
+            out["analytics_warning"] = (
+                "Thiếu quyền read_insights hoặc pages_read_engagement trên token Facebook."
+            )
+    except requests.RequestException:
+        pass
+
+    for (plat, vid) in lookup:
+        if plat == "facebook" and vid and vid not in vid_ids:
+            vid_ids.append(vid)
+    vid_ids = vid_ids[:limit]
+
+    metric_full = (
+        "blue_reels_play_count,fb_reels_replay_count,"
+        "post_impressions_unique,fb_reels_total_plays,post_video_avg_time_watched"
+    )
+    metric_fallback = "blue_reels_play_count,fb_reels_replay_count"
+
+    for vid in vid_ids:
+        entry: dict[str, Any] = {
+            "video_id": vid,
+            "url": f"https://www.facebook.com/reel/{vid}",
+            **video_meta.get(vid, {}),
+            **(lookup.get(("facebook", vid)) or {}),
+        }
+        try:
+            meta_r = requests.get(
+                f"{FB_GRAPH_BASE}/{vid}",
+                params={
+                    "fields": "id,description,created_time,length,permalink_url,likes.summary(true),comments.summary(true)",
+                    **proof,
+                },
+                headers=headers,
+                timeout=15,
+                allow_redirects=False,
+            )
+            if meta_r.status_code == 200:
+                md = meta_r.json() or {}
+                if not entry.get("title"):
+                    entry["title"] = _sanitize_untrusted_label(md.get("description"), 120)
+                entry["created_time"] = str(md.get("created_time") or entry.get("created_time") or "")
+                entry["length_sec"] = _parse_float(md.get("length") or entry.get("length_sec"))
+                entry["likes_count"] = _parse_int(((md.get("likes") or {}).get("summary") or {}).get("total_count"))
+                entry["comments_count"] = _parse_int(
+                    ((md.get("comments") or {}).get("summary") or {}).get("total_count")
+                )
+        except requests.RequestException:
+            pass
+
+        try:
+            ins_r = requests.get(
+                f"{FB_GRAPH_BASE}/{vid}/video_insights",
+                params={"metric": metric_full, **proof},
+                headers=headers,
+                timeout=15,
+                allow_redirects=False,
+            )
+            if ins_r.status_code == 400:
+                ins_r = requests.get(
+                    f"{FB_GRAPH_BASE}/{vid}/video_insights",
+                    params={"metric": metric_fallback, **proof},
+                    headers=headers,
+                    timeout=15,
+                    allow_redirects=False,
+                )
+            if ins_r.status_code == 200:
+                metrics: dict[str, int | float] = {}
+                for row in (ins_r.json() or {}).get("data") or []:
+                    if not isinstance(row, dict):
+                        continue
+                    mname = str(row.get("name") or "").strip()
+                    vals = row.get("values") or []
+                    raw_val = vals[0].get("value") if vals and isinstance(vals[0], dict) else None
+                    if mname and isinstance(raw_val, (int, float)):
+                        metrics[mname] = raw_val
+                entry["metrics"] = metrics
+            elif ins_r.status_code in (401, 403) and not out["analytics_warning"]:
+                out["analytics_warning"] = (
+                    "Token Facebook thiếu quyền read_insights để đọc thống kê video."
+                )
+        except requests.RequestException:
+            pass
+
+        out["videos"].append(entry)
+    return out
+
+
+def get_social_analytics(
+    *,
+    days: int = 28,
+    platforms: list[str] | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Read numeric-only YouTube & Facebook analytics with 120s cache and injection stripping."""
+    clamped_days = max(1, min(90, int(days)))
+    clamped_limit = max(1, min(50, int(limit)))
+    wanted: list[str] = []
+    for raw in platforms or ["youtube", "facebook"]:
+        norm = str(raw).strip().lower()
+        if norm in {"youtube", "facebook"} and norm not in wanted:
+            wanted.append(norm)
+    if not wanted:
+        wanted = ["youtube", "facebook"]
+
+    cache_key = (",".join(sorted(wanted)), clamped_days, clamped_limit)
+    now = time.time()
+    with _analytics_lock:
+        cached_entry = _analytics_cache.get(cache_key)
+        if cached_entry is not None and (now - cached_entry[0]) < _ANALYTICS_CACHE_TTL_SEC:
+            return {**cached_entry[1], "cached": True}
+
+    store = social_store.load_store()
+    lookup = _build_studio_video_lookup()
+    result: dict[str, Any] = {
+        "window_days": clamped_days,
+        "generated_at": datetime.now(tz=timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "cached": False,
+        "untrusted_external_metadata": True,
+    }
+    if "youtube" in wanted:
+        result["youtube"] = _fetch_youtube_analytics(
+            store, days=clamped_days, limit=clamped_limit, lookup=lookup
+        )
+    if "facebook" in wanted:
+        result["facebook"] = _fetch_facebook_analytics(
+            store, limit=clamped_limit, lookup=lookup
+        )
+
+    with _analytics_lock:
+        _analytics_cache[cache_key] = (now, result)
+    return result
+
+
 def schedule_task_publish(
     task_id: str,
     *,
@@ -1018,9 +1664,16 @@ def schedule_task_publish(
     facebook_mode: str = "",
     video_file: str = "",
     platform_overrides: dict[str, dict[str, Any]] | None = None,
+    scheduled_at: str = "",
+    finalize_draft_approval: bool = False,
     force_republish: bool = False,
 ) -> dict[str, Any]:
-    """Validate target platforms & video path and start a background publish job."""
+    """Validate target platforms, schedule window & video path and start publish job."""
+    publish_at_iso = ""
+    scheduled_ts: int | None = None
+    if str(scheduled_at or "").strip():
+        publish_at_iso, scheduled_ts = parse_and_validate_scheduled_at(scheduled_at)
+
     task = sm.state.get_task(task_id)
     if task is None:
         raise StudioHttpError(404, "Không tìm thấy tác vụ", "TASK_NOT_FOUND")
@@ -1048,6 +1701,7 @@ def schedule_task_publish(
             )
 
     chosen_fb_page: dict[str, str] | None = None
+    fb_app_secret = str(store["facebook"].get("app_secret") or "")
     if "facebook" in selected:
         fb = store["facebook"]
         pages = fb.get("pages") or []
@@ -1148,27 +1802,33 @@ def schedule_task_publish(
 
                     try:
                         if plat == "youtube":
-                            res = upload_to_youtube(
-                                target_file,
-                                title=plat_title,
-                                description=plat_desc,
-                                tags=plat_tags,
-                                privacy_status=yt_privacy,
-                                made_for_kids=yt_kids,
-                                on_progress=_log_pct,
-                            )
+                            yt_kwargs: dict[str, Any] = {
+                                "title": plat_title,
+                                "description": plat_desc,
+                                "tags": plat_tags,
+                                "privacy_status": yt_privacy,
+                                "made_for_kids": yt_kids,
+                                "on_progress": _log_pct,
+                            }
+                            if publish_at_iso:
+                                yt_kwargs["publish_at_iso"] = publish_at_iso
+                            res = upload_to_youtube(target_file, **yt_kwargs)
                         else:
                             assert chosen_fb_page is not None
-                            res = upload_to_facebook(
-                                target_file,
-                                page_id=chosen_fb_page["id"],
-                                page_name=chosen_fb_page["name"],
-                                page_token=chosen_fb_page["access_token"],
-                                title=plat_title,
-                                description=plat_desc,
-                                mode=fb_mode,
-                                on_progress=_log_pct,
-                            )
+                            fb_kwargs: dict[str, Any] = {
+                                "page_id": chosen_fb_page["id"],
+                                "page_name": chosen_fb_page["name"],
+                                "page_token": chosen_fb_page["access_token"],
+                                "title": plat_title,
+                                "description": plat_desc,
+                                "mode": fb_mode,
+                                "on_progress": _log_pct,
+                            }
+                            if scheduled_ts is not None:
+                                fb_kwargs["scheduled_publish_ts"] = scheduled_ts
+                            if fb_app_secret:
+                                fb_kwargs["app_secret"] = fb_app_secret
+                            res = upload_to_facebook(target_file, **fb_kwargs)
                         if isinstance(res, dict) and res.get("success"):
                             res["published_at"] = time.time()
                             if plat == "youtube" and res.get("video_id"):
@@ -1219,14 +1879,24 @@ def schedule_task_publish(
                         cross_post_results=merged_results,
                         cross_post_error="; ".join(errors),
                     )
+                    if finalize_draft_approval:
+                        from studio.backend import project_store
+
+                        project_store.finalize_scheduled_draft_state(task_id, success=False)
                 else:
-                    _patch_task_fields(
-                        task_id,
-                        cross_post_state="complete",
-                        cross_post_results=merged_results,
-                        cross_post_error=None,
-                        cross_post_published_at=time.time(),
-                    )
+                    done_fields: dict[str, Any] = {
+                        "cross_post_state": "complete",
+                        "cross_post_results": merged_results,
+                        "cross_post_error": None,
+                        "cross_post_published_at": time.time(),
+                    }
+                    if publish_at_iso:
+                        done_fields["cross_post_scheduled_at"] = publish_at_iso
+                    _patch_task_fields(task_id, **done_fields)
+                    if finalize_draft_approval:
+                        from studio.backend import project_store
+
+                        project_store.finalize_scheduled_draft_state(task_id, success=True)
             finally:
                 with _publish_lock:
                     if _active_publishes.get(task_id) is future:
@@ -1235,9 +1905,12 @@ def schedule_task_publish(
         future = _publish_executor.submit(_worker)
         _active_publishes[task_id] = future
 
-    return {
+    out_payload: dict[str, Any] = {
         "task_id": task_id,
         "platforms": selected,
         "video_file": target_file.name,
         "cross_post_state": "pending",
     }
+    if publish_at_iso:
+        out_payload["scheduled_at"] = publish_at_iso
+    return out_payload

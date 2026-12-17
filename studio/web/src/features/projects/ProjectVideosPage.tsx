@@ -161,7 +161,10 @@ function buildVideoRow(
 
   if (task?.cross_post_state === "complete" || successLinks.length > 0) {
     isPublished = true;
-    publishLabel = "Đã đăng";
+    publishLabel =
+      task?.cross_post_scheduled_at || link?.publish_draft?.approval_state === "scheduled"
+        ? "Đã hẹn giờ"
+        : "Đã đăng";
     publishVariant = "success";
   } else if (task?.cross_post_state === "processing" || task?.cross_post_state === "pending") {
     publishLabel = "Đang đăng";
@@ -169,6 +172,9 @@ function buildVideoRow(
   } else if (task?.cross_post_state === "failed") {
     publishLabel = "Lỗi đăng";
     publishVariant = "danger";
+  } else if (link?.publish_draft?.approval_state === "approved") {
+    publishLabel = "Đã duyệt chờ hẹn";
+    publishVariant = "outline";
   } else if (link?.publish_draft) {
     publishLabel = "Chờ duyệt";
     publishVariant = "default";

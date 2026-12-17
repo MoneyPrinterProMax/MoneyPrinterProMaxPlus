@@ -287,7 +287,8 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                     "FORBIDDEN_TOKEN_SCOPE",
                     "Token worker chỉ được truy cập API hàng đợi và lưu trữ",
                 )
-            if kind == "mcp":
+            is_mcp_internal = request.headers.get("x-studio-mcp-internal", "").strip() == "1"
+            if kind == "mcp" or is_mcp_internal:
                 is_mutating = request.method in _MUTATING_METHODS
                 forbidden_mcp = (
                     path.startswith("/api/studio/auth/")
@@ -297,7 +298,14 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                         path.startswith(("/api/studio/providers", "/api/studio/social", "/api/studio/oauth"))
                         and is_mutating
                     )
-                    or (path.startswith("/api/studio/tasks/") and path.endswith("/publish"))
+                    or (
+                        path.startswith("/api/studio/tasks/")
+                        and (
+                            path.endswith("/publish")
+                            or path.endswith("/publish-draft/approve")
+                            or path.endswith("/publish-draft/revoke")
+                        )
+                    )
                 )
                 if forbidden_mcp:
                     return self._forbidden(

@@ -19,12 +19,14 @@ import { AppInput } from "../../../components/ui/AppInput";
 import { AppTabs } from "../../../components/ui/AppTabs";
 import { AppToggle } from "../../../components/ui/AppToggle";
 import {
+  approveTaskPublishDraft,
   fetchSocialAccounts,
   fetchTaskLive,
   generateSocialMetadata,
   type ProjectSocialDefaults,
   type PublishDraft,
   publishTaskVideo,
+  revokeTaskPublishApproval,
   saveTaskPublishDraft,
   type TaskStatusRecord,
   type TaskVideoPayload,
@@ -106,6 +108,8 @@ export function PublishVideoDialog({
   const [aiBusy, setAiBusy] = useState(false);
   const [quickBusy, setQuickBusy] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [approvingDraft, setApprovingDraft] = useState(false);
+  const [scheduledLocal, setScheduledLocal] = useState("");
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [copiedQuick, setCopiedQuick] = useState(false);
 
@@ -167,6 +171,7 @@ export function PublishVideoDialog({
   const crossState = activeTask?.cross_post_state;
   const crossResults = activeTask?.cross_post_results ?? [];
   const crossError = activeTask?.cross_post_error;
+  const approvalState = activeDraft?.approval_state ?? "pending";
 
   const videoOptions = useMemo(() => {
     const rawList = [...(activeTask?.videos ?? []), ...(activeTask?.combined_videos ?? [])].filter(
@@ -185,6 +190,7 @@ export function PublishVideoDialog({
       socialSeededRef.current = null;
       terminalNotifiedRef.current = null;
       setSubmittedPoll(false);
+      setScheduledLocal("");
       setProbedDurationSec(0);
       setProbedAspect("");
       return;
@@ -469,6 +475,36 @@ export function PublishVideoDialog({
     }
   }
 
+  async function handleApproveDraft() {
+    if (!taskId || approvingDraft) return;
+    setApprovingDraft(true);
+    try {
+      await approveTaskPublishDraft(taskId, buildDraftPayload());
+      await queryClient.invalidateQueries({ queryKey: ["studio-task-links", serverId] });
+      await queryClient.invalidateQueries({ queryKey: ["publish-task-live", serverId, taskId] });
+      toast.success("Đã duyệt cho Agent hẹn giờ");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể duyệt bản nháp");
+    } finally {
+      setApprovingDraft(false);
+    }
+  }
+
+  async function handleRevokeApproval() {
+    if (!taskId || approvingDraft) return;
+    setApprovingDraft(true);
+    try {
+      await revokeTaskPublishApproval(taskId);
+      await queryClient.invalidateQueries({ queryKey: ["studio-task-links", serverId] });
+      await queryClient.invalidateQueries({ queryKey: ["publish-task-live", serverId, taskId] });
+      toast.success("Đã hủy duyệt hẹn giờ");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể hủy duyệt");
+    } finally {
+      setApprovingDraft(false);
+    }
+  }
+
   async function handleDownloadExportZip() {
     if (!taskId || downloadingZip) return;
     setDownloadingZip(true);
@@ -506,6 +542,16 @@ export function PublishVideoDialog({
         ? { facebook: { description: fbDescriptionOverride.trim() } }
         : undefined;
 
+    let scheduledAtIso: string | undefined;
+    if (scheduledLocal.trim()) {
+      const parsedMs = new Date(scheduledLocal).getTime();
+      if (!Number.isFinite(parsedMs)) {
+        toast.error("Thời gian hẹn giờ không hợp lệ");
+        return;
+      }
+      scheduledAtIso = new Date(parsedMs).toISOString();
+    }
+
     setSubmitting(true);
     try {
       terminalNotifiedRef.current = null;
@@ -520,12 +566,13 @@ export function PublishVideoDialog({
         facebook_page_id: fbPageId,
         facebook_mode: fbMode,
         video_file: videoFile,
+        scheduled_at: scheduledAtIso,
         platform_overrides: platformOverrides,
       });
       setSubmittedPoll(true);
       await liveQuery.refetch();
       onPublished?.();
-      toast.info("Đã bắt đầu tải video lên kênh");
+      toast.info(scheduledAtIso ? "Đã gửi lệnh hẹn giờ lên kênh" : "Đã bắt đầu tải video lên kênh");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể đăng video");
     } finally {
@@ -566,7 +613,7 @@ export function PublishVideoDialog({
               iconLeft={<Share2 className="size-3.5" />}
               onClick={() => void handleSubmit()}
             >
-              {VI.publishNowBtn}
+              {scheduledLocal.trim() ? "Hẹn giờ đăng" : VI.publishNowBtn}
             </AppButton>
           )}
         </>
@@ -576,6 +623,49 @@ export function PublishVideoDialog({
         {activeDraft && !crossState && (
           <div className="flex items-center justify-between gap-2 rounded-[8px] border border-accent bg-accent-soft px-3 py-2 text-xs font-medium text-accent-fg">
             <span>Bản nháp do MCP chuẩn bị - kiểm tra trước khi đăng</span>
+          </div>
+        )}
+
+        {taskId && crossState !== "complete" && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-muted/50 px-3 py-2">
+            <div className="flex items-center gap-2 text-xs">
+              <AppBadge
+                size="sm"
+                variant={
+                  approvalState === "approved"
+                    ? "success"
+                    : approvalState === "scheduled"
+                      ? "default"
+                      : "neutral"
+                }
+                label={
+                  approvalState === "approved"
+                    ? "Đã duyệt chờ hẹn"
+                    : approvalState === "scheduled"
+                      ? "Đã hẹn giờ"
+                      : "Chưa duyệt hẹn"
+                }
+              />
+            </div>
+            {approvalState === "approved" ? (
+              <AppButton
+                size="sm"
+                variant="outline"
+                loading={approvingDraft}
+                onClick={() => void handleRevokeApproval()}
+              >
+                Hủy duyệt
+              </AppButton>
+            ) : (
+              <AppButton
+                size="sm"
+                variant="secondary"
+                loading={approvingDraft}
+                onClick={() => void handleApproveDraft()}
+              >
+                Duyệt cho Agent
+              </AppButton>
+            )}
           </div>
         )}
 
@@ -826,6 +916,35 @@ export function PublishVideoDialog({
                 value={tagsText}
                 onChange={setTagsText}
               />
+
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="mppm-publish-schedule"
+                  className="text-[13px] font-medium text-foreground"
+                >
+                  Hẹn giờ đăng
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="mppm-publish-schedule"
+                    type="datetime-local"
+                    disabled={busyPublish}
+                    value={scheduledLocal}
+                    onChange={(event) => setScheduledLocal(event.target.value)}
+                    className="ui-transition h-10 flex-1 rounded-[8px] border border-input bg-input-bg px-3 text-base text-foreground hover:border-input-hover focus:border-ring focus:outline-none disabled:opacity-50 md:h-8 md:rounded-[7px] md:text-xs"
+                  />
+                  {scheduledLocal && (
+                    <AppButton
+                      size="sm"
+                      variant="ghost"
+                      disabled={busyPublish}
+                      onClick={() => setScheduledLocal("")}
+                    >
+                      Xóa
+                    </AppButton>
+                  )}
+                </div>
+              </div>
 
               {useYoutube && ytConnected && useFacebook && fbConnected && (
                 <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-muted/50 p-2.5">

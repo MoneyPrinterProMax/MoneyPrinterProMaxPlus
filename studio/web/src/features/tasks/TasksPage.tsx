@@ -345,8 +345,16 @@ export function TasksPage({
                                     ? "danger"
                                     : "outline"
                               }
-                              label={crossPostLabel}
+                              label={
+                                task.cross_post_state === "complete" &&
+                                (task.cross_post_scheduled_at ||
+                                  link?.publish_draft?.approval_state === "scheduled")
+                                  ? "Đã hẹn giờ"
+                                  : crossPostLabel
+                              }
                             />
+                          ) : link?.publish_draft?.approval_state === "approved" ? (
+                            <AppBadge size="sm" variant="outline" label="Đã duyệt chờ hẹn" />
                           ) : link?.publish_draft ? (
                             <AppBadge size="sm" variant="default" label={VI.publishDraftBadge} />
                           ) : (

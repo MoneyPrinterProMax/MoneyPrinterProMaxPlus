@@ -170,11 +170,13 @@ def test_http_mcp_tools_list_and_calls(mcp_client: TestClient):
     list_res = mcp_client.post("/mcp", headers=_auth_headers(), json=_rpc("tools/list"))
     assert list_res.status_code == 200
     tool_names = [t["name"] for t in list_res.json()["result"]["tools"]]
-    assert len(tool_names) == 28
+    assert len(tool_names) == 30
     assert "studio_get_status" in tool_names
     assert "studio_create_video" in tool_names
     assert "studio_publish_video" not in tool_names
     assert "studio_stage_publish_draft" in tool_names
+    assert "studio_get_social_analytics" in tool_names
+    assert "studio_schedule_approved_publish" in tool_names
     assert "studio_upsert_timeline" in tool_names
     assert "studio_audit_timeline_continuity" in tool_names
     assert "studio_render_timeline" in tool_names
@@ -291,7 +293,7 @@ def test_stdio_mcp_subprocess_and_local_file_tools(tmp_path: Path):
     assert lines[0]["result"]["serverInfo"]["name"] == "moneyprinter-studio"
 
     stdio_tools = [t["name"] for t in lines[1]["result"]["tools"]]
-    assert len(stdio_tools) == 31
+    assert len(stdio_tools) == 33
     assert "studio_generate_thumbnail" in stdio_tools
     assert "studio_upload_local_file" in stdio_tools
     assert "studio_download_artifact" in stdio_tools
@@ -733,9 +735,69 @@ def test_stdio_http_requester_sets_explicit_user_agent():
     anon = StdlibHttpRequester("https://example.com")._auth_headers()
     assert anon.get("User-Agent")
     assert not anon["User-Agent"].startswith("Python-urllib")
+    assert anon.get("x-studio-mcp-internal") == "1"
     assert "Authorization" not in anon
 
     authed = StdlibHttpRequester("https://example.com", token="tok_test")._auth_headers()
     assert authed["User-Agent"] == anon["User-Agent"]
+    assert authed["x-studio-mcp-internal"] == "1"
     assert authed["Authorization"] == "Bearer tok_test"
     assert authed["x-studio-token"] == "tok_test"
+
+
+def test_http_mcp_blocks_approve_and_unapproved_schedule(mcp_client: TestClient):
+    from datetime import datetime, timedelta, timezone
+
+    headers = _auth_headers()
+    # Even with master SESSION_TOKEN, x-studio-mcp-internal header blocks /approve and /publish.
+    mcp_internal_headers = {**headers, "x-studio-mcp-internal": "1"}
+    assert (
+        mcp_client.post(
+            "/api/studio/tasks/task-x/publish-draft/approve",
+            headers=mcp_internal_headers,
+            json={"platforms": ["youtube"], "title": "x"},
+        ).status_code
+        == 403
+    )
+    assert (
+        mcp_client.post(
+            "/api/studio/tasks/task-x/publish",
+            headers=mcp_internal_headers,
+            json={"platforms": ["youtube"], "title": "x"},
+        ).status_code
+        == 403
+    )
+
+    # Unapproved schedule attempt via MCP tool fails closed.
+    sched_iso = (datetime.now(tz=timezone.utc) + timedelta(hours=2)).isoformat()
+    sched_res = mcp_client.post(
+        "/mcp",
+        headers=headers,
+        json=_rpc(
+            "tools/call",
+            {
+                "name": "studio_schedule_approved_publish",
+                "arguments": {"task_id": "task-unapproved-1", "scheduled_at": sched_iso},
+            },
+            req_id=9,
+        ),
+    )
+    assert sched_res.status_code == 200
+    assert sched_res.json()["result"]["isError"] is True
+    assert "403" in sched_res.json()["result"]["content"][0]["text"]
+
+    # Read-only analytics tool works gracefully even when no accounts are connected.
+    ana_res = mcp_client.post(
+        "/mcp",
+        headers=headers,
+        json=_rpc(
+            "tools/call",
+            {"name": "studio_get_social_analytics", "arguments": {"days": 7}},
+            req_id=10,
+        ),
+    )
+    assert ana_res.status_code == 200
+    assert ana_res.json()["result"]["isError"] is False
+    ana_data = json.loads(ana_res.json()["result"]["content"][0]["text"])
+    assert ana_data["youtube"]["connected"] is False
+    assert ana_data["facebook"]["connected"] is False

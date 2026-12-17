@@ -527,6 +527,65 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "studio_get_social_analytics",
+        "description": (
+            "Read numeric-only YouTube (Data + Analytics API) and Facebook Reels/Page insights "
+            "mapped back to Studio task_id/timeline_id. Viewer comments and free-text queries are "
+            "excluded to prevent prompt injection; cached for 120 seconds."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "days": {"type": "integer", "minimum": 1, "maximum": 90, "default": 28},
+                "platforms": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["youtube", "facebook"]},
+                    "default": ["youtube", "facebook"],
+                },
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
+    },
+    {
+        "name": "studio_schedule_approved_publish",
+        "description": (
+            "Schedule a natively queued YouTube/Facebook publish for a task whose draft AND media "
+            "bytes (MP4 + thumbnail-1.jpg) were explicitly approved by the human in Studio Web UI. "
+            "One-time consumption; scheduled_at must be timezone-aware ISO-8601 between +15m and +28d."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "minLength": 1},
+                "scheduled_at": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Timezone-aware ISO-8601 timestamp (+15m to +28d from now).",
+                },
+                "platforms": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["youtube", "facebook"]},
+                },
+                "wait": {"type": "boolean", "default": True},
+            },
+            "required": ["task_id", "scheduled_at"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+    },
+    {
         "name": "studio_generate_thumbnail",
         "description": (
             "Generate a normalized cover thumbnail (1080x1920 for 9:16, 1920x1080 for 16:9, "
@@ -1894,6 +1953,71 @@ async def _handle_stage_publish_draft(
     }
 
 
+async def _handle_get_social_analytics(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    days = int(args.get("days") if args.get("days") is not None else 28)
+    limit = int(args.get("limit") if args.get("limit") is not None else 20)
+    raw_platforms = args.get("platforms")
+    if isinstance(raw_platforms, list) and raw_platforms:
+        platforms = ",".join(
+            str(p).strip().lower() for p in raw_platforms if str(p).strip().lower() in {"youtube", "facebook"}
+        )
+    else:
+        platforms = "youtube,facebook"
+    return await requester.request_json(
+        "GET",
+        "/api/studio/social/analytics",
+        query={"days": days, "platforms": platforms or "youtube,facebook", "limit": limit},
+    )
+
+
+async def _handle_schedule_approved_publish(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    task_id = _validate_task_id(args.get("task_id"))
+    scheduled_at = str(args.get("scheduled_at") or "").strip()
+    if not scheduled_at:
+        raise McpToolError("scheduled_at is required (ISO-8601 with timezone)")
+    body: dict[str, Any] = {"scheduled_at": scheduled_at}
+    if isinstance(args.get("platforms"), list) and args["platforms"]:
+        body["platforms"] = [str(p).strip().lower() for p in args["platforms"] if str(p).strip()]
+    want_wait = bool(args.get("wait", True))
+
+    started = await requester.request_json(
+        "POST",
+        f"/api/studio/tasks/{quote(task_id, safe='')}/publish-scheduled",
+        json_body=body,
+    )
+    if not want_wait:
+        return started
+
+    deadline = asyncio.get_running_loop().time() + 180.0
+    latest: dict[str, Any] = started
+    while asyncio.get_running_loop().time() < deadline:
+        live = await requester.request_json(
+            "GET",
+            f"/api/studio/tasks/{quote(task_id, safe='')}/live",
+            query={"after": 0},
+        )
+        task_info = (live or {}).get("task") or {}
+        c_state = str(task_info.get("cross_post_state") or "")
+        if c_state in {"complete", "failed"}:
+            return {
+                "task_id": task_id,
+                "scheduled_at": started.get("scheduled_at", scheduled_at),
+                "cross_post_state": c_state,
+                "cross_post_results": task_info.get("cross_post_results") or [],
+                "cross_post_error": task_info.get("cross_post_error"),
+            }
+        latest = {
+            **started,
+            "cross_post_state": c_state or started.get("cross_post_state"),
+        }
+        await asyncio.sleep(2.0)
+    return latest
+
+
 async def _handle_edit_ingredient_asset(
     requester: StudioRequester, args: dict[str, Any]
 ) -> dict[str, Any]:
@@ -2674,6 +2798,10 @@ async def call_tool(
         return await _handle_delete_task(requester, arguments)
     if name == "studio_stage_publish_draft":
         return await _handle_stage_publish_draft(requester, arguments)
+    if name == "studio_get_social_analytics":
+        return await _handle_get_social_analytics(requester, arguments)
+    if name == "studio_schedule_approved_publish":
+        return await _handle_schedule_approved_publish(requester, arguments)
     if name == "studio_list_projects":
         return await _handle_list_projects(requester)
     if name == "studio_upsert_project":

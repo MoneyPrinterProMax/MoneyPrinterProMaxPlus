@@ -26,8 +26,10 @@ _SERVER_INSTRUCTIONS = (
     "materials, or timeline frames via studio_generate_thumbnail. For seamless multi-clip videos, assemble scenes via "
     "studio_upsert_timeline, generate beat voiceovers via studio_synthesize_timeline_beats, "
     "audit continuity via studio_audit_timeline_continuity, and render via studio_render_timeline. "
-    "Autonomous social publishing is disabled: call studio_stage_publish_draft so the user approves "
-    "and clicks Publish in Studio."
+    "Autonomous immediate social publishing is disabled: call studio_stage_publish_draft so the "
+    "user reviews and approves the draft in Studio Web UI. Once approved, you may call "
+    "studio_schedule_approved_publish (native +15m..+28d queue, one-time media-bound approval). "
+    "Read numeric-only channel metrics via studio_get_social_analytics."
 )
 
 _TOOL_SUMMARY_VI: dict[str, str] = {
@@ -41,6 +43,8 @@ _TOOL_SUMMARY_VI: dict[str, str] = {
     "studio_list_tasks": "Đọc danh sách tác vụ",
     "studio_delete_task": "Xóa tác vụ",
     "studio_stage_publish_draft": "Lưu bản nháp chờ duyệt đăng",
+    "studio_get_social_analytics": "Đọc chỉ số phân tích YouTube & Facebook",
+    "studio_schedule_approved_publish": "Hẹn giờ đăng video đã duyệt",
     "studio_list_projects": "Đọc danh sách dự án",
     "studio_upsert_project": "Cập nhật dự án",
     "studio_list_ingredients": "Đọc kho nguyên liệu",

@@ -59,7 +59,7 @@ class AsgiRequester:
     def __init__(self, incoming: Request) -> None:
         self._app = incoming.app
         self._base_url = str(incoming.base_url).rstrip("/") or "http://127.0.0.1"
-        self._headers: dict[str, str] = {}
+        self._headers: dict[str, str] = {"x-studio-mcp-internal": "1"}
         token = incoming.headers.get("x-studio-token")
         if token:
             self._headers["x-studio-token"] = token

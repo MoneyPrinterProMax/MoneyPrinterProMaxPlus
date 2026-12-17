@@ -229,7 +229,7 @@ class StdlibHttpRequester:
 
     def _auth_headers(self) -> dict[str, str]:
         # Explicit User-Agent avoids Cloudflare WAF rejecting default Python-urllib with HTTP 403.
-        headers = {"User-Agent": _USER_AGENT}
+        headers = {"User-Agent": _USER_AGENT, "x-studio-mcp-internal": "1"}
         if self._token:
             headers["x-studio-token"] = self._token
             headers["Authorization"] = f"Bearer {self._token}"

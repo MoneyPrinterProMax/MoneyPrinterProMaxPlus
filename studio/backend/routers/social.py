@@ -5,12 +5,13 @@ from __future__ import annotations
 import html
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from studio.backend import social_publishers, social_store
+from studio.backend import project_store, social_publishers, social_store
 from studio.backend.errors import StudioHttpError
+from studio.backend.routers import auth as auth_router
 
 router = APIRouter()
 
@@ -59,7 +60,25 @@ class PublishTaskRequest(BaseModel):
     facebook_page_id: str = Field(default="", max_length=128)
     facebook_mode: str = Field(default="", max_length=32)
     video_file: str = Field(default="", max_length=1024)
+    scheduled_at: str = Field(default="", max_length=64)
     platform_overrides: dict[str, PlatformCopyOverride] = Field(default_factory=dict)
+
+
+class ScheduleApprovedPublishRequest(BaseModel):
+    scheduled_at: str = Field(min_length=1, max_length=64)
+    platforms: list[str] = Field(default_factory=list, max_length=2)
+
+
+def _schedule_actor_label(request: Request) -> str:
+    auth_kind = str(getattr(request.state, "auth_kind", "") or "unknown")
+    user = getattr(request.state, "auth_user", None)
+    if isinstance(user, dict):
+        if auth_kind == "mcp":
+            return f"mcp:{user.get('prefix') or user.get('id') or 'token'}"
+        return f"session:{user.get('username') or user.get('id') or 'owner'}"
+    if request.headers.get("x-studio-mcp-internal", "").strip() == "1":
+        return "mcp:internal"
+    return auth_kind
 
 
 def _callback_html(title: str, detail: str, ok: bool) -> HTMLResponse:
@@ -107,9 +126,23 @@ def get_social_accounts() -> dict[str, Any]:
     return social_store.get_public_summary()
 
 
+@router.get("/social/analytics")
+def get_social_analytics(
+    days: int = Query(default=28, ge=1, le=90),
+    platforms: str = Query(default="youtube,facebook", max_length=64),
+    limit: int = Query(default=20, ge=1, le=50),
+) -> dict[str, Any]:
+    """Read numeric-only YouTube & Facebook analytics mapped back to Studio tasks."""
+    wanted = [p.strip().lower() for p in platforms.split(",") if p.strip()]
+    return social_publishers.get_social_analytics(
+        days=days, platforms=wanted, limit=limit
+    )
+
+
 @router.put("/social/youtube/config")
-def save_youtube_config(body: YoutubeConfigRequest) -> dict[str, Any]:
+def save_youtube_config(body: YoutubeConfigRequest, request: Request) -> dict[str, Any]:
     """Save GCP OAuth Client ID/Secret and default YouTube upload settings."""
+    auth_router.require_human_approval_session(request)
     store = social_store.update_youtube_config(
         client_id=body.client_id,
         client_secret=body.client_secret,
@@ -120,9 +153,16 @@ def save_youtube_config(body: YoutubeConfigRequest) -> dict[str, Any]:
 
 
 @router.post("/social/youtube/oauth/start")
-def start_youtube_oauth(body: YoutubeOAuthStartRequest) -> dict[str, Any]:
+def start_youtube_oauth(body: YoutubeOAuthStartRequest, request: Request) -> dict[str, Any]:
     """Start Google OAuth 2.0 PKCE flow for the configured GCP OAuth client."""
-    return social_publishers.start_youtube_oauth(body.redirect_uri)
+    auth_router.require_human_approval_session(request)
+    proto = (
+        request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        or request.url.scheme.strip().lower()
+    )
+    host = request.headers.get("host", "").strip() or request.url.netloc
+    self_origin = f"{proto}://{host}".rstrip("/") if host else ""
+    return social_publishers.start_youtube_oauth(body.redirect_uri, extra_origin=self_origin)
 
 
 @router.get("/social/youtube/oauth/callback")
@@ -151,21 +191,26 @@ def youtube_oauth_callback(
 
 
 @router.post("/social/youtube/oauth/exchange")
-def exchange_youtube_callback(body: YoutubeOAuthExchangeRequest) -> dict[str, Any]:
+def exchange_youtube_callback(
+    body: YoutubeOAuthExchangeRequest, request: Request
+) -> dict[str, Any]:
     """Complete Google OAuth flow when the user manually pastes a callback URL."""
+    auth_router.require_human_approval_session(request)
     return social_publishers.exchange_youtube_callback_url(body.callback_url)
 
 
 @router.post("/social/youtube/disconnect")
-def disconnect_youtube() -> dict[str, Any]:
+def disconnect_youtube(request: Request) -> dict[str, Any]:
     """Disconnect stored YouTube tokens while preserving saved GCP client ID/secret."""
+    auth_router.require_human_approval_session(request)
     store = social_store.disconnect_youtube()
     return social_store.get_public_summary(store)
 
 
 @router.post("/social/facebook/connect")
-def connect_facebook(body: FacebookConnectRequest) -> dict[str, Any]:
+def connect_facebook(body: FacebookConnectRequest, request: Request) -> dict[str, Any]:
     """Validate Facebook access token (exchanging long-lived when possible) and save Page tokens."""
+    auth_router.require_human_approval_session(request)
     return social_publishers.connect_facebook(
         access_token=body.access_token,
         app_id=body.app_id,
@@ -176,8 +221,9 @@ def connect_facebook(body: FacebookConnectRequest) -> dict[str, Any]:
 
 
 @router.patch("/social/facebook/defaults")
-def patch_facebook_defaults(body: FacebookDefaultsRequest) -> dict[str, Any]:
+def patch_facebook_defaults(body: FacebookDefaultsRequest, request: Request) -> dict[str, Any]:
     """Update default Facebook Fanpage and Reels/Video upload mode."""
+    auth_router.require_human_approval_session(request)
     store = social_store.update_facebook_defaults(
         default_page_id=body.default_page_id,
         default_mode=body.default_mode,
@@ -186,15 +232,17 @@ def patch_facebook_defaults(body: FacebookDefaultsRequest) -> dict[str, Any]:
 
 
 @router.post("/social/facebook/disconnect")
-def disconnect_facebook() -> dict[str, Any]:
+def disconnect_facebook(request: Request) -> dict[str, Any]:
     """Clear stored Facebook Fanpage tokens."""
+    auth_router.require_human_approval_session(request)
     store = social_store.disconnect_facebook()
     return social_store.get_public_summary(store)
 
 
 @router.post("/tasks/{task_id}/publish")
-def publish_task(task_id: str, body: PublishTaskRequest) -> dict[str, Any]:
-    """Queue a background upload of a completed task video to YouTube and/or Facebook Page."""
+def publish_task(task_id: str, body: PublishTaskRequest, request: Request) -> dict[str, Any]:
+    """Queue a background upload or native schedule of a completed task video (Web session only)."""
+    auth_router.require_human_approval_session(request)
     return social_publishers.schedule_task_publish(
         task_id,
         platforms=body.platforms,
@@ -206,8 +254,54 @@ def publish_task(task_id: str, body: PublishTaskRequest) -> dict[str, Any]:
         facebook_page_id=body.facebook_page_id,
         facebook_mode=body.facebook_mode,
         video_file=body.video_file,
+        scheduled_at=body.scheduled_at,
         platform_overrides={
             key: val.model_dump(exclude_none=True)
             for key, val in body.platform_overrides.items()
         },
     )
+
+
+@router.post("/tasks/{task_id}/publish-scheduled")
+def publish_task_scheduled_approved(
+    task_id: str, body: ScheduleApprovedPublishRequest, request: Request
+) -> dict[str, Any]:
+    """Consume a human-approved media-bound draft and natively schedule on YouTube/Facebook."""
+    utc_iso, _ = social_publishers.parse_and_validate_scheduled_at(body.scheduled_at)
+    actor = _schedule_actor_label(request)
+    client_ip = auth_router.client_ip_from_request(request)
+    draft, selected_platforms = project_store.consume_task_publish_approval_for_schedule(
+        task_id,
+        requested_platforms=body.platforms or None,
+        scheduled_at_utc=utc_iso,
+        actor=actor,
+        client_ip=client_ip,
+    )
+    overrides: dict[str, dict[str, Any]] = {}
+    for plat_key, entry in (draft.get("platform_copy") or {}).items():
+        if isinstance(entry, dict):
+            overrides[plat_key] = {
+                "title": entry.get("title"),
+                "description": entry.get("description"),
+                "tags": entry.get("hashtags"),
+            }
+    try:
+        res = social_publishers.schedule_task_publish(
+            task_id,
+            platforms=selected_platforms,
+            title=str(draft.get("title") or ""),
+            description=str(draft.get("description") or ""),
+            tags=list(draft.get("tags") or []),
+            youtube_privacy=str(draft.get("youtube_privacy") or "private"),
+            youtube_made_for_kids=draft.get("youtube_made_for_kids"),
+            facebook_page_id=str(draft.get("facebook_page_id") or ""),
+            facebook_mode=str(draft.get("facebook_mode") or "auto"),
+            video_file=str(draft.get("video_file") or ""),
+            platform_overrides=overrides,
+            scheduled_at=utc_iso,
+            finalize_draft_approval=True,
+        )
+    except Exception:
+        project_store.finalize_scheduled_draft_state(task_id, success=False)
+        raise
+    return {**res, "scheduled_at": utc_iso}

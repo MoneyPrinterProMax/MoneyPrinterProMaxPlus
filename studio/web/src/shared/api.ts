@@ -249,6 +249,7 @@ export interface TaskStatusRecord {
   cross_post_results?: CrossPostPlatformResult[];
   cross_post_error?: string;
   cross_post_published_at?: number;
+  cross_post_scheduled_at?: string | null;
   created_at?: number;
   updated_at?: number;
   params?: Partial<TaskVideoPayload>;
@@ -583,6 +584,7 @@ export interface PublishTaskPayload {
   facebook_page_id?: string;
   facebook_mode?: string;
   video_file?: string;
+  scheduled_at?: string;
   platform_overrides?: Partial<Record<"youtube" | "facebook", PlatformCopyOverride>>;
 }
 
@@ -849,6 +851,12 @@ export interface PublishDraft {
   platform_copy?: Partial<Record<"youtube" | "facebook", PlatformCopyItem>>;
   staged_by: string;
   staged_at: number;
+  approval_state?: "pending" | "approved" | "scheduling" | "scheduled" | "schedule_failed";
+  approved_at?: number | null;
+  approved_by?: string;
+  approved_fingerprint?: string;
+  scheduled_at?: string;
+  scheduled_by?: string;
 }
 
 export interface TaskProjectLink {
@@ -1114,6 +1122,24 @@ export const clearTaskPublishDraft = (taskId: string) =>
   apiRequest<{ link: TaskProjectLink | null }>(
     `/api/studio/tasks/${encodeURIComponent(taskId)}/publish-draft`,
     { method: "DELETE" },
+  );
+
+export const approveTaskPublishDraft = (
+  taskId: string,
+  payload?: Parameters<typeof saveTaskPublishDraft>[1],
+) =>
+  apiRequest<{ link: TaskProjectLink; publish_draft: PublishDraft | null }>(
+    `/api/studio/tasks/${encodeURIComponent(taskId)}/publish-draft/approve`,
+    {
+      method: "POST",
+      body: payload ? JSON.stringify(payload) : undefined,
+    },
+  );
+
+export const revokeTaskPublishApproval = (taskId: string) =>
+  apiRequest<{ link: TaskProjectLink | null; publish_draft: PublishDraft | null }>(
+    `/api/studio/tasks/${encodeURIComponent(taskId)}/publish-draft/revoke`,
+    { method: "POST" },
   );
 
 export type TimelineAspect = "9:16" | "16:9" | "1:1";
