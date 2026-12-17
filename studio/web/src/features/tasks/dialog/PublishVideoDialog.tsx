@@ -46,7 +46,9 @@ import {
   type DirectPublishPlatform,
   evaluatePublishPreflight,
   formatPlatformFullLabel,
+  formatShortScheduleVi,
   formatTagsInput,
+  isoToDatetimeLocalValue,
   parseTagsInput,
   type QuickSharePlatform,
 } from "../utils/publishPlatforms";
@@ -195,7 +197,7 @@ export function PublishVideoDialog({
       setProbedAspect("");
       return;
     }
-    const seedKey = `${serverId}:${taskId}:${activeDraft ? "draft" : "base"}`;
+    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${activeDraft.scheduled_at ?? ""}` : "base"}`;
     if (defaultsSeededRef.current !== seedKey) {
       defaultsSeededRef.current = seedKey;
       const initialSubject = String(
@@ -218,6 +220,7 @@ export function PublishVideoDialog({
         setFbPageId(activeDraft.facebook_page_id ?? "");
         setFbMode(activeDraft.facebook_mode ?? "auto");
         setVideoFile(activeDraft.video_file || videoOptions[0]?.value || "");
+        setScheduledLocal(isoToDatetimeLocalValue(activeDraft.scheduled_at));
         setAiPlatform(hasFb && !hasYt ? "facebook_reels" : "youtube_shorts");
         if (fbCopyDesc && fbCopyDesc !== (activeDraft.description || "").trim()) {
           setUseCustomFbCopy(true);
@@ -229,6 +232,7 @@ export function PublishVideoDialog({
         setDescription("");
         setTagsText(formatTagsInput(defaultTags));
         setVideoFile(videoOptions[0]?.value ?? "");
+        setScheduledLocal("");
       }
     }
   }, [
@@ -246,7 +250,7 @@ export function PublishVideoDialog({
     if (!open || !taskId || !socialQuery.data) return;
     const yt = socialQuery.data.youtube;
     const fb = socialQuery.data.facebook;
-    const seedKey = `${serverId}:${taskId}:${activeDraft ? "draft" : "base"}`;
+    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${activeDraft.scheduled_at ?? ""}` : "base"}`;
     if (socialSeededRef.current === seedKey) return;
     socialSeededRef.current = seedKey;
 
@@ -452,6 +456,10 @@ export function PublishVideoDialog({
       facebook_page_id: fbPageId,
       facebook_mode: fbMode as "auto" | "reels" | "video",
       video_file: videoFile,
+      scheduled_at:
+        scheduledLocal.trim() && Number.isFinite(new Date(scheduledLocal).getTime())
+          ? new Date(scheduledLocal).toISOString()
+          : "",
       platform_copy: {
         youtube: { title: cleanTitle, description: cleanDesc, hashtags: parsedTags },
         facebook: { title: cleanTitle, description: fbDesc, hashtags: parsedTags },
@@ -613,7 +621,11 @@ export function PublishVideoDialog({
               iconLeft={<Share2 className="size-3.5" />}
               onClick={() => void handleSubmit()}
             >
-              {scheduledLocal.trim() ? "Hẹn giờ đăng" : VI.publishNowBtn}
+              {scheduledLocal.trim()
+                ? activeDraft
+                  ? "Duyệt & Hẹn giờ"
+                  : "Hẹn giờ đăng"
+                : VI.publishNowBtn}
             </AppButton>
           )}
         </>
@@ -622,7 +634,11 @@ export function PublishVideoDialog({
       <div className="flex flex-col gap-4">
         {activeDraft && !crossState && (
           <div className="flex items-center justify-between gap-2 rounded-[8px] border border-accent bg-accent-soft px-3 py-2 text-xs font-medium text-accent-fg">
-            <span>Bản nháp do MCP chuẩn bị - kiểm tra trước khi đăng</span>
+            <span>
+              {activeDraft.scheduled_at
+                ? `Nháp MCP hẹn sẵn ${formatShortScheduleVi(activeDraft.scheduled_at)} - bấm Duyệt & Hẹn giờ để lên lịch`
+                : "Bản nháp do MCP chuẩn bị - kiểm tra trước khi đăng"}
+            </span>
           </div>
         )}
 

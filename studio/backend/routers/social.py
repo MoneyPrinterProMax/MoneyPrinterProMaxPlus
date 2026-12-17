@@ -65,7 +65,7 @@ class PublishTaskRequest(BaseModel):
 
 
 class ScheduleApprovedPublishRequest(BaseModel):
-    scheduled_at: str = Field(min_length=1, max_length=64)
+    scheduled_at: str = Field(default="", max_length=64)
     platforms: list[str] = Field(default_factory=list, max_length=2)
 
 
@@ -267,7 +267,13 @@ def publish_task_scheduled_approved(
     task_id: str, body: ScheduleApprovedPublishRequest, request: Request
 ) -> dict[str, Any]:
     """Consume a human-approved media-bound draft and natively schedule on YouTube/Facebook."""
-    utc_iso, _ = social_publishers.parse_and_validate_scheduled_at(body.scheduled_at)
+    raw_sched = body.scheduled_at.strip()
+    if not raw_sched:
+        existing_draft = (project_store.list_task_links().get(task_id.strip()) or {}).get(
+            "publish_draft"
+        ) or {}
+        raw_sched = str(existing_draft.get("scheduled_at") or "").strip()
+    utc_iso, _ = social_publishers.parse_and_validate_scheduled_at(raw_sched)
     actor = _schedule_actor_label(request)
     client_ip = auth_router.client_ip_from_request(request)
     draft, selected_platforms = project_store.consume_task_publish_approval_for_schedule(

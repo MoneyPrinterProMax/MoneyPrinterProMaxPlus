@@ -630,7 +630,18 @@ _DRAFT_CONTENT_KEYS = (
     "facebook_mode",
     "video_file",
     "platform_copy",
+    "scheduled_at",
 )
+
+
+def _normalize_optional_draft_schedule(raw_sched: Any) -> str:
+    cleaned = str(raw_sched or "").strip()
+    if not cleaned:
+        return ""
+    from studio.backend import social_publishers
+
+    utc_iso, _ = social_publishers.parse_and_validate_scheduled_at(cleaned)
+    return utc_iso
 
 
 def compute_file_sha256_and_size(path: Path) -> tuple[str, int]:
@@ -702,6 +713,7 @@ def compute_publish_draft_fingerprint(
         "facebook_page_id": str(draft.get("facebook_page_id") or ""),
         "facebook_mode": str(draft.get("facebook_mode") or "auto"),
         "platform_copy": draft.get("platform_copy") or {},
+        "scheduled_at": str(draft.get("scheduled_at") or ""),
         "resolved_video_name": str(media_digests.get("resolved_video_name") or ""),
         "video_sha256": str(media_digests.get("video_sha256") or ""),
         "video_size_bytes": int(media_digests.get("video_size_bytes") or 0),
@@ -736,7 +748,6 @@ def _clear_draft_approval_fields(draft: dict[str, Any]) -> None:
     draft["approved_by"] = ""
     draft["approved_fingerprint"] = ""
     draft["media_digests"] = {}
-    draft["scheduled_at"] = ""
     draft["scheduled_by"] = ""
 
 
@@ -793,7 +804,7 @@ def _sanitize_publish_draft(raw: Any, *, trust_stored_approval: bool = False) ->
         "approved_by": "",
         "approved_fingerprint": "",
         "media_digests": {},
-        "scheduled_at": "",
+        "scheduled_at": str(raw.get("scheduled_at") or "").strip()[:64],
         "scheduled_by": "",
     }
     if trust_stored_approval:
@@ -807,7 +818,7 @@ def _sanitize_publish_draft(raw: Any, *, trust_stored_approval: bool = False) ->
         sanitized["approved_by"] = str(raw.get("approved_by") or "")[:64]
         sanitized["approved_fingerprint"] = str(raw.get("approved_fingerprint") or "")[:64]
         sanitized["media_digests"] = _sanitize_stored_media_digests(raw.get("media_digests"))
-        sanitized["scheduled_at"] = str(raw.get("scheduled_at") or "")[:64]
+        sanitized["scheduled_at"] = str(raw.get("scheduled_at") or "").strip()[:64]
         sanitized["scheduled_by"] = str(raw.get("scheduled_by") or "")[:96]
     return sanitized
 
@@ -2421,6 +2432,7 @@ def save_task_publish_draft(task_id: str, draft_payload: dict[str, Any]) -> dict
         raise StudioHttpError(
             400, "Bản nháp phải chọn ít nhất youtube hoặc facebook", "INVALID_PUBLISH_DRAFT"
         )
+    sanitized["scheduled_at"] = _normalize_optional_draft_schedule(sanitized.get("scheduled_at"))
     path = _db_path()
     with _db_lock(path):
         store = _read_locked(path)
@@ -2487,6 +2499,7 @@ def approve_task_publish_draft(
             raise StudioHttpError(400, "Chưa có bản nháp để duyệt", "PUBLISH_DRAFT_MISSING")
 
     digests = resolve_task_media_digests(tid, draft["video_file"], ensure_thumb=True)
+    draft["scheduled_at"] = _normalize_optional_draft_schedule(draft.get("scheduled_at"))
     fingerprint = compute_publish_draft_fingerprint(draft, digests)
     now = time.time()
     draft["approval_state"] = "approved"
@@ -2494,7 +2507,6 @@ def approve_task_publish_draft(
     draft["approved_by"] = str(actor or "owner")[:64]
     draft["approved_fingerprint"] = fingerprint
     draft["media_digests"] = digests
-    draft["scheduled_at"] = ""
     draft["scheduled_by"] = ""
 
     with _db_lock(path):
@@ -2610,6 +2622,14 @@ def consume_task_publish_approval_for_schedule(
         if state != "approved" or not draft.get("approved_at") or not draft.get("approved_fingerprint"):
             raise StudioHttpError(
                 403, "Bản nháp chưa được người dùng duyệt để hẹn giờ", "PUBLISH_DRAFT_NOT_APPROVED"
+            )
+
+        locked_sched = str(draft.get("scheduled_at") or "").strip()
+        if locked_sched and scheduled_at_utc != locked_sched:
+            raise StudioHttpError(
+                403,
+                "Thời gian hẹn giờ không khớp với lịch đã được người dùng duyệt",
+                "SCHEDULE_TIME_LOCKED_BY_APPROVAL",
             )
 
         expected_fp = str(draft.get("approved_fingerprint") or "")

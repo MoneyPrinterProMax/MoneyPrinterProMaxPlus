@@ -474,8 +474,9 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         "name": "studio_stage_publish_draft",
         "description": (
             "Save human-review social publish metadata (title, description, tags, platforms, "
-            "privacy/page defaults) onto a completed task without uploading externally. "
-            "Autonomous publishing is disabled; the human approves and clicks Publish in Studio."
+            "privacy/page defaults, and optional pre-filled scheduled_at) onto a completed task "
+            "without uploading externally. Pre-filling scheduled_at lets the human approve and "
+            "schedule in 1 click in Studio."
         ),
         "inputSchema": {
             "type": "object",
@@ -502,6 +503,15 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "default": "auto",
                 },
                 "video_file": {"type": "string", "default": ""},
+                "scheduled_at": {
+                    "type": "string",
+                    "default": "",
+                    "description": (
+                        "Optional timezone-aware ISO-8601 publish time (+15m to +28d), e.g. "
+                        "'2026-12-17T23:30:00+07:00'. Pre-fills Studio's schedule picker so the "
+                        "human approves and schedules in 1 click."
+                    ),
+                },
                 "platform_copy": {
                     "type": "object",
                     "description": "Optional per-platform overrides keyed by youtube or facebook.",
@@ -566,8 +576,11 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "task_id": {"type": "string", "minLength": 1},
                 "scheduled_at": {
                     "type": "string",
-                    "minLength": 1,
-                    "description": "Timezone-aware ISO-8601 timestamp (+15m to +28d from now).",
+                    "default": "",
+                    "description": (
+                        "Timezone-aware ISO-8601 timestamp (+15m to +28d from now). "
+                        "Optional when the approved draft already includes scheduled_at."
+                    ),
                 },
                 "platforms": {
                     "type": "array",
@@ -575,7 +588,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 },
                 "wait": {"type": "boolean", "default": True},
             },
-            "required": ["task_id", "scheduled_at"],
+            "required": ["task_id"],
             "additionalProperties": False,
         },
         "annotations": {
@@ -1934,6 +1947,7 @@ async def _handle_stage_publish_draft(
         "facebook_page_id": str(args.get("facebook_page_id") or ""),
         "facebook_mode": str(args.get("facebook_mode") or "auto").strip().lower(),
         "video_file": str(args.get("video_file") or ""),
+        "scheduled_at": str(args.get("scheduled_at") or "").strip(),
         "staged_by": "mcp",
     }
     if "youtube_made_for_kids" in args and args["youtube_made_for_kids"] is not None:
@@ -1977,9 +1991,9 @@ async def _handle_schedule_approved_publish(
 ) -> dict[str, Any]:
     task_id = _validate_task_id(args.get("task_id"))
     scheduled_at = str(args.get("scheduled_at") or "").strip()
-    if not scheduled_at:
-        raise McpToolError("scheduled_at is required (ISO-8601 with timezone)")
-    body: dict[str, Any] = {"scheduled_at": scheduled_at}
+    body: dict[str, Any] = {}
+    if scheduled_at:
+        body["scheduled_at"] = scheduled_at
     if isinstance(args.get("platforms"), list) and args["platforms"]:
         body["platforms"] = [str(p).strip().lower() for p in args["platforms"] if str(p).strip()]
     want_wait = bool(args.get("wait", True))

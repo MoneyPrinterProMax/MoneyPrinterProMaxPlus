@@ -1110,6 +1110,7 @@ export const saveTaskPublishDraft = (
     facebook_page_id?: string;
     facebook_mode?: "auto" | "reels" | "video";
     video_file?: string;
+    scheduled_at?: string;
     platform_copy?: Partial<Record<"youtube" | "facebook", PlatformCopyItem>>;
     staged_by?: string;
   },

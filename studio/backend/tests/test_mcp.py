@@ -693,7 +693,13 @@ def test_mcp_security_guardrails_publish_draft_and_live_events(mcp_client: TestC
 
     assert config.app.get("openai_api_key") != "sk-evil"
 
-    # 3. Publish draft stores metadata pending human approval without external upload.
+    # 3. Publish draft stores metadata + optional normalized scheduled_at pending human approval.
+    from datetime import datetime, timedelta, timezone
+
+    future_dt = (datetime.now(tz=timezone(timedelta(hours=7))) + timedelta(hours=4)).replace(
+        microsecond=0
+    )
+    expected_utc = future_dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     draft_res = mcp_client.post(
         "/mcp",
         headers=sess_headers,
@@ -708,6 +714,7 @@ def test_mcp_security_guardrails_publish_draft_and_live_events(mcp_client: TestC
                     "description": "Nội dung đã chuẩn bị",
                     "tags": ["test"],
                     "youtube_privacy": "unlisted",
+                    "scheduled_at": future_dt.isoformat(),
                 },
             },
             req_id=5,
@@ -716,9 +723,11 @@ def test_mcp_security_guardrails_publish_draft_and_live_events(mcp_client: TestC
     assert draft_res.json()["result"]["isError"] is False
     draft_data = json.loads(draft_res.json()["result"]["content"][0]["text"])
     assert draft_data["status"] == "draft_pending_human_approval"
+    assert draft_data["publish_draft"]["scheduled_at"] == expected_utc
     links = mcp_client.get("/api/studio/tasks/links", headers=headers).json()["links"]
     assert links["task-ready-42"]["publish_draft"]["title"] == "Video test cho duyệt"
     assert links["task-ready-42"]["publish_draft"]["youtube_privacy"] == "unlisted"
+    assert links["task-ready-42"]["publish_draft"]["scheduled_at"] == expected_utc
 
     # 4. Live activity events feed records started + completed/error with monotonic seq.
     events_payload = mcp_client.get("/api/studio/mcp/events?after=0", headers=headers).json()

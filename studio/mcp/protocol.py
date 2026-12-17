@@ -26,9 +26,10 @@ _SERVER_INSTRUCTIONS = (
     "materials, or timeline frames via studio_generate_thumbnail. For seamless multi-clip videos, assemble scenes via "
     "studio_upsert_timeline, generate beat voiceovers via studio_synthesize_timeline_beats, "
     "audit continuity via studio_audit_timeline_continuity, and render via studio_render_timeline. "
-    "Autonomous immediate social publishing is disabled: call studio_stage_publish_draft so the "
-    "user reviews and approves the draft in Studio Web UI. Once approved, you may call "
-    "studio_schedule_approved_publish (native +15m..+28d queue, one-time media-bound approval). "
+    "Autonomous immediate social publishing is disabled: call studio_stage_publish_draft "
+    "(including scheduled_at ISO-8601 with timezone when proposing a publish slot) so the user "
+    "approves and schedules in 1 click in Studio Web UI, or call studio_schedule_approved_publish "
+    "after human approval (native +15m..+28d queue, one-time media-bound approval). "
     "Read numeric-only channel metrics via studio_get_social_analytics."
 )
 

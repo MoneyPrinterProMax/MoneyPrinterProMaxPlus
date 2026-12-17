@@ -46,7 +46,7 @@ import {
 import { toast } from "../../shared/toastStore";
 import { FlowIngredientPicker } from "../canvas/FlowIngredientPicker";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
-import { formatPlatformShortLabel } from "../tasks/utils/publishPlatforms";
+import { formatPlatformShortLabel, formatShortScheduleVi } from "../tasks/utils/publishPlatforms";
 
 interface ProjectVideosPageProps {
   serverId: string;
@@ -176,7 +176,9 @@ function buildVideoRow(
     publishLabel = "Đã duyệt chờ hẹn";
     publishVariant = "outline";
   } else if (link?.publish_draft) {
-    publishLabel = "Chờ duyệt";
+    publishLabel = link.publish_draft.scheduled_at
+      ? `Nháp hẹn ${formatShortScheduleVi(link.publish_draft.scheduled_at)}`
+      : "Chờ duyệt";
     publishVariant = "default";
   }
 

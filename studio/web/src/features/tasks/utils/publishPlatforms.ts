@@ -139,3 +139,21 @@ export function evaluatePublishPreflight(input: PublishPreflightInput): PublishP
 
   return { effectiveFacebookMode, warnings };
 }
+
+export function isoToDatetimeLocalValue(iso?: string | null): string {
+  const raw = (iso ?? "").trim();
+  if (!raw) return "";
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}
+
+export function formatShortScheduleVi(iso?: string | null): string {
+  const raw = (iso ?? "").trim();
+  if (!raw) return "";
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(dt.getDate())}/${pad(dt.getMonth() + 1)} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}

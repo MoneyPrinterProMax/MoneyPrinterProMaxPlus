@@ -37,7 +37,7 @@ import {
 import { toast } from "../../shared/toastStore";
 import { PublishVideoDialog } from "./dialog/PublishVideoDialog";
 import { TaskDeleteDialog } from "./dialog/TaskDeleteDialog";
-import { formatPlatformShortLabel } from "./utils/publishPlatforms";
+import { formatPlatformShortLabel, formatShortScheduleVi } from "./utils/publishPlatforms";
 import { getTaskStateBadge } from "./utils/taskStatus";
 
 interface TasksPageProps {
@@ -356,7 +356,15 @@ export function TasksPage({
                           ) : link?.publish_draft?.approval_state === "approved" ? (
                             <AppBadge size="sm" variant="outline" label="Đã duyệt chờ hẹn" />
                           ) : link?.publish_draft ? (
-                            <AppBadge size="sm" variant="default" label={VI.publishDraftBadge} />
+                            <AppBadge
+                              size="sm"
+                              variant="default"
+                              label={
+                                link.publish_draft.scheduled_at
+                                  ? `Nháp hẹn ${formatShortScheduleVi(link.publish_draft.scheduled_at)}`
+                                  : VI.publishDraftBadge
+                              }
+                            />
                           ) : (
                             <span className="hidden text-muted-foreground md:inline">-</span>
                           )}

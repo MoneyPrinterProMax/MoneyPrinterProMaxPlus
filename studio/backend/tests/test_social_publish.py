@@ -1059,3 +1059,130 @@ def test_social_analytics_cache_sanitization_and_graceful_403(
     assert second["cached"] is True
     assert calls["yt_analytics"] == 1
     assert calls["fb_insights"] == 1
+
+
+def test_pre_scheduled_draft_normalization_locking_and_past_read(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+
+    from studio.backend import db, project_store
+    from studio.backend.errors import StudioHttpError
+
+    monkeypatch.setenv("STUDIO_ROLE", "gateway")
+    monkeypatch.setenv("STUDIO_ADMIN_USERNAME", "owner")
+    monkeypatch.setenv("STUDIO_ADMIN_PASSWORD", "OwnerStrongPass!99")
+
+    task_id = "task-presched-1"
+    task_dir = Path(utils.task_dir(task_id))
+    task_dir.mkdir(parents=True, exist_ok=True)
+    vid_file = task_dir / "final-1.mp4"
+    vid_file.write_bytes(b"video-presched")
+    thumb_file = task_dir / "thumbnail-1.jpg"
+    thumb_file.write_bytes(b"thumb-presched")
+    sm.state.update_task(task_id, state=1, progress=100, videos=[str(vid_file)])
+    social_store.update_youtube_config(
+        client_id="cid", client_secret="csec", default_privacy="private", made_for_kids=False
+    )
+    social_store.save_youtube_tokens(
+        access_token="yt-acc",
+        refresh_token="yt-ref",
+        expires_at=time.time() + 3600,
+        channel_id="UC1",
+        channel_title="Channel",
+    )
+    monkeypatch.setattr(
+        social_publishers,
+        "upload_to_youtube",
+        lambda *_a, **kw: {
+            "platform": "youtube",
+            "success": True,
+            "video_id": "yt_pre_1",
+            "url": "https://youtu.be/yt_pre_1",
+            "scheduled_at": kw.get("publish_at_iso"),
+        },
+    )
+
+    # Rejects naive and < +15m scheduled_at when saving draft.
+    with pytest.raises(StudioHttpError) as naive_exc:
+        project_store.save_task_publish_draft(
+            task_id, {"platforms": ["youtube"], "title": "T", "scheduled_at": "2030-01-01T10:00:00"}
+        )
+    assert naive_exc.value.code == "INVALID_SCHEDULE_TIME"
+
+    too_soon = (datetime.now(tz=timezone.utc) + timedelta(minutes=5)).isoformat()
+    with pytest.raises(StudioHttpError) as soon_exc:
+        project_store.save_task_publish_draft(
+            task_id, {"platforms": ["youtube"], "title": "T", "scheduled_at": too_soon}
+        )
+    assert soon_exc.value.code == "SCHEDULE_TIME_OUT_OF_RANGE"
+
+    # Accepts valid +07:00 timestamp and normalizes to UTC Z.
+    target_vn = (
+        datetime.now(tz=timezone(timedelta(hours=7))) + timedelta(hours=3)
+    ).replace(microsecond=0)
+    expected_utc = target_vn.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    other_utc = (
+        (target_vn + timedelta(hours=1)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    )
+
+    db.reset_db_cache()
+    app = server.create_studio_app(session_token=TEST_TOKEN)
+    tok_headers = {"x-studio-token": TEST_TOKEN}
+    draft_body = {
+        "platforms": ["youtube"],
+        "title": "Pre-scheduled",
+        "description": "Desc #shorts",
+        "tags": ["shorts"],
+        "youtube_privacy": "private",
+        "scheduled_at": target_vn.isoformat(),
+    }
+
+    with TestClient(app) as client:
+        staged = client.post(
+            f"/api/studio/tasks/{task_id}/publish-draft",
+            headers={**tok_headers, "x-studio-mcp-internal": "1"},
+            json=draft_body,
+        )
+        assert staged.status_code == 200
+        assert staged.json()["publish_draft"]["scheduled_at"] == expected_utc
+
+        assert (
+            client.post(
+                "/api/studio/auth/login",
+                json={"username": "owner", "password": "OwnerStrongPass!99"},
+            ).status_code
+            == 200
+        )
+        appr = client.post(f"/api/studio/tasks/{task_id}/publish-draft/approve")
+        assert appr.status_code == 200
+        assert appr.json()["publish_draft"]["scheduled_at"] == expected_utc
+
+        # Agent cannot substitute a different scheduled_at than the approved slot.
+        tamper = client.post(
+            f"/api/studio/tasks/{task_id}/publish-scheduled",
+            headers={**tok_headers, "x-studio-mcp-internal": "1"},
+            json={"scheduled_at": other_utc},
+        )
+        assert tamper.status_code == 403
+        assert tamper.json()["code"] == "SCHEDULE_TIME_LOCKED_BY_APPROVAL"
+
+        # Agent calling publish-scheduled with empty scheduled_at uses approved draft time!
+        ok_sched = client.post(
+            f"/api/studio/tasks/{task_id}/publish-scheduled",
+            headers={**tok_headers, "x-studio-mcp-internal": "1"},
+            json={},
+        )
+        assert ok_sched.status_code == 200
+        assert ok_sched.json()["scheduled_at"] == expected_utc
+        social_publishers.wait_for_publish(task_id)
+
+    # Reading stored past scheduled_at from SQLite never raises validation error.
+    past_iso = "2020-01-01T00:00:00Z"
+    assert (
+        project_store._sanitize_publish_draft(
+            {"platforms": ["youtube"], "title": "Old", "scheduled_at": past_iso},
+            trust_stored_approval=True,
+        )["scheduled_at"]
+        == past_iso
+    )

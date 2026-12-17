@@ -380,4 +380,103 @@ describe("PublishVideoDialog multi-platform & MCP draft integrity", () => {
       );
     });
   });
+
+  it("pre-fills scheduled_at from MCP publish_draft for 1-click Duyệt & Hẹn giờ", async () => {
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: true,
+        client_id: "cid",
+        has_client_secret: true,
+        channel_id: "ch1",
+        channel_title: "Dr. Cleaner ASMR",
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: false,
+        app_id: "",
+        has_app_secret: false,
+        default_page_id: "",
+        default_mode: "auto",
+        pages: [],
+      },
+    });
+    vi.spyOn(api, "fetchTaskLive").mockResolvedValue({
+      task_id: "task_pre_1",
+      task: {
+        task_id: "task_pre_1",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_pre_1/final-1.mp4"],
+      },
+      task_dir: "/tasks/task_pre_1",
+      local_files: ["final-1.mp4"],
+      next_seq: 0,
+      lines: [],
+    });
+    vi.spyOn(api, "saveTaskPublishDraft").mockResolvedValue({
+      link: {
+        task_id: "task_pre_1",
+        project_id: "default",
+        ingredient_ids: [],
+        params_snapshot: {},
+        created_at: 1,
+      },
+      publish_draft: null,
+    });
+    const publishSpy = vi.spyOn(api, "publishTaskVideo").mockResolvedValue({
+      task_id: "task_pre_1",
+      platforms: ["youtube"],
+      video_file: "final-1.mp4",
+      cross_post_state: "pending",
+    });
+
+    const presetIso = "2027-02-15T16:30:00Z";
+    renderWithQuery(
+      <PublishVideoDialog
+        open
+        serverId="local"
+        taskId="task_pre_1"
+        publishDraft={{
+          platforms: ["youtube"],
+          title: "Ep 2 Ready",
+          description: "Desc #shorts",
+          tags: ["shorts"],
+          youtube_privacy: "private",
+          youtube_made_for_kids: false,
+          facebook_page_id: "",
+          facebook_mode: "reels",
+          video_file: "/tasks/task_pre_1/final-1.mp4",
+          staged_by: "mcp",
+          staged_at: 1,
+          scheduled_at: presetIso,
+        }}
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Duyệt & Hẹn giờ" })).toBeTruthy();
+    });
+    const input = screen.getByLabelText("Hẹn giờ đăng") as HTMLInputElement;
+    expect(input.value).toMatch(/^2027-02-15T\d{2}:\d{2}$|^2027-02-16T\d{2}:\d{2}$/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Duyệt & Hẹn giờ" }));
+    await waitFor(() => {
+      expect(publishSpy).toHaveBeenCalledWith(
+        "task_pre_1",
+        expect.objectContaining({
+          platforms: ["youtube"],
+          scheduled_at: "2027-02-15T16:30:00.000Z",
+        }),
+      );
+    });
+  });
 });
