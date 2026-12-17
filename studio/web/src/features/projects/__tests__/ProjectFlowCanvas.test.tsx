@@ -130,7 +130,7 @@ const SAMPLE_TIMELINE: TimelineSequence = {
 };
 
 describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
-  it("lists projects and opens Level 2 video list via Mở dự án", () => {
+  it("lists projects as compact 1-tap cards without internal config clutter", () => {
     const onOpenProject = vi.fn();
     render(
       <ProjectHubPage
@@ -138,9 +138,6 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
         activeProjectId="proj_house"
         taskCounts={{ proj_house: 3 }}
         timelines={[]}
-        ingredients={[]}
-        generators={[]}
-        backendInfo={null}
         onOpenProject={onOpenProject}
         onCreateProject={vi.fn()}
         onEditProject={vi.fn()}
@@ -148,11 +145,11 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     );
 
     expect(screen.getByText("Cải tạo Nhà Hoang")).toBeInTheDocument();
-    expect(screen.getByText("1080P")).toBeInTheDocument();
-    expect(screen.getByText("~60s")).toBeInTheDocument();
-    expect(screen.getByText("Nối End-Frame")).toBeInTheDocument();
+    expect(screen.getByText("9:16 · 1080P · ~60s · 0 video · 3 đã xuất")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Tìm dự án...")).not.toBeInTheDocument();
+    expect(screen.queryByText(SAMPLE_PROJECT.description)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Mở dự án/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Mở dự án Cải tạo Nhà Hoang/ }));
     expect(onOpenProject).toHaveBeenCalledWith("proj_house");
   });
 
@@ -258,12 +255,10 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
         <ProjectVideosPage
           serverId="local"
           project={SAMPLE_PROJECT}
-          ingredients={[SAMPLE_INGREDIENT]}
           backendInfo={localBackend}
           onBackToProjects={vi.fn()}
           onOpenTimeline={onOpenTimeline}
           onEditProject={vi.fn()}
-          onOpenIngredients={vi.fn()}
           onOpenSocialSettings={vi.fn()}
         />
       </QueryClientProvider>,
@@ -284,9 +279,9 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     });
     expect(screen.queryByText("Bản xuất cũ bị thay thế")).not.toBeInTheDocument();
     expect(screen.getByText("Video đang dựng")).toBeInTheDocument();
-    expect(screen.getByText("100%")).toBeInTheDocument();
+    expect(screen.queryByText("100%")).not.toBeInTheDocument();
     expect(screen.getAllByText("Đã đăng").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("Chưa đăng")).toBeInTheDocument();
+    expect(screen.getByText("Đang dựng")).toBeInTheDocument();
 
     const createButtons = screen.getAllByRole("button", { name: /Tạo video mới/ });
     const firstCreateBtn = createButtons[0];
@@ -498,12 +493,10 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
         <ProjectVideosPage
           serverId="local"
           project={SAMPLE_PROJECT}
-          ingredients={[SAMPLE_INGREDIENT]}
           backendInfo={null}
           onBackToProjects={vi.fn()}
           onOpenTimeline={vi.fn()}
           onEditProject={vi.fn()}
-          onOpenIngredients={vi.fn()}
           onOpenSocialSettings={vi.fn()}
         />
       </QueryClientProvider>,

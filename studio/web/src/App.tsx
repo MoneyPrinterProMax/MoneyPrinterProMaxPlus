@@ -632,9 +632,6 @@ export function App() {
             activeProjectId={activeProject?.id ?? "default"}
             taskCounts={projectTaskCounts}
             timelines={allTimelines}
-            ingredients={ingredients}
-            generators={generators}
-            backendInfo={backendInfo}
             onOpenProject={(pid) => void handleOpenProject(pid)}
             onCreateProject={() => {
               setEditingProjectId(null);
@@ -650,7 +647,6 @@ export function App() {
             key={`${serverKey}:videos:${activeProject.id}`}
             serverId={serverId}
             project={activeProject}
-            ingredients={ingredients}
             backendInfo={backendInfo}
             onBackToProjects={() => {
               setOpenedTimelineId(null);
@@ -661,8 +657,6 @@ export function App() {
               setEditingProjectId(activeProject.id);
               setProjectDialogMode("edit");
             }}
-            onCreateIngredient={handleOpenCreateIngredient}
-            onOpenIngredients={() => setActiveTab("ingredients")}
             onOpenQuickStudio={() => setActiveTab("studio")}
             onOpenSocialSettings={() => {
               setSettingsSection("social");
