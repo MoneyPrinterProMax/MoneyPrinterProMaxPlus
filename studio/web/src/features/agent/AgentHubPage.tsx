@@ -119,7 +119,12 @@ export function AgentHubPage({
 
   const linksByTask = taskLinksQuery.data?.links ?? {};
   const tasks = tasksQuery.data?.tasks ?? [];
-  const draftTasks = tasks.filter((t) => Boolean(linksByTask[t.task_id]?.publish_draft));
+  const draftTasks = tasks.filter((t) => {
+    const draft = linksByTask[t.task_id]?.publish_draft;
+    if (!draft) return false;
+    if (t.cross_post_state === "complete") return false;
+    return draft.approval_state !== "scheduled" && draft.approval_state !== "published";
+  });
 
   const r2Enabled = storageQuery.data?.r2.enabled ?? bootstrap?.r2?.enabled ?? false;
   const workerOnline = workerQuery.data?.online_count ?? bootstrap?.workers?.online_count ?? 0;

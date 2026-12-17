@@ -617,7 +617,7 @@ def _normalize_reference_assets(raw_assets: list[dict[str, Any]]) -> list[dict[s
 
 
 VALID_APPROVAL_STATES = frozenset(
-    {"pending", "approved", "scheduling", "scheduled", "schedule_failed"}
+    {"pending", "approved", "scheduling", "scheduled", "published", "schedule_failed"}
 )
 _DRAFT_CONTENT_KEYS = (
     "platforms",
@@ -2463,10 +2463,22 @@ def save_task_publish_draft(task_id: str, draft_payload: dict[str, Any]) -> dict
             }
             store["task_links"][tid] = link
         existing = link.get("publish_draft")
+        if sanitized.get("staged_by") == "mcp" and (
+            task.get("cross_post_state") == "complete"
+            or (
+                isinstance(existing, dict)
+                and existing.get("approval_state") in {"scheduling", "scheduled", "published"}
+            )
+        ):
+            raise StudioHttpError(
+                409,
+                "Tác vụ đã được hẹn giờ hoặc xuất bản, MCP không thể ghi đè nháp",
+                "TASK_ALREADY_PUBLISHED",
+            )
         if (
             isinstance(existing, dict)
             and sanitized.get("staged_by") != "mcp"
-            and existing.get("approval_state") in {"approved", "scheduled"}
+            and existing.get("approval_state") in {"approved", "scheduled", "published"}
             and _draft_content_slice(existing) == _draft_content_slice(sanitized)
         ):
             for field in (
@@ -2485,6 +2497,12 @@ def save_task_publish_draft(task_id: str, draft_payload: dict[str, Any]) -> dict
             sanitized["scheduled_by"] = str(
                 (existing or {}).get("scheduled_by") or "web-session"
             )[:96]
+            sanitized["approved_at"] = None
+            sanitized["approved_by"] = ""
+            sanitized["approved_fingerprint"] = ""
+            sanitized["media_digests"] = {}
+        elif isinstance(existing, dict) and existing.get("approval_state") == "published":
+            sanitized["approval_state"] = "published"
             sanitized["approved_at"] = None
             sanitized["approved_by"] = ""
             sanitized["approved_fingerprint"] = ""
@@ -2621,7 +2639,7 @@ def consume_task_publish_approval_for_schedule(
                 403, "Bản nháp chưa được người dùng duyệt để hẹn giờ", "PUBLISH_DRAFT_NOT_APPROVED"
             )
         state = str(initial_draft.get("approval_state") or "pending")
-        if state in {"scheduling", "scheduled"}:
+        if state in {"scheduling", "scheduled", "published"}:
             raise StudioHttpError(
                 409,
                 "Bản nháp này đã được sử dụng để hẹn giờ; vui lòng duyệt lại nếu muốn đặt lịch mới",
@@ -2648,7 +2666,7 @@ def consume_task_publish_approval_for_schedule(
                 403, "Bản nháp chưa được người dùng duyệt để hẹn giờ", "PUBLISH_DRAFT_NOT_APPROVED"
             )
         state = str(draft.get("approval_state") or "pending")
-        if state in {"scheduling", "scheduled"}:
+        if state in {"scheduling", "scheduled", "published"}:
             raise StudioHttpError(
                 409,
                 "Bản nháp này đã được sử dụng để hẹn giờ; vui lòng duyệt lại nếu muốn đặt lịch mới",
@@ -2777,6 +2795,46 @@ def mark_draft_scheduled_from_direct_publish(
             draft["scheduled_by"] = str(actor or "web-session")[:96]
             draft["approved_fingerprint"] = ""
             _write_locked(path, store)
+
+
+def mark_draft_published_from_sync(task_id: str) -> bool:
+    """Promote a scheduled draft to published once upstream APIs confirm live release."""
+    tid = task_id.strip()
+    if not tid:
+        return False
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        link = store["task_links"].get(tid)
+        draft = link.get("publish_draft") if isinstance(link, dict) else None
+        if isinstance(draft, dict) and draft.get("approval_state") == "scheduled":
+            draft["approval_state"] = "published"
+            draft["scheduled_at"] = ""
+            draft["approved_fingerprint"] = ""
+            _write_locked(path, store)
+            return True
+    return False
+
+
+def update_draft_schedule_from_sync(task_id: str, scheduled_at_utc: str) -> bool:
+    """Keep a scheduled/published draft timestamp aligned with remote YouTube/Facebook schedule."""
+    tid = task_id.strip()
+    sched = scheduled_at_utc.strip()
+    if not tid or not sched:
+        return False
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        link = store["task_links"].get(tid)
+        draft = link.get("publish_draft") if isinstance(link, dict) else None
+        if isinstance(draft, dict) and draft.get("approval_state") in {"scheduled", "published"}:
+            if draft.get("approval_state") != "scheduled" or draft.get("scheduled_at") != sched:
+                draft["approval_state"] = "scheduled"
+                draft["scheduled_at"] = sched
+                draft["approved_fingerprint"] = ""
+                _write_locked(path, store)
+                return True
+    return False
 
 
 def clear_task_publish_draft(task_id: str) -> dict[str, Any] | None:

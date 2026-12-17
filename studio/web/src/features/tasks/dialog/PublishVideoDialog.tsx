@@ -29,6 +29,7 @@ import {
   publishTaskVideo,
   revokeTaskPublishApproval,
   saveTaskPublishDraft,
+  syncSocialPublishStatus,
   type TaskStatusRecord,
   type TaskVideoPayload,
 } from "../../../shared/api";
@@ -57,6 +58,7 @@ import {
   sanitizeFacebookTitle,
   sanitizeYoutubeTags,
 } from "../utils/publishPlatforms";
+import { isTaskStillScheduled, resolvePlatformEntryBadge } from "../utils/taskStatus";
 
 interface PublishVideoDialogProps {
   open: boolean;
@@ -119,6 +121,7 @@ export function PublishVideoDialog({
   const [scheduledLocal, setScheduledLocal] = useState("");
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [copiedQuick, setCopiedQuick] = useState(false);
+  const [syncingStatus, setSyncingStatus] = useState(false);
 
   const [useYoutube, setUseYoutube] = useState(false);
   const [useFacebook, setUseFacebook] = useState(false);
@@ -180,6 +183,34 @@ export function PublishVideoDialog({
   const crossResults = activeTask?.cross_post_results ?? [];
   const crossError = activeTask?.cross_post_error;
   const approvalState = activeDraft?.approval_state ?? "pending";
+
+  const activeSchedIso = isTaskStillScheduled(activeTask, activeDraft);
+  const hasSyncableResult = crossResults.some((item) => item.success && Boolean(item.video_id));
+
+  async function handleSyncRemoteStatus() {
+    if (!taskId || syncingStatus) return;
+    setSyncingStatus(true);
+    try {
+      const res = await syncSocialPublishStatus({ task_ids: [taskId], force: true });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["studio-task-live"] }),
+        queryClient.invalidateQueries({ queryKey: ["tasks-list"] }),
+        queryClient.invalidateQueries({ queryKey: ["studio-task-links"] }),
+        queryClient.invalidateQueries({ queryKey: ["studio-social-analytics"] }),
+      ]);
+      if (res.warnings?.length) {
+        toast.info(res.warnings[0] ?? "Không thể kiểm tra trạng thái kênh");
+      } else if (res.updated_count > 0) {
+        toast.success("Đã cập nhật trạng thái từ kênh");
+      } else {
+        toast.success("Trạng thái kênh không đổi");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Kiểm tra trạng thái thất bại");
+    } finally {
+      setSyncingStatus(false);
+    }
+  }
 
   const videoOptions = useMemo(() => {
     const rawList = [...(activeTask?.videos ?? []), ...(activeTask?.combined_videos ?? [])].filter(
@@ -1135,23 +1166,39 @@ export function PublishVideoDialog({
           <div className="flex flex-col gap-2 rounded-[10px] border border-border bg-muted p-3">
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-medium text-foreground">{VI.statusLabel}</span>
-              <AppBadge
-                size="sm"
-                variant={
-                  crossState === "complete"
-                    ? "success"
-                    : crossState === "failed"
-                      ? "danger"
-                      : "warning"
-                }
-                label={
-                  crossState === "complete" && activeTask?.cross_post_scheduled_at
-                    ? `Đã hẹn ${formatShortScheduleVi(activeTask.cross_post_scheduled_at)}`
-                    : (CROSS_POST_STATE_VI[crossState ?? ""] ?? crossState ?? "-")
-                }
-              />
+              <div className="flex items-center gap-1.5">
+                {taskId && hasSyncableResult && !busyPublish && (
+                  <AppButton
+                    size="sm"
+                    variant="ghost"
+                    loading={syncingStatus}
+                    iconLeft={<RefreshCw className="size-3" />}
+                    onClick={() => void handleSyncRemoteStatus()}
+                  >
+                    Kiểm tra kênh
+                  </AppButton>
+                )}
+                <AppBadge
+                  size="sm"
+                  variant={
+                    crossState === "complete"
+                      ? "success"
+                      : crossState === "failed"
+                        ? "danger"
+                        : "warning"
+                  }
+                  label={
+                    crossState === "complete" && activeSchedIso
+                      ? activeSchedIso !== "scheduled"
+                        ? `Đã hẹn ${formatShortScheduleVi(activeSchedIso)}`
+                        : "Đã hẹn giờ"
+                      : (CROSS_POST_STATE_VI[crossState ?? ""] ?? crossState ?? "-")
+                  }
+                />
+              </div>
             </div>
             {crossResults.map((item) => {
+              const entryBadge = resolvePlatformEntryBadge(item);
               const canRetryPlatform =
                 !item.success &&
                 !busyPublish &&
@@ -1165,13 +1212,7 @@ export function PublishVideoDialog({
                     <span className="font-semibold text-foreground">
                       {formatPlatformFullLabel(item.platform)}
                     </span>
-                    <AppBadge
-                      size="sm"
-                      variant={item.success ? "success" : "danger"}
-                      label={
-                        item.success ? (item.scheduled_at ? "Đã hẹn giờ" : "Hoàn tất") : "Thất bại"
-                      }
-                    />
+                    <AppBadge size="sm" variant={entryBadge.variant} label={entryBadge.label} />
                     {item.mode && <span className="text-muted-foreground">({item.mode})</span>}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">

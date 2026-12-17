@@ -250,6 +250,7 @@ export interface TaskStatusRecord {
   cross_post_error?: string;
   cross_post_published_at?: number;
   cross_post_scheduled_at?: string | null;
+  cross_post_synced_at?: number;
   created_at?: number;
   updated_at?: number;
   params?: Partial<TaskVideoPayload>;
@@ -549,6 +550,8 @@ export interface CrossPostPlatformResult {
   privacy_status?: string;
   video_state?: string;
   scheduled_at?: string;
+  remote_status?: "scheduled" | "published" | "private" | "removed";
+  remote_checked_at?: number;
   error?: string;
   [extra: string]: unknown;
 }
@@ -595,6 +598,21 @@ export interface PublishTaskPayload {
 
 export const fetchSocialAccounts = () =>
   apiRequest<SocialAccountsSummary>("/api/studio/social/accounts");
+
+export interface SocialStatusSyncResponse {
+  checked_count: number;
+  updated_count: number;
+  updated_task_ids: string[];
+  throttled_count: number;
+  warnings: string[];
+  synced_at: number;
+}
+
+export const syncSocialPublishStatus = (payload?: { task_ids?: string[]; force?: boolean }) =>
+  apiRequest<SocialStatusSyncResponse>("/api/studio/social/sync-status", {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+  });
 
 export interface YoutubeAnalyticsChannelTotals {
   subscribers?: number;
@@ -984,7 +1002,13 @@ export interface PublishDraft {
   platform_copy?: Partial<Record<"youtube" | "facebook", PlatformCopyItem>>;
   staged_by: string;
   staged_at: number;
-  approval_state?: "pending" | "approved" | "scheduling" | "scheduled" | "schedule_failed";
+  approval_state?:
+    | "pending"
+    | "approved"
+    | "scheduling"
+    | "scheduled"
+    | "published"
+    | "schedule_failed";
   approved_at?: number | null;
   approved_by?: string;
   approved_fingerprint?: string;

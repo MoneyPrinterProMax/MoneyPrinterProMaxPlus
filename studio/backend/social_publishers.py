@@ -9,6 +9,7 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -45,6 +46,12 @@ MIN_SCHEDULE_LEAD_SEC = 15 * 60
 MAX_SCHEDULE_HORIZON_SEC = 28 * 86400
 _ANALYTICS_CACHE_TTL_SEC = 120.0
 _ANALYTICS_MIN_REFRESH_AGE_SEC = 15.0
+VALID_REMOTE_STATUSES = ("scheduled", "published", "private", "removed")
+_SAFE_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SYNC_FORCE_COOLDOWN_SEC = 15.0
+_SYNC_OVERDUE_TTL_SEC = 60.0
+_SYNC_FUTURE_TTL_SEC = 300.0
+_MAX_SYNC_CACHE_KEYS = 512
 _ISO8601_DURATION_RE = re.compile(r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$")
 _ALLOWED_SOCIAL_PERMALINK_DOMAINS = (
     "youtube.com",
@@ -65,6 +72,8 @@ _pending_yt_flows: dict[str, dict[str, Any]] = {}
 _yt_token_lock = threading.Lock()
 _analytics_lock = threading.Lock()
 _analytics_cache: dict[tuple[str, int, int], tuple[float, dict[str, Any]]] = {}
+_sync_lock = threading.Lock()
+_last_task_sync_ts: OrderedDict[str, float] = OrderedDict()
 
 _publish_lock = threading.Lock()
 _active_publishes: dict[str, Future[None]] = {}
@@ -85,6 +94,8 @@ def clear_runtime_state() -> None:
         _pending_yt_flows.clear()
     with _publish_lock:
         _active_publishes.clear()
+    with _sync_lock:
+        _last_task_sync_ts.clear()
     clear_analytics_cache()
 
 
@@ -688,6 +699,11 @@ def upload_to_youtube(
             "video_id": video_id,
             "url": f"https://youtu.be/{video_id}",
             "privacy_status": "scheduled" if publish_at_iso else privacy,
+            "remote_status": (
+                "scheduled"
+                if publish_at_iso
+                else ("published" if privacy in {"public", "unlisted"} else "private")
+            ),
         }
         if publish_at_iso:
             result_item["scheduled_at"] = publish_at_iso
@@ -1132,6 +1148,7 @@ def upload_to_facebook(
             "video_id": video_id,
             "url": f"https://www.facebook.com/reel/{video_id}",
             "ai_label_applied": ai_label_applied,
+            "remote_status": "scheduled" if scheduled_publish_ts else "published",
         }
         if scheduled_publish_ts:
             reel_res["video_state"] = "SCHEDULED"
@@ -1233,6 +1250,7 @@ def upload_to_facebook(
         "success": True,
         "video_id": video_id,
         "url": f"https://www.facebook.com/{page_id}/videos/{video_id}",
+        "remote_status": "scheduled" if scheduled_publish_ts else "published",
     }
     if scheduled_publish_ts:
         vid_res["video_state"] = "SCHEDULED"
@@ -1992,9 +2010,466 @@ def get_social_analytics(
             store, limit=clamped_limit, lookup=lookup
         )
 
+    # Zero-extra-quota piggyback: reconcile Studio task publish status from already-fetched items.
+    piggyback_obs: dict[tuple[str, str], dict[str, str]] = {}
+    affected_tids: list[str] = []
+    for yv in (result.get("youtube") or {}).get("videos") or []:
+        if not isinstance(yv, dict):
+            continue
+        vid = str(yv.get("video_id") or "").strip()
+        tid = str(yv.get("task_id") or "").strip()
+        if not vid or not tid or not yv.get("privacy_status"):
+            continue
+        r_status, p_status, s_iso = _classify_youtube_remote_status(
+            {"privacyStatus": yv.get("privacy_status"), "publishAt": yv.get("publish_at")}
+        )
+        piggyback_obs[("youtube", vid)] = {
+            "remote_status": r_status,
+            "privacy_status": p_status,
+            "scheduled_at": s_iso,
+        }
+        if tid not in affected_tids:
+            affected_tids.append(tid)
+    for fv in (result.get("facebook") or {}).get("videos") or []:
+        if not isinstance(fv, dict):
+            continue
+        vid = str(fv.get("video_id") or "").strip()
+        tid = str(fv.get("task_id") or "").strip()
+        if not vid or not tid or "published" not in fv:
+            continue
+        r_status, s_iso, raw_url = _classify_facebook_remote_status(
+            {
+                "published": fv.get("published"),
+                "scheduled_publish_time": fv.get("scheduled_publish_time"),
+                "permalink_url": fv.get("url"),
+            }
+        )
+        piggyback_obs[("facebook", vid)] = {
+            "remote_status": r_status,
+            "scheduled_at": s_iso,
+            "url": raw_url,
+        }
+        if tid not in affected_tids:
+            affected_tids.append(tid)
+    if piggyback_obs:
+        for tid in affected_tids:
+            try:
+                _apply_reconciled_task_observations(tid, piggyback_obs, now=now)
+            except Exception:
+                pass
+
     with _analytics_lock:
         _analytics_cache[cache_key] = (now, result)
     return result
+
+
+def _parse_iso_epoch_utc(raw: Any) -> float:
+    text = str(raw or "").strip()
+    if not text:
+        return 0.0
+    normalized = f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.fromisoformat(normalized)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _classify_youtube_remote_status(status_obj: dict[str, Any] | None) -> tuple[str, str, str]:
+    if status_obj is None:
+        return ("removed", "", "")
+    upload_st = str(status_obj.get("uploadStatus") or "").strip().lower()
+    privacy = str(status_obj.get("privacyStatus") or "").strip().lower()
+    pub_at = _normalize_epoch_or_iso_utc(status_obj.get("publishAt"))
+    if upload_st in {"failed", "rejected", "deleted"}:
+        return ("removed", privacy, "")
+    if privacy == "private" and pub_at:
+        return ("scheduled", "scheduled", pub_at)
+    if privacy in {"public", "unlisted"}:
+        return ("published", privacy, "")
+    return ("private", privacy or "private", "")
+
+
+def _classify_facebook_remote_status(meta_obj: dict[str, Any] | None) -> tuple[str, str, str]:
+    if meta_obj is None:
+        return ("removed", "", "")
+    st_block = meta_obj.get("status") if isinstance(meta_obj.get("status"), dict) else {}
+    vid_status = str(st_block.get("video_status") or "").strip().lower()
+    if vid_status == "error":
+        return ("removed", "", "")
+    is_pub = meta_obj.get("published")
+    sched_iso = _normalize_epoch_or_iso_utc(meta_obj.get("scheduled_publish_time"))
+    permalink = str(meta_obj.get("permalink_url") or "").strip()
+    if is_pub is False:
+        return ("scheduled", sched_iso, permalink)
+    return ("published", "", permalink)
+
+
+def _apply_reconciled_task_observations(
+    task_id: str,
+    observations: dict[tuple[str, str], dict[str, str]],
+    *,
+    now: float,
+) -> bool:
+    from studio.backend import project_store
+
+    with _publish_lock:
+        active = _active_publishes.get(task_id)
+        if active is not None and not active.done():
+            return False
+
+    task = sm.state.get_task(task_id)
+    if not isinstance(task, dict) or task.get("cross_post_state") in {"pending", "processing"}:
+        return False
+
+    entries = task.get("cross_post_results") or []
+    new_entries: list[dict[str, Any]] = []
+    entries_changed = False
+    observed_any = False
+
+    for raw in entries:
+        if not isinstance(raw, dict):
+            continue
+        entry = dict(raw)
+        if entry.get("success") is True:
+            plat = str(entry.get("platform") or "").strip().lower()
+            vid = str(entry.get("video_id") or "").strip()
+            obs = observations.get((plat, vid)) if plat in {"youtube", "facebook"} and vid else None
+            if obs is not None and obs.get("remote_status") in VALID_REMOTE_STATUSES:
+                observed_any = True
+                before = dict(entry)
+                r_status = obs["remote_status"]
+                entry["remote_status"] = r_status
+                entry["remote_checked_at"] = round(now, 3)
+                if r_status == "scheduled":
+                    if obs.get("scheduled_at"):
+                        entry["scheduled_at"] = obs["scheduled_at"]
+                    if plat == "youtube":
+                        entry["privacy_status"] = "scheduled"
+                    else:
+                        entry["video_state"] = "SCHEDULED"
+                else:
+                    entry.pop("scheduled_at", None)
+                    if plat == "youtube":
+                        if obs.get("privacy_status"):
+                            entry["privacy_status"] = obs["privacy_status"]
+                    else:
+                        entry["video_state"] = (
+                            "PUBLISHED" if r_status == "published" else r_status.upper()
+                        )
+                if obs.get("url"):
+                    entry["url"] = _sanitize_social_permalink(
+                        obs["url"], str(entry.get("url") or "")
+                    )
+                if {
+                    k: entry.get(k)
+                    for k in ("remote_status", "scheduled_at", "privacy_status", "video_state", "url")
+                } != {
+                    k: before.get(k)
+                    for k in ("remote_status", "scheduled_at", "privacy_status", "video_state", "url")
+                }:
+                    entries_changed = True
+        new_entries.append(entry)
+
+    if not observed_any:
+        return False
+
+    remaining_schedules = [
+        str(e.get("scheduled_at") or "").strip()
+        for e in new_entries
+        if e.get("success") is True
+        and (
+            e.get("remote_status") == "scheduled"
+            or ("remote_status" not in e and bool(e.get("scheduled_at")))
+        )
+        and str(e.get("scheduled_at") or "").strip()
+    ]
+    next_scheduled_at = min(remaining_schedules) if remaining_schedules else None
+    prev_sched = task.get("cross_post_scheduled_at") or None
+    sched_changed = prev_sched != next_scheduled_at
+
+    _patch_task_fields(
+        task_id,
+        cross_post_results=new_entries,
+        cross_post_scheduled_at=next_scheduled_at,
+        cross_post_synced_at=round(now, 3),
+    )
+
+    draft_changed = False
+    if next_scheduled_at:
+        draft_changed = project_store.update_draft_schedule_from_sync(task_id, next_scheduled_at)
+    elif any(
+        e.get("success") is True and e.get("remote_status") == "published" for e in new_entries
+    ):
+        draft_changed = project_store.mark_draft_published_from_sync(task_id)
+
+    return entries_changed or sched_changed or draft_changed
+
+
+def _task_has_scheduled_state(task: dict[str, Any], link: dict[str, Any] | None) -> bool:
+    if task.get("cross_post_scheduled_at"):
+        return True
+    draft = (link or {}).get("publish_draft")
+    if isinstance(draft, dict) and draft.get("approval_state") == "scheduled":
+        return True
+    for e in task.get("cross_post_results") or []:
+        if not isinstance(e, dict) or e.get("success") is not True:
+            continue
+        if e.get("remote_status") == "scheduled":
+            return True
+        if "remote_status" not in e and bool(e.get("scheduled_at")):
+            return True
+    return False
+
+
+def sync_social_publish_status(
+    *,
+    task_ids: list[str] | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Reconcile Studio publish/schedule states against YouTube Data API v3 and Meta Graph API."""
+    from studio.backend import project_store
+
+    now = time.time()
+    links = project_store.list_task_links()
+    candidates: list[dict[str, Any]] = []
+
+    if task_ids:
+        seen: set[str] = set()
+        for raw_tid in task_ids:
+            tid = str(raw_tid or "").strip()
+            if not _SAFE_TASK_ID_RE.fullmatch(tid):
+                raise StudioHttpError(400, "Mã tác vụ không hợp lệ", "INVALID_TASK_ID")
+            if tid in seen:
+                continue
+            seen.add(tid)
+            task = sm.state.get_task(tid)
+            if isinstance(task, dict):
+                candidates.append(task)
+            if len(candidates) >= 20:
+                break
+    else:
+        tasks, _ = sm.state.get_all_tasks(1, 100)
+        for task in tasks:
+            tid = str(task.get("task_id") or "").strip()
+            if not _SAFE_TASK_ID_RE.fullmatch(tid):
+                continue
+            has_vid = any(
+                isinstance(e, dict)
+                and e.get("success") is True
+                and str(e.get("platform") or "").strip().lower() in {"youtube", "facebook"}
+                and bool(str(e.get("video_id") or "").strip())
+                for e in (task.get("cross_post_results") or [])
+            )
+            if not has_vid:
+                continue
+            if not force and not _task_has_scheduled_state(task, links.get(tid)):
+                continue
+            candidates.append(task)
+            if len(candidates) >= 20:
+                break
+
+    eligible_tasks: list[dict[str, Any]] = []
+    throttled_count = 0
+    with _sync_lock:
+        for task in candidates:
+            tid = str(task.get("task_id") or "").strip()
+            if task.get("cross_post_state") in {"pending", "processing"}:
+                continue
+            with _publish_lock:
+                active = _active_publishes.get(tid)
+                if active is not None and not active.done():
+                    continue
+            if force:
+                last_ts = float(_last_task_sync_ts.get(tid, 0.0))
+                cooldown = _SYNC_FORCE_COOLDOWN_SEC
+            else:
+                sched_ts = _parse_iso_epoch_utc(task.get("cross_post_scheduled_at"))
+                is_overdue = bool(sched_ts > 0 and sched_ts <= now)
+                cooldown = _SYNC_OVERDUE_TTL_SEC if is_overdue else _SYNC_FUTURE_TTL_SEC
+                last_ts = max(
+                    float(task.get("cross_post_synced_at") or 0.0),
+                    float(_last_task_sync_ts.get(tid, 0.0)),
+                )
+            if last_ts > 0 and (now - last_ts) < cooldown:
+                throttled_count += 1
+                continue
+            eligible_tasks.append(task)
+
+    yt_vids: list[str] = []
+    fb_targets: list[tuple[str, str]] = []
+    fb_seen: set[str] = set()
+    for task in eligible_tasks:
+        for e in task.get("cross_post_results") or []:
+            if not isinstance(e, dict) or e.get("success") is not True:
+                continue
+            plat = str(e.get("platform") or "").strip().lower()
+            vid = str(e.get("video_id") or "").strip()
+            if not _VIDEO_ID_RE.fullmatch(vid):
+                continue
+            if plat == "youtube" and vid not in yt_vids:
+                yt_vids.append(vid)
+            elif plat == "facebook" and vid not in fb_seen:
+                fb_seen.add(vid)
+                fb_targets.append((vid, str(e.get("page_id") or "").strip()))
+
+    store = social_store.load_store()
+    observations: dict[tuple[str, str], dict[str, str]] = {}
+    warnings: list[str] = []
+
+    if yt_vids:
+        yt = store["youtube"]
+        if yt.get("refresh_token") or yt.get("access_token"):
+            batch_vids = yt_vids[:50]
+            try:
+                token = ensure_youtube_access_token()
+                resp = requests.get(
+                    YOUTUBE_VIDEOS_URL,
+                    params={"part": "status", "id": ",".join(batch_vids)},
+                    headers={"Authorization": f"Bearer {token}"},
+                    timeout=15,
+                    allow_redirects=False,
+                )
+                if resp.status_code == 401:
+                    token = ensure_youtube_access_token(force_refresh=True)
+                    resp = requests.get(
+                        YOUTUBE_VIDEOS_URL,
+                        params={"part": "status", "id": ",".join(batch_vids)},
+                        headers={"Authorization": f"Bearer {token}"},
+                        timeout=15,
+                        allow_redirects=False,
+                    )
+                if resp.status_code == 200:
+                    found_items = {
+                        str(it.get("id") or "").strip(): (it.get("status") or {})
+                        for it in ((resp.json() or {}).get("items") or [])
+                        if isinstance(it, dict)
+                    }
+                    for vid in batch_vids:
+                        if vid in found_items:
+                            r_st, p_st, s_iso = _classify_youtube_remote_status(found_items[vid])
+                        else:
+                            r_st, p_st, s_iso = ("removed", "", "")
+                        observations[("youtube", vid)] = {
+                            "remote_status": r_st,
+                            "privacy_status": p_st,
+                            "scheduled_at": s_iso,
+                        }
+                else:
+                    warnings.append(
+                        f"YouTube ({resp.status_code}): {_sanitize_untrusted_label(_extract_error_message(resp), 160)}"
+                    )
+            except Exception as exc:
+                warnings.append(f"YouTube: {_sanitize_untrusted_label(str(exc), 160)}")
+        else:
+            warnings.append("Chưa kết nối kênh YouTube để đối soát trạng thái")
+
+    if fb_targets:
+        fb = store["facebook"]
+        pages_by_id = {
+            str(p["id"]): p
+            for p in (fb.get("pages") or [])
+            if isinstance(p, dict) and p.get("id") and p.get("access_token")
+        }
+        default_pid = str(fb.get("default_page_id") or "")
+        app_secret = str(fb.get("app_secret") or "")
+        if pages_by_id:
+
+            def _probe_fb_video(
+                target: tuple[str, str],
+            ) -> tuple[str, dict[str, str] | None, str]:
+                vid, req_page_id = target
+                if not _VIDEO_ID_RE.fullmatch(vid):
+                    return (vid, None, "")
+                page = (
+                    pages_by_id.get(req_page_id)
+                    or pages_by_id.get(default_pid)
+                    or next(iter(pages_by_id.values()), None)
+                )
+                if page is None:
+                    return (vid, None, "Không tìm thấy Fanpage đã ủy quyền")
+                page_tok = str(page["access_token"])
+                try:
+                    resp = requests.get(
+                        f"{FB_GRAPH_BASE}/{vid}",
+                        params={
+                            "fields": "id,published,scheduled_publish_time,permalink_url,status",
+                            **_fb_proof_params(page_tok, app_secret),
+                        },
+                        headers={"Authorization": f"Bearer {page_tok}"},
+                        timeout=15,
+                        allow_redirects=False,
+                    )
+                except Exception as exc:
+                    return (vid, None, f"Facebook: {_sanitize_untrusted_label(str(exc), 160)}")
+                if resp.status_code == 200:
+                    r_st, s_iso, raw_url = _classify_facebook_remote_status(resp.json() or {})
+                    return (
+                        vid,
+                        {
+                            "remote_status": r_st,
+                            "scheduled_at": s_iso,
+                            "url": raw_url,
+                        },
+                        "",
+                    )
+                if resp.status_code in {400, 404}:
+                    try:
+                        err = ((resp.json() or {}).get("error") or {})
+                    except ValueError:
+                        err = {}
+                    err_code = err.get("code")
+                    err_sub = err.get("error_subcode")
+                    err_msg = str(err.get("message") or "").lower()
+                    if err_code == 100 and (
+                        err_sub == 33
+                        or "exist" in err_msg
+                        or "unsupported get request" in err_msg
+                    ):
+                        return (vid, {"remote_status": "removed", "scheduled_at": "", "url": ""}, "")
+                return (
+                    vid,
+                    None,
+                    f"Facebook ({resp.status_code}): {_sanitize_untrusted_label(_extract_error_message(resp), 160)}",
+                )
+
+            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="studio-fb-sync") as pool:
+                for vid, obs, warn in pool.map(_probe_fb_video, fb_targets):
+                    if obs is not None:
+                        observations[("facebook", vid)] = obs
+                    elif warn and warn not in warnings:
+                        warnings.append(warn)
+        else:
+            warnings.append("Chưa kết nối Fanpage Facebook để đối soát trạng thái")
+
+    updated_tids: list[str] = []
+    eligible_tids: list[str] = []
+    for task in eligible_tasks:
+        tid = str(task.get("task_id") or "").strip()
+        eligible_tids.append(tid)
+        if _apply_reconciled_task_observations(tid, observations, now=now):
+            updated_tids.append(tid)
+
+    with _sync_lock:
+        for tid in eligible_tids:
+            _last_task_sync_ts[tid] = now
+            _last_task_sync_ts.move_to_end(tid)
+        while len(_last_task_sync_ts) > _MAX_SYNC_CACHE_KEYS:
+            _last_task_sync_ts.popitem(last=False)
+
+    if updated_tids:
+        clear_analytics_cache()
+
+    return {
+        "checked_count": len(eligible_tids),
+        "updated_count": len(updated_tids),
+        "updated_task_ids": updated_tids,
+        "throttled_count": throttled_count,
+        "warnings": warnings[:5],
+        "synced_at": round(now, 3),
+    }
 
 
 def schedule_task_publish(

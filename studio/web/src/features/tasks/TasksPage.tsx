@@ -22,6 +22,7 @@ import {
   fetchTasks,
   promoteMaterialToIngredient,
   type StudioProject,
+  syncSocialPublishStatus,
   type TaskProjectLink,
   type TaskStatusRecord,
 } from "../../shared/api";
@@ -37,8 +38,9 @@ import {
 import { toast } from "../../shared/toastStore";
 import { PublishVideoDialog } from "./dialog/PublishVideoDialog";
 import { TaskDeleteDialog } from "./dialog/TaskDeleteDialog";
-import { formatPlatformShortLabel, formatShortScheduleVi } from "./utils/publishPlatforms";
-import { getTaskStateBadge } from "./utils/taskStatus";
+import { useAutoSyncPublishStatus } from "./useAutoSyncPublishStatus";
+import { formatPlatformShortLabel } from "./utils/publishPlatforms";
+import { getTaskStateBadge, resolveTaskPublishBadge } from "./utils/taskStatus";
 
 interface TasksPageProps {
   serverId?: string;
@@ -119,6 +121,8 @@ export function TasksPage({
   const taskLinks = linksQuery.data?.links ?? {};
   const projectMap = new Map(projects.map((p) => [p.id, p]));
   const tasks = tasksQuery.data?.tasks ?? [];
+
+  useAutoSyncPublishStatus(serverId, tasks, taskLinks);
   const filteredTasks = useMemo(() => {
     const scoped =
       projectScope === "current" && activeProject
@@ -234,6 +238,14 @@ export function TasksPage({
             onClick={() => {
               void tasksQuery.refetch();
               void linksQuery.refetch();
+              void Promise.resolve(syncSocialPublishStatus({ force: true }))
+                .then((res) => {
+                  if (res?.updated_count) {
+                    void tasksQuery.refetch();
+                    void linksQuery.refetch();
+                  }
+                })
+                .catch(() => undefined);
             }}
           >
             {VI.refreshBtn}
@@ -314,6 +326,9 @@ export function TasksPage({
                   const crossLinks = (task.cross_post_results ?? []).filter(
                     (item) => item.success && Boolean(item.url),
                   );
+                  const publishBadge = resolveTaskPublishBadge(task, link?.publish_draft, {
+                    completeFallbackLabel: crossPostLabel ?? "Hoàn tất",
+                  });
                   const publishedAt = resolveTaskTimestamp(task, link);
                   return (
                     <tr
@@ -344,35 +359,11 @@ export function TasksPage({
                       </td>
                       <td className="block p-0 md:table-cell md:px-3 md:py-2">
                         <div className="inline-flex flex-wrap items-center gap-1.5">
-                          {crossPostLabel ? (
+                          {publishBadge ? (
                             <AppBadge
                               size="sm"
-                              variant={
-                                task.cross_post_state === "complete"
-                                  ? "success"
-                                  : task.cross_post_state === "failed"
-                                    ? "danger"
-                                    : "outline"
-                              }
-                              label={
-                                task.cross_post_state === "complete" &&
-                                (task.cross_post_scheduled_at ||
-                                  link?.publish_draft?.approval_state === "scheduled")
-                                  ? "Đã hẹn giờ"
-                                  : crossPostLabel
-                              }
-                            />
-                          ) : link?.publish_draft?.approval_state === "approved" ? (
-                            <AppBadge size="sm" variant="outline" label="Đã duyệt chờ hẹn" />
-                          ) : link?.publish_draft ? (
-                            <AppBadge
-                              size="sm"
-                              variant="default"
-                              label={
-                                link.publish_draft.scheduled_at
-                                  ? `Nháp hẹn ${formatShortScheduleVi(link.publish_draft.scheduled_at)}`
-                                  : VI.publishDraftBadge
-                              }
+                              variant={publishBadge.variant}
+                              label={publishBadge.label}
                             />
                           ) : (
                             <span className="hidden text-muted-foreground md:inline">-</span>

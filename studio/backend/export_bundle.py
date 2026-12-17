@@ -305,7 +305,7 @@ def save_timeline_custom_thumbnail(
                 400, "Tác vụ không thuộc Timeline này", "TASK_TIMELINE_MISMATCH"
             )
         t_draft = t_link.get("publish_draft")
-        if isinstance(t_draft, dict) and t_draft.get("approval_state") == "scheduled":
+        if isinstance(t_draft, dict) and t_draft.get("approval_state") in {"scheduled", "published"}:
             raise StudioHttpError(
                 409,
                 "Tác vụ đã được hẹn giờ đăng, không thể ghi đè ảnh bìa",
@@ -335,7 +335,7 @@ def save_timeline_custom_thumbnail(
             continue
         if candidate_tid == last_task_id and candidate_tid != explicit_tid:
             l_draft = (project_store.get_task_link(candidate_tid) or {}).get("publish_draft")
-            if isinstance(l_draft, dict) and l_draft.get("approval_state") == "scheduled":
+            if isinstance(l_draft, dict) and l_draft.get("approval_state") in {"scheduled", "published"}:
                 continue
         target_task_ids.append(candidate_tid)
 

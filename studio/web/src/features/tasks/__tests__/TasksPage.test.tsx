@@ -10,6 +10,7 @@ const apiMocks = vi.hoisted(() => ({
   fetchTasks: vi.fn(),
   fetchTaskLinks: vi.fn(),
   fetchSocialAnalytics: vi.fn(),
+  syncSocialPublishStatus: vi.fn(),
   deleteTask: vi.fn(),
 }));
 
@@ -219,6 +220,106 @@ describe("TasksPage publication timestamps", () => {
         limit: 30,
         refresh: true,
       });
+    });
+  });
+
+  it("auto-syncs overdue scheduled task and promotes badge from Đã hẹn giờ to Đã đăng", async () => {
+    const overdueIso = "2026-12-17T00:00:00Z";
+    const taskBefore = {
+      task_id: "task-overdue-1",
+      state: 1,
+      progress: 100,
+      cross_post_state: "complete",
+      cross_post_scheduled_at: overdueIso,
+      cross_post_results: [
+        {
+          platform: "youtube",
+          success: true,
+          video_id: "yt_ep2",
+          url: "https://youtu.be/yt_ep2",
+          scheduled_at: overdueIso,
+        },
+      ],
+      videos: ["/tasks/task-overdue-1/final-1.mp4"],
+      params: { video_subject: "Tập 2 Hồ Cá Koi" },
+    };
+    const taskAfter = {
+      ...taskBefore,
+      cross_post_scheduled_at: null,
+      cross_post_synced_at: Math.floor(Date.now() / 1000),
+      cross_post_results: [
+        {
+          platform: "youtube",
+          success: true,
+          video_id: "yt_ep2",
+          url: "https://youtu.be/yt_ep2",
+          remote_status: "published",
+          privacy_status: "public",
+        },
+      ],
+    };
+
+    let synced = false;
+    apiMocks.fetchTasks.mockImplementation(async () => ({
+      tasks: [synced ? taskAfter : taskBefore],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    }));
+    apiMocks.fetchTaskLinks.mockResolvedValue({
+      links: {
+        "task-overdue-1": {
+          task_id: "task-overdue-1",
+          project_id: "proj_1",
+          ingredient_ids: [],
+          params_snapshot: { video_subject: "Tập 2 Hồ Cá Koi" },
+          publish_draft: {
+            platforms: ["youtube"],
+            title: "Tập 2 Hồ Cá Koi",
+            description: "Desc",
+            tags: [],
+            youtube_privacy: "private",
+            youtube_made_for_kids: false,
+            facebook_page_id: "",
+            facebook_mode: "auto",
+            video_file: "final-1.mp4",
+            staged_by: "ui",
+            staged_at: 1,
+            approval_state: synced ? "published" : "scheduled",
+          },
+          created_at: 1,
+        },
+      },
+    });
+    apiMocks.syncSocialPublishStatus.mockImplementation(async () => {
+      synced = true;
+      return {
+        checked_count: 1,
+        updated_count: 1,
+        updated_task_ids: ["task-overdue-1"],
+        throttled_count: 0,
+        warnings: [],
+        synced_at: Math.floor(Date.now() / 1000),
+      };
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <TasksPage serverId="local" projects={[]} activeProject={null} />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(apiMocks.syncSocialPublishStatus).toHaveBeenCalledWith({
+        task_ids: ["task-overdue-1"],
+        force: false,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Đã đăng")).toBeInTheDocument();
+      expect(screen.queryByText("Đã hẹn giờ")).not.toBeInTheDocument();
     });
   });
 });

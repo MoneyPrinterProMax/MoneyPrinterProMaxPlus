@@ -51,7 +51,7 @@ import {
 } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
-import { formatShortScheduleVi } from "../tasks/utils/publishPlatforms";
+import { resolveTaskPublishBadge } from "../tasks/utils/taskStatus";
 import { FlowBatchUploadDialog } from "./FlowBatchUploadDialog";
 import { FlowFullPreviewDialog } from "./FlowFullPreviewDialog";
 import { FlowNodeCanvas } from "./FlowNodeCanvas";
@@ -652,35 +652,11 @@ export function CanvasEditorPage({
   let publishStatusLabel = "";
   let publishStatusVariant: AppBadgeVariant = "neutral";
   if (activeExportTaskId) {
-    if (exportTask?.cross_post_state === "complete" || exportSuccessCount > 0) {
-      const schedIso = exportTask?.cross_post_scheduled_at || exportDraft?.scheduled_at || "";
-      publishStatusLabel =
-        schedIso &&
-        (exportTask?.cross_post_scheduled_at || exportDraft?.approval_state === "scheduled")
-          ? `Đã hẹn ${formatShortScheduleVi(schedIso)}`
-          : "Đã đăng";
-      publishStatusVariant = "success";
-    } else if (
-      exportTask?.cross_post_state === "processing" ||
-      exportTask?.cross_post_state === "pending"
-    ) {
-      publishStatusLabel = "Đang đăng";
-      publishStatusVariant = "warning";
-    } else if (exportTask?.cross_post_state === "failed") {
-      publishStatusLabel = "Lỗi đăng";
-      publishStatusVariant = "danger";
-    } else if (exportDraft?.approval_state === "approved") {
-      publishStatusLabel = "Đã duyệt chờ hẹn";
-      publishStatusVariant = "outline";
-    } else if (exportDraft) {
-      publishStatusLabel = exportDraft.scheduled_at
-        ? `Nháp hẹn ${formatShortScheduleVi(exportDraft.scheduled_at)}`
-        : "Chờ duyệt";
-      publishStatusVariant = "default";
-    } else {
-      publishStatusLabel = "Chưa đăng";
-      publishStatusVariant = "neutral";
-    }
+    const resolved = resolveTaskPublishBadge(exportTask, exportDraft, {
+      includeScheduleTime: true,
+    });
+    publishStatusLabel = resolved?.label ?? "Chưa đăng";
+    publishStatusVariant = resolved?.variant ?? "neutral";
   }
   const hasPendingUnpublishedDraft = Boolean(
     exportDraft &&

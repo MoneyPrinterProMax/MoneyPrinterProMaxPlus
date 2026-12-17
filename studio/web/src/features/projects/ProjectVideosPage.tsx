@@ -44,7 +44,9 @@ import {
 } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
-import { formatPlatformShortLabel, formatShortScheduleVi } from "../tasks/utils/publishPlatforms";
+import { useAutoSyncPublishStatus } from "../tasks/useAutoSyncPublishStatus";
+import { formatPlatformShortLabel } from "../tasks/utils/publishPlatforms";
+import { resolveTaskPublishBadge } from "../tasks/utils/taskStatus";
 
 interface ProjectVideosPageProps {
   serverId: string;
@@ -152,34 +154,11 @@ function buildVideoRow(
     .filter((entry) => entry.success && Boolean(entry.url))
     .map((entry) => ({ platform: entry.platform, url: String(entry.url ?? "") }));
 
-  let isPublished = false;
-  let publishLabel = "";
-  let publishVariant: AppBadgeVariant = "neutral";
-  let hasDraftToReview = false;
-
-  if (task?.cross_post_state === "complete" || successLinks.length > 0) {
-    isPublished = true;
-    publishLabel =
-      task?.cross_post_scheduled_at || link?.publish_draft?.approval_state === "scheduled"
-        ? "Đã hẹn giờ"
-        : "Đã đăng";
-    publishVariant = "success";
-  } else if (task?.cross_post_state === "processing" || task?.cross_post_state === "pending") {
-    publishLabel = "Đang đăng";
-    publishVariant = "warning";
-  } else if (task?.cross_post_state === "failed") {
-    publishLabel = "Lỗi đăng";
-    publishVariant = "danger";
-  } else if (link?.publish_draft?.approval_state === "approved") {
-    publishLabel = "Đã duyệt chờ hẹn";
-    publishVariant = "outline";
-  } else if (link?.publish_draft) {
-    hasDraftToReview = true;
-    publishLabel = link.publish_draft.scheduled_at
-      ? `Nháp hẹn ${formatShortScheduleVi(link.publish_draft.scheduled_at)}`
-      : "Chờ duyệt";
-    publishVariant = "default";
-  }
+  const resolvedPublish = resolveTaskPublishBadge(task, link?.publish_draft);
+  const isPublished = Boolean(resolvedPublish?.isPublished);
+  const publishLabel = resolvedPublish?.label ?? "";
+  const publishVariant: AppBadgeVariant = resolvedPublish?.variant ?? "neutral";
+  const hasDraftToReview = Boolean(resolvedPublish?.hasDraftToReview);
 
   const badgeLabel = isDone && publishLabel ? publishLabel : statusLabel;
   const badgeVariant = isDone && publishLabel ? publishVariant : statusVariant;
@@ -321,6 +300,8 @@ export function ProjectVideosPage({
   const timelines = timelinesQuery.data?.timelines ?? [];
   const tasks = tasksQuery.data?.tasks ?? [];
   const taskLinks = linksQuery.data?.links ?? {};
+
+  useAutoSyncPublishStatus(serverId, tasks, taskLinks);
 
   const rows = useMemo(() => {
     const tasksById = new Map(tasks.map((t) => [t.task_id, t]));

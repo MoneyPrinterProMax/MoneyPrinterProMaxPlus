@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from studio.backend import project_store, social_publishers, social_store
 from studio.backend.errors import StudioHttpError
@@ -67,6 +67,13 @@ class PublishTaskRequest(BaseModel):
 class ScheduleApprovedPublishRequest(BaseModel):
     scheduled_at: str = Field(default="", max_length=64)
     platforms: list[str] = Field(default_factory=list, max_length=2)
+
+
+class SyncPublishStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_ids: list[str] = Field(default_factory=list, max_length=20)
+    force: bool = False
 
 
 def _schedule_actor_label(request: Request) -> str:
@@ -137,6 +144,16 @@ def get_social_analytics(
     wanted = [p.strip().lower() for p in platforms.split(",") if p.strip()]
     return social_publishers.get_social_analytics(
         days=days, platforms=wanted, limit=limit, force_refresh=refresh
+    )
+
+
+@router.post("/social/sync-status")
+def sync_social_status(body: SyncPublishStatusRequest, request: Request) -> dict[str, Any]:
+    """Reconcile scheduled/published status of Studio tasks against YouTube and Facebook APIs."""
+    auth_router.require_human_approval_session(request)
+    return social_publishers.sync_social_publish_status(
+        task_ids=body.task_ids,
+        force=body.force,
     )
 
 

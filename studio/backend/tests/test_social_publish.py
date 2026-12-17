@@ -1660,3 +1660,357 @@ def test_youtube_thumbnail_waits_for_shorts_processing_and_refreshes_stale_cover
     task_done = sm.state.get_task(task_id)
     assert task_done is not None
     assert task_done["cross_post_results"][0]["thumbnail_uploaded"] is True
+
+
+def test_sync_social_publish_status_transitions_scheduled_to_published_and_locks_replay(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timezone
+
+    from studio.backend import project_store, server
+    from studio.backend.errors import StudioHttpError
+
+    base_now = float(int(time.time()))
+    now_ref = {"t": base_now}
+    monkeypatch.setattr(social_publishers.time, "time", lambda: now_ref["t"])
+
+    future_sched_epoch = int(base_now) + 7200
+    future_sched_iso = (
+        datetime.fromtimestamp(future_sched_epoch, tz=timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    past_sched_iso = (
+        datetime.fromtimestamp(int(base_now) - 3600, tz=timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+    task_id = "task-sync-live"
+    sm.state.update_task(
+        task_id,
+        state=1,
+        progress=100,
+        cross_post_state="complete",
+        cross_post_scheduled_at=past_sched_iso,
+        cross_post_results=[
+            {
+                "platform": "youtube",
+                "success": True,
+                "video_id": "yt_live1",
+                "url": "https://youtu.be/yt_live1",
+                "privacy_status": "scheduled",
+                "scheduled_at": past_sched_iso,
+            },
+            {
+                "platform": "facebook",
+                "success": True,
+                "mode": "reels",
+                "page_id": "pg1",
+                "video_id": "123456789",
+                "url": "https://www.facebook.com/reel/123456789",
+                "video_state": "SCHEDULED",
+                "scheduled_at": past_sched_iso,
+            },
+        ],
+    )
+    project_store.link_task_to_project(task_id=task_id, project_id="default")
+    project_store.save_task_publish_draft(
+        task_id,
+        {
+            "platforms": ["youtube", "facebook"],
+            "title": "Ep 2 Koi",
+            "description": "Desc",
+            "tags": ["asmr"],
+            "scheduled_at": future_sched_iso,
+            "staged_by": "ui",
+        },
+    )
+    project_store.mark_draft_scheduled_from_direct_publish(
+        task_id, scheduled_at_utc=past_sched_iso, actor="web-session"
+    )
+
+    social_store.update_youtube_config(
+        client_id="cid", client_secret="csec", default_privacy="private", made_for_kids=False
+    )
+    social_store.save_youtube_tokens(
+        access_token="yt-acc",
+        refresh_token="yt-ref",
+        expires_at=base_now + 7200,
+        channel_id="UC1",
+        channel_title="Dr Cleaner ASMR",
+    )
+    social_store.save_facebook_connection(
+        app_id="app1",
+        app_secret="fb-sec",
+        pages=[{"id": "pg1", "name": "Dr Cleaner FB", "access_token": "ptok"}],
+        default_page_id="pg1",
+        default_mode="reels",
+    )
+
+    calls = {"yt": 0, "fb": 0}
+    fb_permalink = {"val": "/DrCleanerASMR/videos/123456789/"}
+
+    def fake_get(url, params=None, headers=None, **kwargs):
+        assert kwargs.get("allow_redirects") is False
+        assert headers["Authorization"].startswith("Bearer ")
+        if url == social_publishers.YOUTUBE_VIDEOS_URL:
+            calls["yt"] += 1
+            assert params["part"] == "status"
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "items": [
+                        {
+                            "id": "yt_live1",
+                            "status": {"privacyStatus": "public", "uploadStatus": "processed"},
+                        }
+                    ]
+                },
+            )
+        if url.endswith("/123456789"):
+            calls["fb"] += 1
+            assert "appsecret_proof" in params
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "id": "123456789",
+                    "published": True,
+                    "permalink_url": fb_permalink["val"],
+                    "status": {"video_status": "ready"},
+                },
+            )
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(social_publishers.requests, "get", fake_get)
+    app = server.create_studio_app(session_token="owner-tok")
+    headers = {"x-studio-token": "owner-tok"}
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/studio/social/sync-status",
+            json={"task_ids": [task_id], "force": False},
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["checked_count"] == 1
+        assert data["updated_count"] == 1
+        assert data["warnings"] == []
+
+        task_after = sm.state.get_task(task_id)
+        assert task_after is not None
+        assert task_after["cross_post_scheduled_at"] is None
+        by_plat = {e["platform"]: e for e in task_after["cross_post_results"]}
+        assert by_plat["youtube"]["remote_status"] == "published"
+        assert by_plat["youtube"]["privacy_status"] == "public"
+        assert "scheduled_at" not in by_plat["youtube"]
+        assert by_plat["facebook"]["remote_status"] == "published"
+        assert by_plat["facebook"]["video_state"] == "PUBLISHED"
+        assert by_plat["facebook"]["url"] == "https://www.facebook.com/DrCleanerASMR/videos/123456789/"
+        assert "scheduled_at" not in by_plat["facebook"]
+
+        link_after = project_store.get_task_link(task_id)
+        assert link_after is not None
+        assert link_after["publish_draft"]["approval_state"] == "published"
+        assert link_after["publish_draft"]["scheduled_at"] == ""
+
+        # Replay approval must stay locked after transitioning scheduled -> published.
+        with pytest.raises(StudioHttpError) as replay_exc:
+            project_store.consume_task_publish_approval_for_schedule(
+                task_id,
+                requested_platforms=["youtube"],
+                scheduled_at_utc=future_sched_iso,
+                actor="mcp-test",
+            )
+        assert replay_exc.value.status_code == 409
+
+        # MCP cannot overwrite a published task's draft.
+        with pytest.raises(StudioHttpError) as mcp_exc:
+            project_store.save_task_publish_draft(
+                task_id,
+                {
+                    "platforms": ["youtube"],
+                    "title": "Overwrite Attempt",
+                    "description": "No",
+                    "tags": [],
+                    "staged_by": "mcp",
+                },
+            )
+        assert mcp_exc.value.status_code == 409
+
+        # Force refresh within < 15s is throttled without extra upstream requests.
+        now_ref["t"] += 5.0
+        throttled = client.post(
+            "/api/studio/social/sync-status",
+            json={"task_ids": [task_id], "force": True},
+            headers=headers,
+        )
+        assert throttled.status_code == 200
+        assert throttled.json()["throttled_count"] == 1
+        assert calls == {"yt": 1, "fb": 1}
+
+        # Malicious permalink_url after cooldown falls back to existing safe URL.
+        now_ref["t"] += 20.0
+        fb_permalink["val"] = "javascript:alert(1)"
+        after_cd = client.post(
+            "/api/studio/social/sync-status",
+            json={"task_ids": [task_id], "force": True},
+            headers=headers,
+        )
+        assert after_cd.status_code == 200
+        assert calls == {"yt": 2, "fb": 2}
+        fb_after = {
+            e["platform"]: e for e in sm.state.get_task(task_id)["cross_post_results"]
+        }["facebook"]
+        assert fb_after["url"] == "https://www.facebook.com/DrCleanerASMR/videos/123456789/"
+
+
+def test_sync_social_publish_status_security_scopes_validation_removed_and_failsafe(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from studio.backend import project_store, server
+    from studio.backend.routers import auth as auth_router
+
+    monkeypatch.setenv("STUDIO_WORKER_TOKEN", "worker-secret-tok")
+    app = server.create_studio_app(session_token="owner-tok")
+    with TestClient(app) as client:
+        # Worker token is forbidden on mutating /social/sync-status.
+        r_worker = client.post(
+            "/api/studio/social/sync-status",
+            json={"force": False},
+            headers={"Authorization": "Bearer worker-secret-tok"},
+        )
+        assert r_worker.status_code == 403
+
+        # Internal MCP request header is forbidden.
+        r_mcp = client.post(
+            "/api/studio/social/sync-status",
+            json={"force": False},
+            headers={"x-studio-token": "owner-tok", "x-studio-mcp-internal": "1"},
+        )
+        assert r_mcp.status_code == 403
+
+        # API MCP token is forbidden (mocked via authenticate_api_token).
+        monkeypatch.setattr(
+            auth_router,
+            "authenticate_api_token",
+            lambda tok: {"id": "u1", "token_kind": "mcp"} if tok == "mcp-tok" else None,
+        )
+        r_mcp_tok = client.post(
+            "/api/studio/social/sync-status",
+            json={"force": False},
+            headers={"Authorization": "Bearer mcp-tok"},
+        )
+        assert r_mcp_tok.status_code == 403
+
+        # Extra unknown body fields are rejected by Pydantic extra="forbid" (app handler maps to 400).
+        r_extra = client.post(
+            "/api/studio/social/sync-status",
+            json={"task_ids": [], "evil_url": "https://evil.example"},
+            headers={"x-studio-token": "owner-tok"},
+        )
+        assert r_extra.status_code == 400
+
+        # Path-traversal / malformed task IDs are rejected with 400.
+        r_bad_tid = client.post(
+            "/api/studio/social/sync-status",
+            json={"task_ids": ["../etc/passwd"]},
+            headers={"x-studio-token": "owner-tok"},
+        )
+        assert r_bad_tid.status_code == 400
+
+        # Prepare task for removed detection & fail-safe test.
+        base_now = float(int(time.time()))
+        now_ref = {"t": base_now}
+        monkeypatch.setattr(social_publishers.time, "time", lambda: now_ref["t"])
+        task_id = "task-sync-sec"
+        sm.state.update_task(
+            task_id,
+            state=1,
+            progress=100,
+            cross_post_state="complete",
+            cross_post_scheduled_at="2026-12-17T00:00:00Z",
+            cross_post_results=[
+                {
+                    "platform": "youtube",
+                    "success": True,
+                    "video_id": "yt_gone",
+                    "url": "https://youtu.be/yt_gone",
+                    "scheduled_at": "2026-12-17T00:00:00Z",
+                },
+                {
+                    "platform": "facebook",
+                    "success": True,
+                    "page_id": "pg1",
+                    "video_id": "fb_gone",
+                    "url": "https://www.facebook.com/reel/fb_gone",
+                    "scheduled_at": "2026-12-17T00:00:00Z",
+                },
+            ],
+        )
+        project_store.link_task_to_project(task_id=task_id, project_id="default")
+        social_store.update_youtube_config(
+            client_id="cid", client_secret="csec", default_privacy="private", made_for_kids=False
+        )
+        social_store.save_youtube_tokens(
+            access_token="yt-acc",
+            refresh_token="yt-ref",
+            expires_at=base_now + 7200,
+            channel_id="UC1",
+            channel_title="Dr Cleaner ASMR",
+        )
+        social_store.save_facebook_connection(
+            app_id="app1",
+            app_secret="fb-sec",
+            pages=[{"id": "pg1", "name": "Dr Cleaner FB", "access_token": "ptok"}],
+            default_page_id="pg1",
+            default_mode="reels",
+        )
+
+        # First: upstream 500/403 must fail-safe (preserve scheduled state, no false removed).
+        def fake_err(url, **kwargs):
+            if url == social_publishers.YOUTUBE_VIDEOS_URL:
+                return SimpleNamespace(status_code=500, json=lambda: {"error": {"message": "boom"}})
+            return SimpleNamespace(
+                status_code=403, json=lambda: {"error": {"message": "forbidden\nsecret"}}
+            )
+
+        monkeypatch.setattr(social_publishers.requests, "get", fake_err)
+        r_fail = client.post(
+            "/api/studio/social/sync-status",
+            json={"task_ids": [task_id], "force": True},
+            headers={"x-studio-token": "owner-tok"},
+        )
+        assert r_fail.status_code == 200
+        assert r_fail.json()["updated_count"] == 0
+        assert len(r_fail.json()["warnings"]) == 2
+        assert "\n" not in r_fail.json()["warnings"][1]
+        assert sm.state.get_task(task_id)["cross_post_scheduled_at"] == "2026-12-17T00:00:00Z"
+
+        # Second: confirmed deletion (YT 200 omitted id, FB code 100 subcode 33) marks removed.
+        now_ref["t"] += 20.0
+
+        def fake_removed(url, **kwargs):
+            if url == social_publishers.YOUTUBE_VIDEOS_URL:
+                return SimpleNamespace(status_code=200, json=lambda: {"items": []})
+            return SimpleNamespace(
+                status_code=400,
+                json=lambda: {
+                    "error": {"code": 100, "error_subcode": 33, "message": "Object does not exist"}
+                },
+            )
+
+        monkeypatch.setattr(social_publishers.requests, "get", fake_removed)
+        r_gone = client.post(
+            "/api/studio/social/sync-status",
+            json={"task_ids": [task_id], "force": True},
+            headers={"x-studio-token": "owner-tok"},
+        )
+        assert r_gone.status_code == 200
+        assert r_gone.json()["updated_count"] == 1
+        by_plat = {e["platform"]: e for e in sm.state.get_task(task_id)["cross_post_results"]}
+        assert by_plat["youtube"]["remote_status"] == "removed"
+        assert by_plat["facebook"]["remote_status"] == "removed"
+        assert sm.state.get_task(task_id)["cross_post_scheduled_at"] is None
