@@ -2506,6 +2506,7 @@ def approve_task_publish_draft(
         raise StudioHttpError(400, "Mã tác vụ không được để trống", "INVALID_TASK_ID")
 
     path = _db_path()
+    expected_updated_at: Any = None
     if draft_payload is not None:
         draft = _sanitize_publish_draft(draft_payload, trust_stored_approval=False)
         if draft is None:
@@ -2516,6 +2517,7 @@ def approve_task_publish_draft(
         with _db_lock(path):
             store = _read_locked(path)
             existing = (store["task_links"].get(tid) or {}).get("publish_draft")
+            expected_updated_at = existing.get("updated_at") if isinstance(existing, dict) else None
             draft = _sanitize_publish_draft(existing, trust_stored_approval=False)
         if draft is None:
             raise StudioHttpError(400, "Chưa có bản nháp để duyệt", "PUBLISH_DRAFT_MISSING")
@@ -2534,6 +2536,14 @@ def approve_task_publish_draft(
     with _db_lock(path):
         store = _read_locked(path)
         link = store["task_links"].get(tid)
+        if draft_payload is None:
+            cur_draft = link.get("publish_draft") if isinstance(link, dict) else None
+            if not isinstance(cur_draft, dict) or cur_draft.get("updated_at") != expected_updated_at:
+                raise StudioHttpError(
+                    409,
+                    "Bản nháp đã thay đổi trong lúc duyệt, vui lòng kiểm tra lại",
+                    "DRAFT_CONCURRENTLY_MODIFIED",
+                )
         if link is None:
             link = {
                 "task_id": tid,
@@ -2670,6 +2680,12 @@ def consume_task_publish_approval_for_schedule(
                 "MEDIA_OR_DRAFT_MODIFIED_AFTER_APPROVAL",
             )
 
+        task = sm.state.get_task(tid) or {}
+        already_done = {
+            str(entry.get("platform"))
+            for entry in (task.get("cross_post_results") or [])
+            if isinstance(entry, dict) and entry.get("success") is True
+        }
         approved_platforms = list(draft.get("platforms") or [])
         if requested_platforms:
             selected: list[str] = []
@@ -2686,23 +2702,28 @@ def consume_task_publish_approval_for_schedule(
                 if norm not in selected:
                     selected.append(norm)
             if not selected:
-                selected = approved_platforms
+                selected = [p for p in approved_platforms if p not in already_done]
+                if not selected:
+                    raise StudioHttpError(
+                        409,
+                        f"Nền tảng đã được đăng/hẹn trước đó: {', '.join(approved_platforms)}",
+                        "PLATFORM_ALREADY_PUBLISHED",
+                    )
+            dup = [p for p in selected if p in already_done]
+            if dup:
+                raise StudioHttpError(
+                    409,
+                    f"Nền tảng đã được đăng/hẹn trước đó: {', '.join(dup)}",
+                    "PLATFORM_ALREADY_PUBLISHED",
+                )
         else:
-            selected = approved_platforms
-
-        task = sm.state.get_task(tid) or {}
-        already_done = {
-            str(entry.get("platform"))
-            for entry in (task.get("cross_post_results") or [])
-            if isinstance(entry, dict) and entry.get("success") is True
-        }
-        dup = [p for p in selected if p in already_done]
-        if dup:
-            raise StudioHttpError(
-                409,
-                f"Nền tảng đã được đăng/hẹn trước đó: {', '.join(dup)}",
-                "PLATFORM_ALREADY_PUBLISHED",
-            )
+            selected = [p for p in approved_platforms if p not in already_done]
+            if not selected:
+                raise StudioHttpError(
+                    409,
+                    f"Nền tảng đã được đăng/hẹn trước đó: {', '.join(approved_platforms)}",
+                    "PLATFORM_ALREADY_PUBLISHED",
+                )
 
         draft["approval_state"] = "scheduling"
         draft["scheduled_at"] = scheduled_at_utc

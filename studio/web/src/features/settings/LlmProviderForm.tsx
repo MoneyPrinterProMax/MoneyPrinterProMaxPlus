@@ -169,8 +169,9 @@ export function LlmProviderForm({
         code: started.user_code,
         url: started.authorize_url ?? started.verification_uri,
       });
-      if (started.authorize_url || started.verification_uri) {
-        window.open(started.authorize_url ?? started.verification_uri, "_blank", "noopener");
+      const targetUrl = started.authorize_url ?? started.verification_uri;
+      if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
+        window.open(targetUrl, "_blank", "noopener,noreferrer");
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể khởi tạo OAuth");
@@ -222,12 +223,13 @@ export function LlmProviderForm({
               Hoàn tác
             </AppButton>
           )}
-          {selectedSpec?.api_key_url && (
+          {selectedSpec?.api_key_url && /^https?:\/\//i.test(selectedSpec.api_key_url) && (
             <AppButton
               size="sm"
               variant="ghost"
               href={selectedSpec.api_key_url}
               target="_blank"
+              rel="noopener noreferrer"
               iconRight={<ExternalLink className="size-3.5" />}
             >
               Lấy khóa API

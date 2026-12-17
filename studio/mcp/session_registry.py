@@ -50,6 +50,7 @@ class McpSessionRegistry:
         self._persist = persist
         self._lock = threading.RLock()
         self._sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._session_owners: dict[str, str] = {}
         self._events: list[dict[str, Any]] = []
         self._event_seq = 0
 
@@ -66,6 +67,7 @@ class McpSessionRegistry:
     def clear(self) -> None:
         with self._lock:
             self._sessions.clear()
+            self._session_owners.clear()
             self._events.clear()
             self._event_seq = 0
             db_mod = self._db_mod()
@@ -77,6 +79,31 @@ class McpSessionRegistry:
                 except Exception:
                     pass
 
+    def has_session(self, session_id: str) -> bool:
+        sid = _clean_text(session_id, limit=128)
+        if not sid:
+            return False
+        with self._lock:
+            db_mod = self._db_mod()
+            if db_mod is not None:
+                with db_mod.connect_db(write=False) as conn:
+                    return (
+                        conn.execute(
+                            "SELECT 1 FROM mcp_sessions WHERE session_id = ?",
+                            (sid,),
+                        ).fetchone()
+                        is not None
+                    )
+            return sid in self._sessions
+
+    def check_owner(self, session_id: str, owner_key: str) -> bool:
+        sid = _clean_text(session_id, limit=128)
+        if not sid or not owner_key:
+            return True
+        with self._lock:
+            recorded = self._session_owners.get(sid)
+            return recorded is None or recorded == owner_key
+
     def register_or_touch(
         self,
         *,
@@ -87,6 +114,7 @@ class McpSessionRegistry:
         protocol_version: str = "",
         activity: str = "",
         call_delta: int = 0,
+        owner_key: str = "",
         now: float | None = None,
     ) -> dict[str, Any]:
         sid = _clean_text(session_id, limit=128)
@@ -102,6 +130,11 @@ class McpSessionRegistry:
         delta = max(0, int(call_delta))
 
         with self._lock:
+            if owner_key:
+                existing_owner = self._session_owners.get(sid)
+                if existing_owner is not None and existing_owner != owner_key:
+                    raise PermissionError("MCP session belongs to another token")
+                self._session_owners.setdefault(sid, owner_key)
             db_mod = self._db_mod()
             if db_mod is not None:
                 with db_mod.connect_db(write=True) as conn:
@@ -181,11 +214,18 @@ class McpSessionRegistry:
                     conn.execute(
                         """
                         DELETE FROM mcp_sessions WHERE session_id NOT IN (
-                            SELECT session_id FROM mcp_sessions ORDER BY last_seen_at DESC LIMIT ?
+                            SELECT session_id FROM mcp_sessions
+                            ORDER BY (disconnected_at IS NULL) DESC, last_seen_at DESC
+                            LIMIT ?
                         )
                         """,
                         (self._max_sessions,),
                     )
+                    kept_rows = conn.execute("SELECT session_id FROM mcp_sessions").fetchall()
+                    kept_ids = {str(r["session_id"]) for r in kept_rows}
+                    for known_sid in list(self._session_owners):
+                        if known_sid not in kept_ids:
+                            self._session_owners.pop(known_sid, None)
                     return {**entry, "state": _derive_state(entry, ts)}
 
             existing = self._sessions.get(sid)
@@ -224,7 +264,16 @@ class McpSessionRegistry:
                 self._sessions.move_to_end(sid)
 
             while len(self._sessions) > self._max_sessions:
-                self._sessions.popitem(last=False)
+                disc_sid = next(
+                    (k for k, v in self._sessions.items() if v.get("disconnected_at") is not None),
+                    None,
+                )
+                if disc_sid is not None:
+                    self._sessions.pop(disc_sid, None)
+                    self._session_owners.pop(disc_sid, None)
+                else:
+                    evicted_sid, _ = self._sessions.popitem(last=False)
+                    self._session_owners.pop(evicted_sid, None)
 
             return {**entry, "state": _derive_state(entry, ts)}
 

@@ -18,7 +18,6 @@ import {
   DEFAULT_LOCAL_BACKEND_URL,
   isTauriRuntime,
   openPathInExplorer,
-  pickStorageDirectory,
 } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { buildDirtySectionPatch, MASK_SENTINEL } from "./utils/settingsMask";
@@ -156,13 +155,6 @@ export function StorageSystemForm({
     setVideoCodec(String(appSection.video_codec ?? "libx264"));
     setMaxConcurrentText(String(appSection.max_concurrent_tasks ?? 5));
     setClipConcurrencyText(String(appSection.video_clip_concurrency ?? 1));
-  }
-
-  async function handlePickFolder() {
-    const picked = await pickStorageDirectory(storagePath);
-    if (picked) {
-      setStoragePath(picked);
-    }
   }
 
   async function handleSaveStorage() {
@@ -310,11 +302,6 @@ export function StorageSystemForm({
                     onChange={setStoragePath}
                   />
                 </div>
-                {canEditStorage && settings?.storage.can_pick_directory && (
-                  <AppButton variant="outline" onClick={() => void handlePickFolder()}>
-                    {VI.pickFolderBtn}
-                  </AppButton>
-                )}
                 {canOpenFolder && (
                   <AppButton
                     variant="secondary"

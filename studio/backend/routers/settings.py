@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from app import desktop_storage, paths
@@ -98,6 +98,7 @@ _REMOTE_FORBIDDEN_PATH_KEYS = frozenset(
         "ffprobe_path",
         "whisper_cpp_cli_path",
         "whisper_cpp_model_path",
+        "claude_code_cli_path",
         "material_directory",
         "local_materials_dir",
     }
@@ -214,9 +215,30 @@ class StorageDirectoryRequest(BaseModel):
 
 
 @router.get("/settings")
-def get_settings() -> dict[str, Any]:
+def get_settings(request: Request) -> dict[str, Any]:
     """Return all config sections with credentials replaced by masked metadata."""
-    return _read_all_settings()
+    data = _read_all_settings()
+    is_mcp = (
+        getattr(request.state, "auth_kind", "") == "mcp"
+        or request.headers.get("x-studio-mcp-internal", "").strip() == "1"
+    )
+    if is_mcp:
+        redacted_secrets: dict[str, dict[str, Any]] = {}
+        for sec_name, keys in (data.get("secrets") or {}).items():
+            if isinstance(keys, dict):
+                redacted_secrets[sec_name] = {
+                    key: {
+                        "configured": bool((meta or {}).get("configured")),
+                        "masked": "***" if (meta or {}).get("configured") else "",
+                    }
+                    for key, meta in keys.items()
+                }
+        data["secrets"] = redacted_secrets
+        data["config_file"] = ""
+        if isinstance(data.get("storage"), dict):
+            data["storage"]["active_directory"] = ""
+            data["storage"]["configured_directory"] = ""
+    return data
 
 
 def _normalize_app_field(key: str, value: Any, pending_app: dict[str, Any]) -> Any:
@@ -281,11 +303,28 @@ def patch_settings(body: SettingsPatchRequest) -> dict[str, Any]:
         to_delete: list[str] = []
 
         for key, raw_value in changes.items():
-            if _is_remote_mode() and key.lower() in _REMOTE_FORBIDDEN_PATH_KEYS:
+            key_lower = key.lower()
+            if _is_remote_mode() and (
+                key_lower in _REMOTE_FORBIDDEN_PATH_KEYS
+                or key_lower.endswith(("_path", "_dir", "_directory"))
+            ):
                 raise StudioHttpError(
                     status_code=403,
                     message=f"Không được phép đổi đường dẫn hệ thống '{section_name}.{key}' trên máy chủ từ xa",
                     code="REMOTE_PATH_FORBIDDEN",
+                )
+            if (
+                _is_remote_mode()
+                and isinstance(raw_value, str)
+                and raw_value.strip()
+                and (key_lower.endswith(("_base_url", "_url")) or section_name == "proxy")
+            ):
+                from studio.backend import provider_registry
+
+                provider_registry._validate_outbound_url(
+                    raw_value.strip(),
+                    label=f"{section_name}.{key}",
+                    untrusted_hop=(os.environ.get("STUDIO_ALLOW_PRIVATE_PROVIDERS", "").strip() != "1"),
                 )
             if is_secret_key(section_name, key):
                 if raw_value == MASK_SENTINEL or raw_value == [MASK_SENTINEL]:

@@ -312,24 +312,29 @@ def presign_read_url(r2_key: str, *, download_name: str = "") -> str | None:
     """Return a presigned GET URL if the object is stored on R2 (or R2 is active and object exists)."""
     if not is_r2_enabled():
         return None
-    meta = get_media_object(r2_key)
+    clean_key = str(r2_key or "").strip().lstrip("/")
+    try:
+        local_path_for_key(clean_key)
+    except StudioHttpError:
+        return None
+    meta = get_media_object(clean_key)
     cfg = _r2_config()
     if meta is not None and meta.get("storage_backend") != "r2":
         return None
     if cfg["public_base_url"] and not download_name and meta is not None:
-        return f"{cfg['public_base_url']}/{quote(r2_key, safe='/')}"
-    params: dict[str, Any] = {"Bucket": cfg["bucket"], "Key": r2_key}
+        return f"{cfg['public_base_url']}/{quote(clean_key, safe='/')}"
+    params: dict[str, Any] = {"Bucket": cfg["bucket"], "Key": clean_key}
     if download_name:
         safe_dl = Path(download_name).name.replace('"', "")
         params["ResponseContentDisposition"] = f'attachment; filename="{safe_dl}"'
     try:
         if meta is None:
-            get_s3_client().head_object(Bucket=cfg["bucket"], Key=r2_key)
+            get_s3_client().head_object(Bucket=cfg["bucket"], Key=clean_key)
             record_media_object(
-                r2_key=r2_key,
-                category=r2_key.split("/", 1)[0].rstrip("s"),
+                r2_key=clean_key,
+                category=clean_key.split("/", 1)[0].rstrip("s"),
                 entity_id="",
-                filename=Path(r2_key).name,
+                filename=Path(clean_key).name,
                 storage_backend="r2",
             )
         return get_s3_client().generate_presigned_url(

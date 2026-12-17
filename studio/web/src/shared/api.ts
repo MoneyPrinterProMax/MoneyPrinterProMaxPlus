@@ -42,7 +42,7 @@ export interface BootstrapInfo {
     queued_jobs: number;
     running_jobs: number;
   };
-  custom_provider_count?: number;
+  custom_provider_count?: never;
   active_llm_provider: string;
   active_voice_name: string;
   video_codec_configured?: string;
@@ -1224,7 +1224,7 @@ export interface TimelineV1Clip {
   ingredient_id: string;
   asset_id: string;
   task_id: string;
-  media_kind: "image" | "video" | "audio";
+  media_kind?: "image" | "video" | "audio";
   is_image: boolean;
   natural_duration: number;
   trim_start: number;
@@ -1434,7 +1434,7 @@ export interface MediaLibraryItem {
   name: string;
   file: string;
   size: number;
-  media_kind: "image" | "video" | "audio";
+  media_kind?: "image" | "video" | "audio";
   is_image?: boolean;
   duration: number;
   width?: number;
@@ -1873,33 +1873,20 @@ export const renderTimeline = (
   apiRequest<{
     task_id: string;
     timeline_id: string;
-    quality: string;
+    quality?: string;
     render_target?: TimelineRenderTarget;
     state: number;
     progress: number;
-    overall_continuity_score: number;
+    overall_continuity_score?: number;
+    job_id?: string;
+    job_type?: string;
+    status?: string;
     video_url?: string;
     thumbnail_url?: string;
     preview_url?: string;
   }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/render`, {
     method: "POST",
     body: JSON.stringify(payload ?? {}),
-  });
-
-export const concatTimelineCloud = (timelineId: string, wait = false) =>
-  apiRequest<{
-    task_id: string;
-    timeline_id: string;
-    render_target: "cloud_fast";
-    state: number;
-    progress: number;
-    overall_continuity_score: number;
-    video_url?: string;
-    thumbnail_url?: string;
-    preview_url?: string;
-  }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/concat-cloud`, {
-    method: "POST",
-    body: JSON.stringify({ wait }),
   });
 
 export const fetchMediaLibrary = () =>

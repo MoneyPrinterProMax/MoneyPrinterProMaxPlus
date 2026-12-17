@@ -520,6 +520,7 @@ def _execute_timeline_render(
         media_dir.mkdir(parents=True, exist_ok=True)
         preview_name = f"preview_{uuid.uuid4().hex[:8]}.mp4"
         shutil.copy2(out_path, media_dir / preview_name)
+        timeline_store.cleanup_old_timeline_previews(timeline_id, keep_filename=preview_name)
 
     if r2_storage.is_r2_enabled():
         r2_storage.upload_file(

@@ -21,6 +21,7 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from filelock import Timeout as FileLockTimeout
 from starlette.middleware.base import BaseHTTPMiddleware
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -74,16 +75,21 @@ _ALLOW_2FA_SETUP_PATHS = frozenset(
     }
 )
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-_WORKER_ALLOWED_PREFIXES = (
+_WORKER_GET_PREFIXES = (
     "/ping",
     "/api/studio/bootstrap",
-    "/api/studio/worker/",
-    "/api/studio/storage/",
+    "/api/studio/projects",
+    "/api/studio/ingredients",
     "/api/studio/timelines/",
-    "/api/studio/ingredients/",
+    "/api/studio/storage/",
     "/api/v1/download/",
     "/api/v1/stream/",
     "/tasks/",
+)
+_WORKER_POST_PREFIXES = (
+    "/api/studio/worker/",
+    "/api/studio/storage/presign-upload",
+    "/api/studio/storage/commit-upload",
 )
 
 
@@ -211,7 +217,7 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
             or (
                 self._has_web_dist
                 and request.method in {"GET", "HEAD"}
-                and not path.startswith(("/api/", "/mcp", "/tasks/"))
+                and not path.startswith(("/api/", "/mcp", "/tasks/", "/openapi.json", "/docs", "/redoc"))
                 and path != "/mcp"
             )
         ):
@@ -281,20 +287,28 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                 and not self._is_origin_allowed(request)
             ):
                 return self._forbidden("FORBIDDEN_ORIGIN", "Origin không được phép")
-            if kind == "worker" and not path.startswith(_WORKER_ALLOWED_PREFIXES):
-                return self._forbidden(
-                    "FORBIDDEN_TOKEN_SCOPE",
-                    "Token worker chỉ được truy cập API hàng đợi và lưu trữ",
+            if kind == "worker":
+                worker_ok = (
+                    (request.method in {"GET", "HEAD"} and path.startswith(_WORKER_GET_PREFIXES))
+                    or (request.method == "POST" and path.startswith(_WORKER_POST_PREFIXES))
                 )
+                if not worker_ok:
+                    return self._forbidden(
+                        "FORBIDDEN_TOKEN_SCOPE",
+                        "Token worker chỉ được truy cập API hàng đợi và lưu trữ",
+                    )
             is_mcp_internal = request.headers.get("x-studio-mcp-internal", "").strip() == "1"
             if kind == "mcp" or is_mcp_internal:
                 is_mutating = request.method in _MUTATING_METHODS
                 forbidden_mcp = (
                     path.startswith("/api/studio/auth/")
+                    or path.startswith("/api/studio/worker/")
+                    or path.startswith("/api/studio/providers")
                     or path.startswith("/api/studio/settings/storage")
+                    or path == "/api/studio/settings/test-llm"
                     or (path == "/api/studio/settings" and is_mutating)
                     or (
-                        path.startswith(("/api/studio/providers", "/api/studio/social", "/api/studio/oauth"))
+                        path.startswith(("/api/studio/social", "/api/studio/oauth"))
                         and is_mutating
                     )
                     or (
@@ -471,6 +485,16 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     application = get_application()
     application.title = "MoneyPrinterProMaxPlus Sidecar"
     application.add_exception_handler(StudioHttpError, studio_exception_handler)
+    application.add_exception_handler(
+        FileLockTimeout,
+        lambda _req, _exc: JSONResponse(
+            status_code=503,
+            content={
+                "code": "STORE_LOCK_BUSY",
+                "message": "Hệ thống đang bận ghi dữ liệu, vui lòng thử lại",
+            },
+        ),
+    )
     application.add_exception_handler(Exception, unexpected_exception_handler)
     application.include_router(studio_router)
 

@@ -11,6 +11,7 @@ import type {
 import * as api from "../../../shared/api";
 import * as tauri from "../../../shared/tauri";
 import { CanvasEditorPage } from "../../canvas/CanvasEditorPage";
+import { FlowFullPreviewDialog } from "../../canvas/FlowFullPreviewDialog";
 import { FlowNodeCanvas } from "../../canvas/FlowNodeCanvas";
 import { FlowSettingsSidebar } from "../../canvas/FlowSettingsSidebar";
 import {
@@ -1295,6 +1296,73 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
 
     fireEvent.click(reviewBtn);
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+
+  it("resumes FlowFullPreviewDialog without resetting video currentTime on pause/play", () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+
+    const tl: TimelineSequence = {
+      ...SAMPLE_TIMELINE,
+      flow_slots: [
+        {
+          id: "slot_1",
+          slot_index: 1,
+          slug_filename: "S01_scene_1.mp4",
+          title_vi: "Cảnh 1",
+          voiceover_vi: "",
+          veo_prompt_en: "Wide shot",
+          recommended_flow_seconds: 5,
+          extend_needed: false,
+          matched_duration_sec: 5,
+          tts_duration_sec: 0,
+          flow_mode: "ingredients",
+          camera_motion: "static",
+          anchor_ingredient_id: "",
+          ingredient_tags: [],
+          status: "matched",
+          status_note: "",
+          matched_files: ["S01.mp4"],
+          selected_file: "S01.mp4",
+          alternate_takes: [],
+          video_url: "/api/studio/timelines/media/tl_1/inbox/S01.mp4",
+          audio_url: "",
+          end_frame_url: "",
+          prev_end_frame_url: "",
+        },
+      ],
+    };
+
+    const { container } = render(
+      <FlowFullPreviewDialog
+        open={true}
+        timeline={tl}
+        backendInfo={{
+          mode: "local",
+          baseUrl: "http://127.0.0.1:23262",
+          token: "",
+          isRemote: false,
+        }}
+        canAutoRegenerate={false}
+        onClose={vi.fn()}
+        onRegenerateSlot={vi.fn()}
+        onExportFinal={vi.fn()}
+      />,
+    );
+
+    const video = container.querySelector("video");
+    expect(video).not.toBeNull();
+    if (!video) return;
+
+    video.currentTime = 3.2;
+    fireEvent.click(screen.getByRole("button", { name: "Tạm dừng" }));
+    expect(pauseSpy).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Phát tiếp" }));
+    expect(video.currentTime).toBeCloseTo(3.2, 2);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+
     vi.restoreAllMocks();
   });
 });

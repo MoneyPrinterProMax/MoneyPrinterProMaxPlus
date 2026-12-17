@@ -50,9 +50,10 @@ def _hydrate_job_state(client: httpx.Client, timeline_id: str) -> None:
         with timeline_store._timeline_lock(timeline_id):
             timeline_store._write_timeline_locked(timeline_id, tl_doc)
     proj_resp = _api_call(client, "GET", "/api/studio/projects")
-    if isinstance(proj_resp, dict):
-        projects = proj_resp.get("projects") or []
-        ingredients = proj_resp.get("ingredients") or []
+    ing_resp = _api_call(client, "GET", "/api/studio/ingredients?include_global=true")
+    if isinstance(proj_resp, dict) or isinstance(ing_resp, dict):
+        projects = (proj_resp or {}).get("projects") or [] if isinstance(proj_resp, dict) else []
+        ingredients = (ing_resp or {}).get("ingredients") or [] if isinstance(ing_resp, dict) else []
         path = project_store._db_path()
         with project_store._db_lock(path):
             local_store = project_store._read_locked(path)
@@ -139,8 +140,10 @@ def _execute_claimed_job(client: httpx.Client, worker_id: str, job: dict[str, An
             hb_thread.join(timeout=2.0)
 
         local_video = Path(str(res.get("video_path") or ""))
+        if not local_video.is_file():
+            raise RuntimeError("Worker render không tạo ra tệp video đầu ra")
         out_keys: list[str] = []
-        if local_video.is_file() and r2_storage.is_r2_enabled():
+        if r2_storage.is_r2_enabled():
             resolved_tid = target_tid or str(res["task_id"])
             r2_key = r2_storage.build_r2_key("task", resolved_tid, local_video.name)
             r2_storage.upload_file(local_video, r2_key, category="task", entity_id=resolved_tid)
@@ -150,6 +153,12 @@ def _execute_claimed_job(client: httpx.Client, worker_id: str, job: dict[str, An
                 thumb_key = r2_storage.build_r2_key("task", resolved_tid, local_thumb.name)
                 r2_storage.upload_file(local_thumb, thumb_key, category="task", entity_id=resolved_tid)
                 out_keys.append(thumb_key)
+        else:
+            boot = _api_call(client, "GET", "/api/studio/bootstrap")
+            if ((boot or {}).get("r2") or {}).get("enabled"):
+                raise RuntimeError(
+                    "Gateway bật R2 nhưng Windows Worker thiếu cấu hình R2_* để tải video kết quả lên"
+                )
         tl = timeline_store.get_timeline(timeline_id, run_audit=False)
         complete_payload: dict[str, Any] = {
             "worker_id": worker_id,

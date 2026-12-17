@@ -627,3 +627,225 @@ def test_reconcile_interrupted_tasks_marks_orphans_failed_and_preserves_worker_j
     done_task = sm.state.get_task("done-1")
     assert worker_task is not None and worker_task["state"] == app_const.TASK_STATE_PROCESSING
     assert done_task is not None and done_task["state"] == app_const.TASK_STATE_COMPLETE
+
+
+def test_worker_and_mcp_scopes_and_r2_output_key_validation(audit_env, monkeypatch: pytest.MonkeyPatch):
+    client, _tmp = audit_env
+    fake_r2 = _FakeR2()
+    monkeypatch.setenv("R2_BUCKET_NAME", "mppmp-test")
+    monkeypatch.setenv("R2_ENDPOINT_URL", "https://r2.example.test")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "ak")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "sk")
+    monkeypatch.setattr(r2_storage, "get_s3_client", lambda: fake_r2)
+    assert r2_storage.is_r2_enabled() is True
+
+    config.app["openai_api_key"] = "sk-secret-12345678"
+    wrk_tok = client.post("/api/studio/auth/tokens", json={"name": "wrk", "kind": "worker"}).json()["raw_token"]
+    mcp_tok = client.post("/api/studio/auth/tokens", json={"name": "mcp", "kind": "mcp"}).json()["raw_token"]
+    wrk_h = {"Authorization": f"Bearer {wrk_tok}"}
+    mcp_h = {"Authorization": f"Bearer {mcp_tok}"}
+
+    assert client.get("/api/studio/projects", headers=wrk_h).status_code == 200
+    assert client.delete("/api/studio/timelines/tl_nope", headers=wrk_h).status_code == 403
+    assert client.post("/api/studio/timelines/tl_nope/flow/generate", headers=wrk_h, json={}).status_code == 403
+
+    assert client.get("/api/studio/worker/status", headers=mcp_h).status_code == 403
+    assert client.get("/api/studio/providers", headers=mcp_h).status_code == 403
+    assert client.post("/api/studio/settings/test-llm", headers=mcp_h, json={}).status_code == 403
+
+    mcp_settings = client.get("/api/studio/settings", headers=mcp_h)
+    assert mcp_settings.status_code == 200
+    body = mcp_settings.json()
+    assert body["config_file"] == ""
+    assert body["storage"]["active_directory"] == ""
+    assert body["secrets"]["app"]["openai_api_key"]["masked"] == "***"
+
+    assert r2_storage.presign_read_url("db/studio.db") is None
+
+    # Create a queued worker job, claim it, and verify foreign output_r2_keys are blocked.
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO worker_jobs (job_id, job_type, task_id, timeline_id, status, payload_json, created_at)
+            VALUES ('job-scope-1', 'timeline_render', 'task-scope-1', 'tl-scope-1', 'queued', '{}', ?)
+            """,
+            (time.time(),),
+        )
+    claim = client.post("/api/studio/worker/jobs/claim", headers=wrk_h, json={"worker_id": "rx-1"})
+    assert claim.status_code == 200
+    bad_done = client.post(
+        "/api/studio/worker/jobs/job-scope-1/complete",
+        headers=wrk_h,
+        json={"worker_id": "rx-1", "success": True, "output_r2_keys": ["ingredients/ing1/photo.png"]},
+    )
+    assert bad_done.status_code == 403
+    assert bad_done.json()["code"] == "INVALID_WORKER_OUTPUT_KEY"
+
+    empty_done = client.post(
+        "/api/studio/worker/jobs/job-scope-1/complete",
+        headers=wrk_h,
+        json={"worker_id": "rx-1", "success": True, "output_r2_keys": []},
+    )
+    assert empty_done.status_code == 400
+    assert empty_done.json()["code"] == "WORKER_MISSING_VIDEO_OUTPUT"
+
+
+def test_remote_settings_blocks_cli_path_and_ssrf_and_openapi_auth(audit_env, monkeypatch: pytest.MonkeyPatch):
+    client, _tmp = audit_env
+    monkeypatch.setenv("STUDIO_ENV", "production")
+    monkeypatch.delenv("STUDIO_ALLOW_PRIVATE_PROVIDERS", raising=False)
+
+    r_cli = client.patch(
+        "/api/studio/settings",
+        json={"sections": {"app": {"claude_code_cli_path": "/bin/sh"}}},
+    )
+    assert r_cli.status_code == 403
+    assert r_cli.json()["code"] == "REMOTE_PATH_FORBIDDEN"
+
+    r_ssrf = client.patch(
+        "/api/studio/settings",
+        json={"sections": {"app": {"openai_base_url": "http://127.0.0.1:23242/v1"}}},
+    )
+    assert r_ssrf.status_code == 400
+    assert r_ssrf.json()["code"] == "INVALID_PROVIDER_URL"
+
+    client.post("/api/studio/auth/logout")
+    assert client.get("/openapi.json").status_code == 401
+
+
+def test_per_ip_login_lockout_and_rightmost_xff(audit_env):
+    from studio.backend.routers import auth as auth_router
+
+    client, _tmp = audit_env
+    auth_router._clear_user_throttle_entries(_ADMIN_USER)
+    client.post("/api/studio/auth/logout")
+
+    for _ in range(5):
+        res = client.post(
+            "/api/studio/auth/login",
+            headers={"X-Forwarded-For": "203.0.113.10"},
+            json={"username": _ADMIN_USER, "password": "wrong-password"},
+        )
+        assert res.status_code == 401
+
+    locked = client.post(
+        "/api/studio/auth/login",
+        headers={"X-Forwarded-For": "203.0.113.10"},
+        json={"username": _ADMIN_USER, "password": _ADMIN_PASS},
+    )
+    assert locked.status_code == 429
+    assert locked.json()["code"] == "ACCOUNT_LOCKED"
+
+    # Spoofed leftmost X-Forwarded-For must still resolve to rightmost proxy-appended IP.
+    spoofed = client.post(
+        "/api/studio/auth/login",
+        headers={"X-Forwarded-For": "198.51.100.20, 203.0.113.10"},
+        json={"username": _ADMIN_USER, "password": _ADMIN_PASS},
+    )
+    assert spoofed.status_code == 429
+
+    # Legitimate owner on another IP is NOT locked out.
+    owner_ok = client.post(
+        "/api/studio/auth/login",
+        headers={"X-Forwarded-For": "198.51.100.20"},
+        json={"username": _ADMIN_USER, "password": _ADMIN_PASS},
+    )
+    assert owner_ok.status_code == 200
+    auth_router._clear_user_throttle_entries(_ADMIN_USER)
+
+
+def test_thumbnail_video_frame_extract_signature(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from studio.backend import continuity
+
+    fake_video = tmp_path / "scene.mp4"
+    fake_video.write_bytes(b"fake")
+    captured: list[dict[str, Any]] = []
+
+    monkeypatch.setattr(continuity, "probe_media_file", lambda _p: {"duration": 5.0})
+
+    def _fake_extract(_src: Path, dest: Path, **kwargs: Any) -> bool:
+        captured.append(kwargs)
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 16), (10, 20, 30)).save(buf, format="JPEG")
+        dest.write_bytes(buf.getvalue())
+        return True
+
+    monkeypatch.setattr(continuity, "extract_video_frame", _fake_extract)
+
+    raw_first, mime_first = export_bundle._path_to_image_bytes(fake_video, frame="first")
+    raw_last, mime_last = export_bundle._path_to_image_bytes(fake_video, frame="last")
+    assert mime_first == "image/jpeg" and raw_first
+    assert mime_last == "image/jpeg" and raw_last
+    assert captured[0]["seek_sec"] == 0.0 and captured[0]["try_sseof"] is False
+    assert abs(captured[1]["seek_sec"] - 4.88) < 1e-6 and captured[1]["try_sseof"] is True
+
+
+def test_mcp_thumbnail_upload_and_session_owner_isolation(audit_env, tmp_path: Path):
+    import asyncio
+
+    from studio.mcp.session_registry import mcp_session_registry
+    from studio.mcp.tools import _handle_upload_local_file
+
+    client, _tmp = audit_env
+    mcp_session_registry.clear()
+
+    thumb_file = tmp_path / "cover.png"
+    thumb_file.write_bytes(_png_bytes((20, 120, 80)))
+    seen_calls: list[tuple[str, str]] = []
+
+    class _DummyReq:
+        async def request_json(self, method: str, path: str, **_kwargs: Any) -> dict[str, Any]:
+            seen_calls.append((method, path))
+            return {"thumbnail_url": "/api/studio/timelines/media/tl_1/media/cover.jpg", "width": 1080, "height": 1920}
+
+        async def download_file(self, _path: str, _dest: Path) -> int:
+            return 0
+
+    res = asyncio.run(
+        _handle_upload_local_file(
+            _DummyReq(),
+            {"file_path": str(thumb_file), "kind": "timeline_thumbnail", "timeline_id": "tl_1"},
+        )
+    )
+    assert res["kind"] == "timeline_thumbnail"
+    assert seen_calls == [("POST", "/api/studio/timelines/tl_1/thumbnail/upload")]
+
+    tok_a = client.post("/api/studio/auth/tokens", json={"name": "agent-a", "kind": "mcp"}).json()["raw_token"]
+    tok_b = client.post("/api/studio/auth/tokens", json={"name": "agent-b", "kind": "mcp"}).json()["raw_token"]
+    ha = {"Authorization": f"Bearer {tok_a}"}
+    hb = {"Authorization": f"Bearer {tok_b}"}
+
+    init_a = client.post(
+        "/mcp",
+        headers=ha,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26", "clientInfo": {"name": "a"}},
+        },
+    )
+    assert init_a.status_code == 200
+    sid_a = init_a.headers["mcp-session-id"]
+
+    # Another token cannot spoof events or disconnect token A's session.
+    assert client.delete("/mcp", headers={**hb, "Mcp-Session-Id": sid_a}).status_code == 403
+    assert (
+        client.post(
+            "/api/studio/mcp/events",
+            headers=hb,
+            json={"session_id": sid_a, "tool_name": "studio_get_status"},
+        ).status_code
+        == 403
+    )
+
+    # Arbitrary uninitialized Mcp-Session-Id is ignored (not registered or echoed).
+    bogus = client.post(
+        "/mcp",
+        headers={**hb, "Mcp-Session-Id": "forged-sid-999"},
+        json={"jsonrpc": "2.0", "id": 2, "method": "ping"},
+    )
+    assert bogus.status_code == 200
+    assert "mcp-session-id" not in bogus.headers
+    assert not mcp_session_registry.has_session("forged-sid-999")
+    mcp_session_registry.clear()

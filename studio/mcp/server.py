@@ -371,7 +371,7 @@ class StdioSessionReporter:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout):
+            with _SAFE_URL_OPENER.open(req, timeout=timeout):
                 pass
         except Exception:
             pass

@@ -7,7 +7,7 @@ import time
 import uuid
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from app.services import state as sm
@@ -161,10 +161,13 @@ def worker_status_route() -> dict[str, Any]:
 
 
 @router.post("/worker/heartbeat")
-def worker_heartbeat_route(body: WorkerHeartbeatRequest) -> dict[str, Any]:
+def worker_heartbeat_route(body: WorkerHeartbeatRequest, request: Request) -> dict[str, Any]:
     """Register or refresh a Windows Tailnet worker node heartbeat."""
+    from studio.backend.routers import auth as auth_router
+
     now = time.time()
     wid = body.worker_id.strip()
+    reported_ip = body.tailnet_ip.strip() or auth_router.client_ip_from_request(request)
     caps = json.dumps(body.capabilities, ensure_ascii=False)
     with db.connect_db(write=True) as conn:
         conn.execute(
@@ -180,7 +183,7 @@ def worker_heartbeat_route(body: WorkerHeartbeatRequest) -> dict[str, Any]:
                 active_job_id = excluded.active_job_id,
                 last_heartbeat_at = excluded.last_heartbeat_at
             """,
-            (wid, body.hostname.strip(), body.tailnet_ip.strip(), caps, body.status.strip(), body.active_job_id.strip(), now),
+            (wid, body.hostname.strip(), reported_ip, caps, body.status.strip(), body.active_job_id.strip(), now),
         )
         if body.active_job_id.strip():
             conn.execute(
@@ -229,6 +232,10 @@ def _reap_stale_worker_jobs(conn: Any, now: float) -> list[str]:
             )
             if row["task_id"]:
                 failed_task_ids.append(str(row["task_id"]))
+    conn.execute(
+        "DELETE FROM worker_jobs WHERE status IN ('completed', 'failed') AND COALESCE(completed_at, created_at) < ?",
+        (now - 7 * 86400,),
+    )
     return failed_task_ids
 
 
@@ -317,12 +324,58 @@ def complete_worker_job(job_id: str, body: WorkerCompleteRequest) -> dict[str, A
     if str(job.get("status") or "") != "running" or str(job.get("worker_id") or "") != wid:
         raise StudioHttpError(409, "Worker không sở hữu job này hoặc job đã kết thúc", "WORKER_JOB_NOT_OWNED")
 
+    task_id = str(job.get("task_id") or "")
+    timeline_id = str(job.get("timeline_id") or "")
+    try:
+        job_payload = json.loads(job.get("payload_json") or "{}")
+    except ValueError:
+        job_payload = {}
+    job_quality = str((job_payload or {}).get("quality") or "final").strip().lower()
+
+    allowed_prefixes: tuple[str, ...] = tuple(
+        p
+        for p in (
+            f"tasks/{task_id}/" if task_id else "",
+            f"timelines/{timeline_id}/media/" if timeline_id else "",
+        )
+        if p
+    )
+    clean_keys: list[str] = []
+    video_r2_uris: list[str] = []
+    thumb_r2_uri = ""
+    video_filename = "final-1.mp4"
+    thumb_filename = ""
+    for raw_key in body.output_r2_keys:
+        clean_key = raw_key.strip().lstrip("/")
+        if not clean_key:
+            continue
+        if not allowed_prefixes or not clean_key.startswith(allowed_prefixes):
+            raise StudioHttpError(
+                403,
+                "Khóa R2 đầu ra của worker không thuộc phạm vi tác vụ",
+                "INVALID_WORKER_OUTPUT_KEY",
+            )
+        clean_keys.append(clean_key)
+        fname = clean_key.rsplit("/", 1)[-1]
+        uri = f"r2://{clean_key}"
+        if fname.lower().endswith((".jpg", ".jpeg", ".png")):
+            thumb_r2_uri = uri
+            thumb_filename = fname
+        else:
+            video_r2_uris.append(uri)
+            video_filename = fname
+
+    if body.success and r2_storage.is_r2_enabled() and not video_r2_uris:
+        raise StudioHttpError(
+            400,
+            "Worker chưa tải tệp video kết quả lên R2",
+            "WORKER_MISSING_VIDEO_OUTPUT",
+        )
+
     verified_sizes: dict[str, int] = {}
     if body.success and r2_storage.is_r2_enabled():
-        for raw_key in body.output_r2_keys:
-            clean_key = raw_key.strip().lstrip("/")
-            if clean_key:
-                verified_sizes[clean_key] = r2_storage.verify_uploaded_object(clean_key)
+        for clean_key in clean_keys:
+            verified_sizes[clean_key] = r2_storage.verify_uploaded_object(clean_key)
 
     with db.connect_db(write=True) as conn:
         final_status = "completed" if body.success else "failed"
@@ -349,30 +402,8 @@ def complete_worker_job(job_id: str, body: WorkerCompleteRequest) -> dict[str, A
             (now, wid),
         )
 
-    task_id = str(job.get("task_id") or "")
-    timeline_id = str(job.get("timeline_id") or "")
-    try:
-        job_payload = json.loads(job.get("payload_json") or "{}")
-    except ValueError:
-        job_payload = {}
-    job_quality = str((job_payload or {}).get("quality") or "final").strip().lower()
-
-    video_r2_uris: list[str] = []
-    thumb_r2_uri = ""
-    video_filename = "final-1.mp4"
-    thumb_filename = ""
-    for raw_key in body.output_r2_keys:
-        clean_key = raw_key.strip().lstrip("/")
-        if not clean_key:
-            continue
+    for clean_key in clean_keys:
         fname = clean_key.rsplit("/", 1)[-1]
-        uri = f"r2://{clean_key}"
-        if fname.lower().endswith((".jpg", ".jpeg", ".png")):
-            thumb_r2_uri = uri
-            thumb_filename = fname
-        else:
-            video_r2_uris.append(uri)
-            video_filename = fname
         r2_storage.record_media_object(
             r2_key=clean_key,
             category="task" if clean_key.startswith("tasks/") else "timeline",

@@ -553,10 +553,6 @@ export async function downloadTaskExportZip(
   await downloadMediaFile(url, `${slugifyDownloadName(fallbackTitle)}.zip`, headers);
 }
 
-export async function pickStorageDirectory(_currentPath?: string): Promise<string | null> {
-  return null;
-}
-
 export async function openPathInExplorer(targetPath: string): Promise<void> {
   const backend = await getBackendInfo();
   if (backend.isRemote) {

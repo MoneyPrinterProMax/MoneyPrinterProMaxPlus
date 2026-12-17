@@ -325,21 +325,6 @@ def render_timeline_route(
     )
 
 
-@router.post("/timelines/{timeline_id}/concat-cloud")
-def concat_timeline_cloud_route(
-    timeline_id: str, body: TimelineRenderRequest | None = None
-) -> dict[str, Any]:
-    """Run lightweight FFmpeg scene concatenation on VPS Gateway and upload final MP4 to R2."""
-    req = body or TimelineRenderRequest()
-    _ensure_ready_v1_clips(timeline_id)
-    return cloud_concat.start_cloud_fast_concat(
-        timeline_id,
-        quality=req.quality,
-        force_bypass_continuity=req.force_bypass_continuity,
-        wait=req.wait,
-    )
-
-
 @router.get("/timelines/media/{timeline_id}/{bucket}/{filename}")
 def get_timeline_media(
     timeline_id: str,

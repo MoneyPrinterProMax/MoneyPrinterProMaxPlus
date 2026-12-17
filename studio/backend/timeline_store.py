@@ -1238,3 +1238,23 @@ def record_timeline_custom_thumbnail(
         tl["updated_at"] = now
         _write_timeline_locked(timeline_id, tl)
     return get_timeline(timeline_id, run_audit=False)
+
+
+def cleanup_old_timeline_previews(timeline_id: str, keep_filename: str = "") -> None:
+    """Remove obsolete preview_*.mp4 files from local timeline media and R2."""
+    from studio.backend import r2_storage
+
+    media_dir = continuity.timeline_dir(timeline_id) / "media"
+    if not media_dir.is_dir():
+        return
+    keep = keep_filename.strip()
+    for candidate in media_dir.glob("preview_*.mp4"):
+        if keep and candidate.name == keep:
+            continue
+        candidate.unlink(missing_ok=True)
+        if r2_storage.is_r2_enabled():
+            try:
+                key = r2_storage.build_r2_key("timeline", timeline_id, candidate.name, bucket="media")
+                r2_storage.delete_object(key)
+            except Exception:
+                pass

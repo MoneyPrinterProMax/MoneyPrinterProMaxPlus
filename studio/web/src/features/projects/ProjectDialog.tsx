@@ -136,13 +136,24 @@ export function ProjectDialog({
     staleTime: 60_000,
   });
 
+  const seededDialogKeyRef = useRef("");
   useEffect(() => {
     if (!open) {
+      seededDialogKeyRef.current = "";
       setConfirmDelete(false);
       setConfirmDiscard(false);
       initialSnapshotRef.current = "";
       return;
     }
+    const seedKey =
+      mode === "edit"
+        ? `edit:${project?.id ?? ""}`
+        : `create:${templates.length > 0 ? "ready" : "loading"}`;
+    if (seededDialogKeyRef.current === seedKey) return;
+    if (seededDialogKeyRef.current === "create:loading" && seedKey === "create:ready" && isDirty) {
+      return;
+    }
+    seededDialogKeyRef.current = seedKey;
     setConfirmDiscard(false);
     if (mode === "edit" && project) {
       const nextName = project.name;
@@ -246,7 +257,7 @@ export function ProjectDialog({
         hashtagsText: "",
       });
     }
-  }, [open, mode, project, templates]);
+  }, [open, mode, project, templates, isDirty]);
 
   function handleRequestClose() {
     if (busy) return;

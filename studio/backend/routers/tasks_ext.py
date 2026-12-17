@@ -159,10 +159,7 @@ def download_task_export_zip(
         media_type="application/zip",
         filename=zip_filename,
         background=BackgroundTask(_unlink_silent, str(zip_path)),
-        headers={
-            "Cache-Control": "no-store",
-            "Content-Disposition": f'attachment; filename="{zip_filename}"',
-        },
+        headers={"Cache-Control": "no-store"},
     )
 
 

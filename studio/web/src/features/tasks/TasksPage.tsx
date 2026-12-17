@@ -242,7 +242,16 @@ export function TasksPage({
       </div>
 
       <AppCard noPadding>
-        {filteredTasks.length === 0 ? (
+        {tasksQuery.isError && tasks.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-8 text-center">
+            <p className="m-0 text-xs font-medium text-destructive-fg">
+              Không tải được danh sách video
+            </p>
+            <AppButton variant="outline" size="sm" onClick={() => void tasksQuery.refetch()}>
+              Thử lại
+            </AppButton>
+          </div>
+        ) : filteredTasks.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-8 text-center">
             <Film className="size-4 text-muted-foreground" />
             <p className="m-0 text-xs font-medium text-muted-foreground">{VI.noTasks}</p>

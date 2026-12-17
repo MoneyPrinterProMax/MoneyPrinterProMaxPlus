@@ -28,6 +28,7 @@ _ARGON_LANES = 4
 _ARGON_LENGTH = 32
 _DUMMY_PASSWORD_HASH: str | None = None
 _DUMMY_LOCK = threading.Lock()
+_ARGON_SEMAPHORE = threading.BoundedSemaphore(4)
 
 
 def validate_production_secrets() -> None:
@@ -141,7 +142,8 @@ def hash_password(password: str) -> str:
         lanes=_ARGON_LANES,
         memory_cost=_ARGON_MEMORY_COST,
     )
-    digest = kdf.derive(password.encode("utf-8"))
+    with _ARGON_SEMAPHORE:
+        digest = kdf.derive(password.encode("utf-8"))
     b64_salt = base64.b64encode(salt).decode("ascii").rstrip("=")
     b64_hash = base64.b64encode(digest).decode("ascii").rstrip("=")
     return f"$argon2id$v=19$m={_ARGON_MEMORY_COST},t={_ARGON_TIME_COST},p={_ARGON_LANES}${b64_salt}${b64_hash}"
@@ -170,7 +172,8 @@ def verify_password(password: str, encoded_hash: str) -> bool:
             lanes=lanes,
             memory_cost=mem,
         )
-        derived = kdf.derive(password.encode("utf-8"))
+        with _ARGON_SEMAPHORE:
+            derived = kdf.derive(password.encode("utf-8"))
         return hmac.compare_digest(derived, expected)
     except Exception:
         return False

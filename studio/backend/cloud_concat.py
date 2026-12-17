@@ -60,83 +60,32 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
         sm.state.update_task(task_id, state=4, progress=25)
 
         seg_paths: list[Path] = []
-        for idx, clip in enumerate(v1_clips):
-            src_path, media_kind = continuity.resolve_clip_source_path(clip, timeline_id=timeline_id)
-            seg_path = task_dir / f"seg_{idx:03d}.mp4"
-            if media_kind == "image":
-                dur = max(0.25, float(clip.get("trim_end") or 4.5) - float(clip.get("trim_start") or 0.0))
-                cmd = [
-                    ffmpeg_bin,
-                    "-y",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-loop",
-                    "1",
-                    "-t",
-                    f"{dur:.3f}",
-                    "-i",
-                    str(src_path),
-                    "-f",
-                    "lavfi",
-                    "-t",
-                    f"{dur:.3f}",
-                    "-i",
-                    "anullsrc=channel_layout=stereo:sample_rate=44100",
-                    "-vf",
-                    f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,format=yuv420p",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-crf",
-                    "21",
-                    "-c:a",
-                    "aac",
-                    "-shortest",
-                    str(seg_path),
-                ]
-            else:
-                probed = continuity.probe_media_file(src_path)
-                has_audio = bool(probed.get("has_audio"))
-                raw_vol = clip.get("volume")
-                eff_vol = 0.0 if v1_muted else max(0.0, min(2.0, float(1.0 if raw_vol is None else raw_vol)))
-                use_real_audio = has_audio and eff_vol > 1e-3
-                trim_s = float(clip.get("trim_start") or 0.0)
-                trim_e = float(clip.get("trim_end") or probed.get("duration") or 5.0)
-                dur = max(0.25, trim_e - trim_s)
-                cmd = [
-                    ffmpeg_bin,
-                    "-y",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-ss",
-                    f"{trim_s:.3f}",
-                    "-t",
-                    f"{dur:.3f}",
-                    "-i",
-                    str(src_path),
-                ]
-                if not use_real_audio:
-                    cmd.extend(
-                        [
-                            "-f",
-                            "lavfi",
-                            "-t",
-                            f"{dur:.3f}",
-                            "-i",
-                            "anullsrc=channel_layout=stereo:sample_rate=44100",
-                            "-map",
-                            "0:v:0",
-                            "-map",
-                            "1:a:0",
-                        ]
-                    )
-                elif abs(eff_vol - 1.0) > 1e-3:
-                    cmd.extend(["-af", f"volume={eff_vol:.3f}"])
-                cmd.extend(
-                    [
+        concat_txt = task_dir / "concat.txt"
+        try:
+            for idx, clip in enumerate(v1_clips):
+                src_path, media_kind = continuity.resolve_clip_source_path(clip, timeline_id=timeline_id)
+                seg_path = task_dir / f"seg_{idx:03d}.mp4"
+                seg_paths.append(seg_path)
+                if media_kind == "image":
+                    dur = max(0.25, float(clip.get("trim_end") or 4.5) - float(clip.get("trim_start") or 0.0))
+                    cmd = [
+                        ffmpeg_bin,
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-loop",
+                        "1",
+                        "-t",
+                        f"{dur:.3f}",
+                        "-i",
+                        str(src_path),
+                        "-f",
+                        "lavfi",
+                        "-t",
+                        f"{dur:.3f}",
+                        "-i",
+                        "anullsrc=channel_layout=stereo:sample_rate=44100",
                         "-vf",
                         f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,format=yuv420p",
                         "-c:v",
@@ -147,52 +96,108 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
                         "21",
                         "-c:a",
                         "aac",
-                        "-ar",
-                        "44100",
-                        "-ac",
-                        "2",
                         "-shortest",
                         str(seg_path),
                     ]
-                )
-            proc = subprocess.run(cmd, timeout=300, **continuity.subprocess_hidden_kwargs())
-            if proc.returncode != 0 or not seg_path.is_file():
-                err = (proc.stderr or proc.stdout or "ffmpeg normalize failed")[:300]
-                raise StudioHttpError(500, f"Chuẩn hóa cảnh {idx + 1} thất bại: {err}", "CLOUD_CONCAT_FAILED")
-            seg_paths.append(seg_path)
-            pct = 25 + int(55 * (idx + 1) / len(v1_clips))
-            sm.state.update_task(task_id, state=4, progress=pct)
+                else:
+                    probed = continuity.probe_media_file(src_path)
+                    has_audio = bool(probed.get("has_audio"))
+                    raw_vol = clip.get("volume")
+                    eff_vol = 0.0 if v1_muted else max(0.0, min(2.0, float(1.0 if raw_vol is None else raw_vol)))
+                    use_real_audio = has_audio and eff_vol > 1e-3
+                    trim_s = float(clip.get("trim_start") or 0.0)
+                    trim_e = float(clip.get("trim_end") or probed.get("duration") or 5.0)
+                    dur = max(0.25, trim_e - trim_s)
+                    cmd = [
+                        ffmpeg_bin,
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-ss",
+                        f"{trim_s:.3f}",
+                        "-t",
+                        f"{dur:.3f}",
+                        "-i",
+                        str(src_path),
+                    ]
+                    if not use_real_audio:
+                        cmd.extend(
+                            [
+                                "-f",
+                                "lavfi",
+                                "-t",
+                                f"{dur:.3f}",
+                                "-i",
+                                "anullsrc=channel_layout=stereo:sample_rate=44100",
+                                "-map",
+                                "0:v:0",
+                                "-map",
+                                "1:a:0",
+                            ]
+                        )
+                    elif abs(eff_vol - 1.0) > 1e-3:
+                        cmd.extend(["-af", f"volume={eff_vol:.3f}"])
+                    cmd.extend(
+                        [
+                            "-vf",
+                            f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,format=yuv420p",
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "veryfast",
+                            "-crf",
+                            "21",
+                            "-c:a",
+                            "aac",
+                            "-ar",
+                            "44100",
+                            "-ac",
+                            "2",
+                            "-shortest",
+                            str(seg_path),
+                        ]
+                    )
+                proc = subprocess.run(cmd, timeout=300, **continuity.subprocess_hidden_kwargs())
+                if proc.returncode != 0 or not seg_path.is_file():
+                    err = (proc.stderr or proc.stdout or "ffmpeg normalize failed")[:300]
+                    raise StudioHttpError(500, f"Chuẩn hóa cảnh {idx + 1} thất bại: {err}", "CLOUD_CONCAT_FAILED")
+                pct = 25 + int(55 * (idx + 1) / len(v1_clips))
+                sm.state.update_task(task_id, state=4, progress=pct)
 
-        concat_txt = task_dir / "concat.txt"
-        concat_txt.write_text(
-            "\n".join(f"file '{p.name}'" for p in seg_paths),
-            encoding="utf-8",
-        )
-        proc = subprocess.run(
-            [
-                ffmpeg_bin,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(concat_txt),
-                "-c",
-                "copy",
-                "-movflags",
-                "+faststart",
-                str(out_path),
-            ],
-            timeout=300,
-            **continuity.subprocess_hidden_kwargs(),
-        )
-        if proc.returncode != 0 or not out_path.is_file():
-            err = (proc.stderr or proc.stdout or "ffmpeg concat failed")[:300]
-            raise StudioHttpError(500, f"Ghép video thất bại: {err}", "CLOUD_CONCAT_FAILED")
+            concat_txt.write_text(
+                "\n".join(f"file '{p.name}'" for p in seg_paths),
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_txt),
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    str(out_path),
+                ],
+                timeout=300,
+                **continuity.subprocess_hidden_kwargs(),
+            )
+            if proc.returncode != 0 or not out_path.is_file():
+                err = (proc.stderr or proc.stdout or "ffmpeg concat failed")[:300]
+                raise StudioHttpError(500, f"Ghép video thất bại: {err}", "CLOUD_CONCAT_FAILED")
+        finally:
+            for seg in seg_paths:
+                seg.unlink(missing_ok=True)
+            concat_txt.unlink(missing_ok=True)
 
     preview_name = ""
     if quality == "preview":
@@ -200,6 +205,7 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
         tl_media.mkdir(parents=True, exist_ok=True)
         preview_name = f"preview_{uuid.uuid4().hex[:8]}.mp4"
         shutil.copy2(out_path, tl_media / preview_name)
+        timeline_store.cleanup_old_timeline_previews(timeline_id, keep_filename=preview_name)
 
     if r2_storage.is_r2_enabled():
         r2_storage.upload_file(
@@ -217,10 +223,6 @@ def _run_cloud_concat(timeline_id: str, task_id: str, quality: str) -> dict[str,
                     category="timeline",
                     entity_id=timeline_id,
                 )
-
-    for seg in seg_paths:
-        seg.unlink(missing_ok=True)
-    concat_txt.unlink(missing_ok=True)
 
     thumb_path: Path | None = None
     size_bytes = 0

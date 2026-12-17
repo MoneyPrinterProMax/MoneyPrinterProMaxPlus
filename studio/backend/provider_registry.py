@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
 import edge_tts
+import httpx
 import jmespath
 import requests
 from edge_tts.submaker import Subtitle
@@ -144,7 +145,7 @@ def _safe_get_response(
                 cur_headers = {
                     k: v
                     for k, v in cur_headers.items()
-                    if k.lower() not in {"authorization", "x-api-key", "api-key", "proxy-authorization"}
+                    if k.lower() not in {"authorization", "x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"}
                 }
             cur_url = next_url
             continue
@@ -553,12 +554,16 @@ def run_custom_llm(
     cfg = prof["config"]
     secrets = prof.get("_raw_secrets") or {}
     timeout = float(request_timeout or cfg.get("timeout_sec") or 120.0)
+    http_client: httpx.Client | None = None
     try:
+        clean_base = _validate_outbound_url(str(cfg["base_url"]), label="base_url", untrusted_hop=False)
+        http_client = httpx.Client(follow_redirects=False, timeout=timeout)
         client = OpenAI(
             api_key=str(secrets.get("api_key") or "sk-none"),
-            base_url=str(cfg["base_url"]),
+            base_url=clean_base,
             default_headers=cfg.get("extra_headers") or None,
             timeout=timeout,
+            http_client=http_client,
         )
         completion = client.chat.completions.create(
             model=str(cfg.get("default_model") or "gpt-4o-mini"),
@@ -571,6 +576,9 @@ def run_custom_llm(
         return content or f"Error: [{provider_id}] returned empty content"
     except Exception as exc:
         return f"Error: {exc}"
+    finally:
+        if http_client is not None:
+            http_client.close()
 
 
 def _prepare_start_image_reference(start_image: Path | None) -> tuple[str, str]:
@@ -589,6 +597,31 @@ def _prepare_start_image_reference(start_image: Path | None) -> tuple[str, str]:
     mime = "image/jpeg" if ext in {"jpg", "jpeg"} else f"image/{ext}"
     b64 = base64.b64encode(start_image.read_bytes()).decode("ascii")
     return f"data:{mime};base64,{b64}", ""
+
+
+def download_media_to_path(url: str, dest_path: Path) -> None:
+    """Safely download remote media with SSRF/redirect guards and byte cap."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    dl = _safe_get_response(str(url or "").strip(), stream=True, timeout=(20, 180), untrusted_hop=True)
+    tmp = dest_path.with_suffix(".tmp")
+    written = 0
+    try:
+        with tmp.open("wb") as fh:
+            for chunk in dl.iter_content(chunk_size=1024 * 256):
+                if chunk:
+                    written += len(chunk)
+                    if written > _MAX_MEDIA_DOWNLOAD_BYTES:
+                        raise StudioHttpError(502, "Video tải về vượt quá giới hạn 512 MB", "DOWNLOAD_TOO_LARGE")
+                    fh.write(chunk)
+        if written <= 0:
+            raise StudioHttpError(502, "Tệp video tải về bị rỗng", "EMPTY_GENERATED_VIDEO")
+        os.replace(tmp, dest_path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    finally:
+        if hasattr(dl, "close"):
+            dl.close()
 
 
 def run_custom_video_provider(
@@ -686,25 +719,7 @@ def run_custom_video_provider(
         if not isinstance(video_url, str) or not video_url.strip():
             raise StudioHttpError(502, f"API '{prof['label']}' không trả về URL video", "EMPTY_GENERATED_VIDEO")
 
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        dl = _safe_get_response(video_url.strip(), stream=True, timeout=(20, 180), untrusted_hop=True)
-        tmp = dest_path.with_suffix(".tmp")
-        written = 0
-        try:
-            with tmp.open("wb") as fh:
-                for chunk in dl.iter_content(chunk_size=1024 * 256):
-                    if chunk:
-                        written += len(chunk)
-                        if written > _MAX_MEDIA_DOWNLOAD_BYTES:
-                            raise StudioHttpError(502, "Video tải về vượt quá giới hạn 512 MB", "DOWNLOAD_TOO_LARGE")
-                        fh.write(chunk)
-            os.replace(tmp, dest_path)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
-        finally:
-            if hasattr(dl, "close"):
-                dl.close()
+        download_media_to_path(video_url.strip(), dest_path)
     finally:
         if tmp_r2_key:
             r2_storage.delete_object(tmp_r2_key)
@@ -876,23 +891,10 @@ def hydrate_builtin_settings_into_config() -> None:
         return
     if not isinstance(parsed, dict):
         return
-    section_map = {
-        "app": lambda: config.app,
-        "azure": lambda: config.azure,
-        "siliconflow": lambda: config.siliconflow,
-        "minimax_tts": lambda: config.minimax_tts,
-        "elevenlabs": lambda: config.elevenlabs,
-        "chatterbox": lambda: config.chatterbox,
-        "kokoro": lambda: config.kokoro,
-        "fish_audio": lambda: config.fish_audio,
-        "voxcpm": lambda: config.voxcpm,
-        "ui": lambda: config.ui,
-        "diagnostics": lambda: config.diagnostics,
-        "whisper": lambda: config._cfg.setdefault("whisper", config.whisper),
-        "proxy": lambda: config._cfg.setdefault("proxy", config.proxy),
-    }
+    from studio.backend.routers.settings import _EDITABLE_SECTIONS
+
     for sec_name, changes in parsed.items():
-        getter = section_map.get(sec_name)
+        getter = _EDITABLE_SECTIONS.get(sec_name)
         if getter is None or not isinstance(changes, dict):
             continue
         sec_obj = getter()
@@ -903,6 +905,8 @@ def hydrate_builtin_settings_into_config() -> None:
 
 def purge_legacy_flowkit_providers() -> int:
     """Remove legacy flowkit profiles and reset timelines/projects referencing flowkit or useapi_flow to manual."""
+    from studio.backend import project_store
+
     removed_ids: set[str] = set()
     now = time.time()
     with db.connect_db(write=True) as conn:
@@ -910,6 +914,11 @@ def purge_legacy_flowkit_providers() -> int:
         removed_ids = {str(r["id"]) for r in rows}
         if removed_ids:
             conn.execute("DELETE FROM provider_profiles WHERE adapter = 'flowkit'")
+        marker = conn.execute(
+            "SELECT 1 FROM kv_documents WHERE namespace = 'settings' AND doc_key = 'flowkit_purged_v1'"
+        ).fetchone()
+        if not removed_ids and marker is not None:
+            return 0
 
         stale_ids = removed_ids | {"useapi_flow"}
         tl_rows = conn.execute(
@@ -926,32 +935,32 @@ def purge_legacy_flowkit_providers() -> int:
                     "UPDATE kv_documents SET payload_json = ?, updated_at = ? WHERE namespace = 'timelines' AND doc_key = ?",
                     (json.dumps(doc, ensure_ascii=False, separators=(",", ":")), now, str(row["doc_key"])),
                 )
+        conn.execute(
+            """
+            INSERT INTO kv_documents (namespace, doc_key, payload_json, updated_at)
+            VALUES ('settings', 'flowkit_purged_v1', '1', ?)
+            ON CONFLICT(namespace, doc_key) DO UPDATE SET updated_at = excluded.updated_at
+            """,
+            (now,),
+        )
 
-        proj_row = conn.execute(
-            "SELECT payload_json FROM kv_documents WHERE namespace = 'projects' AND doc_key = 'store'"
-        ).fetchone()
-        if proj_row is not None:
-            try:
-                store = json.loads(proj_row["payload_json"])
-            except ValueError:
-                store = None
-            if isinstance(store, dict):
-                raw_projects = store.get("projects")
-                items = (
-                    raw_projects.values()
-                    if isinstance(raw_projects, dict)
-                    else (raw_projects if isinstance(raw_projects, list) else [])
-                )
-                changed = False
-                for proj in items:
-                    if isinstance(proj, dict) and str(proj.get("default_video_generator") or "").strip().lower() in stale_ids:
-                        proj["default_video_generator"] = "manual"
-                        changed = True
-                if changed:
-                    conn.execute(
-                        "UPDATE kv_documents SET payload_json = ?, updated_at = ? WHERE namespace = 'projects' AND doc_key = 'store'",
-                        (json.dumps(store, ensure_ascii=False, separators=(",", ":")), now),
-                    )
+    stale_ids = removed_ids | {"useapi_flow"}
+    proj_path = project_store._db_path()
+    with project_store._db_lock(proj_path):
+        store = project_store._read_locked(proj_path)
+        raw_projects = store.get("projects")
+        items = (
+            raw_projects.values()
+            if isinstance(raw_projects, dict)
+            else (raw_projects if isinstance(raw_projects, list) else [])
+        )
+        changed = False
+        for proj in items:
+            if isinstance(proj, dict) and str(proj.get("default_video_generator") or "").strip().lower() in stale_ids:
+                proj["default_video_generator"] = "manual"
+                changed = True
+        if changed:
+            project_store._write_locked(proj_path, store)
 
     if removed_ids:
         clear_catalog_cache()

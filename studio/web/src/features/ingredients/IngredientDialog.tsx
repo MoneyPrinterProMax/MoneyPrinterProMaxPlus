@@ -100,6 +100,7 @@ export function IngredientDialog({
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const pendingImagesRef = useRef<typeof pendingImages>([]);
+  const seededIngKeyRef = useRef("");
   pendingImagesRef.current = pendingImages;
 
   useEffect(() => {
@@ -124,12 +125,21 @@ export function IngredientDialog({
 
   useEffect(() => {
     if (!open) {
+      seededIngKeyRef.current = "";
       setPendingImages((prev) => {
         for (const item of prev) URL.revokeObjectURL(item.previewUrl);
         return [];
       });
       return;
     }
+    const seedKey = ingredient ? `edit:${ingredient.id}` : "create";
+    if (seededIngKeyRef.current === seedKey) {
+      if (ingredient && ingredient.reference_assets.length !== assets.length) {
+        setAssets(ingredient.reference_assets);
+      }
+      return;
+    }
+    seededIngKeyRef.current = seedKey;
     if (ingredient) {
       setName(ingredient.name);
       setTag(ingredient.tag);
@@ -160,7 +170,7 @@ export function IngredientDialog({
     setLockToPrimary(true);
     setGeneratingAi(false);
     setCopiedPrompt(false);
-  }, [open, ingredient, defaultAspect]);
+  }, [open, ingredient, defaultAspect, assets.length]);
 
   const voiceOptions: DropdownOption<string>[] = [
     { value: "", label: "Theo cấu hình dự án" },
@@ -180,15 +190,14 @@ export function IngredientDialog({
     if (files.length === 0) return;
 
     if (!ingredient) {
-      setPendingImages((prev) => {
-        const remainingSlots = Math.max(0, 8 - prev.length);
-        const added = files.slice(0, remainingSlots).map((file, idx) => ({
-          id: `pick-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
-          file,
-          previewUrl: URL.createObjectURL(file),
-        }));
-        return [...prev, ...added];
-      });
+      const remainingSlots = Math.max(0, 8 - pendingImagesRef.current.length);
+      if (remainingSlots <= 0) return;
+      const added = files.slice(0, remainingSlots).map((file, idx) => ({
+        id: `pick-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        previewUrl: URL.createObjectURL(file),
+      }));
+      setPendingImages((prev) => [...prev, ...added]);
       return;
     }
 

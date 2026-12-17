@@ -5,11 +5,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import json
 import re
 import secrets
-import subprocess
-import sys
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -487,18 +484,24 @@ def set_youtube_video_thumbnail(video_id: str, thumb_path: Path) -> bool:
         return False
     try:
         token = ensure_youtube_access_token()
-        resp = requests.post(
-            "https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
-            params={"videoId": clean_vid, "uploadType": "media"},
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "image/jpeg",
-            },
-            data=thumb_path.read_bytes(),
-            timeout=60,
-            allow_redirects=False,
-        )
-        return 200 <= resp.status_code < 300
+        thumb_bytes = thumb_path.read_bytes()
+        for attempt in range(2):
+            resp = requests.post(
+                "https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
+                params={"videoId": clean_vid, "uploadType": "media"},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "image/jpeg",
+                },
+                data=thumb_bytes,
+                timeout=60,
+                allow_redirects=False,
+            )
+            if resp.status_code == 401 and attempt == 0:
+                token = ensure_youtube_access_token(force_refresh=True)
+                continue
+            return 200 <= resp.status_code < 300
+        return False
     except Exception:
         return False
 
@@ -545,18 +548,25 @@ def upload_to_youtube(
         "status": status_payload,
     }
 
-    init_resp = requests.post(
-        f"{YOUTUBE_UPLOAD_URL}?uploadType=resumable&part=snippet,status",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json; charset=UTF-8",
-            "X-Upload-Content-Length": str(file_size),
-            "X-Upload-Content-Type": "video/mp4",
-        },
-        json=metadata,
-        timeout=30,
-        allow_redirects=False,
-    )
+    init_resp = None
+    for attempt in range(2):
+        init_resp = requests.post(
+            f"{YOUTUBE_UPLOAD_URL}?uploadType=resumable&part=snippet,status",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json; charset=UTF-8",
+                "X-Upload-Content-Length": str(file_size),
+                "X-Upload-Content-Type": "video/mp4",
+            },
+            json=metadata,
+            timeout=30,
+            allow_redirects=False,
+        )
+        if init_resp.status_code == 401 and attempt == 0:
+            token = ensure_youtube_access_token(force_refresh=True)
+            continue
+        break
+    assert init_resp is not None
     if init_resp.status_code not in (200, 201):
         raise RuntimeError(
             f"Không thể khởi tạo phiên upload YouTube: {_extract_error_message(init_resp)}"
@@ -818,64 +828,19 @@ def connect_facebook(
     return social_store.get_public_summary(updated)
 
 
-def _resolve_ffprobe_binary() -> str:
-    ffmpeg_bin = utils.get_ffmpeg_binary()
-    if ffmpeg_bin and ffmpeg_bin != "ffmpeg":
-        candidate = Path(ffmpeg_bin).with_name(
-            "ffprobe.exe" if sys.platform == "win32" else "ffprobe"
-        )
-        if candidate.is_file():
-            return str(candidate)
-    return "ffprobe"
-
-
 def probe_video_stream(file_path: Path) -> tuple[int, int, float]:
-    """Read (width, height, duration_seconds) via ffprobe without raising on probe error."""
-    ffprobe_bin = _resolve_ffprobe_binary()
-    kwargs: dict[str, Any] = {
-        "capture_output": True,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-        "check": False,
-        "timeout": 10,
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    """Read (width, height, duration_seconds) via continuity.probe_media_file without raising."""
+    from studio.backend import continuity
+
     try:
-        res = subprocess.run(
-            [
-                ffprobe_bin,
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_entries",
-                "stream=width,height:format=duration",
-                "-of",
-                "json",
-                str(file_path),
-            ],
-            **kwargs,
+        info = continuity.probe_media_file(file_path)
+        return (
+            int(info.get("width") or 0),
+            int(info.get("height") or 0),
+            float(info.get("duration") or 0.0),
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except Exception:
         return (0, 0, 0.0)
-    if res.returncode != 0:
-        return (0, 0, 0.0)
-    try:
-        parsed = json.loads(res.stdout or "{}")
-    except ValueError:
-        return (0, 0, 0.0)
-    streams = parsed.get("streams") or []
-    stream0 = streams[0] if streams and isinstance(streams[0], dict) else {}
-    fmt = parsed.get("format") if isinstance(parsed.get("format"), dict) else {}
-    try:
-        width = int(stream0.get("width") or 0)
-        height = int(stream0.get("height") or 0)
-        duration = float(fmt.get("duration") or 0.0)
-    except (TypeError, ValueError):
-        return (0, 0, 0.0)
-    return (width, height, duration)
 
 
 def resolve_facebook_mode(
@@ -1320,13 +1285,20 @@ def _fetch_youtube_analytics(
         "videos": [],
         "analytics_warning": "",
     }
+    def _yt_get_with_refresh(url: str, *, params: dict[str, str], timeout: int) -> Any:
+        nonlocal token, headers
+        resp = requests.get(url, params=params, headers=headers, timeout=timeout, allow_redirects=False)
+        if resp.status_code == 401:
+            token = ensure_youtube_access_token(force_refresh=True)
+            headers = {"Authorization": f"Bearer {token}"}
+            resp = requests.get(url, params=params, headers=headers, timeout=timeout, allow_redirects=False)
+        return resp
+
     try:
-        ch_resp = requests.get(
+        ch_resp = _yt_get_with_refresh(
             YOUTUBE_CHANNELS_URL,
             params={"part": "snippet,statistics", "mine": "true"},
-            headers=headers,
             timeout=15,
-            allow_redirects=False,
         )
         if ch_resp.status_code == 200:
             items = (ch_resp.json() or {}).get("items") or []
@@ -1351,7 +1323,7 @@ def _fetch_youtube_analytics(
 
     period_video_metrics: dict[str, dict[str, Any]] = {}
     try:
-        ov_resp = requests.get(
+        ov_resp = _yt_get_with_refresh(
             YOUTUBE_ANALYTICS_URL,
             params={
                 "ids": "channel==MINE",
@@ -1363,9 +1335,7 @@ def _fetch_youtube_analytics(
                     "subscribersGained,subscribersLost"
                 ),
             },
-            headers=headers,
             timeout=20,
-            allow_redirects=False,
         )
         if ov_resp.status_code == 200:
             ov = ov_resp.json() or {}
@@ -1398,7 +1368,7 @@ def _fetch_youtube_analytics(
 
     if not out["analytics_warning"]:
         try:
-            vid_rep = requests.get(
+            vid_rep = _yt_get_with_refresh(
                 YOUTUBE_ANALYTICS_URL,
                 params={
                     "ids": "channel==MINE",
@@ -1412,9 +1382,7 @@ def _fetch_youtube_analytics(
                     "sort": "-views",
                     "maxResults": str(limit),
                 },
-                headers=headers,
                 timeout=20,
-                allow_redirects=False,
             )
             if vid_rep.status_code == 200:
                 vp = vid_rep.json() or {}
@@ -1436,7 +1404,7 @@ def _fetch_youtube_analytics(
             pass
 
         try:
-            src_rep = requests.get(
+            src_rep = _yt_get_with_refresh(
                 YOUTUBE_ANALYTICS_URL,
                 params={
                     "ids": "channel==MINE",
@@ -1446,9 +1414,7 @@ def _fetch_youtube_analytics(
                     "metrics": "views,estimatedMinutesWatched",
                     "sort": "-views",
                 },
-                headers=headers,
                 timeout=20,
-                allow_redirects=False,
             )
             if src_rep.status_code == 200:
                 sp = src_rep.json() or {}

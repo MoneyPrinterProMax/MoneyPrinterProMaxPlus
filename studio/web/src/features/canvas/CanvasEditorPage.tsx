@@ -24,7 +24,6 @@ import { AppTabs } from "../../components/ui/AppTabs";
 import {
   type CatalogsResponse,
   cancelFlowGeneration,
-  concatTimelineCloud,
   createTimeline,
   deleteTimeline,
   type FlowExecutionMode,
@@ -151,6 +150,10 @@ export function CanvasEditorPage({
   const [draft, setDraft] = useState<TimelineSequence | null>(null);
   const [history, setHistory] = useState<TimelineSequence[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
+  const historyRef = useRef<TimelineSequence[]>([]);
+  const historyIndexRef = useRef(-1);
+  historyRef.current = history;
+  historyIndexRef.current = historyIndex;
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [activeTool, setActiveTool] = useState<NleTool>("select");
@@ -418,10 +421,15 @@ export function CanvasEditorPage({
                 }),
               };
             });
+            queryClient.setQueryData(["studio-timeline", serverId, seq.id], {
+              timeline: res.timeline,
+            });
           }
           void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
         })
-        .catch(() => {})
+        .catch((err) => {
+          toast.error(err instanceof Error ? err.message : "Không thể lưu thay đổi timeline");
+        })
         .finally(() => {
           if (inflightPersistRef.current === promise) {
             inflightPersistRef.current = null;
@@ -430,7 +438,7 @@ export function CanvasEditorPage({
       inflightPersistRef.current = promise;
       return promise;
     },
-    [queryClient],
+    [queryClient, serverId],
   );
 
   const schedulePersist = useCallback(
@@ -465,22 +473,22 @@ export function CanvasEditorPage({
 
   const commitDraft = useCallback(
     (updater: (prev: TimelineSequence) => TimelineSequence, recordUndo = true) => {
-      setDraft((prev) => {
-        if (!prev) return prev;
-        const next = recalcTimelineDurations(updater(prev));
-        if (recordUndo) {
-          setHistory((h) => {
-            const sliced = h.slice(0, historyIndex + 1);
-            const pushed = pushUndoHistory(sliced, next, 30);
-            setHistoryIndex(pushed.index);
-            return pushed.stack;
-          });
-        }
-        schedulePersist(next);
-        return next;
-      });
+      const prev = draftRef.current;
+      if (!prev) return;
+      const next = recalcTimelineDurations(updater(prev));
+      draftRef.current = next;
+      setDraft(next);
+      if (recordUndo) {
+        const sliced = historyRef.current.slice(0, historyIndexRef.current + 1);
+        const pushed = pushUndoHistory(sliced, next, 30);
+        historyRef.current = pushed.stack;
+        historyIndexRef.current = pushed.index;
+        setHistory(pushed.stack);
+        setHistoryIndex(pushed.index);
+      }
+      schedulePersist(next);
     },
-    [historyIndex, schedulePersist],
+    [schedulePersist],
   );
 
   const handleUndo = useCallback(() => {
@@ -551,6 +559,16 @@ export function CanvasEditorPage({
   // NLE Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        workspaceMode !== "nle" ||
+        fullPreviewOpen ||
+        publishOpen ||
+        previewVideoUrl ||
+        previewThumbUrl ||
+        document.querySelector("dialog[open]")
+      ) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -584,7 +602,19 @@ export function CanvasEditorPage({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selection, currentTimeSec, handleUndo, handleRedo, handleRazorSplit, handleDeleteSelected]);
+  }, [
+    workspaceMode,
+    fullPreviewOpen,
+    publishOpen,
+    previewVideoUrl,
+    previewThumbUrl,
+    selection,
+    currentTimeSec,
+    handleUndo,
+    handleRedo,
+    handleRazorSplit,
+    handleDeleteSelected,
+  ]);
 
   async function handleCreateNewTimeline() {
     try {
@@ -1043,7 +1073,10 @@ export function CanvasEditorPage({
         lastRemoteUpdatedAtRef.current = synced.timeline.updated_at;
         setDraft(synced.timeline);
       }
-      const res = await concatTimelineCloud(renderTarget.id, true);
+      const res = await renderTimeline(renderTarget.id, {
+        render_target: "cloud_fast",
+        wait: true,
+      });
       const refreshed = await fetchTimeline(renderTarget.id, true);
       lastRemoteUpdatedAtRef.current = refreshed.timeline.updated_at;
       setDraft(refreshed.timeline);
@@ -1381,6 +1414,19 @@ export function CanvasEditorPage({
     return (
       <div className="flex flex-1 items-center justify-center bg-background p-8 text-sm text-muted-foreground">
         Đang tải không gian dựng phim...
+      </div>
+    );
+  }
+
+  if (timelinesQuery.isError && !draft) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-background p-8 text-center">
+        <p className="m-0 text-sm font-medium text-destructive-fg">
+          Không tải được danh sách video
+        </p>
+        <AppButton variant="outline" size="sm" onClick={() => void timelinesQuery.refetch()}>
+          Thử lại
+        </AppButton>
       </div>
     );
   }

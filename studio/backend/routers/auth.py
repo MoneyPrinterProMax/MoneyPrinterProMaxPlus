@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import secrets
+import threading
 import time
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any
 
@@ -21,6 +24,45 @@ SESSION_COOKIE_NAME = "studio_session"
 _SESSION_TTL_SECONDS = 30 * 24 * 3600
 _MAX_FAILED_LOGIN_ATTEMPTS = 5
 _LOCKOUT_SECONDS = 15 * 60
+_MAX_THROTTLE_KEYS = 2048
+_LOGIN_IP_THROTTLE: OrderedDict[tuple[str, str], dict[str, float]] = OrderedDict()
+_LOGIN_THROTTLE_LOCK = threading.Lock()
+
+
+def _record_ip_login_failure(username: str, ip: str, now: float) -> float:
+    key = (username, ip)
+    with _LOGIN_THROTTLE_LOCK:
+        entry = _LOGIN_IP_THROTTLE.get(key)
+        if entry is None:
+            entry = {"count": 0.0, "locked_until": 0.0}
+            _LOGIN_IP_THROTTLE[key] = entry
+        else:
+            _LOGIN_IP_THROTTLE.move_to_end(key)
+        if entry["locked_until"] <= now and entry["count"] >= _MAX_FAILED_LOGIN_ATTEMPTS:
+            entry["count"] = 0.0
+        entry["count"] += 1.0
+        if entry["count"] >= _MAX_FAILED_LOGIN_ATTEMPTS:
+            entry["count"] = 0.0
+            entry["locked_until"] = now + _LOCKOUT_SECONDS
+        while len(_LOGIN_IP_THROTTLE) > _MAX_THROTTLE_KEYS:
+            _LOGIN_IP_THROTTLE.popitem(last=False)
+        return entry["locked_until"]
+
+
+def _clear_user_throttle_entries(username: str) -> None:
+    with _LOGIN_THROTTLE_LOCK:
+        for k in [k for k in _LOGIN_IP_THROTTLE if k[0] == username]:
+            _LOGIN_IP_THROTTLE.pop(k, None)
+
+
+def _is_trusted_proxy_peer(peer: str) -> bool:
+    if peer == "testclient":
+        return True
+    try:
+        addr = ipaddress.ip_address(peer.strip().strip("[]"))
+        return addr.is_loopback or addr.is_private or addr.is_link_local
+    except ValueError:
+        return False
 
 
 class LoginRequest(BaseModel):
@@ -183,11 +225,12 @@ def _issue_session(request: Request, response: Response, user_row: dict[str, Any
     sid = f"sess_{uuid.uuid4().hex[:16]}"
     token_version = int(user_row.get("token_version") or 1)
     ua = request.headers.get("user-agent", "")[:240]
-    ip = (
-        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        or (request.client.host if request.client else "")
-    )[:64]
+    ip = client_ip_from_request(request)
     with db.connect_db(write=True) as conn:
+        conn.execute(
+            "DELETE FROM auth_sessions WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)",
+            (now, now - 86400),
+        )
         conn.execute(
             """
             INSERT INTO auth_sessions (
@@ -236,7 +279,7 @@ def authenticate_api_token(raw_token: str) -> dict[str, Any] | None:
     with db.connect_db(write=False) as conn:
         row = conn.execute(
             """
-            SELECT t.id AS token_id, t.kind AS token_kind, t.expires_at, t.revoked_at, u.*
+            SELECT t.id AS token_id, t.kind AS token_kind, t.expires_at, t.revoked_at, t.last_used_at, u.*
             FROM api_tokens t
             JOIN users u ON u.id = t.user_id
             WHERE t.token_hash = ?
@@ -249,16 +292,23 @@ def authenticate_api_token(raw_token: str) -> dict[str, Any] | None:
         return None
     if row["expires_at"] is not None and float(row["expires_at"]) <= now:
         return None
-    with db.connect_db(write=True) as conn:
-        conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (now, row["token_id"]))
+    last_used = row["last_used_at"]
+    if last_used is None or (now - float(last_used)) >= 60.0:
+        with db.connect_db(write=True) as conn:
+            conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (now, row["token_id"]))
     return dict(row)
 
 
 def client_ip_from_request(request: Request) -> str:
-    return (
-        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        or (request.client.host if request.client else "")
-    )[:64]
+    peer = (request.client.host if request.client else "").strip()
+    if _is_trusted_proxy_peer(peer):
+        real_ip = request.headers.get("x-real-ip", "").strip()
+        if real_ip:
+            return real_ip[:64]
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            return xff.split(",")[-1].strip()[:64]
+    return peer[:64]
 
 
 def require_human_approval_session(request: Request) -> str:
@@ -338,25 +388,42 @@ def get_auth_status(request: Request) -> dict[str, Any]:
 
 @router.post("/auth/login")
 def login_with_password(body: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
-    """Authenticate username/password (Argon2id), enforcing 5-attempt lockout and fail-closed 2FA."""
+    """Authenticate username/password (Argon2id), enforcing per-IP 5-attempt lockout and fail-closed 2FA."""
     clean_user = body.username.strip().lower()
+    ip = client_ip_from_request(request) or "local"
     now = time.time()
     with db.connect_db(write=False) as conn:
         row = conn.execute("SELECT * FROM users WHERE username = ?", (clean_user,)).fetchone()
-    if row is None or not bool(row["active"]):
-        security.dummy_verify_password(body.password)
-        raise StudioHttpError(401, "Sai tên đăng nhập hoặc mật khẩu", "INVALID_CREDENTIALS")
-    user_row = dict(row)
-    locked_until = float(user_row.get("locked_until") or 0.0)
-    if locked_until > now:
-        wait_min = max(1, int((locked_until - now + 59) // 60))
+    if row is not None and float(row["locked_until"] or 0.0) <= now and int(row["failed_attempts"] or 0) == 0:
+        _clear_user_throttle_entries(clean_user)
+
+    with _LOGIN_THROTTLE_LOCK:
+        ip_entry = _LOGIN_IP_THROTTLE.get((clean_user, ip))
+        user_has_ip_entry = any(k[0] == clean_user for k in _LOGIN_IP_THROTTLE)
+        ip_locked_until = float(ip_entry["locked_until"]) if ip_entry else 0.0
+    if (
+        ip_locked_until <= now
+        and not user_has_ip_entry
+        and row is not None
+        and float(row["locked_until"] or 0.0) > now
+    ):
+        ip_locked_until = float(row["locked_until"] or 0.0)
+    if ip_locked_until > now:
+        wait_min = max(1, int((ip_locked_until - now + 59) // 60))
         raise StudioHttpError(
             429,
             f"Tài khoản đang bị tạm khóa, vui lòng thử lại sau {wait_min} phút",
             "ACCOUNT_LOCKED",
         )
+
+    if row is None or not bool(row["active"]):
+        security.dummy_verify_password(body.password)
+        _record_ip_login_failure(clean_user, ip, now)
+        raise StudioHttpError(401, "Sai tên đăng nhập hoặc mật khẩu", "INVALID_CREDENTIALS")
+    user_row = dict(row)
     # Run Argon2id verification outside the SQLite write transaction to avoid blocking writers.
     if not security.verify_password(body.password, str(user_row["password_hash"])):
+        _record_ip_login_failure(clean_user, ip, now)
         with db.connect_db(write=True) as conn:
             conn.execute(
                 """
@@ -369,11 +436,18 @@ def login_with_password(body: LoginRequest, request: Request, response: Response
                 (_MAX_FAILED_LOGIN_ATTEMPTS, _MAX_FAILED_LOGIN_ATTEMPTS, now + _LOCKOUT_SECONDS, now, user_row["id"]),
             )
         raise StudioHttpError(401, "Sai tên đăng nhập hoặc mật khẩu", "INVALID_CREDENTIALS")
-    with db.connect_db(write=True) as conn:
-        conn.execute(
-            "UPDATE users SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?",
-            (now, user_row["id"]),
+    with _LOGIN_THROTTLE_LOCK:
+        _LOGIN_IP_THROTTLE.pop((clean_user, ip), None)
+        other_locked = any(
+            k[0] == clean_user and float(v.get("locked_until") or 0.0) > now
+            for k, v in _LOGIN_IP_THROTTLE.items()
         )
+    if not other_locked:
+        with db.connect_db(write=True) as conn:
+            conn.execute(
+                "UPDATE users SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?",
+                (now, user_row["id"]),
+            )
 
     has_totp = bool(user_row.get("totp_enabled_at"))
     has_passkey = int(user_row.get("passkey_count") or 0) > 0

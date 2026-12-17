@@ -1604,7 +1604,7 @@ def _sync_flow_inbox_locked(
         )
         a1_cursor = round(start_sec + beat_dur, 3)
 
-    new_a2 = list(tl.get("a2_clips") or [])
+    bgm_clip: dict[str, Any] | None = None
     if bgm_candidates:
         best_bgm = _pick_preferred_take(bgm_candidates)
         bgm_probe = continuity.probe_media_file(best_bgm)
@@ -1621,8 +1621,6 @@ def _sync_flow_inbox_locked(
             "fade_out": 1.2,
             "loop": True,
         }
-        other_a2 = [c for c in new_a2 if c.get("source_type") != "flow_inbox"]
-        new_a2 = [bgm_clip, *other_a2]
 
     with timeline_store._timeline_lock(timeline_id):
         tl = timeline_store._read_timeline_locked(timeline_id)
@@ -1645,7 +1643,10 @@ def _sync_flow_inbox_locked(
         elif updated_slots and not has_any_vo:
             tl["a1_clips"] = []
             tl["t1_items"] = []
-        tl["a2_clips"] = new_a2
+        if bgm_clip is not None:
+            live_a2 = list(tl.get("a2_clips") or [])
+            other_a2 = [c for c in live_a2 if c.get("source_type") != "flow_inbox"]
+            tl["a2_clips"] = [bgm_clip, *other_a2]
         tl["updated_at"] = time.time()
         timeline_store._write_timeline_locked(timeline_id, tl)
         shotlist_path = write_flow_shotlist_markdown(tl, inbox_dir)

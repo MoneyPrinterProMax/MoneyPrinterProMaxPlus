@@ -106,6 +106,16 @@ class AsgiRequester:
         raise McpToolError("Local file download is only available over stdio transport")
 
 
+def _request_owner_key(request: Request) -> str:
+    user = getattr(request.state, "auth_user", None)
+    if isinstance(user, dict):
+        if user.get("token_id"):
+            return f"tok:{user['token_id']}"
+        if user.get("id"):
+            return f"usr:{user['id']}"
+    return str(getattr(request.state, "auth_kind", "") or "anon")
+
+
 def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
     """Build router serving Streamable HTTP MCP and live session telemetry."""
     router = APIRouter(tags=["MCP"])
@@ -158,9 +168,10 @@ def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
 
         info = inspect_jsonrpc_activity(payload)
         incoming_sid = request.headers.get("mcp-session-id", "").strip()
+        owner_key = _request_owner_key(request)
         response_headers = {"Cache-Control": "no-store"}
         if info["has_initialize"]:
-            sid = incoming_sid or generate_mcp_session_id("http")
+            sid = generate_mcp_session_id("http")
             mcp_session_registry.register_or_touch(
                 session_id=sid,
                 transport="http",
@@ -169,21 +180,52 @@ def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
                 protocol_version=info["protocol_version"],
                 activity=info["activity"] or "initialize",
                 call_delta=info["tool_call_count"],
+                owner_key=owner_key,
             )
             response_headers["Mcp-Session-Id"] = sid
+        elif incoming_sid:
+            if not mcp_session_registry.check_owner(incoming_sid, owner_key):
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "code": "FORBIDDEN_MCP_SESSION",
+                        "message": "MCP session belongs to another token",
+                    },
+                    headers=response_headers,
+                )
+            if mcp_session_registry.has_session(incoming_sid):
+                sid = incoming_sid
+                mcp_session_registry.register_or_touch(
+                    session_id=sid,
+                    transport="http",
+                    client_name="",
+                    activity=info["activity"],
+                    call_delta=info["tool_call_count"],
+                    owner_key=owner_key,
+                )
+                response_headers["Mcp-Session-Id"] = sid
+            else:
+                sid = f"http-stateless-{owner_key}"
+                mcp_session_registry.register_or_touch(
+                    session_id=sid,
+                    transport="http",
+                    client_name="mcp-http-client",
+                    activity=info["activity"],
+                    call_delta=info["tool_call_count"],
+                    owner_key=owner_key,
+                )
         else:
-            sid = incoming_sid or "http-stateless"
+            sid = f"http-stateless-{owner_key}"
             mcp_session_registry.register_or_touch(
                 session_id=sid,
                 transport="http",
-                client_name="" if incoming_sid else "mcp-http-client",
+                client_name="mcp-http-client",
                 activity=info["activity"],
                 call_delta=info["tool_call_count"],
+                owner_key=owner_key,
             )
-            if incoming_sid:
-                response_headers["Mcp-Session-Id"] = incoming_sid
 
-        resolved_client_name = info["client_name"] or ("" if incoming_sid else "mcp-http-client")
+        resolved_client_name = info["client_name"] or ("" if sid == incoming_sid else "mcp-http-client")
 
         def _http_event_sink(evt: dict[str, Any]) -> None:
             mcp_session_registry.record_event(
@@ -226,7 +268,17 @@ def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
         if origin_err is not None:
             return origin_err
         incoming_sid = request.headers.get("mcp-session-id", "").strip()
+        owner_key = _request_owner_key(request)
         if incoming_sid:
+            if not mcp_session_registry.check_owner(incoming_sid, owner_key):
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "code": "FORBIDDEN_MCP_SESSION",
+                        "message": "MCP session belongs to another token",
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
             mcp_session_registry.disconnect(incoming_sid)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
@@ -236,10 +288,19 @@ def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
         router.add_api_route(route_path, _handle_delete, methods=["DELETE"])
 
     @router.post("/api/studio/mcp/sessions/heartbeat")
-    def report_mcp_heartbeat(body: McpHeartbeatRequest) -> dict[str, bool]:
+    def report_mcp_heartbeat(body: McpHeartbeatRequest, request: Request) -> Response:
+        owner_key = _request_owner_key(request)
+        if not mcp_session_registry.check_owner(body.session_id, owner_key):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "code": "FORBIDDEN_MCP_SESSION",
+                    "message": "MCP session belongs to another token",
+                },
+            )
         if body.event == "disconnect":
             mcp_session_registry.disconnect(body.session_id)
-            return {"ok": True}
+            return JSONResponse(content={"ok": True})
         mcp_session_registry.register_or_touch(
             session_id=body.session_id,
             transport="stdio" if body.transport != "http" else "http",
@@ -248,11 +309,21 @@ def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
             protocol_version=body.protocol_version,
             activity=body.activity,
             call_delta=1 if body.event == "tool_call" else 0,
+            owner_key=owner_key,
         )
-        return {"ok": True}
+        return JSONResponse(content={"ok": True})
 
     @router.post("/api/studio/mcp/events")
-    def post_mcp_event(body: McpActivityEventRequest) -> dict[str, Any]:
+    def post_mcp_event(body: McpActivityEventRequest, request: Request) -> Response:
+        owner_key = _request_owner_key(request)
+        if not mcp_session_registry.check_owner(body.session_id, owner_key):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "code": "FORBIDDEN_MCP_SESSION",
+                    "message": "MCP session belongs to another token",
+                },
+            )
         evt = mcp_session_registry.record_event(
             session_id=body.session_id,
             transport="stdio" if body.transport != "http" else "http",
@@ -266,7 +337,7 @@ def create_mcp_router(allowed_origins: list[str]) -> APIRouter:
             task_id=body.task_id,
             progress_pct=body.progress_pct,
         )
-        return {"ok": True, "event": evt}
+        return JSONResponse(content={"ok": True, "event": evt})
 
     @router.get("/api/studio/mcp/events")
     def get_mcp_events(

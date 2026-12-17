@@ -95,7 +95,6 @@ export const VI = {
   subtitleSample: "Mẫu phụ đề",
   saveSettingsBtn: "Lưu cấu hình",
   testLlmBtn: "Kiểm tra kết nối",
-  pickFolderBtn: "Chọn thư mục",
   llmTab: "Mô hình AI",
   ttsTab: "Giọng đọc & Nguồn",
   socialTab: "Đăng tải",

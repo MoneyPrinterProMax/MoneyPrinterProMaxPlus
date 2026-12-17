@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import base64
 import mimetypes
-import os
-import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -147,27 +145,7 @@ def _aspect_enum(aspect: str) -> VideoAspect:
 
 
 def _download_url_to_file(url: str, dest_path: Path) -> None:
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".flowgen-", suffix=".tmp", dir=str(dest_path.parent))
-    tmp_path = Path(tmp_name)
-    os.close(fd)
-    try:
-        resp = requests.get(
-            url,
-            stream=True,
-            timeout=(20, 180),
-            proxies=config.proxy,
-        )
-        resp.raise_for_status()
-        with tmp_path.open("wb") as handle:
-            for chunk in resp.iter_content(chunk_size=1024 * 256):
-                if chunk:
-                    handle.write(chunk)
-        if tmp_path.stat().st_size <= 0:
-            raise StudioHttpError(502, "Tệp video tải về bị rỗng", "EMPTY_GENERATED_VIDEO")
-        os.replace(tmp_path, dest_path)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    provider_registry.download_media_to_path(url, dest_path)
 
 
 def _candidate_ingredient_ids(tl: dict[str, Any], slot: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -385,14 +363,31 @@ def _extract_interaction_video_bytes(
                 return dl
         except Exception:
             pass
+        from studio.backend import social_publishers
+
+        safe_uri = social_publishers._assert_pinned_https_url(
+            uri, ("googleapis.com",), "GEMINI_INVALID_VIDEO_URI"
+        )
         resp = requests.get(
-            uri,
+            safe_uri,
             headers={"x-goog-api-key": api_key},
-            allow_redirects=True,
+            allow_redirects=False,
+            stream=True,
             timeout=120.0,
         )
-        resp.raise_for_status()
-        return resp.content
+        try:
+            resp.raise_for_status()
+            buf = bytearray()
+            for chunk in resp.iter_content(chunk_size=1024 * 256):
+                if chunk:
+                    buf.extend(chunk)
+                    if len(buf) > provider_registry._MAX_MEDIA_DOWNLOAD_BYTES:
+                        raise StudioHttpError(
+                            502, "Video tải về vượt quá giới hạn 512 MB", "DOWNLOAD_TOO_LARGE"
+                        )
+            return bytes(buf)
+        finally:
+            resp.close()
     return b""
 
 

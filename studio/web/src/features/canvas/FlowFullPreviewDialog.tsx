@@ -30,6 +30,7 @@ export function FlowFullPreviewDialog({
   const [playing, setPlaying] = useState(true);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const loadedSlotKeyRef = useRef("");
 
   const activeSlot = slots[activeIndex] ?? slots[0];
   const videoSrc =
@@ -42,6 +43,7 @@ export function FlowFullPreviewDialog({
 
   useEffect(() => {
     if (!open) {
+      loadedSlotKeyRef.current = "";
       setPlaying(false);
       videoRef.current?.pause();
       audioRef.current?.pause();
@@ -61,27 +63,33 @@ export function FlowFullPreviewDialog({
     if (!open || !activeSlot) return;
     const vid = videoRef.current;
     const aud = audioRef.current;
+    const slotKey = `${open}:${activeIndex}:${videoSrc}:${audioSrc}`;
+    const isNewSlot = loadedSlotKeyRef.current !== slotKey;
 
     if (vid && !isImageClip) {
       vid.muted = Boolean(audioSrc);
       vid.playbackRate = activeSpeed;
     }
 
+    if (isNewSlot) {
+      loadedSlotKeyRef.current = slotKey;
+      if (vid && !isImageClip) vid.currentTime = 0;
+      if (aud && audioSrc) aud.currentTime = 0;
+    }
+
     if (playing) {
       if (vid && !isImageClip) {
-        vid.currentTime = 0;
         vid.playbackRate = activeSpeed;
         void vid.play().catch(() => {});
       }
       if (aud && audioSrc) {
-        aud.currentTime = 0;
         void aud.play().catch(() => {});
       }
     } else {
       vid?.pause();
       aud?.pause();
     }
-  }, [open, playing, audioSrc, activeSlot, isImageClip, activeSpeed]);
+  }, [open, playing, activeIndex, videoSrc, audioSrc, activeSlot, isImageClip, activeSpeed]);
 
   // Fallback timer when slot has image or missing video (no <video onEnded>).
   useEffect(() => {

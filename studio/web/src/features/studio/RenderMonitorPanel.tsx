@@ -16,6 +16,7 @@ import {
 } from "../../shared/api";
 import { VI } from "../../shared/i18n";
 import {
+  downloadMediaFile,
   getBackendInfo,
   isTauriRuntime,
   openPathInExplorer,
@@ -344,8 +345,13 @@ export function RenderMonitorPanel({
               size="sm"
               fullWidth
               iconLeft={<Download className="size-3.5" />}
-              href={downloadUrl}
-              download
+              onClick={() => {
+                void downloadMediaFile(downloadUrl, `${activeTaskId || "video"}.mp4`).catch(
+                  (err) => {
+                    toast.error(err instanceof Error ? err.message : "Tải video thất bại");
+                  },
+                );
+              }}
             >
               {VI.downloadVideoBtn}
             </AppButton>

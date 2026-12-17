@@ -192,10 +192,12 @@ export function FlowNodeCanvas({
     [slots, selectedSlotIdx],
   );
 
+  const seededSlotKeyRef = useRef("");
   const prevTimelineIdRef = useRef(timeline.id);
   useEffect(() => {
     if (prevTimelineIdRef.current !== timeline.id) {
       prevTimelineIdRef.current = timeline.id;
+      seededSlotKeyRef.current = "";
       setDragPositions({});
       setSelectedSlotIdx(null);
     }
@@ -237,7 +239,13 @@ export function FlowNodeCanvas({
     return () => window.clearTimeout(timer);
   }, [confirmDeleteSlot]);
   useEffect(() => {
-    if (!selectedSlot) return;
+    if (!selectedSlot) {
+      seededSlotKeyRef.current = "";
+      return;
+    }
+    const seedKey = `${timeline.id}:${selectedSlot.slot_index}`;
+    if (seededSlotKeyRef.current === seedKey) return;
+    seededSlotKeyRef.current = seedKey;
     setEditTitle(selectedSlot.title_vi);
     setEditVo(selectedSlot.voiceover_vi);
     setEditPrompt(selectedSlot.veo_prompt_en);
@@ -251,19 +259,7 @@ export function FlowNodeCanvas({
     setEditStartAssetId(selectedSlot.start_asset_id ?? "");
     setEditEndAssetId(selectedSlot.end_asset_id ?? "");
     setEditTags(selectedSlot.ingredient_tags ?? []);
-  }, [
-    selectedSlot,
-    selectedSlot?.slot_index,
-    selectedSlot?.title_vi,
-    selectedSlot?.voiceover_vi,
-    selectedSlot?.veo_prompt_en,
-    selectedSlot?.flow_mode,
-    selectedSlot?.camera_motion,
-    selectedSlot?.target_speed,
-    selectedSlot?.start_asset_id,
-    selectedSlot?.end_asset_id,
-    selectedSlot?.ingredient_tags,
-  ]);
+  }, [selectedSlot, timeline.id]);
 
   const isLegacyRootOffset = useMemo(
     () =>

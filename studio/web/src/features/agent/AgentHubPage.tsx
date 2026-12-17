@@ -232,7 +232,22 @@ export function AgentHubPage({
         ) : null}
 
         <AppCard noPadding>
-          {visibleCount === 0 ? (
+          {eventsQuery.isError && timelinesQuery.isError && tasksQuery.isError ? (
+            <div className="flex items-center justify-between gap-3 px-3.5 py-3 text-xs text-destructive-fg">
+              <span>Không tải được dữ liệu Agent Hub</span>
+              <AppButton
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  void eventsQuery.refetch();
+                  void timelinesQuery.refetch();
+                  void tasksQuery.refetch();
+                }}
+              >
+                Thử lại
+              </AppButton>
+            </div>
+          ) : visibleCount === 0 ? (
             <div className="flex items-center justify-between gap-3 px-3.5 py-3 text-xs text-muted-foreground">
               <span>Chưa có hoạt động</span>
               <AppButton

@@ -37,6 +37,7 @@ RUN uv sync --frozen --no-dev --python 3.12
 
 ENV MPT_HOME=/data \
     PYTHONPATH=/app \
+    STUDIO_ENV=production \
     STUDIO_ROLE=gateway \
     STUDIO_REQUIRE_AUTH=1 \
     STUDIO_DB_PATH=/data/studio.db \

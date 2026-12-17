@@ -335,8 +335,14 @@ def _path_to_image_bytes(file_path: Path, frame: str = "first") -> tuple[bytes, 
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
+        is_last = str(frame).strip().lower() == "last"
+        dur = float(continuity.probe_media_file(file_path).get("duration") or 0.0) if is_last else 0.0
         ok = continuity.extract_video_frame(
-            file_path, tmp_path, at_end=(str(frame).lower() == "last"), scale_max_width=1440
+            file_path,
+            tmp_path,
+            seek_sec=max(0.0, dur - 0.12) if is_last else 0.0,
+            try_sseof=is_last,
+            scale_max_width=1440,
         )
         if not ok or not tmp_path.is_file() or tmp_path.stat().st_size <= 0:
             raise StudioHttpError(400, f"Không trích được khung hình từ '{file_path.name}'", "FRAME_EXTRACT_FAILED")

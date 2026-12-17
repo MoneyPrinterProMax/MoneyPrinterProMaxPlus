@@ -326,7 +326,6 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "video_aspect": {
                     "type": "string",
                     "enum": ["9:16", "16:9", "1:1"],
-                    "default": "9:16",
                 },
                 "video_source": {"type": "string", "default": ""},
                 "local_files": {
@@ -342,23 +341,21 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "video_transition_mode": {
                     "type": "string",
                     "enum": ["None", "Shuffle", "FadeIn", "FadeOut", "SlideIn", "SlideOut", "ZoomIn", "ZoomOut"],
-                    "default": "None",
                 },
                 "image_motion": {
                     "type": "string",
                     "enum": ["static", "zoom"],
-                    "default": "zoom",
                 },
-                "video_clip_duration": {"type": "integer", "minimum": 1, "maximum": 15, "default": 5},
+                "video_clip_duration": {"type": "integer", "minimum": 1, "maximum": 15},
                 "video_count": {"type": "integer", "minimum": 1, "maximum": 5, "default": 1},
                 "paragraph_number": {"type": "integer", "minimum": 1, "maximum": 10, "default": 1},
                 "voice_name": {"type": "string", "default": ""},
-                "voice_rate": {"type": "number", "minimum": 0.5, "maximum": 2.0, "default": 1.0},
-                "voice_volume": {"type": "number", "minimum": 0.0, "maximum": 2.0, "default": 1.0},
-                "bgm_type": {"type": "string", "default": "random"},
+                "voice_rate": {"type": "number", "minimum": 0.5, "maximum": 2.0},
+                "voice_volume": {"type": "number", "minimum": 0.0, "maximum": 2.0},
+                "bgm_type": {"type": "string"},
                 "bgm_file": {"type": "string", "default": ""},
-                "bgm_volume": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.2},
-                "subtitle_enabled": {"type": "boolean", "default": True},
+                "bgm_volume": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                "subtitle_enabled": {"type": "boolean"},
                 "subtitle_position": {"type": "string", "default": ""},
                 "subtitle_display_mode": {
                     "type": "string",
@@ -1970,8 +1967,11 @@ async def _handle_stage_publish_draft(
 async def _handle_get_social_analytics(
     requester: StudioRequester, args: dict[str, Any]
 ) -> dict[str, Any]:
-    days = int(args.get("days") if args.get("days") is not None else 28)
-    limit = int(args.get("limit") if args.get("limit") is not None else 20)
+    try:
+        days = int(args.get("days") if args.get("days") is not None else 28)
+        limit = int(args.get("limit") if args.get("limit") is not None else 20)
+    except (TypeError, ValueError) as exc:
+        raise McpToolError("days and limit must be integers") from exc
     raw_platforms = args.get("platforms")
     if isinstance(raw_platforms, list) and raw_platforms:
         platforms = ",".join(
@@ -2398,7 +2398,7 @@ async def _handle_generate_flow_scenes(
         slots = tl.get("flow_slots") or []
         if not any(isinstance(s, dict) and s.get("status") == "generating" for s in slots):
             return latest
-    return latest
+    return {**latest, "timed_out": True}
 
 
 async def _handle_generate_thumbnail(
@@ -2548,16 +2548,16 @@ async def _handle_upload_local_file(requester: StudioRequester, args: dict[str, 
     if not raw_path:
         raise McpToolError("file_path is required")
     kind = str(args.get("kind") or "video_material").strip().lower()
-    if kind not in {"video_material", "bgm", "ingredient_asset", "flow_inbox"}:
+    if kind not in {"video_material", "bgm", "ingredient_asset", "flow_inbox", "timeline_thumbnail"}:
         raise McpToolError(
-            "kind must be 'video_material', 'bgm', 'ingredient_asset', or 'flow_inbox'"
+            "kind must be 'video_material', 'bgm', 'ingredient_asset', 'flow_inbox', or 'timeline_thumbnail'"
         )
     ingredient_id = str(args.get("ingredient_id") or "").strip()
     if kind == "ingredient_asset" and not ingredient_id:
         raise McpToolError("ingredient_id is required when kind='ingredient_asset'")
     timeline_id = str(args.get("timeline_id") or "").strip()
-    if kind == "flow_inbox" and not timeline_id:
-        raise McpToolError("timeline_id is required when kind='flow_inbox'")
+    if kind in {"flow_inbox", "timeline_thumbnail"} and not timeline_id:
+        raise McpToolError(f"timeline_id is required when kind='{kind}'")
 
     try:
         resolved = Path(raw_path).expanduser().resolve()
@@ -2741,6 +2741,8 @@ async def _handle_export_ingredient_asset(
         if target is None:
             raise McpToolError(f"Asset not found: {req_aid}")
         media_path = str(target.get("media_url") or "").split("?", 1)[0]
+        if not media_path:
+            raise McpToolError(f"Asset '{target['id']}' has no media_url")
         filename = str(target.get("filename") or f"{target['id']}.png")
         meta = {"ingredient_id": iid, "asset_id": target["id"], "stage_label": target.get("stage_label", "")}
     elif tl_id:
@@ -2749,9 +2751,9 @@ async def _handle_export_ingredient_asset(
         tl_resp = await requester.request_json("GET", f"/api/studio/timelines/{quote(tl_id, safe='')}", query={"audit": True})
         tl = tl_resp.get("timeline") or {}
         v1 = tl.get("v1_clips") or []
-        clip = next((c for c in v1 if c["id"] == clip_id), v1[-1] if v1 else None)
+        clip = next((c for c in v1 if c["id"] == clip_id), None) if clip_id else (v1[-1] if v1 else None)
         if clip is None:
-            raise McpToolError("Timeline has no clips to export frame from")
+            raise McpToolError(f"Clip not found: {clip_id}" if clip_id else "Timeline has no clips to export frame from")
         raw_url = str(clip.get("first_frame_url" if frame == "first" else "last_frame_url") or "")
         if not raw_url:
             raise McpToolError(f"No {frame} boundary frame available for clip {clip['id']}")
@@ -2762,6 +2764,8 @@ async def _handle_export_ingredient_asset(
         raise McpToolError("Provide either ingredient_id or timeline_id")
 
     safe_name = Path(filename).name
+    if not safe_name or safe_name in {".", ".."}:
+        raise McpToolError("Invalid export filename")
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / safe_name
     part = out_dir / f".{safe_name}.{os.getpid()}.part"
