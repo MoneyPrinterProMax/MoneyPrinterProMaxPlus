@@ -594,12 +594,12 @@ def test_schedule_validation_and_native_yt_fb_payloads(
         social_publishers.parse_and_validate_scheduled_at(far)
     assert far_err.value.code == "SCHEDULE_TIME_OUT_OF_RANGE"
 
-    good_dt = datetime.now(tz=timezone.utc) + timedelta(hours=3)
+    good_dt = (datetime.now(tz=timezone.utc) + timedelta(hours=3)).replace(microsecond=800_000)
     good_iso, good_ts = social_publishers.parse_and_validate_scheduled_at(
         good_dt.isoformat()
     )
     assert good_iso.endswith("Z")
-    assert abs(good_ts - int(round(good_dt.timestamp()))) <= 1
+    assert good_ts == int(good_dt.replace(microsecond=0).timestamp())
 
     # YouTube native publishAt uses privacyStatus=private + publishAt + containsSyntheticMedia.
     video_path = isolated_social_env / "sched.mp4"
@@ -682,8 +682,126 @@ def test_schedule_validation_and_native_yt_fb_payloads(
     )
     assert fb_res["video_state"] == "SCHEDULED"
     assert fb_res["scheduled_at"] == good_iso
+    assert fb_res["ai_label_applied"] is True
     assert fb_finish["video_state"] == "SCHEDULED"
     assert fb_finish["scheduled_publish_time"] == str(good_ts)
+    assert fb_finish["is_ai_generated"] == "true"
+
+
+def test_facebook_reels_ai_label_fallback_and_auto_thumbnail_upload(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(social_publishers, "_FB_THUMB_RETRY_DELAYS_SEC", (0.0,))
+    monkeypatch.setattr(social_publishers, "probe_video_stream", lambda _p: (1080, 1920, 24.0))
+
+    # Part A: Fallback retry drops is_ai_generated when Meta rejects the field.
+    video_path = isolated_social_env / "fb_ai.mp4"
+    video_path.write_bytes(b"01234567")
+    finish_attempts: list[dict[str, object]] = []
+
+    def fake_post_fallback(url, json=None, data=None, **kwargs):
+        if json and json.get("upload_phase") == "start":
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "video_id": "reel_fb_1",
+                    "upload_url": "https://rupload.facebook.com/video-upload/reel_fb_1",
+                },
+            )
+        if url.startswith("https://rupload.facebook.com/"):
+            return SimpleNamespace(status_code=200, json=lambda: {"success": True})
+        finish_attempts.append(dict(data or {}))
+        if len(finish_attempts) == 1:
+            assert data["is_ai_generated"] == "true"
+            return SimpleNamespace(
+                status_code=400,
+                json=lambda: {"error": {"message": "(#100) Invalid parameter is_ai_generated"}},
+            )
+        assert "is_ai_generated" not in data
+        return SimpleNamespace(status_code=200, json=lambda: {"success": True})
+
+    monkeypatch.setattr(social_publishers.requests, "post", fake_post_fallback)
+    res_fallback = social_publishers.upload_to_facebook(
+        video_path,
+        page_id="pg1",
+        page_name="Page",
+        page_token="tok1",
+        title="Fallback Reel",
+        description="Desc #reels",
+        mode="reels",
+    )
+    assert res_fallback["success"] is True
+    assert res_fallback["ai_label_applied"] is False
+    assert len(finish_attempts) == 2
+
+    # Part B: End-to-end schedule_task_publish uploads thumbnail-1.jpg with transient retry.
+    task_id = "task-fb-thumb-1"
+    task_dir = Path(utils.task_dir(task_id))
+    task_dir.mkdir(parents=True, exist_ok=True)
+    vid_file = task_dir / "final-1.mp4"
+    vid_file.write_bytes(b"mp4data")
+    thumb_bytes = b"\xff\xd8\xff\xe0jpeg-cover"
+    thumb_file = task_dir / "thumbnail-1.jpg"
+    thumb_file.write_bytes(thumb_bytes)
+
+    sm.state.update_task(task_id, state=1, progress=100, videos=[str(vid_file)])
+    social_store.save_facebook_connection(
+        app_id="app1",
+        app_secret="fb-sec",
+        pages=[{"id": "pg1", "name": "Page 1", "access_token": "tok1"}],
+        default_page_id="pg1",
+        default_mode="reels",
+    )
+
+    thumb_attempts = 0
+
+    def fake_post_full(url, params=None, headers=None, json=None, data=None, files=None, **kwargs):
+        nonlocal thumb_attempts
+        if json and json.get("upload_phase") == "start":
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "video_id": "reel_th_1",
+                    "upload_url": "https://rupload.facebook.com/video-upload/reel_th_1",
+                },
+            )
+        if url.startswith("https://rupload.facebook.com/"):
+            return SimpleNamespace(status_code=200, json=lambda: {"success": True})
+        if url.endswith("/video_reels"):
+            assert data["is_ai_generated"] == "true"
+            return SimpleNamespace(status_code=200, json=lambda: {"success": True})
+        assert url == f"{social_publishers.FB_GRAPH_BASE}/reel_th_1/thumbnails"
+        thumb_attempts += 1
+        if thumb_attempts == 1:
+            return SimpleNamespace(status_code=400, json=lambda: {"error": {"message": "processing"}})
+        assert "appsecret_proof" in (params or {})
+        assert headers["Authorization"] == "Bearer tok1"
+        assert data["is_preferred"] == "true"
+        assert files["source"][1] == thumb_bytes
+        assert kwargs.get("allow_redirects") is False
+        return SimpleNamespace(status_code=200, json=lambda: {"success": True})
+
+    monkeypatch.setattr(social_publishers.requests, "post", fake_post_full)
+    social_publishers.schedule_task_publish(
+        task_id,
+        platforms=["facebook"],
+        title="Auto Thumb Reel",
+        description="Desc #reels",
+        facebook_page_id="pg1",
+        facebook_mode="reels",
+    )
+    social_publishers.wait_for_publish(task_id)
+
+    task_after = sm.state.get_task(task_id)
+    assert task_after is not None
+    assert task_after["cross_post_state"] == "complete"
+    fb_item = task_after["cross_post_results"][0]
+    assert fb_item["ai_label_applied"] is True
+    assert fb_item["thumbnail_uploaded"] is True
+    assert thumb_attempts == 2
+
+    # Part C: Traversal video_id guard rejects path segments without calling requests.post.
+    assert social_publishers.set_facebook_video_thumbnail("../me", thumb_file, page_token="tok1") is False
 
 
 def test_media_bound_approval_revocation_replay_and_gateway_session_gate(

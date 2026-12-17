@@ -171,8 +171,9 @@ def parse_and_validate_scheduled_at(raw_value: str) -> tuple[str, int]:
             "Thời gian hẹn giờ phải cách hiện tại từ 15 phút đến 28 ngày",
             "SCHEDULE_TIME_OUT_OF_RANGE",
         )
-    utc_iso = dt_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    return utc_iso, int(round(ts))
+    dt_whole = dt_utc.replace(microsecond=0)
+    utc_iso = dt_whole.isoformat().replace("+00:00", "Z")
+    return utc_iso, int(dt_whole.timestamp())
 
 
 def wait_for_publish(task_id: str, timeout: float = 10.0) -> None:
@@ -894,6 +895,62 @@ def resolve_facebook_mode(
     return "video"
 
 
+_FB_THUMB_RETRY_DELAYS_SEC: tuple[float, ...] = (1.5, 3.0)
+_FB_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def set_facebook_video_thumbnail(
+    video_id: str,
+    thumb_path: Path,
+    *,
+    page_token: str,
+    app_secret: str = "",
+) -> bool:
+    """Best-effort Meta Graph API /{video_id}/thumbnails upload with is_preferred=true."""
+    clean_vid = str(video_id or "").strip()
+    clean_tok = str(page_token or "").strip()
+    if not clean_vid or not clean_tok or not _FB_VIDEO_ID_RE.fullmatch(clean_vid):
+        return False
+    if not thumb_path.is_file():
+        return False
+    try:
+        thumb_bytes = thumb_path.read_bytes()
+    except OSError:
+        return False
+    if not thumb_bytes:
+        return False
+
+    mime = "image/png" if thumb_path.suffix.lower() == ".png" else "image/jpeg"
+    proof_params = _fb_proof_params(clean_tok, app_secret) or None
+    url = f"{FB_GRAPH_BASE}/{clean_vid}/thumbnails"
+    max_attempts = len(_FB_THUMB_RETRY_DELAYS_SEC) + 1
+    for attempt in range(max_attempts):
+        try:
+            resp = requests.post(
+                url,
+                headers={"Authorization": f"Bearer {clean_tok}"},
+                params=proof_params,
+                data={"is_preferred": "true"},
+                files={"source": (thumb_path.name, thumb_bytes, mime)},
+                timeout=60,
+                allow_redirects=False,
+            )
+            if 200 <= resp.status_code < 300:
+                try:
+                    body = resp.json()
+                except ValueError:
+                    return True
+                return not (isinstance(body, dict) and body.get("success") is False)
+            if resp.status_code not in {400, 429, 500, 502, 503, 504}:
+                return False
+        except Exception:
+            if attempt >= len(_FB_THUMB_RETRY_DELAYS_SEC):
+                return False
+        if attempt < len(_FB_THUMB_RETRY_DELAYS_SEC):
+            time.sleep(_FB_THUMB_RETRY_DELAYS_SEC[attempt])
+    return False
+
+
 def upload_to_facebook(
     file_path: Path,
     *,
@@ -974,10 +1031,12 @@ def upload_to_facebook(
             "video_id": video_id,
             "video_state": "SCHEDULED" if scheduled_publish_ts else "PUBLISHED",
             "description": caption[:2200],
+            "is_ai_generated": "true",
         }
         if scheduled_publish_ts:
             finish_data["scheduled_publish_time"] = str(scheduled_publish_ts)
 
+        ai_label_applied = True
         finish_resp = requests.post(
             f"{FB_GRAPH_BASE}/{page_id}/video_reels",
             headers={"Authorization": f"Bearer {page_token}"},
@@ -986,7 +1045,20 @@ def upload_to_facebook(
             timeout=60,
             allow_redirects=False,
         )
-        if finish_resp.status_code != 200 or finish_resp.json().get("success") is False:
+        if finish_resp.status_code != 200 or (finish_resp.json() or {}).get("success") is False:
+            err_msg = _extract_error_message(finish_resp)
+            if "is_ai_generated" in err_msg.lower():
+                finish_data.pop("is_ai_generated", None)
+                ai_label_applied = False
+                finish_resp = requests.post(
+                    f"{FB_GRAPH_BASE}/{page_id}/video_reels",
+                    headers={"Authorization": f"Bearer {page_token}"},
+                    params=proof_params,
+                    data=finish_data,
+                    timeout=60,
+                    allow_redirects=False,
+                )
+        if finish_resp.status_code != 200 or (finish_resp.json() or {}).get("success") is False:
             raise RuntimeError(
                 f"Xuất bản Facebook Reels thất bại: {_extract_error_message(finish_resp)}"
             )
@@ -1000,6 +1072,7 @@ def upload_to_facebook(
             "success": True,
             "video_id": video_id,
             "url": f"https://www.facebook.com/reel/{video_id}",
+            "ai_label_applied": ai_label_applied,
         }
         if scheduled_publish_ts:
             reel_res["video_state"] = "SCHEDULED"
@@ -1831,7 +1904,7 @@ def schedule_task_publish(
                             res = upload_to_facebook(target_file, **fb_kwargs)
                         if isinstance(res, dict) and res.get("success"):
                             res["published_at"] = time.time()
-                            if plat == "youtube" and res.get("video_id"):
+                            if res.get("video_id") and plat in {"youtube", "facebook"}:
                                 thumb_file = target_file.parent / "thumbnail-1.jpg"
                                 if not thumb_file.is_file() and r2_storage.is_r2_enabled():
                                     try:
@@ -1842,14 +1915,26 @@ def schedule_task_publish(
                                     except StudioHttpError:
                                         pass
                                 if thumb_file.is_file():
-                                    res["thumbnail_uploaded"] = set_youtube_video_thumbnail(
-                                        str(res["video_id"]), thumb_file
-                                    )
-                                    if not res["thumbnail_uploaded"]:
+                                    if plat == "youtube":
+                                        thumb_ok = set_youtube_video_thumbnail(
+                                            str(res["video_id"]), thumb_file
+                                        )
+                                        plat_label = "YouTube"
+                                    else:
+                                        assert chosen_fb_page is not None
+                                        thumb_ok = set_facebook_video_thumbnail(
+                                            str(res["video_id"]),
+                                            thumb_file,
+                                            page_token=chosen_fb_page["access_token"],
+                                            app_secret=fb_app_secret,
+                                        )
+                                        plat_label = "Facebook"
+                                    res["thumbnail_uploaded"] = thumb_ok
+                                    if not thumb_ok:
                                         log_buffer.append(
                                             task_id,
                                             "WARN",
-                                            "[Publish] Không đặt được thumbnail tự động cho YouTube (video vẫn đăng thành công)",
+                                            f"[Publish] Không đặt được thumbnail tự động cho {plat_label} (video vẫn đăng thành công)",
                                         )
                         run_results.append(res)
                         log_buffer.append(
