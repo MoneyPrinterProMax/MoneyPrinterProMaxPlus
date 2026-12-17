@@ -253,6 +253,7 @@ export interface TaskStatusRecord {
   created_at?: number;
   updated_at?: number;
   params?: Partial<TaskVideoPayload>;
+  timeline_id?: string;
   generation_activity?: {
     phase?: string;
     provider?: string;
@@ -863,7 +864,7 @@ export interface TaskProjectLink {
   task_id: string;
   project_id: string;
   ingredient_ids: string[];
-  params_snapshot: Partial<TaskVideoPayload>;
+  params_snapshot: Partial<TaskVideoPayload> & { timeline_id?: string };
   publish_draft?: PublishDraft | null;
   created_at: number;
 }

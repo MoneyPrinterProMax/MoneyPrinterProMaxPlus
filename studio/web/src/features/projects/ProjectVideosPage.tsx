@@ -315,6 +315,7 @@ export function ProjectVideosPage({
 
   const rows = useMemo(() => {
     const tasksById = new Map(tasks.map((t) => [t.task_id, t]));
+    const timelineIds = new Set(timelines.map((tl) => tl.id));
     const claimedTaskIds = new Set<string>();
     const list: ProjectVideoRow[] = [];
 
@@ -329,6 +330,11 @@ export function ProjectVideosPage({
       if (claimedTaskIds.has(task.task_id)) continue;
       const link = taskLinks[task.task_id];
       if (!link || link.project_id !== project.id) continue;
+      const linkedTimelineId = (link.params_snapshot?.timeline_id || task.timeline_id || "").trim();
+      const hasExternalPublish =
+        task.cross_post_state === "complete" ||
+        Boolean(task.cross_post_results?.some((entry) => entry.success));
+      if (linkedTimelineId && timelineIds.has(linkedTimelineId) && !hasExternalPublish) continue;
       list.push(buildVideoRow(null, task, link, backendInfo));
     }
 

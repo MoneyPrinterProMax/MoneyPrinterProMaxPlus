@@ -207,16 +207,35 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
           { platform: "youtube", success: true, url: "https://youtube.com/watch?v=abc" },
         ],
       },
+      {
+        task_id: "task_old_superseded",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_old_superseded/final-1.mp4"],
+      },
     ];
 
     vi.spyOn(api, "fetchTimelines").mockResolvedValue({ timelines: tlSummaries });
     vi.spyOn(api, "fetchTasks").mockResolvedValue({
       tasks,
-      total: 1,
+      total: 2,
       page: 1,
       page_size: 100,
     });
-    vi.spyOn(api, "fetchTaskLinks").mockResolvedValue({ links: {} });
+    vi.spyOn(api, "fetchTaskLinks").mockResolvedValue({
+      links: {
+        task_old_superseded: {
+          task_id: "task_old_superseded",
+          project_id: "proj_house",
+          ingredient_ids: [],
+          params_snapshot: {
+            video_subject: "Bản xuất cũ bị thay thế",
+            timeline_id: "tl_done_1",
+          },
+          created_at: 12,
+        },
+      },
+    });
     const createSpy = vi
       .spyOn(api, "createTimeline")
       .mockResolvedValue({ timeline: { ...SAMPLE_TIMELINE, id: "tl_new_3", name: "Video 3" } });
@@ -262,6 +281,7 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     await waitFor(() => {
       expect(screen.getByText("Video đã xuất")).toBeInTheDocument();
     });
+    expect(screen.queryByText("Bản xuất cũ bị thay thế")).not.toBeInTheDocument();
     expect(screen.getByText("Video đang dựng")).toBeInTheDocument();
     expect(screen.getByText("100%")).toBeInTheDocument();
     expect(screen.getAllByText("Đã đăng").length).toBeGreaterThanOrEqual(2);
