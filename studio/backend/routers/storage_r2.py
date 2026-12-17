@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter
-from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from studio.backend import db, flow_bridge, project_store, r2_storage, timeline_store
@@ -163,12 +162,3 @@ def commit_r2_upload(body: CommitUploadRequest) -> dict[str, Any]:
 
     r2_storage.download_to_path(clean_key, local_dest)
     return {"r2_key": clean_key, "filename": fname, "size_bytes": verified_size}
-
-
-@router.get("/storage/presign-read")
-def redirect_to_r2_read(r2_key: str, download_name: str = "") -> RedirectResponse:
-    """Redirect directly to a short-lived signed Cloudflare R2 GET URL."""
-    url = r2_storage.presign_read_url(r2_key, download_name=download_name)
-    if not url:
-        raise StudioHttpError(404, "Không tìm thấy tệp trên R2", "R2_OBJECT_NOT_FOUND")
-    return RedirectResponse(url=url, status_code=307, headers={"Cache-Control": "no-store"})

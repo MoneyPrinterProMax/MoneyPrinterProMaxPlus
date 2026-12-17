@@ -706,23 +706,6 @@ def remove_passkey(
     return {"ok": True}
 
 
-@router.get("/auth/tokens")
-def list_api_tokens(request: Request) -> dict[str, Any]:
-    """List non-revoked MCP and Windows Worker API tokens."""
-    user = _require_web_session_user(request)
-    with db.connect_db(write=False) as conn:
-        rows = conn.execute(
-            """
-            SELECT id, name, prefix, kind, last_used_at, expires_at, created_at
-            FROM api_tokens
-            WHERE user_id = ? AND revoked_at IS NULL
-            ORDER BY created_at DESC
-            """,
-            (user["id"],),
-        ).fetchall()
-    return {"tokens": [dict(r) for r in rows]}
-
-
 @router.post("/auth/tokens")
 def create_api_token(body: CreateApiTokenRequest, request: Request) -> dict[str, Any]:
     """Issue a scoped persistent token for MCP Agents (kind='mcp') or Windows Worker (kind='worker')."""

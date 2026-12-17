@@ -49,5 +49,5 @@ Desktop + Web studio (Tauri v2 thin-client + React 19 + standalone FastAPI backe
 - `studio/src-tauri/`: Tauri v2 thin-client desktop host
 - `studio/deploy/`: Windows 11 RX 6600 config, Valkey compose, and Tailnet/R2 runbook
 - `studio/branding/`: Brand SVG/PNG master & icon generator
-- `studio/scripts/`: Dev, remote backend, Whisper Vulkan, R2 backup, build, OpenAPI codegen, and upstream sync scripts
+- `studio/scripts/`: Dev, remote backend, Whisper Vulkan, R2 backup, build, and upstream sync scripts
 - `build-output/`: Tauri thin-client installer (`release/bundle/nsis/`) and Windows portable outputs (gitignored via `build-output/.gitignore`)

@@ -7,7 +7,6 @@ import copy
 import hashlib
 import json
 import shutil
-import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +29,6 @@ VALID_TRANSITIONS = frozenset({"none", "xfade"})
 VALID_TRACKS = frozenset({"v1", "v2", "t1", "a1", "a2"})
 VALID_FLOW_MODES = frozenset({"ingredients", "frame_relay", "scene_break"})
 VALID_FLOW_STATUSES = frozenset({"missing", "generating", "matched", "duration_short", "failed"})
-_PREVIEW_COPY_LOCK = threading.Lock()
 
 
 def _timeline_json_path(timeline_id: str) -> Path:

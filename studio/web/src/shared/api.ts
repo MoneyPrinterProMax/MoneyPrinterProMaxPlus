@@ -1123,12 +1123,6 @@ export const saveTaskPublishDraft = (
     { method: "POST", body: JSON.stringify(payload) },
   );
 
-export const clearTaskPublishDraft = (taskId: string) =>
-  apiRequest<{ link: TaskProjectLink | null }>(
-    `/api/studio/tasks/${encodeURIComponent(taskId)}/publish-draft`,
-    { method: "DELETE" },
-  );
-
 export const approveTaskPublishDraft = (
   taskId: string,
   payload?: Parameters<typeof saveTaskPublishDraft>[1],
@@ -1543,24 +1537,6 @@ export const generateFlowStoryboard = (
 export const fetchFlowGenerators = () =>
   apiRequest<{ generators: FlowGeneratorInfo[] }>("/api/studio/timelines/flow/generators");
 
-export const sendFlowDirectorChat = (
-  timelineId: string,
-  payload: {
-    message: string;
-    auto_spawn?: boolean;
-    auto_synthesize_tts?: boolean;
-  },
-) =>
-  apiRequest<{
-    timeline: TimelineSequence;
-    reply_message: TimelineFlowChatMessage;
-    proposed_slots: TimelineFlowSlot[];
-    spawned: boolean;
-  }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/chat`, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-
 export const startFlowGeneration = (
   timelineId: string,
   payload: {
@@ -1862,12 +1838,6 @@ export const deleteTimeline = (timelineId: string) =>
     method: "DELETE",
   });
 
-export const auditTimelineContinuity = (timelineId: string) =>
-  apiRequest<{ timeline_id: string; continuity: ContinuityAuditReport }>(
-    `/api/studio/timelines/${encodeURIComponent(timelineId)}/audit`,
-    { method: "POST", body: JSON.stringify({ force_extract: true }) },
-  );
-
 export const harmonizeTimeline = (timelineId: string) =>
   apiRequest<{ timeline: TimelineSequence; continuity: ContinuityAuditReport }>(
     `/api/studio/timelines/${encodeURIComponent(timelineId)}/harmonize`,
@@ -2164,9 +2134,6 @@ export const deletePasskey = (passkeyId: string, currentPassword: string) =>
     body: JSON.stringify({ current_password: currentPassword }),
   });
 
-export const listApiTokens = () =>
-  apiRequest<{ tokens: ApiTokenItem[] }>("/api/studio/auth/tokens");
-
 export const createApiToken = (payload: {
   name: string;
   kind: "mcp" | "worker";
@@ -2266,33 +2233,5 @@ export interface WorkerStatusResponse {
   workers: WorkerNodeSummary[];
 }
 
-export interface WorkerJobRecord {
-  id: string;
-  task_id: string;
-  timeline_id: string;
-  job_type: string;
-  status: "queued" | "running" | "done" | "error";
-  worker_id: string;
-  progress: number;
-  error: string;
-  created_at: number;
-  updated_at: number;
-}
-
 export const fetchWorkerStatus = () =>
   apiRequest<WorkerStatusResponse>("/api/studio/worker/status");
-
-export const fetchWorkerJobs = (limit = 20) =>
-  apiRequest<{ jobs: WorkerJobRecord[] }>(`/api/studio/worker/jobs?limit=${limit}`);
-
-export const queueWorkerJob = (payload: {
-  job_type: string;
-  timeline_id?: string;
-  quality?: "preview" | "final";
-  force_bypass_continuity?: boolean;
-  payload?: Record<string, unknown>;
-}) =>
-  apiRequest<{ job_id: string; task_id: string; status: string }>("/api/studio/worker/jobs", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });

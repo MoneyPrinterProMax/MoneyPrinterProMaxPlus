@@ -22,7 +22,6 @@ from app import paths
 from studio.backend.errors import StudioHttpError
 
 _CIPHER_PREFIX = "k1:"
-_KEY_CACHE_LOCK_PATH = ""
 _ARGON_TIME_COST = 3
 _ARGON_MEMORY_COST = 65536
 _ARGON_LANES = 4

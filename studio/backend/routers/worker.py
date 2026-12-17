@@ -7,7 +7,7 @@ import time
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from app.services import state as sm
@@ -46,14 +46,6 @@ class WorkerCompleteRequest(BaseModel):
     output_r2_keys: list[str] = Field(default_factory=list)
     preview_filename: str = Field(default="", max_length=128)
     result: dict[str, Any] = Field(default_factory=dict)
-
-
-class QueueWorkerJobRequest(BaseModel):
-    job_type: str = Field(default="timeline_render", max_length=32)
-    timeline_id: str = Field(default="", max_length=64)
-    quality: str = Field(default="final", max_length=16)
-    force_bypass_continuity: bool = False
-    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 def get_worker_summary(*, now: float | None = None) -> dict[str, Any]:
@@ -166,49 +158,6 @@ def enqueue_worker_job(
 def worker_status_route() -> dict[str, Any]:
     """Return live Windows Tailnet worker nodes and queue depth."""
     return get_worker_summary()
-
-
-@router.get("/worker/jobs")
-def list_worker_jobs_route(status: str = Query(default=""), limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
-    """List recent worker jobs."""
-    clean_status = status.strip().lower()
-    with db.connect_db(write=False) as conn:
-        if clean_status:
-            rows = conn.execute(
-                "SELECT * FROM worker_jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?",
-                (clean_status, limit),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM worker_jobs ORDER BY created_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-    return {"jobs": [dict(r) for r in rows]}
-
-
-@router.post("/worker/jobs")
-def create_worker_job_route(body: QueueWorkerJobRequest) -> dict[str, Any]:
-    """Queue a job for the Windows Tailnet worker."""
-    subject = f"Worker {body.job_type}"
-    pid = "default"
-    aspect = "9:16"
-    if body.timeline_id:
-        tl = timeline_store.get_timeline(body.timeline_id, run_audit=False)
-        subject = str(tl.get("name") or subject)
-        pid = str(tl.get("project_id") or pid)
-        aspect = str(tl.get("aspect") or aspect)
-    return enqueue_worker_job(
-        job_type=body.job_type.strip().lower(),
-        timeline_id=body.timeline_id.strip(),
-        payload={
-            "quality": body.quality,
-            "force_bypass_continuity": body.force_bypass_continuity,
-            **body.payload,
-        },
-        subject=subject,
-        project_id=pid,
-        aspect=aspect,
-    )
 
 
 @router.post("/worker/heartbeat")

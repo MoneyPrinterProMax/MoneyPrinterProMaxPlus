@@ -94,16 +94,6 @@ def _request(
     return payload
 
 
-def get_health() -> dict[str, Any]:
-    if not os.environ.get("MFA_SERVICE_URL", "").strip():
-        return {"configured": False, "ok": False}
-    try:
-        data = _request("GET", "/health", require_auth=False)
-        return {"configured": True, "ok": bool((data or {}).get("ok", True))}
-    except StudioHttpError as exc:
-        return {"configured": True, "ok": False, "error": exc.message}
-
-
 def get_subject(user_id: str) -> dict[str, Any]:
     data = _request("GET", f"/v1/subjects/{quote(str(user_id), safe='')}")
     return dict((data or {}).get("subject") or data or {})

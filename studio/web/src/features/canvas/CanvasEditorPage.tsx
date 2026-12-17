@@ -1848,7 +1848,6 @@ export function CanvasEditorPage({
                 slotUploadProgress={slotUploadProgress}
                 batchUploadStatus={batchUploadStatus}
                 onUploadSlotFile={handleUploadFlowSlotFile}
-                onBatchUploadFiles={handleBatchUploadFlowFiles}
                 onSwapTake={handleSwapTake}
                 onConcatCloud={handleConcatCloud}
                 onRenderWorker={() => handleRender("final", "windows_worker")}

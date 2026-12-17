@@ -220,13 +220,6 @@ def load_store() -> dict[str, Any]:
         return _read_locked(path)
 
 
-def save_store(data: dict[str, Any]) -> None:
-    """Encrypt and atomically persist publishing credentials."""
-    path = _vault_path()
-    with _vault_lock(path):
-        _write_locked(path, data)
-
-
 def update_youtube_config(
     *,
     client_id: str,

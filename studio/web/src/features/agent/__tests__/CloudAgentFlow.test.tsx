@@ -212,7 +212,6 @@ describe("Web/PWA Cloud Gateway UI flows", () => {
         slotUploadProgress={{}}
         batchUploadStatus=""
         onUploadSlotFile={vi.fn()}
-        onBatchUploadFiles={vi.fn()}
         onSwapTake={vi.fn()}
         onConcatCloud={onConcatCloud}
         onRenderWorker={vi.fn()}

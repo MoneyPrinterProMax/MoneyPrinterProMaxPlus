@@ -8,7 +8,6 @@
       "src/**",
       "index.html",
       "vite.config.ts",
-      "!src/shared/openapi.d.ts",
       "!dist/**"
     ]
   },

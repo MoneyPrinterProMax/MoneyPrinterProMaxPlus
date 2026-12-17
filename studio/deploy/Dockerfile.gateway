@@ -30,7 +30,6 @@ COPY resource ./resource
 COPY docs/pypi-description.md ./docs/pypi-description.md
 COPY studio/backend ./studio/backend
 COPY studio/mcp ./studio/mcp
-COPY studio/deploy ./studio/deploy
 COPY config.example.toml main.py cli.py ./
 COPY --from=web-builder /web/dist ./studio/web/dist
 

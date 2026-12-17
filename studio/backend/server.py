@@ -41,7 +41,6 @@ _MEDIA_QUERY_AUTH_PREFIXES = (
     "/api/studio/ingredients/media/",
     "/api/studio/timelines/media/",
     "/api/studio/media/stream/",
-    "/api/studio/storage/presign-read",
 )
 _PUBLIC_AUTH_PATHS = frozenset(
     {

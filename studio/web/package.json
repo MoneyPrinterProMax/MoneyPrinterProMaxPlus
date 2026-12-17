@@ -9,13 +9,11 @@
     "typecheck": "tsc --noEmit",
     "format": "biome check --write src index.html vite.config.ts",
     "format:check": "biome check src index.html vite.config.ts",
-    "test": "vitest",
-    "gen:api": "uv run --python 3.12 python ../scripts/gen-openapi.py openapi.tmp.json && openapi-typescript openapi.tmp.json -o src/shared/openapi.d.ts"
+    "test": "vitest"
   },
   "dependencies": {
     "@fontsource-variable/noto-sans": "^5.2.8",
     "@tanstack/react-query": "^5.90.0",
-    "@tauri-apps/api": "^2.9.0",
     "lucide-react": "^0.562.0",
     "qrcode": "^1.5.4",
     "react": "^19.2.0",
@@ -33,7 +31,6 @@
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.1.1",
     "jsdom": "^27.2.0",
-    "openapi-typescript": "^7.10.1",
     "tailwindcss": "^4.1.18",
     "typescript": "^5.9.3",
     "vite": "^7.3.0",

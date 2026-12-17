@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $RepoRoot
 
-$dirtyUpstream = git diff upstream/main -- app/ webui/ desktop/ cli.py main.py pyproject.toml uv.lock .gitignore
+$dirtyUpstream = git diff upstream/main -- app/ webui/ desktop/ resource/ docs/ scripts/ test/ cli.py main.py pyproject.toml uv.lock .gitignore
 if ($dirtyUpstream) {
     throw "Upstream files were modified. Resolve diff before syncing."
 }
@@ -26,9 +26,7 @@ uv sync --frozen --python 3.12
 Write-Host "Running Studio + Upstream packaging tests..."
 uv run --python 3.12 pytest studio/backend/tests/test_studio_api.py test/services/test_packaging.py
 
-Write-Host "Regenerating OpenAPI TypeScript types..."
-pnpm --dir studio/web gen:api
-Remove-Item "studio/web/openapi.tmp.json" -ErrorAction SilentlyContinue
+Write-Host "Typechecking frontend..."
 pnpm --dir studio/web typecheck
 
 Write-Host "Upstream catalog summary:"

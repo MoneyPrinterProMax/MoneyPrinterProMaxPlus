@@ -19,7 +19,6 @@ interface FlowManualDeckProps {
   slotUploadProgress: Record<number, number>;
   batchUploadStatus: string;
   onUploadSlotFile: (slotIndex: number, file: File) => Promise<void> | void;
-  onBatchUploadFiles?: (files: File[]) => Promise<void> | void;
   onSwapTake: (slotIndex: number, filename: string) => Promise<void> | void;
   onConcatCloud: () => Promise<void> | void;
   onRenderWorker: () => Promise<void> | void;
