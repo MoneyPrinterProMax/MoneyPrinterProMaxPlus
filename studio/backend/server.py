@@ -449,7 +449,9 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
                 "STUDIO_ENFORCE_2FA=1 requires MFA_SERVICE_URL and MFA_API_KEY in production"
             )
 
-    db_state.install_sqlite_state()
+    installed_state = db_state.install_sqlite_state()
+    if isinstance(installed_state, db_state.SqliteTaskState):
+        db_state.reconcile_interrupted_tasks()
     auth_router.ensure_seed_admin()
     log_buffer.install()
     hw_codec.install()

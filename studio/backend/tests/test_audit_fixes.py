@@ -19,6 +19,7 @@ from app.utils import utils
 from studio.backend import (
     cloud_concat,
     db,
+    db_state,
     export_bundle,
     project_store,
     provider_registry,
@@ -590,3 +591,39 @@ def test_worker_stale_lease_reaping_retry_cap_and_ownership_fencing(
     assert row is not None and row["status"] == "failed"
     final_task = sm.state.get_task(task_id)
     assert final_task is not None and final_task["state"] == -1
+
+
+def test_reconcile_interrupted_tasks_marks_orphans_failed_and_preserves_worker_jobs(
+    audit_env: tuple[TestClient, Path],
+) -> None:
+    client, _ = audit_env
+    sm.state.update_task("orphan-inproc-1", state=app_const.TASK_STATE_PROCESSING, progress=80)
+    sm.state.update_task("worker-queued-1", state=app_const.TASK_STATE_PROCESSING, progress=5)
+    sm.state.update_task("done-1", state=app_const.TASK_STATE_COMPLETE, progress=100)
+    now = time.time()
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO worker_jobs (job_id, job_type, task_id, status, payload_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            ("job-q-1", "timeline_render", "worker-queued-1", "queued", "{}", now),
+        )
+
+    recovered = db_state.reconcile_interrupted_tasks()
+    assert recovered == ["orphan-inproc-1"]
+
+    orphan = sm.state.get_task("orphan-inproc-1")
+    assert orphan is not None
+    assert orphan["state"] == app_const.TASK_STATE_FAILED
+    assert orphan["failed_stage"] == "interrupted"
+    assert orphan["error"]
+
+    deleted = client.delete("/api/v1/tasks/orphan-inproc-1")
+    assert deleted.status_code == 200
+    assert sm.state.get_task("orphan-inproc-1") is None
+
+    worker_task = sm.state.get_task("worker-queued-1")
+    done_task = sm.state.get_task("done-1")
+    assert worker_task is not None and worker_task["state"] == app_const.TASK_STATE_PROCESSING
+    assert done_task is not None and done_task["state"] == app_const.TASK_STATE_COMPLETE

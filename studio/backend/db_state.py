@@ -176,6 +176,48 @@ class SqliteTaskState(BaseState):
         r2_storage.delete_entity_objects("task", task_id)
 
 
+def reconcile_interrupted_tasks(
+    reason: str = "Tiến trình bị gián đoạn khi máy chủ khởi động lại",
+) -> list[str]:
+    """Mark in-process tasks left in TASK_STATE_PROCESSING across restarts as failed."""
+    now = time.time()
+    recovered: list[str] = []
+    with db.connect_db(write=True) as conn:
+        rows = conn.execute(
+            """
+            SELECT task_id, payload_json
+            FROM tasks
+            WHERE state = ?
+              AND task_id NOT IN (
+                  SELECT task_id FROM worker_jobs
+                  WHERE status IN ('queued', 'running') AND task_id != ''
+              )
+            """,
+            (const.TASK_STATE_PROCESSING,),
+        ).fetchall()
+        for row in rows:
+            task_id = str(row["task_id"])
+            try:
+                payload = json.loads(row["payload_json"])
+                if not isinstance(payload, dict):
+                    payload = {"task_id": task_id}
+            except ValueError:
+                payload = {"task_id": task_id}
+            payload["task_id"] = task_id
+            payload["state"] = const.TASK_STATE_FAILED
+            payload["error"] = str(payload.get("error") or reason)
+            payload["failed_stage"] = str(payload.get("failed_stage") or "interrupted")
+            payload_json = json.dumps(
+                payload, ensure_ascii=False, separators=(",", ":"), default=str
+            )
+            conn.execute(
+                "UPDATE tasks SET state = ?, payload_json = ?, updated_at = ? WHERE task_id = ?",
+                (const.TASK_STATE_FAILED, payload_json, now, task_id),
+            )
+            recovered.append(task_id)
+    return recovered
+
+
 def install_sqlite_state() -> BaseState:
     """Install SqliteTaskState when upstream MemoryState is active (keep RedisState if configured)."""
     if isinstance(sm.state, sm.MemoryState) or isinstance(sm.state, SqliteTaskState):
