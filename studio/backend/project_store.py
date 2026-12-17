@@ -2424,6 +2424,8 @@ def get_task_link(task_id: str) -> dict[str, Any] | None:
 
 def save_task_publish_draft(task_id: str, draft_payload: dict[str, Any]) -> dict[str, Any]:
     """Attach or replace a human-review publish draft; always drops approval on change or MCP write."""
+    from app.services import state as sm
+
     tid = task_id.strip()
     if not tid:
         raise StudioHttpError(400, "Mã tác vụ không được để trống", "INVALID_TASK_ID")
@@ -2432,7 +2434,17 @@ def save_task_publish_draft(task_id: str, draft_payload: dict[str, Any]) -> dict
         raise StudioHttpError(
             400, "Bản nháp phải chọn ít nhất youtube hoặc facebook", "INVALID_PUBLISH_DRAFT"
         )
-    sanitized["scheduled_at"] = _normalize_optional_draft_schedule(sanitized.get("scheduled_at"))
+    task = sm.state.get_task(tid) or {}
+    cross_sched = (
+        str(task.get("cross_post_scheduled_at") or "").strip()
+        if task.get("cross_post_state") == "complete"
+        else ""
+    )
+    raw_sched = str(sanitized.get("scheduled_at") or "").strip()
+    if cross_sched and (not raw_sched or raw_sched == cross_sched):
+        sanitized["scheduled_at"] = cross_sched
+    else:
+        sanitized["scheduled_at"] = _normalize_optional_draft_schedule(raw_sched)
     path = _db_path()
     with _db_lock(path):
         store = _read_locked(path)
@@ -2464,6 +2476,16 @@ def save_task_publish_draft(task_id: str, draft_payload: dict[str, Any]) -> dict
                 "scheduled_by",
             ):
                 sanitized[field] = copy.deepcopy(existing.get(field))
+        if cross_sched:
+            sanitized["approval_state"] = "scheduled"
+            sanitized["scheduled_at"] = sanitized["scheduled_at"] or cross_sched
+            sanitized["scheduled_by"] = str(
+                (existing or {}).get("scheduled_by") or "web-session"
+            )[:96]
+            sanitized["approved_at"] = None
+            sanitized["approved_by"] = ""
+            sanitized["approved_fingerprint"] = ""
+            sanitized["media_digests"] = {}
         link["publish_draft"] = sanitized
         _write_locked(path, store)
         return copy.deepcopy(link)
@@ -2712,6 +2734,27 @@ def finalize_scheduled_draft_state(task_id: str, *, success: bool) -> None:
             _write_locked(path, store)
 
 
+def mark_draft_scheduled_from_direct_publish(
+    task_id: str, *, scheduled_at_utc: str, actor: str = "web-session"
+) -> None:
+    """Mark an existing draft as scheduled after a direct 1-click UI schedule succeeds."""
+    tid = task_id.strip()
+    sched = scheduled_at_utc.strip()
+    if not tid or not sched:
+        return
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        link = store["task_links"].get(tid)
+        draft = link.get("publish_draft") if isinstance(link, dict) else None
+        if isinstance(draft, dict):
+            draft["approval_state"] = "scheduled"
+            draft["scheduled_at"] = sched
+            draft["scheduled_by"] = str(actor or "web-session")[:96]
+            draft["approved_fingerprint"] = ""
+            _write_locked(path, store)
+
+
 def clear_task_publish_draft(task_id: str) -> dict[str, Any] | None:
     """Clear any staged publish draft from a task link."""
     tid = task_id.strip()
@@ -2726,6 +2769,21 @@ def clear_task_publish_draft(task_id: str) -> dict[str, Any] | None:
         link["publish_draft"] = None
         _write_locked(path, store)
         return copy.deepcopy(link)
+
+
+def delete_task_link(task_id: str) -> bool:
+    """Delete a task-to-project link entry if present."""
+    tid = task_id.strip()
+    if not tid:
+        return False
+    path = _db_path()
+    with _db_lock(path):
+        store = _read_locked(path)
+        if tid not in store["task_links"]:
+            return False
+        store["task_links"].pop(tid, None)
+        _write_locked(path, store)
+        return True
 
 
 def link_task_to_project(

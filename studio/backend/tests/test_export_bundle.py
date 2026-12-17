@@ -72,6 +72,13 @@ def _make_sample_mp4(path: Path) -> bool:
 def test_slugify_video_filename_vietnamese_ascii() -> None:
     assert export_bundle.slugify_video_filename("Dọn Nhà Hoang Tua Nhanh") == "don_nha_hoang_tua_nhanh"
     assert export_bundle.slugify_video_filename("  Đài Phun Nước!! 100% — Tập 1  ") == "dai_phun_nuoc_100_tap_1"
+    assert (
+        export_bundle.slugify_video_filename(
+            "Abandoned Japanese Koi Pond Restoration Timelapse #shorts #asmr"
+        )
+        == "abandoned_japanese_koi_pond_restoration_timelapse"
+    )
+    assert export_bundle.slugify_video_filename("#shorts") == "shorts"
     assert export_bundle.slugify_video_filename("___") == "video"
     assert export_bundle.slugify_video_filename("") == "video"
 
@@ -488,3 +495,58 @@ def test_upload_timeline_thumbnail_does_not_touch_flow_slots(export_env: Path) -
     assert len(data["timeline"]["flow_slots"]) == 1
     assert data["timeline"]["flow_slots"][0]["selected_file"] == ""
     assert not data["timeline"]["flow_slots"][0]["matched_files"]
+
+
+def test_export_metadata_preserves_multiword_yt_tags_and_strips_fb_shorts(
+    export_env: Path,
+) -> None:
+    _ = export_env
+    task = {
+        "task_id": "task-meta-sanitize",
+        "params": {"video_aspect": "9:16", "video_subject": "Koi Pond"},
+    }
+    link = {
+        "publish_draft": {
+            "platforms": ["youtube", "facebook"],
+            "title": "Abandoned Japanese Koi Pond Restoration Timelapse #shorts #asmr",
+            "description": "Full pond restoration #shorts #asmr",
+            "tags": ["cleaning asmr", "abandoned koi pond restoration", "reels", "shorts"],
+            "youtube_privacy": "private",
+            "facebook_mode": "reels",
+            "staged_by": "ui",
+            "platform_copy": {
+                "youtube": {
+                    "title": "Abandoned Japanese Koi Pond Restoration Timelapse #shorts #asmr",
+                    "description": "Full pond restoration #shorts #asmr",
+                    "hashtags": ["cleaning asmr", "abandoned koi pond restoration", "shorts"],
+                },
+                "facebook": {
+                    "title": "Abandoned Japanese Koi Pond Restoration Timelapse #shorts #asmr",
+                    "description": "Short pond restoration #shorts #reels #asmr",
+                    "hashtags": ["cleaning asmr", "abandoned koi pond restoration", "shorts"],
+                },
+            },
+        }
+    }
+    meta = export_bundle.resolve_platform_metadata(task=task, link=link)
+    assert meta["youtube"]["tags"] == [
+        "cleaning asmr",
+        "abandoned koi pond restoration",
+        "shorts",
+    ]
+    assert meta["facebook"]["title"] == "Abandoned Japanese Koi Pond Restoration Timelapse #asmr"
+    assert "#shorts" not in meta["facebook"]["title"].lower()
+    assert "#shorts" not in meta["facebook"]["description"].lower()
+    assert "#reels" in meta["facebook"]["description"].lower()
+    assert "#reels #reels" not in meta["facebook"]["description"].lower()
+    assert "shorts" not in meta["facebook"]["hashtags"]
+    assert "reels" in meta["facebook"]["hashtags"]
+
+    md = export_bundle.build_export_markdown(
+        meta,
+        slug=export_bundle.slugify_video_filename(link["publish_draft"]["title"]),
+        has_thumbnail=True,
+    )
+    assert "cleaning asmr, abandoned koi pond restoration, shorts" in md
+    fb_section = md.split("## Facebook Reels")[1]
+    assert "#shorts" not in fb_section.lower()

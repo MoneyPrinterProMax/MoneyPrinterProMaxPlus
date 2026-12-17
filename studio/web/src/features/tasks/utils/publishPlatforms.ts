@@ -157,3 +157,56 @@ export function formatShortScheduleVi(iso?: string | null): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(dt.getDate())}/${pad(dt.getMonth() + 1)} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
 }
+
+const YT_ONLY_TAG_TOKENS = new Set(["shorts", "youtubeshorts", "ytshorts"]);
+const FB_ONLY_TAG_TOKENS = new Set(["reels", "fbreels", "facebookreels"]);
+const SHORT_HASHTAG_RE = /(?<!\w)#(?:shorts|youtubeshorts|ytshorts)\b/gi;
+const SHORT_TITLE_TOKEN_RE = /(?:^|\s)#(?:shorts|youtubeshorts|ytshorts)\b/gi;
+const DUP_REELS_RE = /#reels(?:\s+#reels)+\b/gi;
+
+function normalizeTagToken(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9_]/g, "").toLowerCase();
+}
+
+export function sanitizeFacebookTitle(raw: string): string {
+  const cleaned = raw
+    .replace(SHORT_TITLE_TOKEN_RE, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return cleaned || raw.trim();
+}
+
+export function sanitizeFacebookDescription(raw: string): string {
+  return raw.replace(SHORT_HASHTAG_RE, "#reels").replace(DUP_REELS_RE, "#reels").trim();
+}
+
+export function sanitizeYoutubeTags(tags: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const cleaned = raw.trim().replace(/^#+/, "").trim();
+    if (!cleaned) continue;
+    const norm = normalizeTagToken(cleaned);
+    if (!norm || FB_ONLY_TAG_TOKENS.has(norm) || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+export function sanitizeFacebookHashtags(tags: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const cleaned = raw.trim().replace(/^#+/, "").trim();
+    if (!cleaned) continue;
+    const norm = normalizeTagToken(cleaned);
+    if (!norm) continue;
+    const next = YT_ONLY_TAG_TOKENS.has(norm) ? "reels" : cleaned;
+    const nextNorm = normalizeTagToken(next);
+    if (!nextNorm || seen.has(nextNorm)) continue;
+    seen.add(nextNorm);
+    out.push(next);
+  }
+  return out;
+}

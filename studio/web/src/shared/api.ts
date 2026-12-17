@@ -545,6 +545,8 @@ export interface CrossPostPlatformResult {
   page_id?: string;
   page_name?: string;
   privacy_status?: string;
+  video_state?: string;
+  scheduled_at?: string;
   error?: string;
   [extra: string]: unknown;
 }

@@ -48,7 +48,11 @@ def target_thumbnail_size_for_aspect(aspect: str) -> tuple[int, int]:
 
 
 def slugify_video_filename(raw: str, max_len: int = 80) -> str:
-    """Convert a video title into a lowercase ASCII underscore slug."""
+    """Convert a video title into a lowercase ASCII underscore slug without hashtags."""
+    without_tags = re.sub(r"(?<!\w)#[A-Za-z0-9_]+", " ", str(raw or ""))
+    slug = project_store._slugify_ascii_slug(without_tags, max_len=max_len)
+    if slug:
+        return slug
     return project_store._slugify_ascii_slug(raw, max_len=max_len) or "video"
 
 
@@ -416,6 +420,28 @@ def generate_timeline_ai_thumbnail(
     return save_timeline_custom_thumbnail(timeline_id, raw_bytes)
 
 
+def _strip_short_hashtags_from_title(raw: str) -> str:
+    cleaned = _SHORT_TAG_RE.sub("", str(raw or ""))
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned or str(raw or "").strip()
+
+
+def _clean_youtube_studio_tags(raw_tags: list[str]) -> list[str]:
+    filtered: list[str] = []
+    for raw in raw_tags:
+        tag = str(raw or "").strip().lstrip("#").strip()
+        norm_key = re.sub(
+            r"[^A-Za-z0-9_]", "", unicodedata.normalize("NFKD", tag)
+        ).lower()
+        if not norm_key or norm_key in _SPAM_HASHTAGS or norm_key in _YT_EXCLUDED_TAGS:
+            continue
+        filtered.append(tag)
+    cleaned = social_publishers._normalize_youtube_tags(filtered)
+    if "shorts" not in {t.lower() for t in cleaned}:
+        cleaned = social_publishers._normalize_youtube_tags([*cleaned, "shorts"])
+    return cleaned
+
+
 def _clean_hashtags(raw_tags: list[str], *, platform: str) -> list[str]:
     excluded = _YT_EXCLUDED_TAGS if platform == "youtube" else _FB_EXCLUDED_TAGS
     required_tag = "shorts" if platform == "youtube" else "reels"
@@ -522,12 +548,14 @@ def resolve_platform_metadata(
         else base_tags
     )
     yt_hashtags = _clean_hashtags(yt_raw_tags, platform="youtube")
-    yt_studio_tags = social_publishers._normalize_youtube_tags(yt_hashtags)
+    yt_studio_source = list((publish_draft or {}).get("tags") or []) or yt_raw_tags
+    yt_studio_tags = _clean_youtube_studio_tags(yt_studio_source)
     yt_desc = _clean_description(
         str(yt_ovr.get("description") or "").strip() or base_desc, yt_hashtags, 5000
     )
 
-    fb_title = (str(fb_ovr.get("title") or "").strip() or video_title)[:255]
+    raw_fb_title = str(fb_ovr.get("title") or "").strip() or video_title
+    fb_title = _strip_short_hashtags_from_title(raw_fb_title)[:255]
     fb_raw_tags = (
         list(fb_ovr.get("hashtags"))
         if isinstance(fb_ovr.get("hashtags"), list) and fb_ovr.get("hashtags")
@@ -535,8 +563,8 @@ def resolve_platform_metadata(
     )
     fb_hashtags = _clean_hashtags(fb_raw_tags, platform="facebook")
     fb_desc_raw = str(fb_ovr.get("description") or "").strip() or base_desc
-    if not str(fb_ovr.get("description") or "").strip():
-        fb_desc_raw = _SHORT_TAG_RE.sub("#reels", fb_desc_raw)
+    fb_desc_raw = _SHORT_TAG_RE.sub("#reels", fb_desc_raw)
+    fb_desc_raw = re.sub(r"(?i)#reels(?:\s+#reels)+\b", "#reels", fb_desc_raw)
     fb_desc = _clean_description(fb_desc_raw, fb_hashtags, 2200)
 
     yt_privacy = str(

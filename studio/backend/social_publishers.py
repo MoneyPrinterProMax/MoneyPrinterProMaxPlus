@@ -1982,6 +1982,12 @@ def schedule_task_publish(
                         from studio.backend import project_store
 
                         project_store.finalize_scheduled_draft_state(task_id, success=True)
+                    elif publish_at_iso:
+                        from studio.backend import project_store
+
+                        project_store.mark_draft_scheduled_from_direct_publish(
+                            task_id, scheduled_at_utc=publish_at_iso, actor="web-session"
+                        )
             finally:
                 with _publish_lock:
                     if _active_publishes.get(task_id) is future:

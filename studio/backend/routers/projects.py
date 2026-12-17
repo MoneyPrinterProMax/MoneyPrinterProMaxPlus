@@ -454,3 +454,10 @@ def delete_task_publish_draft(task_id: str) -> dict[str, Any]:
     """Clear a pending publish draft on a task link."""
     record = project_store.clear_task_publish_draft(task_id)
     return {"link": record}
+
+
+@router.delete("/tasks/{task_id}/link")
+def remove_task_link(task_id: str) -> dict[str, Any]:
+    """Remove a task-to-project link record (e.g., orphan link cleanup)."""
+    removed = project_store.delete_task_link(task_id)
+    return {"deleted": removed, "task_id": task_id.strip()}

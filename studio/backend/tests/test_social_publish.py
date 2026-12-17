@@ -1186,3 +1186,125 @@ def test_pre_scheduled_draft_normalization_locking_and_past_read(
         )["scheduled_at"]
         == past_iso
     )
+
+
+def test_direct_scheduled_publish_syncs_draft_and_delete_cleans_task_link(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+
+    from studio.backend import db, db_state, project_store
+    from studio.backend.errors import StudioHttpError
+
+    monkeypatch.setenv("STUDIO_DB_PATH", str(isolated_social_env / "studio.db"))
+    db.reset_db_cache()
+    db.ensure_schema()
+    sql_state = db_state.SqliteTaskState()
+    monkeypatch.setattr(sm, "state", sql_state)
+
+    task_id = "task-direct-sched-1"
+    task_dir = Path(utils.task_dir(task_id))
+    task_dir.mkdir(parents=True, exist_ok=True)
+    vid_file = task_dir / "final-1.mp4"
+    vid_file.write_bytes(b"video-direct")
+    sm.state.update_task(task_id, state=1, progress=100, videos=[str(vid_file)])
+
+    project_store.link_task_to_project(task_id=task_id, project_id="default")
+    project_store.save_task_publish_draft(
+        task_id,
+        {
+            "platforms": ["youtube"],
+            "title": "Direct Sched",
+            "description": "Desc #shorts",
+            "tags": ["shorts"],
+            "youtube_privacy": "private",
+            "staged_by": "ui",
+        },
+    )
+
+    social_store.update_youtube_config(
+        client_id="cid", client_secret="csec", default_privacy="private", made_for_kids=False
+    )
+    social_store.save_youtube_tokens(
+        access_token="yt-acc",
+        refresh_token="yt-ref",
+        expires_at=time.time() + 3600,
+        channel_id="UC1",
+        channel_title="Channel",
+    )
+    sched_iso = (
+        (datetime.now(tz=timezone.utc) + timedelta(hours=4))
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    monkeypatch.setattr(
+        social_publishers,
+        "upload_to_youtube",
+        lambda *_a, **kw: {
+            "platform": "youtube",
+            "success": True,
+            "video_id": "yt_dir_1",
+            "url": "https://youtu.be/yt_dir_1",
+            "privacy_status": "scheduled",
+            "scheduled_at": kw.get("publish_at_iso"),
+        },
+    )
+
+    social_publishers.schedule_task_publish(
+        task_id,
+        platforms=["youtube"],
+        title="Direct Sched",
+        description="Desc #shorts",
+        tags=["shorts"],
+        youtube_privacy="private",
+        scheduled_at=sched_iso,
+    )
+    social_publishers.wait_for_publish(task_id)
+
+    link_after = project_store.get_task_link(task_id)
+    assert link_after is not None
+    assert link_after["publish_draft"]["approval_state"] == "scheduled"
+    assert link_after["publish_draft"]["scheduled_at"] == sched_iso
+
+    # Re-saving draft after scheduled publish keeps scheduled state and empty fingerprint.
+    resaved = project_store.save_task_publish_draft(
+        task_id,
+        {
+            "platforms": ["youtube"],
+            "title": "Direct Sched Updated",
+            "description": "Updated Desc #shorts",
+            "tags": ["shorts"],
+            "youtube_privacy": "private",
+            "staged_by": "ui",
+        },
+    )
+    assert resaved["publish_draft"]["approval_state"] == "scheduled"
+    assert resaved["publish_draft"]["scheduled_at"] == sched_iso
+    assert resaved["publish_draft"]["approved_fingerprint"] == ""
+    with pytest.raises(StudioHttpError) as replay_exc:
+        project_store.consume_task_publish_approval_for_schedule(
+            task_id,
+            requested_platforms=["youtube"],
+            scheduled_at_utc=sched_iso,
+            actor="mcp-test",
+        )
+    assert replay_exc.value.status_code == 409
+
+    # Deleting a task also cleans up its task_link entry.
+    sm.state.delete_task(task_id)
+    assert project_store.get_task_link(task_id) is None
+
+    # DELETE /api/studio/tasks/{task_id}/link removes orphan links cleanly.
+    orphan_id = "task-orphan-1"
+    project_store.link_task_to_project(task_id=orphan_id, project_id="default")
+    app = server.create_studio_app(session_token="")
+    with TestClient(app) as client:
+        assert client.delete(f"/api/studio/tasks/{orphan_id}/link").json() == {
+            "deleted": True,
+            "task_id": orphan_id,
+        }
+        assert client.delete(f"/api/studio/tasks/{orphan_id}/link").json() == {
+            "deleted": False,
+            "task_id": orphan_id,
+        }

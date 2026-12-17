@@ -171,8 +171,9 @@ class SqliteTaskState(BaseState):
         with db.connect_db(write=True) as conn:
             conn.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
             conn.execute("DELETE FROM task_logs WHERE task_id = ?", (task_id,))
-        from studio.backend import r2_storage
+        from studio.backend import project_store, r2_storage
 
+        project_store.delete_task_link(task_id)
         r2_storage.delete_entity_objects("task", task_id)
 
 

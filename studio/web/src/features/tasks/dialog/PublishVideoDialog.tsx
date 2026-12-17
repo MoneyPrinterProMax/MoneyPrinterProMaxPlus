@@ -51,6 +51,10 @@ import {
   isoToDatetimeLocalValue,
   parseTagsInput,
   type QuickSharePlatform,
+  sanitizeFacebookDescription,
+  sanitizeFacebookHashtags,
+  sanitizeFacebookTitle,
+  sanitizeYoutubeTags,
 } from "../utils/publishPlatforms";
 
 interface PublishVideoDialogProps {
@@ -197,7 +201,9 @@ export function PublishVideoDialog({
       setProbedAspect("");
       return;
     }
-    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${activeDraft.scheduled_at ?? ""}` : "base"}`;
+    const effectiveSchedIso =
+      activeDraft?.scheduled_at || activeTask?.cross_post_scheduled_at || "";
+    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${effectiveSchedIso}` : `base:${effectiveSchedIso}`}`;
     if (defaultsSeededRef.current !== seedKey) {
       defaultsSeededRef.current = seedKey;
       const initialSubject = String(
@@ -220,7 +226,7 @@ export function PublishVideoDialog({
         setFbPageId(activeDraft.facebook_page_id ?? "");
         setFbMode(activeDraft.facebook_mode ?? "auto");
         setVideoFile(activeDraft.video_file || videoOptions[0]?.value || "");
-        setScheduledLocal(isoToDatetimeLocalValue(activeDraft.scheduled_at));
+        setScheduledLocal(isoToDatetimeLocalValue(effectiveSchedIso));
         setAiPlatform(hasFb && !hasYt ? "facebook_reels" : "youtube_shorts");
         if (fbCopyDesc && fbCopyDesc !== (activeDraft.description || "").trim()) {
           setUseCustomFbCopy(true);
@@ -232,7 +238,7 @@ export function PublishVideoDialog({
         setDescription("");
         setTagsText(formatTagsInput(defaultTags));
         setVideoFile(videoOptions[0]?.value ?? "");
-        setScheduledLocal("");
+        setScheduledLocal(isoToDatetimeLocalValue(effectiveSchedIso));
       }
     }
   }, [
@@ -240,6 +246,7 @@ export function PublishVideoDialog({
     serverId,
     taskId,
     task,
+    activeTask,
     paramsSnapshot,
     activeDraft,
     projectSocialDefaults,
@@ -250,7 +257,9 @@ export function PublishVideoDialog({
     if (!open || !taskId || !socialQuery.data) return;
     const yt = socialQuery.data.youtube;
     const fb = socialQuery.data.facebook;
-    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${activeDraft.scheduled_at ?? ""}` : "base"}`;
+    const effectiveSchedIso =
+      activeDraft?.scheduled_at || activeTask?.cross_post_scheduled_at || "";
+    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${effectiveSchedIso}` : `base:${effectiveSchedIso}`}`;
     if (socialSeededRef.current === seedKey) return;
     socialSeededRef.current = seedKey;
 
@@ -268,7 +277,7 @@ export function PublishVideoDialog({
     setFbPageId((prev) => prev || projectSocialDefaults?.facebook_page_id || fb.default_page_id);
     setFbMode(projectSocialDefaults?.facebook_mode ?? fb.default_mode);
     setAiPlatform(fb.connected && !yt.connected ? "facebook_reels" : "youtube_shorts");
-  }, [open, taskId, serverId, socialQuery.data, projectSocialDefaults, activeDraft]);
+  }, [open, taskId, serverId, socialQuery.data, projectSocialDefaults, activeDraft, activeTask]);
 
   useEffect(() => {
     if (!open || !taskId) return;
@@ -434,6 +443,30 @@ export function PublishVideoDialog({
     }
   }
 
+  function resolvePlatformCopyFields() {
+    const cleanTitle = title.trim().slice(0, 100);
+    const cleanDesc = description.trim();
+    const baseDraftTitle = (activeDraft?.title || "").trim().slice(0, 100);
+    const titleUnchanged = Boolean(activeDraft) && cleanTitle === baseDraftTitle;
+
+    const ytDraftTitle = activeDraft?.platform_copy?.youtube?.title?.trim() ?? "";
+    const ytCleanTitle = (titleUnchanged && ytDraftTitle ? ytDraftTitle : cleanTitle).slice(0, 100);
+
+    const fbDraftTitle = activeDraft?.platform_copy?.facebook?.title?.trim() ?? "";
+    const rawFbTitle = titleUnchanged && fbDraftTitle ? fbDraftTitle : cleanTitle;
+    const fbCleanTitle = sanitizeFacebookTitle(rawFbTitle).slice(0, 255);
+
+    const rawFbDesc =
+      useCustomFbCopy && fbDescriptionOverride.trim() ? fbDescriptionOverride.trim() : cleanDesc;
+    const fbCleanDesc = sanitizeFacebookDescription(rawFbDesc);
+
+    const ytTags = sanitizeYoutubeTags(parsedTags);
+    const fbDraftTags = activeDraft?.platform_copy?.facebook?.hashtags ?? [];
+    const fbTags = sanitizeFacebookHashtags(fbDraftTags.length > 0 ? fbDraftTags : parsedTags);
+
+    return { cleanTitle, cleanDesc, ytCleanTitle, fbCleanTitle, fbCleanDesc, ytTags, fbTags };
+  }
+
   function buildDraftPayload() {
     const selectedPlatforms: Array<"youtube" | "facebook"> = [];
     if (useYoutube) selectedPlatforms.push("youtube");
@@ -441,15 +474,13 @@ export function PublishVideoDialog({
     if (selectedPlatforms.length === 0) {
       selectedPlatforms.push("youtube", "facebook");
     }
-    const cleanTitle = title.trim().slice(0, 100);
-    const cleanDesc = description.trim();
-    const fbDesc =
-      useCustomFbCopy && fbDescriptionOverride.trim() ? fbDescriptionOverride.trim() : cleanDesc;
+    const { cleanTitle, cleanDesc, ytCleanTitle, fbCleanTitle, fbCleanDesc, ytTags, fbTags } =
+      resolvePlatformCopyFields();
     return {
       platforms: selectedPlatforms,
       title: cleanTitle,
       description: cleanDesc,
-      tags: parsedTags,
+      tags: ytTags,
       youtube_privacy: ytPrivacy as "private" | "unlisted" | "public",
       youtube_made_for_kids:
         socialQuery.data?.youtube.made_for_kids ?? activeDraft?.youtube_made_for_kids ?? null,
@@ -461,8 +492,8 @@ export function PublishVideoDialog({
           ? new Date(scheduledLocal).toISOString()
           : "",
       platform_copy: {
-        youtube: { title: cleanTitle, description: cleanDesc, hashtags: parsedTags },
-        facebook: { title: cleanTitle, description: fbDesc, hashtags: parsedTags },
+        youtube: { title: ytCleanTitle, description: cleanDesc, hashtags: ytTags },
+        facebook: { title: fbCleanTitle, description: fbCleanDesc, hashtags: fbTags },
       },
       staged_by: "ui",
     };
@@ -545,10 +576,25 @@ export function PublishVideoDialog({
       return;
     }
 
-    const platformOverrides =
-      useCustomFbCopy && fbDescriptionOverride.trim()
-        ? { facebook: { description: fbDescriptionOverride.trim() } }
-        : undefined;
+    const { cleanTitle, cleanDesc, ytCleanTitle, fbCleanTitle, fbCleanDesc, ytTags } =
+      resolvePlatformCopyFields();
+    const overrideMap: Partial<
+      Record<"youtube" | "facebook", { title?: string; description?: string }>
+    > = {};
+    if (ytCleanTitle !== cleanTitle) {
+      overrideMap.youtube = { title: ytCleanTitle };
+    }
+    const fbOverride: { title?: string; description?: string } = {};
+    if (fbCleanTitle !== cleanTitle) {
+      fbOverride.title = fbCleanTitle;
+    }
+    if ((useCustomFbCopy && fbDescriptionOverride.trim()) || fbCleanDesc !== cleanDesc) {
+      fbOverride.description = fbCleanDesc;
+    }
+    if (Object.keys(fbOverride).length > 0) {
+      overrideMap.facebook = fbOverride;
+    }
+    const platformOverrides = Object.keys(overrideMap).length > 0 ? overrideMap : undefined;
 
     let scheduledAtIso: string | undefined;
     if (scheduledLocal.trim()) {
@@ -566,9 +612,9 @@ export function PublishVideoDialog({
       await saveTaskPublishDraft(taskId, buildDraftPayload()).catch(() => undefined);
       await publishTaskVideo(taskId, {
         platforms,
-        title: title.trim().slice(0, 100),
-        description: description.trim(),
-        tags: parsedTags,
+        title: cleanTitle,
+        description: cleanDesc,
+        tags: ytTags,
         youtube_privacy: ytPrivacy,
         youtube_made_for_kids: socialQuery.data?.youtube.made_for_kids,
         facebook_page_id: fbPageId,
@@ -1097,7 +1143,11 @@ export function PublishVideoDialog({
                       ? "danger"
                       : "warning"
                 }
-                label={CROSS_POST_STATE_VI[crossState ?? ""] ?? crossState ?? "-"}
+                label={
+                  crossState === "complete" && activeTask?.cross_post_scheduled_at
+                    ? `Đã hẹn ${formatShortScheduleVi(activeTask.cross_post_scheduled_at)}`
+                    : (CROSS_POST_STATE_VI[crossState ?? ""] ?? crossState ?? "-")
+                }
               />
             </div>
             {crossResults.map((item) => {
@@ -1117,7 +1167,9 @@ export function PublishVideoDialog({
                     <AppBadge
                       size="sm"
                       variant={item.success ? "success" : "danger"}
-                      label={item.success ? "Hoàn tất" : "Thất bại"}
+                      label={
+                        item.success ? (item.scheduled_at ? "Đã hẹn giờ" : "Hoàn tất") : "Thất bại"
+                      }
                     />
                     {item.mode && <span className="text-muted-foreground">({item.mode})</span>}
                   </div>

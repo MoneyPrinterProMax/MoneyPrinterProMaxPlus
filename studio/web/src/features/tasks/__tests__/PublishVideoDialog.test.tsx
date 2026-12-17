@@ -8,6 +8,10 @@ import {
   evaluatePublishPreflight,
   formatPlatformShortLabel,
   parseTagsInput,
+  sanitizeFacebookDescription,
+  sanitizeFacebookHashtags,
+  sanitizeFacebookTitle,
+  sanitizeYoutubeTags,
 } from "../utils/publishPlatforms";
 
 function renderWithQuery(ui: React.ReactNode) {
@@ -47,6 +51,20 @@ describe("publishPlatforms utilities", () => {
       "timelapse",
       "dondep",
     ]);
+    expect(sanitizeFacebookTitle("Abandoned Koi Pond #shorts #asmr")).toBe(
+      "Abandoned Koi Pond #asmr",
+    );
+    expect(sanitizeFacebookTitle("#shorts")).toBe("#shorts");
+    expect(sanitizeFacebookDescription("Restore pond #shorts #reels #asmr")).toBe(
+      "Restore pond #reels #asmr",
+    );
+    expect(sanitizeYoutubeTags(["cleaning asmr", "reels", "shorts", "fb reels"])).toEqual([
+      "cleaning asmr",
+      "shorts",
+    ]);
+    expect(
+      sanitizeFacebookHashtags(["cleaning asmr", "#shorts", "YouTubeShorts", "reels"]),
+    ).toEqual(["cleaning asmr", "reels"]);
   });
 });
 
@@ -475,6 +493,146 @@ describe("PublishVideoDialog multi-platform & MCP draft integrity", () => {
         expect.objectContaining({
           platforms: ["youtube"],
           scheduled_at: "2027-02-15T16:30:00.000Z",
+        }),
+      );
+    });
+  });
+
+  it("strips #shorts from Facebook copy and renders scheduled badges on completed tasks", async () => {
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: true,
+        client_id: "cid",
+        has_client_secret: true,
+        channel_id: "ch1",
+        channel_title: "Dr. Cleaner ASMR",
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: true,
+        app_id: "app1",
+        has_app_secret: false,
+        default_page_id: "pg1",
+        default_mode: "reels",
+        pages: [{ id: "pg1", name: "Dr. Cleaner ASMR" }],
+      },
+    });
+    const schedIso = "2027-03-01T16:30:00Z";
+    vi.spyOn(api, "fetchTaskLive").mockResolvedValue({
+      task_id: "task_san_1",
+      task: {
+        task_id: "task_san_1",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_san_1/final-1.mp4"],
+        cross_post_state: "complete",
+        cross_post_scheduled_at: schedIso,
+        cross_post_results: [
+          {
+            platform: "youtube",
+            success: true,
+            url: "https://youtu.be/yt1",
+            scheduled_at: schedIso,
+          },
+          {
+            platform: "facebook",
+            success: true,
+            mode: "reels",
+            url: "https://www.facebook.com/reel/fb1",
+            scheduled_at: schedIso,
+          },
+        ],
+      },
+      task_dir: "/tasks/task_san_1",
+      local_files: ["final-1.mp4"],
+      next_seq: 0,
+      lines: [],
+    });
+    const saveDraftSpy = vi.spyOn(api, "saveTaskPublishDraft").mockResolvedValue({
+      link: {
+        task_id: "task_san_1",
+        project_id: "default",
+        ingredient_ids: [],
+        params_snapshot: {},
+        created_at: 1,
+      },
+      publish_draft: null,
+    });
+    const publishSpy = vi.spyOn(api, "publishTaskVideo").mockResolvedValue({
+      task_id: "task_san_1",
+      platforms: ["youtube", "facebook"],
+      video_file: "final-1.mp4",
+      cross_post_state: "pending",
+    });
+
+    renderWithQuery(
+      <PublishVideoDialog
+        open
+        serverId="local"
+        taskId="task_san_1"
+        publishDraft={{
+          platforms: ["youtube", "facebook"],
+          title: "Koi Pond Restoration #shorts #asmr",
+          description: "Cleaning mossy pond #shorts #asmr",
+          tags: ["cleaning asmr", "shorts", "reels"],
+          youtube_privacy: "private",
+          youtube_made_for_kids: false,
+          facebook_page_id: "pg1",
+          facebook_mode: "reels",
+          video_file: "/tasks/task_san_1/final-1.mp4",
+          staged_by: "mcp",
+          staged_at: 1,
+          scheduled_at: schedIso,
+        }}
+        onClose={() => {}}
+      />,
+    );
+
+    expect(await screen.findByText(/^Đã hẹn \d{2}\/\d{2} \d{2}:\d{2}$/)).toBeInTheDocument();
+    expect(screen.getAllByText("Đã hẹn giờ")).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Lưu nháp" }));
+    await waitFor(() => {
+      expect(saveDraftSpy).toHaveBeenCalledWith(
+        "task_san_1",
+        expect.objectContaining({
+          tags: ["cleaning asmr", "shorts"],
+          platform_copy: {
+            youtube: {
+              title: "Koi Pond Restoration #shorts #asmr",
+              description: "Cleaning mossy pond #shorts #asmr",
+              hashtags: ["cleaning asmr", "shorts"],
+            },
+            facebook: {
+              title: "Koi Pond Restoration #asmr",
+              description: "Cleaning mossy pond #reels #asmr",
+              hashtags: ["cleaning asmr", "reels"],
+            },
+          },
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Duyệt & Hẹn giờ" }));
+    await waitFor(() => {
+      expect(publishSpy).toHaveBeenCalledWith(
+        "task_san_1",
+        expect.objectContaining({
+          tags: ["cleaning asmr", "shorts"],
+          platform_overrides: {
+            facebook: {
+              title: "Koi Pond Restoration #asmr",
+              description: "Cleaning mossy pond #reels #asmr",
+            },
+          },
         }),
       );
     });
