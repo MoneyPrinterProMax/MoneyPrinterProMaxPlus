@@ -2,8 +2,6 @@ import {
   Check,
   Copy,
   Download,
-  FileText,
-  Film,
   LayoutGrid,
   Link2,
   Loader2,
@@ -24,24 +22,19 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
-import { AppDialog } from "../../components/ui/AppDialog";
-import {
-  type FlowExecutionMode,
-  type FlowGeneratorId,
-  type FlowMode,
-  type IngredientAsset,
-  patchProject,
-  type StudioIngredient,
-  type StudioProject,
-  type TimelineFlowSlot,
-  type TimelineSequence,
+import type {
+  FlowExecutionMode,
+  FlowGeneratorId,
+  FlowMode,
+  IngredientAsset,
+  StudioIngredient,
+  StudioProject,
+  TimelineFlowSlot,
+  TimelineSequence,
 } from "../../shared/api";
 import { type BackendInfo, downloadMediaFile, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
-
-import { FlowIngredientPicker } from "./FlowIngredientPicker";
 import {
-  buildGoogleFlowInstructions,
   formatScenePromptWithIngredientRefs,
   ingredientDownloadFilename,
   ingredientDownloadUrl,
@@ -56,35 +49,17 @@ interface FlowNodeCanvasProps {
   generatorId: FlowGeneratorId;
   generatorHasKey: boolean;
   executionMode: FlowExecutionMode;
-  rendering: boolean;
   slotUploadProgress?: Record<number, number>;
-  batchUploadStatus?: string;
-  chatDockOpen?: boolean;
-  onOpenChatDock?: () => void;
-  onChangeIngredientIds: (nextIds: string[]) => void;
   onCreateIngredient?: (onCreated?: (ing: StudioIngredient) => void) => void;
-  onOpenIngredients?: () => void;
-  onProjectUpdated?: () => void;
   onPatchSlots: (nextSlots: TimelineFlowSlot[]) => Promise<void>;
   onUploadSlotFile: (slotIndex: number, file: File) => Promise<void>;
-  onBatchUploadFiles?: (files: File[]) => Promise<void>;
   onGenerateSlot: (slotIndex: number) => Promise<void>;
   onCancelGeneration: () => Promise<void>;
   onSwapTake: (slotIndex: number, filename: string) => Promise<void>;
-  onOpenFullPreview: () => void;
-  onExportFinal: () => void;
-  onDownloadExportZip?: () => void;
-  downloadingZip?: boolean;
-  thumbnailSrc?: string;
-  uploadingThumbnail?: boolean;
-  onUploadThumbnail?: (file: File) => Promise<void> | void;
-  onPreviewThumbnail?: (url: string) => void;
   onOpenNle: () => void;
 }
 
 const NODE_W = 284;
-const ROOT_W = 256;
-const OUT_W = 256;
 const PORT_Y = 24;
 
 function defaultNodePos(
@@ -96,8 +71,8 @@ function defaultNodePos(
   const row = Math.floor(zero / 3);
   const rowStep = aspect === "16:9" ? 370 : aspect === "1:1" ? 440 : 520;
   return {
-    x: 348 + col * 376,
-    y: 44 + row * rowStep,
+    x: 32 + col * 356,
+    y: 36 + row * rowStep,
   };
 }
 
@@ -164,29 +139,13 @@ export function FlowNodeCanvas({
   generatorId,
   generatorHasKey,
   executionMode,
-  rendering,
   slotUploadProgress,
-  batchUploadStatus = "",
-  chatDockOpen = true,
-  onOpenChatDock,
-  onChangeIngredientIds,
   onCreateIngredient,
-  onOpenIngredients,
-  onProjectUpdated,
   onPatchSlots,
   onUploadSlotFile,
-  onBatchUploadFiles,
   onGenerateSlot,
   onCancelGeneration,
   onSwapTake,
-  onOpenFullPreview,
-  onExportFinal,
-  onDownloadExportZip,
-  downloadingZip = false,
-  thumbnailSrc = "",
-  uploadingThumbnail = false,
-  onUploadThumbnail,
-  onPreviewThumbnail,
   onOpenNle,
 }: FlowNodeCanvasProps) {
   const slots = timeline.flow_slots ?? [];
@@ -196,10 +155,6 @@ export function FlowNodeCanvas({
   const [zoom, setZoom] = useState(0.92);
   const [selectedSlotIdx, setSelectedSlotIdx] = useState<number | null>(null);
   const [copiedSlotIdx, setCopiedSlotIdx] = useState<number | null>(null);
-  const [copiedInstructions, setCopiedInstructions] = useState(false);
-  const [instructionsOpen, setInstructionsOpen] = useState(false);
-  const [draftFlowInstructions, setDraftFlowInstructions] = useState("");
-  const [savingInstructions, setSavingInstructions] = useState(false);
   const [playingPreviewIdx, setPlayingPreviewIdx] = useState<number | null>(null);
   const [playingAudioIdx, setPlayingAudioIdx] = useState<number | null>(null);
   const [dragPositions, setDragPositions] = useState<Record<number, { x: number; y: number }>>({});
@@ -218,7 +173,6 @@ export function FlowNodeCanvas({
   const [confirmDeleteSlot, setConfirmDeleteSlot] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const thumbInputRef = useRef<HTMLInputElement | null>(null);
   const panDragRef = useRef<{
     startX: number;
     startY: number;
@@ -311,10 +265,21 @@ export function FlowNodeCanvas({
     selectedSlot?.ingredient_tags,
   ]);
 
+  const isLegacyRootOffset = useMemo(
+    () =>
+      slots.length > 0 &&
+      slots.every(
+        (s) =>
+          typeof s.node_x === "number" &&
+          s.node_x === 348 + ((Math.max(1, s.slot_index) - 1) % 3) * 376,
+      ),
+    [slots],
+  );
+
   function getPos(slot: TimelineFlowSlot): { x: number; y: number } {
     const dragged = dragPositions[slot.slot_index];
     if (dragged) return dragged;
-    if (typeof slot.node_x === "number" && typeof slot.node_y === "number") {
+    if (!isLegacyRootOffset && typeof slot.node_x === "number" && typeof slot.node_y === "number") {
       return { x: slot.node_x, y: slot.node_y };
     }
     return defaultNodePos(slot.slot_index, timeline.aspect);
@@ -353,45 +318,6 @@ export function FlowNodeCanvas({
     }
   }
 
-  const compiledInstructions = useMemo(
-    () =>
-      buildGoogleFlowInstructions({
-        project,
-        ingredients,
-        selectedIds: selectedIngredientIds,
-        aspect: timeline.aspect,
-        resolution: timeline.resolution,
-      }),
-    [project, ingredients, selectedIngredientIds, timeline.aspect, timeline.resolution],
-  );
-
-  const modalPreviewInstructions = useMemo(
-    () =>
-      buildGoogleFlowInstructions({
-        project,
-        ingredients,
-        selectedIds: selectedIngredientIds,
-        aspect: timeline.aspect,
-        resolution: timeline.resolution,
-        customInstructionsOverride: draftFlowInstructions,
-      }),
-    [
-      project,
-      ingredients,
-      selectedIngredientIds,
-      timeline.aspect,
-      timeline.resolution,
-      draftFlowInstructions,
-    ],
-  );
-
-  const activeVisualIngredients = useMemo(() => {
-    const idSet = new Set(selectedIngredientIds);
-    return ingredients.filter(
-      (ing) => ing.kind !== "audio" && Boolean(ing.tag) && (idSet.size === 0 || idSet.has(ing.id)),
-    );
-  }, [ingredients, selectedIngredientIds]);
-
   async function handleCopyText(text: string, okMessage: string, onCopied?: () => void) {
     try {
       await navigator.clipboard.writeText(text);
@@ -407,27 +333,6 @@ export function FlowNodeCanvas({
       await downloadMediaFile(url, filename);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể tải tệp");
-    }
-  }
-
-  async function handleCopyInstructions(text = compiledInstructions) {
-    await handleCopyText(text, "Đã chép Instructions Google Flow", () => {
-      setCopiedInstructions(true);
-      window.setTimeout(() => setCopiedInstructions(false), 1500);
-    });
-  }
-
-  async function handleSaveProjectInstructions() {
-    if (!project) return;
-    setSavingInstructions(true);
-    try {
-      await patchProject(project.id, { flow_instructions: draftFlowInstructions.trim() });
-      onProjectUpdated?.();
-      toast.success("Đã lưu Instructions dự án");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Không thể lưu Instructions");
-    } finally {
-      setSavingInstructions(false);
     }
   }
 
@@ -575,22 +480,15 @@ export function FlowNodeCanvas({
     toast.success(`Đã xóa cảnh S${String(targetIdx).padStart(2, "0")}`);
   }
 
-  const rootPos = { x: 36, y: 44 };
-  const lastSlotPos =
-    slots.length > 0 ? getPos(slots[slots.length - 1] as TimelineFlowSlot) : rootPos;
-  const outputPos = {
-    x: slots.length > 0 ? lastSlotPos.x + NODE_W + 64 : rootPos.x + ROOT_W + 80,
-    y: slots.length > 0 ? lastSlotPos.y : rootPos.y,
-  };
-  let maxNodeRight = outputPos.x + OUT_W;
-  let maxNodeBottom = outputPos.y;
+  let maxNodeRight = NODE_W + 32;
+  let maxNodeBottom = 0;
   for (const s of slots) {
     const p = getPos(s);
     if (p.x + NODE_W > maxNodeRight) maxNodeRight = p.x + NODE_W;
     if (p.y > maxNodeBottom) maxNodeBottom = p.y;
   }
-  const canvasW = Math.max(2600, maxNodeRight + 400);
-  const canvasH = Math.max(2200, maxNodeBottom + 600);
+  const canvasW = Math.max(1800, maxNodeRight + 400);
+  const canvasH = Math.max(1600, maxNodeBottom + 600);
 
   const matchedCount = slots.filter(
     (s) => s.status === "matched" || s.status === "duration_short",
@@ -619,9 +517,10 @@ export function FlowNodeCanvas({
               : rawEst;
           return sum + dur;
         }, 0);
-  const rootSummaryText = timeline.flow_idea || project?.description || "";
 
   function renderSlotCard(slot: TimelineFlowSlot, positioned: boolean) {
+    const isFirstSlot = slots[0]?.slot_index === slot.slot_index;
+    const isLastSlot = slots[slots.length - 1]?.slot_index === slot.slot_index;
     const meta = slotStatusMeta(slot.status);
     const uploadPct = slotUploadProgress?.[slot.slot_index];
     const isUploading = uploadPct !== undefined;
@@ -665,14 +564,18 @@ export function FlowNodeCanvas({
         {/* Fixed top-offset port handles aligned with PORT_Y = 24 */}
         {positioned && (
           <>
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-6 -left-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-border-strong"
-            />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-6 -right-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-primary"
-            />
+            {!isFirstSlot && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-6 -left-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-border-strong"
+              />
+            )}
+            {!isLastSlot && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-6 -right-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-primary"
+              />
+            )}
           </>
         )}
 
@@ -1274,18 +1177,6 @@ export function FlowNodeCanvas({
         }}
         className="relative hidden min-h-0 flex-1 touch-none cursor-grab overflow-hidden bg-background select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing md:block"
       >
-        {!chatDockOpen && onOpenChatDock && (
-          <div className="absolute top-3 left-3 z-20">
-            <AppButton
-              size="sm"
-              variant="primary"
-              iconLeft={<Sparkles className="size-3.5" />}
-              onClick={onOpenChatDock}
-            >
-              Ý tưởng · Sinh cảnh
-            </AppButton>
-          </div>
-        )}
         <div
           style={{
             width: canvasW,
@@ -1301,71 +1192,24 @@ export function FlowNodeCanvas({
             data-testid="flow-wires-svg"
             className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
           >
-            {slots.length > 0 ? (
-              <>
+            {slots.slice(0, -1).map((fromSlot, idx) => {
+              const toSlot = slots[idx + 1] as TimelineFlowSlot;
+              const p1 = getPos(fromSlot);
+              const p2 = getPos(toSlot);
+              const isBreak = toSlot.flow_mode === "scene_break";
+              const geom = buildWireGeometry(p1.x + NODE_W, p1.y + PORT_Y, p2.x, p2.y + PORT_Y);
+              return (
                 <path
-                  d={
-                    buildWireGeometry(
-                      rootPos.x + ROOT_W,
-                      rootPos.y + PORT_Y,
-                      getPos(slots[0] as TimelineFlowSlot).x,
-                      getPos(slots[0] as TimelineFlowSlot).y + PORT_Y,
-                    ).d
-                  }
+                  key={`wire-${fromSlot.id}-${toSlot.id}`}
+                  d={geom.d}
                   fill="none"
-                  stroke="var(--primary)"
+                  stroke={isBreak ? "var(--border-strong)" : "var(--primary)"}
                   strokeWidth={2}
-                  strokeOpacity={0.75}
+                  strokeDasharray={isBreak ? "6 4" : undefined}
+                  strokeOpacity={isBreak ? 0.85 : 0.75}
                 />
-                {slots.slice(0, -1).map((fromSlot, idx) => {
-                  const toSlot = slots[idx + 1] as TimelineFlowSlot;
-                  const p1 = getPos(fromSlot);
-                  const p2 = getPos(toSlot);
-                  const isBreak = toSlot.flow_mode === "scene_break";
-                  const geom = buildWireGeometry(p1.x + NODE_W, p1.y + PORT_Y, p2.x, p2.y + PORT_Y);
-                  return (
-                    <path
-                      key={`wire-${fromSlot.id}-${toSlot.id}`}
-                      d={geom.d}
-                      fill="none"
-                      stroke={isBreak ? "var(--border-strong)" : "var(--primary)"}
-                      strokeWidth={2}
-                      strokeDasharray={isBreak ? "6 4" : undefined}
-                      strokeOpacity={isBreak ? 0.85 : 0.75}
-                    />
-                  );
-                })}
-                <path
-                  d={
-                    buildWireGeometry(
-                      lastSlotPos.x + NODE_W,
-                      lastSlotPos.y + PORT_Y,
-                      outputPos.x,
-                      outputPos.y + PORT_Y,
-                    ).d
-                  }
-                  fill="none"
-                  stroke="var(--primary)"
-                  strokeWidth={2}
-                  strokeOpacity={0.85}
-                />
-              </>
-            ) : (
-              <path
-                d={
-                  buildWireGeometry(
-                    rootPos.x + ROOT_W,
-                    rootPos.y + PORT_Y,
-                    outputPos.x,
-                    outputPos.y + PORT_Y,
-                  ).d
-                }
-                fill="none"
-                stroke="var(--border-strong)"
-                strokeWidth={2}
-                strokeDasharray="6 4"
-              />
-            )}
+              );
+            })}
           </svg>
 
           {/* Midpoint Continuity Toggles on Scene Edges */}
@@ -1404,193 +1248,32 @@ export function FlowNodeCanvas({
             );
           })}
 
-          {/* Root DNA Node */}
-          <article
-            style={{ position: "absolute", left: rootPos.x, top: rootPos.y, width: ROOT_W }}
-            className="flex flex-col gap-2 rounded-[12px] border border-primary/50 bg-card p-3 shadow-sm"
-          >
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-6 -right-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-primary"
-            />
-            <div className="flex min-h-6 items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-foreground">Đầu vào</span>
-              <AppBadge
-                size="sm"
-                variant="outline"
-                label={`${timeline.aspect} · ${(timeline.resolution ?? "1080p").toUpperCase()}`}
-              />
-            </div>
-            {rootSummaryText && (
-              <p className="m-0 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                {rootSummaryText}
-              </p>
-            )}
-            <FlowIngredientPicker
-              compact
-              ingredients={ingredients}
-              selectedIds={selectedIngredientIds}
-              projectId={project?.id}
-              backendInfo={backendInfo}
-              onChange={onChangeIngredientIds}
-              onCreateIngredient={onCreateIngredient ? () => onCreateIngredient() : undefined}
-              onOpenIngredients={onOpenIngredients}
-            />
-            <div className="flex items-center gap-1">
-              <AppButton
-                size="sm"
-                variant="secondary"
-                className="flex-1"
-                iconLeft={
-                  copiedInstructions ? (
-                    <Check className="size-3 text-primary" />
-                  ) : (
-                    <Copy className="size-3" />
-                  )
-                }
-                onClick={() => void handleCopyInstructions()}
-              >
-                {copiedInstructions ? "Đã chép" : "Copy Instructions"}
-              </AppButton>
-              <button
-                type="button"
-                aria-label="Xem Instructions"
-                title="Xem Instructions"
-                onClick={() => {
-                  setDraftFlowInstructions(project?.flow_instructions ?? "");
-                  setInstructionsOpen(true);
-                }}
-                className="ui-transition inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] border border-border bg-secondary text-muted-foreground hover:bg-secondary-hover hover:text-foreground"
-              >
-                <FileText className="size-3.5" />
-              </button>
-            </div>
-            {!chatDockOpen && onOpenChatDock && (
-              <AppButton
-                size="sm"
-                variant="outline"
-                iconLeft={<Sparkles className="size-3" />}
-                onClick={onOpenChatDock}
-              >
-                Nhập ý tưởng
-              </AppButton>
-            )}
-          </article>
-
           {/* Scene Nodes */}
           {slots.map((slot) => renderSlotCard(slot, true))}
+        </div>
 
-          {/* Output Stitcher Node */}
-          <article
-            style={{ position: "absolute", left: outputPos.x, top: outputPos.y, width: OUT_W }}
-            className="flex flex-col gap-2 rounded-[12px] border border-border-strong bg-card p-3 shadow-sm"
-          >
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-6 -left-1.5 size-3 -translate-y-1/2 rounded-full border-2 border-card bg-border-strong"
-            />
-            <div className="flex min-h-6 items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-foreground">Xuất bản</span>
-              <AppBadge
-                size="sm"
-                variant={slots.length > 0 && matchedCount === slots.length ? "success" : "neutral"}
-                label={`${matchedCount}/${slots.length}`}
-              />
-            </div>
-            <div className="flex flex-wrap gap-1.5 text-[11px] text-muted-foreground tabular-nums">
-              <span>~{totalSec.toFixed(1)}s</span>
-              <span>·</span>
-              <span>{(timeline.resolution ?? "1080p").toUpperCase()}</span>
-              <span>·</span>
-              <span>{timeline.aspect}</span>
-            </div>
-            {(thumbnailSrc || onUploadThumbnail) && (
-              <div className="flex flex-col gap-1.5">
-                {onUploadThumbnail && (
-                  <input
-                    ref={thumbInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = "";
-                      if (file) void onUploadThumbnail(file);
-                    }}
-                  />
-                )}
-                {thumbnailSrc && (
-                  <button
-                    type="button"
-                    aria-label="Xem ảnh bìa"
-                    onClick={() => onPreviewThumbnail?.(thumbnailSrc)}
-                    className="overflow-hidden rounded-[7px] border border-border bg-stage p-0.5 hover:border-border-strong"
-                  >
-                    <img
-                      src={thumbnailSrc}
-                      alt="Ảnh bìa"
-                      className="max-h-36 w-full rounded-[5px] object-contain"
-                    />
-                  </button>
-                )}
-                {onUploadThumbnail && (
-                  <AppButton
-                    size="sm"
-                    variant="outline"
-                    fullWidth
-                    loading={uploadingThumbnail}
-                    iconLeft={<Upload className="size-3.5" />}
-                    onClick={() => thumbInputRef.current?.click()}
-                  >
-                    {thumbnailSrc ? "Đổi ảnh" : "Ảnh bìa"}
+        {slots.length === 0 && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
+            <div className="pointer-events-auto flex flex-col items-center gap-3 rounded-[12px] border border-dashed border-border bg-card/90 px-6 py-5 text-center">
+              <span className="text-xs text-muted-foreground">Chưa có cảnh nào</span>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  iconLeft={<Plus className="size-3.5" />}
+                  onClick={() => void handleAddSceneNode()}
+                >
+                  Thêm cảnh
+                </AppButton>
+                {timeline.v1_clips.length > 0 && (
+                  <AppButton size="sm" variant="outline" onClick={onOpenNle}>
+                    Bàn cắt NLE ({timeline.v1_clips.length} clip)
                   </AppButton>
                 )}
               </div>
-            )}
-            <div className="flex items-center gap-1.5">
-              <AppButton
-                size="sm"
-                variant="outline"
-                className="flex-1"
-                disabled={slots.length === 0}
-                onClick={onOpenFullPreview}
-              >
-                Xem Full
-              </AppButton>
-              <AppButton
-                size="sm"
-                variant="primary"
-                className="flex-1"
-                loading={rendering}
-                disabled={
-                  timeline.v1_clips.length === 0 &&
-                  !slots.some((s) => Boolean(s.selected_file) || (s.matched_files?.length ?? 0) > 0)
-                }
-                iconLeft={<Film className="size-3.5" />}
-                onClick={onExportFinal}
-              >
-                Xuất MP4
-              </AppButton>
             </div>
-            {timeline.last_task_id && onDownloadExportZip && (
-              <AppButton
-                size="sm"
-                variant="secondary"
-                fullWidth
-                loading={downloadingZip}
-                iconLeft={<Download className="size-3.5" />}
-                onClick={onDownloadExportZip}
-              >
-                Tải xuống
-              </AppButton>
-            )}
-            {slots.length === 0 && timeline.v1_clips.length > 0 && (
-              <AppButton size="sm" variant="secondary" fullWidth onClick={onOpenNle}>
-                Bàn cắt NLE ({timeline.v1_clips.length} clip)
-              </AppButton>
-            )}
-          </article>
-        </div>
+          </div>
+        )}
 
         {/* Floating Canvas Controls */}
         <div className="absolute bottom-3 left-3 z-20 flex flex-wrap items-center gap-1.5 rounded-[10px] border border-border bg-card p-1.5 shadow-md">
@@ -1602,34 +1285,6 @@ export function FlowNodeCanvas({
           >
             Thêm cảnh
           </AppButton>
-          {slots.length > 0 && onBatchUploadFiles && (
-            <label
-              title="Chọn nhiều video trong Downloads (tự xếp cũ -> mới vào S01..SN)"
-              className={[
-                "ui-transition inline-flex h-8 items-center justify-center gap-1.5 rounded-[8px] border border-border bg-secondary px-3 text-xs font-medium text-secondary-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
-                batchUploadStatus ? "pointer-events-none opacity-60" : "cursor-pointer",
-              ].join(" ")}
-            >
-              {batchUploadStatus ? (
-                <Loader2 className="size-3.5 animate-spin text-primary" />
-              ) : (
-                <Upload className="size-3.5" />
-              )}
-              <span>{batchUploadStatus ? `Đang nạp ${batchUploadStatus}` : "Nạp loạt clip"}</span>
-              <input
-                type="file"
-                multiple
-                disabled={Boolean(batchUploadStatus)}
-                accept="video/*,image/*"
-                className="sr-only"
-                onChange={(e) => {
-                  const picked = e.target.files ? Array.from(e.target.files) : [];
-                  e.target.value = "";
-                  if (picked.length > 0) void onBatchUploadFiles(picked);
-                }}
-              />
-            </label>
-          )}
           <AppButton
             size="sm"
             variant="ghost"
@@ -1658,10 +1313,6 @@ export function FlowNodeCanvas({
           >
             <ZoomIn className="size-3.5" />
           </button>
-          <div className="mx-0.5 h-4 w-px bg-border" />
-          <AppButton size="sm" variant="ghost" onClick={onOpenNle}>
-            Bàn cắt NLE
-          </AppButton>
         </div>
       </section>
 
@@ -1672,48 +1323,18 @@ export function FlowNodeCanvas({
             <div className="text-xs font-semibold text-foreground">
               Sơ đồ {slots.length} Scene Node
             </div>
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-[11px] text-muted-foreground tabular-nums">
               {matchedCount}/{slots.length} sẵn sàng · ~{totalSec.toFixed(1)}s
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
-            {slots.length > 0 && onBatchUploadFiles && (
-              <label
-                title="Chọn nhiều video trong Downloads (tự xếp cũ -> mới vào S01..SN)"
-                className={[
-                  "ui-transition inline-flex h-8 items-center justify-center gap-1 rounded-[8px] border border-border bg-secondary px-2.5 text-xs font-medium text-secondary-foreground hover:bg-secondary-hover",
-                  batchUploadStatus ? "pointer-events-none opacity-60" : "cursor-pointer",
-                ].join(" ")}
-              >
-                {batchUploadStatus ? (
-                  <Loader2 className="size-3.5 animate-spin text-primary" />
-                ) : (
-                  <Upload className="size-3.5" />
-                )}
-                <span>{batchUploadStatus || "Nạp loạt"}</span>
-                <input
-                  type="file"
-                  multiple
-                  disabled={Boolean(batchUploadStatus)}
-                  accept="video/*,image/*"
-                  className="sr-only"
-                  onChange={(e) => {
-                    const picked = e.target.files ? Array.from(e.target.files) : [];
-                    e.target.value = "";
-                    if (picked.length > 0) void onBatchUploadFiles(picked);
-                  }}
-                />
-              </label>
-            )}
-            <AppButton
-              size="sm"
-              variant="secondary"
-              iconLeft={<Plus className="size-3.5" />}
-              onClick={() => void handleAddSceneNode()}
-            >
-              Thêm cảnh
-            </AppButton>
-          </div>
+          <AppButton
+            size="sm"
+            variant="secondary"
+            iconLeft={<Plus className="size-3.5" />}
+            onClick={() => void handleAddSceneNode()}
+          >
+            Thêm cảnh
+          </AppButton>
         </div>
 
         {slots.map((slot) => renderSlotCard(slot, false))}
@@ -1722,16 +1343,14 @@ export function FlowNodeCanvas({
           <div className="flex flex-col items-center gap-2.5 rounded-[12px] border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
             <span>Chưa có cảnh nào</span>
             <div className="flex flex-wrap items-center justify-center gap-2">
-              {onOpenChatDock && (
-                <AppButton
-                  size="sm"
-                  variant="primary"
-                  iconLeft={<Sparkles className="size-3.5" />}
-                  onClick={onOpenChatDock}
-                >
-                  Nhập ý tưởng
-                </AppButton>
-              )}
+              <AppButton
+                size="sm"
+                variant="primary"
+                iconLeft={<Plus className="size-3.5" />}
+                onClick={() => void handleAddSceneNode()}
+              >
+                Thêm cảnh
+              </AppButton>
               {timeline.v1_clips.length > 0 && (
                 <AppButton size="sm" variant="outline" onClick={onOpenNle}>
                   Bàn cắt NLE ({timeline.v1_clips.length} clip)
@@ -1964,120 +1583,6 @@ export function FlowNodeCanvas({
           </aside>
         </>
       )}
-
-      <AppDialog
-        open={instructionsOpen}
-        onClose={() => setInstructionsOpen(false)}
-        size="lg"
-        title="Instructions Google Flow"
-        footer={
-          <>
-            <AppButton size="sm" variant="secondary" onClick={() => setInstructionsOpen(false)}>
-              Đóng
-            </AppButton>
-            {project && (
-              <AppButton
-                size="sm"
-                variant="outline"
-                loading={savingInstructions}
-                disabled={draftFlowInstructions.trim() === (project.flow_instructions ?? "").trim()}
-                onClick={() => void handleSaveProjectInstructions()}
-              >
-                Lưu
-              </AppButton>
-            )}
-            <AppButton
-              size="sm"
-              variant="primary"
-              iconLeft={
-                copiedInstructions ? <Check className="size-3.5" /> : <Copy className="size-3.5" />
-              }
-              onClick={() => void handleCopyInstructions(modalPreviewInstructions)}
-            >
-              {copiedInstructions ? "Đã chép" : "Copy Instructions"}
-            </AppButton>
-          </>
-        }
-      >
-        <div className="flex flex-col gap-4">
-          {activeVisualIngredients.length > 0 && (
-            <div className="flex flex-col gap-2">
-              <span className="text-xs font-semibold text-foreground">
-                Tên đặt trùng trên Google Flow
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {activeVisualIngredients.map((ing) => {
-                  const primaryAsset =
-                    ing.reference_assets.find((a) => a.is_primary) ?? ing.reference_assets[0];
-                  const downloadHref = ingredientDownloadUrl(
-                    primaryAsset?.media_url ?? "",
-                    backendInfo,
-                  );
-                  return (
-                    <div
-                      key={ing.id}
-                      className="inline-flex items-center gap-1.5 rounded-[8px] border border-border bg-muted px-2.5 py-1.5 text-xs"
-                    >
-                      <span className="font-mono font-semibold text-foreground">{ing.tag}</span>
-                      {ing.name && ing.name !== ing.tag && (
-                        <span className="truncate text-muted-foreground">{ing.name}</span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleCopyText(ing.tag, `Đã chép tên nguyên liệu: ${ing.tag}`)
-                        }
-                        className="ui-transition inline-flex items-center gap-1 rounded-[6px] border border-border bg-card px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-secondary"
-                      >
-                        <Copy className="size-2.5" />
-                        <span>Chép tên</span>
-                      </button>
-                      {downloadHref && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleDownloadAsset(downloadHref, ingredientDownloadFilename(ing))
-                          }
-                          className="ui-transition inline-flex items-center gap-1 rounded-[6px] border border-border bg-card px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-secondary"
-                        >
-                          <Download className="size-2.5" />
-                          <span>Tải ảnh</span>
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {project && (
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-semibold text-foreground">Luật bổ sung</span>
-              <textarea
-                rows={3}
-                name="flow-custom-instructions"
-                autoComplete="off"
-                placeholder="Camera rules, negative rules, continuity constraints…"
-                value={draftFlowInstructions}
-                onChange={(e) => setDraftFlowInstructions(e.target.value)}
-                className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-              />
-            </label>
-          )}
-
-          <label className="flex flex-col gap-1.5">
-            <span className="text-xs font-semibold text-foreground">Bản Instructions đầy đủ</span>
-            <textarea
-              rows={9}
-              readOnly
-              name="flow-compiled-instructions"
-              value={modalPreviewInstructions}
-              className="ui-transition w-full rounded-[8px] border border-border bg-muted/60 p-2.5 font-mono text-[11px] leading-relaxed text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-            />
-          </label>
-        </div>
-      </AppDialog>
     </div>
   );
 }

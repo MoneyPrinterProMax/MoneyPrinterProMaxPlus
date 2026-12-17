@@ -11,8 +11,8 @@ import type {
 import * as api from "../../../shared/api";
 import * as tauri from "../../../shared/tauri";
 import { CanvasEditorPage } from "../../canvas/CanvasEditorPage";
-import { FlowChatDock } from "../../canvas/FlowChatDock";
 import { FlowNodeCanvas } from "../../canvas/FlowNodeCanvas";
+import { FlowSettingsSidebar } from "../../canvas/FlowSettingsSidebar";
 import {
   buildGoogleFlowInstructions,
   formatScenePromptWithIngredientRefs,
@@ -302,24 +302,45 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     vi.restoreAllMocks();
   });
 
-  it("removes Đạo diễn AI label, shows ingredient attachment picker, and fixes SVG port Y coordinates", () => {
+  it("renders unified FlowSettingsSidebar without Đạo diễn AI and aligns FlowNodeCanvas scene wires", () => {
     const onChangeIngredients = vi.fn();
+    const secondSlot = {
+      ...(SAMPLE_TIMELINE.flow_slots?.[0] as NonNullable<TimelineSequence["flow_slots"]>[0]),
+      id: "flow_s02",
+      slot_index: 2,
+      title_vi: "Cảnh 2",
+      flow_mode: "frame_relay" as const,
+    };
+    const twoSlotTimeline: TimelineSequence = {
+      ...SAMPLE_TIMELINE,
+      flow_slots: [
+        SAMPLE_TIMELINE.flow_slots?.[0] as NonNullable<TimelineSequence["flow_slots"]>[0],
+        secondSlot,
+      ],
+    };
+
     const { container } = render(
       <div>
-        <FlowChatDock
+        <FlowSettingsSidebar
           project={SAMPLE_PROJECT}
-          timeline={SAMPLE_TIMELINE}
+          timeline={twoSlotTimeline}
           ingredients={[SAMPLE_INGREDIENT]}
           selectedIngredientIds={[]}
           backendInfo={null}
-          busy={false}
+          generatorId="manual"
+          generatorHasKey={false}
+          executionMode="chained"
+          publishStatusLabel="Đã hẹn 17/12 23:30"
+          publishStatusVariant="success"
+          onChangeAspect={vi.fn()}
+          onChangeResolution={vi.fn()}
+          onChangeGenerator={vi.fn()}
+          onChangeExecutionMode={vi.fn()}
           onChangeIngredientIds={onChangeIngredients}
           onOpenIngredients={vi.fn()}
-          onSendMessage={vi.fn(async () => {})}
-          onSpawnProposedSlots={vi.fn(async () => {})}
         />
         <FlowNodeCanvas
-          timeline={SAMPLE_TIMELINE}
+          timeline={twoSlotTimeline}
           project={SAMPLE_PROJECT}
           ingredients={[SAMPLE_INGREDIENT]}
           selectedIngredientIds={["ing_villa"]}
@@ -327,25 +348,28 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
           generatorId="manual"
           generatorHasKey={false}
           executionMode="chained"
-          rendering={false}
-          onChangeIngredientIds={onChangeIngredients}
-          onOpenIngredients={vi.fn()}
           onPatchSlots={vi.fn(async () => {})}
           onUploadSlotFile={vi.fn(async () => {})}
           onGenerateSlot={vi.fn(async () => {})}
           onCancelGeneration={vi.fn(async () => {})}
           onSwapTake={vi.fn(async () => {})}
-          onOpenFullPreview={vi.fn()}
-          onExportFinal={vi.fn()}
           onOpenNle={vi.fn()}
         />
       </div>,
     );
 
     expect(screen.queryByText(/Đạo diễn AI/i)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Sinh sơ đồ cảnh/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Sinh sơ đồ cảnh/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Đầu vào")).not.toBeInTheDocument();
+    expect(screen.queryByText("Xuất bản")).not.toBeInTheDocument();
+    expect(screen.getByText("Cài đặt video")).toBeInTheDocument();
+    expect(screen.getByText("Đã hẹn 17/12 23:30")).toBeInTheDocument();
+    expect(screen.getAllByLabelText("Tỷ lệ khung hình")).toHaveLength(1);
+    expect(screen.getAllByLabelText("Độ phân giải video")).toHaveLength(1);
+    expect(screen.getAllByLabelText("Nguồn sinh video")).toHaveLength(1);
+    expect(screen.getAllByLabelText("Chế độ chạy")).toHaveLength(1);
 
-    // Open "+ Nguyên liệu" picker in FlowChatDock and toggle @nhahoang
+    // Open "+ Nguyên liệu" picker in FlowSettingsSidebar and toggle @nhahoang
     const pickerBtns = screen.getAllByRole("button", { name: /Nguyên liệu/ });
     const firstPicker = pickerBtns[0];
     expect(firstPicker).toBeDefined();
@@ -353,10 +377,13 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     fireEvent.click(screen.getByRole("option", { name: /@nhahoang/ }));
     expect(onChangeIngredients).toHaveBeenCalledWith(["ing_villa"]);
 
-    // Verify wire y coordinates start/end at rootPos.y (44) + PORT_Y (24) = 68
+    // Verify S01 starts at x=32, y=36 and wire connects S01 (32+284=316, y=60) -> S02 (388, y=60)
+    const s01Node = container.querySelector('article[data-slot-index="1"]') as HTMLElement;
+    expect(s01Node?.style.left).toBe("32px");
+    expect(s01Node?.style.top).toBe("36px");
     const wirePaths = Array.from(container.querySelectorAll('[data-testid="flow-wires-svg"] path'));
-    expect(wirePaths.length).toBeGreaterThanOrEqual(2);
-    expect(wirePaths[0]?.getAttribute("d")).toMatch(/^M 292 68 C .* 348 68$/);
+    expect(wirePaths.length).toBe(1);
+    expect(wirePaths[0]?.getAttribute("d")).toMatch(/^M 316 60 C .* 388 60$/);
 
     expect(screen.getAllByRole("button", { name: /Copy Prompt/ }).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Upload file/).length).toBeGreaterThan(0);
@@ -378,18 +405,22 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
   it("opens ingredient creation directly when empty and from picker footer when populated", () => {
     const onCreateEmpty = vi.fn();
     const { unmount } = render(
-      <FlowChatDock
+      <FlowSettingsSidebar
         project={SAMPLE_PROJECT}
         timeline={SAMPLE_TIMELINE}
         ingredients={[]}
         selectedIngredientIds={[]}
         backendInfo={null}
-        busy={false}
+        generatorId="manual"
+        generatorHasKey={false}
+        executionMode="chained"
+        onChangeAspect={vi.fn()}
+        onChangeResolution={vi.fn()}
+        onChangeGenerator={vi.fn()}
+        onChangeExecutionMode={vi.fn()}
         onChangeIngredientIds={vi.fn()}
         onCreateIngredient={onCreateEmpty}
         onOpenIngredients={vi.fn()}
-        onSendMessage={vi.fn(async () => {})}
-        onSpawnProposedSlots={vi.fn(async () => {})}
       />,
     );
 
@@ -400,18 +431,22 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
 
     const onCreatePopulated = vi.fn();
     render(
-      <FlowChatDock
+      <FlowSettingsSidebar
         project={SAMPLE_PROJECT}
         timeline={SAMPLE_TIMELINE}
         ingredients={[SAMPLE_INGREDIENT]}
         selectedIngredientIds={[]}
         backendInfo={null}
-        busy={false}
+        generatorId="manual"
+        generatorHasKey={false}
+        executionMode="chained"
+        onChangeAspect={vi.fn()}
+        onChangeResolution={vi.fn()}
+        onChangeGenerator={vi.fn()}
+        onChangeExecutionMode={vi.fn()}
         onChangeIngredientIds={vi.fn()}
         onCreateIngredient={onCreatePopulated}
         onOpenIngredients={vi.fn()}
-        onSendMessage={vi.fn(async () => {})}
-        onSpawnProposedSlots={vi.fn(async () => {})}
       />,
     );
 
@@ -535,26 +570,21 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     });
 
     render(
-      <FlowNodeCanvas
-        timeline={SAMPLE_TIMELINE}
+      <FlowSettingsSidebar
         project={projectWithInst}
+        timeline={SAMPLE_TIMELINE}
         ingredients={[SAMPLE_INGREDIENT]}
         selectedIngredientIds={["ing_villa"]}
         backendInfo={null}
         generatorId="manual"
         generatorHasKey={false}
         executionMode="chained"
-        rendering={false}
+        onChangeAspect={vi.fn()}
+        onChangeResolution={vi.fn()}
+        onChangeGenerator={vi.fn()}
+        onChangeExecutionMode={vi.fn()}
         onChangeIngredientIds={vi.fn()}
         onOpenIngredients={vi.fn()}
-        onPatchSlots={vi.fn(async () => {})}
-        onUploadSlotFile={vi.fn(async () => {})}
-        onGenerateSlot={vi.fn(async () => {})}
-        onCancelGeneration={vi.fn(async () => {})}
-        onSwapTake={vi.fn(async () => {})}
-        onOpenFullPreview={vi.fn()}
-        onExportFinal={vi.fn()}
-        onOpenNle={vi.fn()}
       />,
     );
 
@@ -578,7 +608,7 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders per-slot upload byte progress, post-upload sync label, and batch upload trigger", () => {
+  it("renders per-slot upload byte progress and post-upload sync label", () => {
     const baseProps = {
       timeline: SAMPLE_TIMELINE,
       project: SAMPLE_PROJECT,
@@ -588,32 +618,22 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
       generatorId: "manual" as const,
       generatorHasKey: false,
       executionMode: "chained" as const,
-      rendering: false,
-      onChangeIngredientIds: vi.fn(),
-      onOpenIngredients: vi.fn(),
       onPatchSlots: vi.fn(async () => {}),
       onUploadSlotFile: vi.fn(async () => {}),
-      onBatchUploadFiles: vi.fn(async () => {}),
       onGenerateSlot: vi.fn(async () => {}),
       onCancelGeneration: vi.fn(async () => {}),
       onSwapTake: vi.fn(async () => {}),
-      onOpenFullPreview: vi.fn(),
-      onExportFinal: vi.fn(),
       onOpenNle: vi.fn(),
     };
 
     const { rerender } = render(<FlowNodeCanvas {...baseProps} slotUploadProgress={{ 1: 45 }} />);
     expect(screen.getAllByText("Tải 45%").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Đang tải video 45%").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("Nạp loạt clip")).toBeInTheDocument();
     expect(document.querySelectorAll("#flow-upload-s1")).toHaveLength(0);
 
-    rerender(
-      <FlowNodeCanvas {...baseProps} slotUploadProgress={{ 1: 100 }} batchUploadStatus="2/8" />,
-    );
+    rerender(<FlowNodeCanvas {...baseProps} slotUploadProgress={{ 1: 100 }} />);
     expect(screen.getAllByText("Đang khớp…").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Đang trích khung & đồng bộ…").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("Đang nạp 2/8")).toBeInTheDocument();
   });
 
   it("displays target_speed badge, keyframe pair downloads, and saves speed/keyframe fields", async () => {
@@ -672,17 +692,11 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
         generatorId="manual"
         generatorHasKey={false}
         executionMode="parallel"
-        rendering={false}
-        onChangeIngredientIds={vi.fn()}
-        onOpenIngredients={vi.fn()}
         onPatchSlots={onPatchSlots}
         onUploadSlotFile={vi.fn(async () => {})}
-        onBatchUploadFiles={vi.fn(async () => {})}
         onGenerateSlot={vi.fn(async () => {})}
         onCancelGeneration={vi.fn(async () => {})}
         onSwapTake={vi.fn(async () => {})}
-        onOpenFullPreview={vi.fn()}
-        onExportFinal={vi.fn()}
         onOpenNle={vi.fn()}
       />,
     );
@@ -1052,16 +1066,11 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
       generatorId: "manual" as const,
       generatorHasKey: false,
       executionMode: "chained" as const,
-      rendering: false,
-      onChangeIngredientIds: vi.fn(),
-      onOpenIngredients: vi.fn(),
       onPatchSlots: vi.fn(async () => {}),
       onUploadSlotFile: vi.fn(async () => {}),
       onGenerateSlot: vi.fn(async () => {}),
       onCancelGeneration: vi.fn(async () => {}),
       onSwapTake: vi.fn(async () => {}),
-      onOpenFullPreview: vi.fn(),
-      onExportFinal: vi.fn(),
       onOpenNle: vi.fn(),
     };
 
@@ -1079,7 +1088,7 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     expect(portraitVideo?.className).toContain("object-contain");
     expect(portraitVideo).toHaveAttribute("preload", "metadata");
     const s04Portrait = container.querySelector('article[data-slot-index="4"]') as HTMLElement;
-    expect(s04Portrait?.style.top).toBe("564px");
+    expect(s04Portrait?.style.top).toBe("556px");
 
     // Matched-video nodes always show attached @tag chips with detach & attach controls.
     expect(screen.getAllByText("@nhahoang").length).toBeGreaterThanOrEqual(2);
@@ -1113,16 +1122,42 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     const landscapeVideo = landscapeFrames[0]?.querySelector("video");
     expect(landscapeVideo?.className).toContain("object-contain");
     const s04Landscape = container.querySelector('article[data-slot-index="4"]') as HTMLElement;
-    expect(s04Landscape?.style.top).toBe("414px");
-    expect(screen.getByRole("button", { name: "Xuất MP4" })).toBeEnabled();
+    expect(s04Landscape?.style.top).toBe("406px");
+
+    // Legacy root-offset coordinates (348 + col * 376) auto-shift left to x=32.
+    const legacySlots = fourSlots.map((slot, idx) => ({
+      ...slot,
+      node_x: 348 + (idx % 3) * 376,
+      node_y: 44 + Math.floor(idx / 3) * 520,
+    }));
+    rerender(
+      <FlowNodeCanvas
+        {...commonProps}
+        timeline={{ ...SAMPLE_TIMELINE, aspect: "9:16", flow_slots: legacySlots }}
+      />,
+    );
+    const shiftedS01 = container.querySelector('article[data-slot-index="1"]') as HTMLElement;
+    expect(shiftedS01?.style.left).toBe("32px");
+    expect(shiftedS01?.style.top).toBe("36px");
 
     const onPreviewThumbnail = vi.fn();
     const onUploadThumbnail = vi.fn();
     rerender(
-      <FlowNodeCanvas
-        {...commonProps}
+      <FlowSettingsSidebar
+        project={SAMPLE_PROJECT}
         timeline={{ ...SAMPLE_TIMELINE, aspect: "9:16", flow_slots: fourSlots }}
+        ingredients={[SAMPLE_INGREDIENT]}
+        selectedIngredientIds={["ing_villa"]}
+        backendInfo={localBackend}
+        generatorId="manual"
+        generatorHasKey={false}
+        executionMode="chained"
         thumbnailSrc="https://example.test/thumb.jpg"
+        onChangeAspect={vi.fn()}
+        onChangeResolution={vi.fn()}
+        onChangeGenerator={vi.fn()}
+        onChangeExecutionMode={vi.fn()}
+        onChangeIngredientIds={vi.fn()}
         onPreviewThumbnail={onPreviewThumbnail}
         onUploadThumbnail={onUploadThumbnail}
       />,
@@ -1130,5 +1165,136 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     expect(screen.getByRole("button", { name: "Đổi ảnh" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Xem ảnh bìa" }));
     expect(onPreviewThumbnail).toHaveBeenCalledWith("https://example.test/thumb.jpg");
+  });
+
+  it("exposes single settings controls in CanvasEditorPage sidebar, collapses cleanly, and opens Publish dialog", async () => {
+    const exportedTimeline: TimelineSequence = {
+      ...SAMPLE_TIMELINE,
+      last_task_id: "task_pub_ready",
+      exported_video_url: "/tasks/task_pub_ready/final-1.mp4",
+    };
+    const tlSummary: TimelineSummary = {
+      id: exportedTimeline.id,
+      project_id: SAMPLE_PROJECT.id,
+      name: exportedTimeline.name,
+      aspect: "9:16",
+      resolution: "1080p",
+      target_duration_sec: 60,
+      v1_count: 1,
+      a1_count: 0,
+      flow_slots_count: 1,
+      flow_matched_count: 1,
+      total_duration: 4.5,
+      strict_continuity: true,
+      last_task_id: "task_pub_ready",
+      exported_video_url: "/tasks/task_pub_ready/final-1.mp4",
+      created_at: 1,
+      updated_at: 2,
+    };
+
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchTimelines").mockResolvedValue({ timelines: [tlSummary] });
+    vi.spyOn(api, "fetchTimeline").mockResolvedValue({ timeline: exportedTimeline });
+    vi.spyOn(api, "fetchMediaLibrary").mockResolvedValue({ local_materials: [], bgm_files: [] });
+    vi.spyOn(api, "fetchTaskLinks").mockResolvedValue({
+      links: {
+        task_pub_ready: {
+          task_id: "task_pub_ready",
+          project_id: SAMPLE_PROJECT.id,
+          ingredient_ids: [],
+          params_snapshot: { video_aspect: "9:16", video_subject: "Video 1" },
+          publish_draft: {
+            platforms: ["youtube"],
+            title: "Draft Ep 1",
+            description: "Desc",
+            tags: ["shorts"],
+            youtube_privacy: "private",
+            youtube_made_for_kids: false,
+            facebook_page_id: "",
+            facebook_mode: "reels",
+            video_file: "/tasks/task_pub_ready/final-1.mp4",
+            staged_by: "mcp",
+            staged_at: 1,
+            scheduled_at: "2027-03-01T16:30:00Z",
+          },
+          created_at: 1,
+        },
+      },
+    });
+    vi.spyOn(api, "fetchTaskLive").mockResolvedValue({
+      task_id: "task_pub_ready",
+      task: {
+        task_id: "task_pub_ready",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_pub_ready/final-1.mp4"],
+      },
+      task_dir: "/tasks/task_pub_ready",
+      local_files: ["final-1.mp4"],
+      next_seq: 0,
+      lines: [],
+    });
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: false,
+        client_id: "",
+        has_client_secret: false,
+        channel_id: "",
+        channel_title: "",
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: false,
+        app_id: "",
+        has_app_secret: false,
+        default_page_id: "",
+        default_mode: "auto",
+        pages: [],
+      },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <CanvasEditorPage
+          serverId="local"
+          activeProject={SAMPLE_PROJECT}
+          ingredients={[SAMPLE_INGREDIENT]}
+          requestedTimelineId={exportedTimeline.id}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Cài đặt video")).toBeInTheDocument();
+    expect(screen.getAllByLabelText("Tỷ lệ khung hình")).toHaveLength(1);
+    expect(screen.getAllByLabelText("Độ phân giải video")).toHaveLength(1);
+    expect(screen.getAllByLabelText("Nguồn sinh video")).toHaveLength(1);
+    expect(screen.getAllByLabelText("Chế độ chạy")).toHaveLength(1);
+    expect(screen.getAllByText("Nạp loạt clip")).toHaveLength(1);
+
+    const reviewBtn = await screen.findByRole("button", { name: "Duyệt đăng" });
+    const toggleBtn = screen.getByRole("button", { name: "Ẩn/hiện cài đặt video" });
+    const sidebar = screen.getByRole("complementary", { name: "Cài đặt video" });
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    expect(sidebar).toHaveClass("md:flex");
+
+    fireEvent.click(screen.getByRole("button", { name: "Thu gọn cài đặt video" }));
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+    expect(sidebar).toHaveClass("hidden", "md:hidden");
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-pressed", "true");
+    expect(sidebar).toHaveClass("md:flex");
+
+    fireEvent.click(reviewBtn);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    vi.restoreAllMocks();
   });
 });
