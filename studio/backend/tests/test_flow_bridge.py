@@ -696,8 +696,8 @@ def test_silent_timelapse_8_scene_slow_macro_bookends(
     slots = chat_res.json()["timeline"]["flow_slots"]
     assert len(slots) == 8
     assert all(s["voiceover_vi"] == "" for s in slots)
-    assert slots[0]["target_speed"] <= 1.0
-    assert slots[1]["target_speed"] <= 1.0 and "macro" in slots[1]["camera_motion"]
+    assert slots[0]["target_speed"] <= 1.0 and "macro" in slots[0]["camera_motion"]
+    assert slots[1]["target_speed"] <= 1.0 and slots[1]["camera_motion"] == "static locked tripod"
     assert all(s["target_speed"] >= 1.5 and s["recommended_flow_seconds"] == 8 for s in slots[2:6])
     assert slots[6]["target_speed"] <= 1.0 and "macro" in slots[6]["camera_motion"]
     assert slots[7]["target_speed"] <= 1.0
@@ -980,11 +980,11 @@ def test_viral_8_scene_template_auto_flash_hook_and_trimmed_timings(
         json={
             "name": "Dr. Cleaner Viral Test",
             "template_id": "timelapse_makeover",
-            "target_duration_sec": 32,
         },
     ).json()["project"]
+    assert proj["target_duration_sec"] == 24
     assert proj["default_params"]["voice_name"] == ""
-    assert proj["default_params"]["flash_hook_sec"] == 0.45
+    assert proj["default_params"]["flash_hook_sec"] == 0.0
 
     tl = client.post(
         "/api/studio/timelines",
@@ -992,7 +992,7 @@ def test_viral_8_scene_template_auto_flash_hook_and_trimmed_timings(
         json={"project_id": proj["id"], "name": "Viral Ep 1", "aspect": "9:16"},
     ).json()["timeline"]
     tid = tl["id"]
-    assert tl["flash_hook_sec"] == 0.45
+    assert tl["flash_hook_sec"] == 0.0
 
     chat_res = client.post(
         f"/api/studio/timelines/{tid}/flow/chat",
@@ -1003,13 +1003,14 @@ def test_viral_8_scene_template_auto_flash_hook_and_trimmed_timings(
     slots = chat_res.json()["timeline"]["flow_slots"]
     assert len(slots) == 8
     assert all(s["voiceover_vi"] == "" for s in slots)
-    assert slots[0]["target_playback_sec"] == 2.0
-    assert slots[1]["target_playback_sec"] == 2.8
-    assert "first stroke" in slots[1]["camera_motion"] or "macro" in slots[1]["camera_motion"]
+    assert slots[0]["target_playback_sec"] == 1.8
+    assert "first stroke" in slots[0]["camera_motion"] or "macro" in slots[0]["camera_motion"]
+    assert slots[1]["target_playback_sec"] == 1.1
+    assert slots[1]["camera_motion"] == "static locked tripod"
     assert [s["target_playback_sec"] for s in slots[2:6]] == [None, None, None, None]
-    assert [s["target_speed"] for s in slots[2:6]] == [1.9, 1.6, 1.8, 1.7]
-    assert slots[6]["target_playback_sec"] == 3.2 and slots[6]["target_speed"] == 0.9
-    assert slots[7]["target_playback_sec"] == 4.0 and slots[7]["target_speed"] == 1.0
+    assert [s["target_speed"] for s in slots[2:6]] == [2.0, 1.7, 1.9, 1.8]
+    assert slots[6]["target_playback_sec"] == 2.0 and slots[6]["target_speed"] == 0.95
+    assert slots[7]["target_playback_sec"] == 2.8 and slots[7]["target_speed"] == 1.0
 
     clip_dir = tmp_path / "viral_8_clips"
     durations = (5.0, 5.0, 8.0, 8.0, 8.0, 8.0, 5.0, 5.0)
@@ -1027,26 +1028,42 @@ def test_viral_8_scene_template_auto_flash_hook_and_trimmed_timings(
     assert upload_res.status_code == 200
     synced = upload_res.json()["timeline"]
     v1 = synced["v1_clips"]
-    assert len(v1) == 9
-    assert v1[0]["label"].startswith("H0")
-    assert v1[0]["filename"].startswith("S08_")
-    assert abs((v1[0]["trim_end"] - v1[0]["trim_start"]) - 0.45) < 0.01
-    assert v1[0]["volume"] == 0.0
-    assert v1[1]["trim_end"] == 2.0
-    assert v1[1]["transition_in"] == "none"
+    assert len(v1) == 8
+    assert all(c["volume"] == 1.0 for c in v1)
+    assert v1[0]["trim_end"] == 1.8
+    assert v1[0]["transition_in"] == "none"
+    assert v1[1]["trim_end"] == 1.1
     assert v1[1]["intentional_scene_break"] is True
-    assert v1[2]["trim_end"] == 2.8
-    for mid in v1[3:7]:
+    for mid in v1[2:6]:
         assert mid["trim_start"] == 0.0
         assert mid["trim_end"] == 8.0
-    assert abs(v1[7]["trim_end"] - 2.88) < 0.01
-    assert v1[7]["speed"] == 0.9
-    assert v1[8]["trim_end"] == 4.0
-    assert v1[8]["speed"] == 1.0
-    assert 28.5 <= synced["total_duration"] <= 32.0
+    assert abs(v1[6]["trim_end"] - 1.9) < 0.02
+    assert v1[6]["speed"] == 0.95
+    assert v1[7]["trim_end"] == 2.8
+    assert v1[7]["speed"] == 1.0
+    assert 22.5 <= synced["total_duration"] <= 25.0
     assert synced["continuity"]["strict_gate_passed"] is True
     assert synced["a1_clips"] == []
     assert synced["t1_items"] == []
+
+    # Verify opt-in flash_hook_sec still works and keeps audio enabled (no mute gap).
+    client.patch(
+        f"/api/studio/timelines/{tid}",
+        headers=HEADERS,
+        json={"flash_hook_sec": 0.45},
+    )
+    opt_sync = client.post(
+        f"/api/studio/timelines/{tid}/flow/sync",
+        headers=HEADERS,
+        json={"auto_synthesize_tts": False},
+    )
+    assert opt_sync.status_code == 200
+    opt_v1 = opt_sync.json()["timeline"]["v1_clips"]
+    assert len(opt_v1) == 9
+    assert opt_v1[0]["label"].startswith("H0")
+    assert opt_v1[0]["filename"].startswith("S08_")
+    assert abs((opt_v1[0]["trim_end"] - opt_v1[0]["trim_start"]) - 0.45) < 0.01
+    assert opt_v1[0]["volume"] == 1.0
 
 
 def test_shopee_ai_kol_template_4_scene_hybrid_and_safe_subtitle_y(

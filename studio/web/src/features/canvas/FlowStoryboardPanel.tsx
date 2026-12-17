@@ -36,7 +36,7 @@ function inferDefaultSceneCount(
   if (slotsLen > 0) return slotsLen;
   const dur = targetDur ?? 60;
   if (dur <= 20) return 4;
-  if (!voice && dur >= 28) return 8;
+  if (!voice && dur >= 22) return 8;
   return 6;
 }
 
