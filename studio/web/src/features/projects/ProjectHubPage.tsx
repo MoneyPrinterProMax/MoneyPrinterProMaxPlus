@@ -50,13 +50,13 @@ export function ProjectHubPage({
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       <header className="flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 sm:px-4">
         <div className="flex min-w-0 items-baseline gap-1.5">
-          <h1 className="m-0 text-sm font-semibold tracking-[-0.015em] text-foreground">Dự án</h1>
+          <h1 className="m-0 text-page font-semibold tracking-[-0.015em] text-foreground">Dự án</h1>
           <span className="text-xs text-muted-foreground tabular-nums">({projects.length})</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
           {showSearch && (
-            <div className="ui-transition flex h-9 w-40 items-center gap-1.5 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30 sm:w-52 md:h-8 md:rounded-[7px]">
+            <div className="ui-transition flex h-[var(--ctrl-sm-h)] w-40 items-center gap-1.5 rounded-ctrl-sm border border-input bg-input-bg px-2.5 text-ctrl-sm focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30 sm:w-52">
               <Search className="size-3.5 shrink-0 text-muted-foreground" />
               <input
                 type="search"
@@ -66,7 +66,7 @@ export function ProjectHubPage({
                 placeholder="Tìm dự án..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none md:text-xs"
+                className="min-w-0 flex-1 bg-transparent text-ctrl-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
               />
             </div>
           )}
@@ -114,7 +114,7 @@ export function ProjectHubPage({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <h2 className="m-0 truncate text-sm font-semibold tracking-[-0.015em] text-foreground group-hover:text-primary">
+                      <h2 className="m-0 truncate text-section font-semibold tracking-[-0.01em] text-foreground group-hover:text-primary">
                         {proj.name}
                       </h2>
                       {isCurrent && <AppBadge size="sm" variant="default" label="Đang chọn" />}

@@ -87,13 +87,13 @@ export function AppDialog({
         .join(" ")}
     >
       <div className={fullscreen ? "flex h-full flex-col md:h-auto" : "flex flex-col"}>
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-4 py-3 text-card-foreground sm:px-5 sm:py-4">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-[var(--sp-dialog)] py-3 text-card-foreground">
           <div className="min-w-0">
-            <h2 id={titleId} className="m-0 truncate text-[15px] font-semibold">
+            <h2 id={titleId} className="m-0 truncate text-page font-semibold tracking-[-0.01em]">
               {title}
             </h2>
             {subtitle && (
-              <p className="m-0 mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>
+              <p className="m-0 mt-0.5 truncate text-label text-muted-foreground">{subtitle}</p>
             )}
           </div>
           {showClose && canClose && (
@@ -101,7 +101,7 @@ export function AppDialog({
               type="button"
               aria-label={closeLabel}
               onClick={requestClose}
-              className="ui-transition inline-flex size-10 shrink-0 items-center justify-center rounded-[8px] text-muted-foreground hover:bg-secondary hover:text-foreground md:size-8"
+              className="ui-transition inline-flex size-[var(--ctrl-md-h)] shrink-0 items-center justify-center rounded-ctrl text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
               <X className="size-4" />
             </button>
@@ -109,14 +109,14 @@ export function AppDialog({
         </header>
         <div
           className={[
-            "overflow-y-auto overscroll-contain p-4 sm:p-5",
+            "overflow-y-auto overscroll-contain p-[var(--sp-dialog)]",
             fullscreen ? "min-h-0 flex-1 md:max-h-[75vh]" : "max-h-[78dvh] md:max-h-[75vh]",
           ].join(" ")}
         >
           {children}
         </div>
         {footer && (
-          <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border bg-muted px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3.5 md:pb-3.5">
+          <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border bg-muted px-[var(--sp-dialog)] py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:pb-3">
             {footer}
           </footer>
         )}

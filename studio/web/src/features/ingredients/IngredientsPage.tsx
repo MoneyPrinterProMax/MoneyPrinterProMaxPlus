@@ -204,7 +204,7 @@ export function IngredientsPage({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="m-0 text-base font-semibold tracking-[-0.01em] text-foreground">
+        <h1 className="m-0 text-page font-semibold tracking-[-0.015em] text-foreground">
           {VI.tabIngredients}
         </h1>
         <AppButton
@@ -353,7 +353,7 @@ export function IngredientsPage({
 
                 <div className="flex flex-col gap-2 p-2.5">
                   <div className="flex flex-col gap-1">
-                    <h2 className="m-0 truncate text-[13px] font-semibold text-foreground">
+                    <h2 className="m-0 truncate text-section font-semibold tracking-[-0.01em] text-foreground">
                       {ing.name}
                     </h2>
                     <p className="m-0 truncate text-[11px] text-muted-foreground">

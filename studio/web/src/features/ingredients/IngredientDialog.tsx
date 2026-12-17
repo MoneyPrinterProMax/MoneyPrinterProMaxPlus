@@ -17,6 +17,7 @@ import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
 import { AppDropdown, type DropdownOption } from "../../components/ui/AppDropdown";
 import { AppInput } from "../../components/ui/AppInput";
+import { AppTextarea } from "../../components/ui/AppTextarea";
 import {
   type CatalogsResponse,
   createIngredient,
@@ -522,39 +523,27 @@ export function IngredientDialog({
         </div>
 
         {(kind === "character" || kind === "location" || kind === "product") && (
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="mppm-ing-anchor" className="text-[13px] font-medium text-foreground">
-              Mô tả khóa hình ảnh
-            </label>
-            <textarea
-              id="mppm-ing-anchor"
-              name="ingredient-anchor"
-              autoComplete="off"
-              rows={2}
-              placeholder="25yo creator, oval face, pastel cardigan…"
-              value={anchorPrompt}
-              onChange={(e) => setAnchorPrompt(e.target.value)}
-              className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-            />
-          </div>
+          <AppTextarea
+            id="mppm-ing-anchor"
+            name="ingredient-anchor"
+            label="Mô tả khóa hình ảnh"
+            rows={2}
+            placeholder="25yo creator, oval face, pastel cardigan…"
+            value={anchorPrompt}
+            onChange={setAnchorPrompt}
+          />
         )}
 
         {(kind === "character" || kind === "product") && (
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="mppm-ing-facts" className="text-[13px] font-medium text-foreground">
-              Thông tin thật mỗi dòng
-            </label>
-            <textarea
-              id="mppm-ing-facts"
-              name="ingredient-facts"
-              autoComplete="off"
-              rows={3}
-              placeholder="Vitamin B5 5%…"
-              value={factsText}
-              onChange={(e) => setFactsText(e.target.value)}
-              className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-[13px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-            />
-          </div>
+          <AppTextarea
+            id="mppm-ing-facts"
+            name="ingredient-facts"
+            label="Thông tin thật mỗi dòng"
+            rows={3}
+            placeholder="Vitamin B5 5%…"
+            value={factsText}
+            onChange={setFactsText}
+          />
         )}
 
         {kind === "character" && (
@@ -578,8 +567,8 @@ export function IngredientDialog({
         {(kind === "footage" || kind === "product") && (
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium text-foreground">Tệp clip gắn kèm</span>
-              <label className="ui-transition inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] border border-border bg-secondary px-2.5 text-xs font-medium text-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30">
+              <span className="text-label font-medium text-muted-foreground">Tệp clip gắn kèm</span>
+              <label className="ui-transition inline-flex h-[var(--ctrl-sm-h)] cursor-pointer items-center gap-1 rounded-ctrl-sm border border-border bg-secondary px-2.5 text-ctrl-sm font-medium text-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30">
                 <Upload className="size-3" />
                 <span>Tải clip mới</span>
                 <input
@@ -630,21 +619,26 @@ export function IngredientDialog({
         {kind !== "audio" && (
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[13px] font-medium text-foreground">
+              <span className="text-label font-medium text-muted-foreground">
                 Ảnh tham chiếu (tối đa 8 trạng thái)
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
-                <select
+                <AppDropdown<TimelineAspect>
+                  size="sm"
+                  fullWidth={false}
+                  searchable={false}
                   aria-label="Tỷ lệ ảnh"
-                  value={aiAspect}
                   disabled={busy || generatingAi}
-                  onChange={(e) => setAiAspect(e.target.value as TimelineAspect)}
-                  className="h-7 rounded-[7px] border border-input bg-input-bg px-2 text-xs text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-                >
-                  <option value="9:16">9:16</option>
-                  <option value="16:9">16:9</option>
-                  <option value="1:1">1:1</option>
-                </select>
+                  options={[
+                    { value: "9:16", label: "9:16" },
+                    { value: "16:9", label: "16:9" },
+                    { value: "1:1", label: "1:1" },
+                  ]}
+                  value={aiAspect}
+                  onChange={(next) => {
+                    if (next) setAiAspect(next);
+                  }}
+                />
                 <AppButton
                   size="sm"
                   variant="outline"
@@ -670,7 +664,7 @@ export function IngredientDialog({
                     </AppButton>
                     <label
                       className={[
-                        "ui-transition inline-flex h-7 items-center gap-1 rounded-[7px] border border-border bg-secondary px-2.5 text-xs font-medium text-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30",
+                        "ui-transition inline-flex h-[var(--ctrl-sm-h)] items-center gap-1 rounded-ctrl-sm border border-border bg-secondary px-2.5 text-ctrl-sm font-medium text-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30",
                         busy || generatingAi ? "pointer-events-none opacity-50" : "cursor-pointer",
                       ].join(" ")}
                     >
@@ -701,7 +695,7 @@ export function IngredientDialog({
                   value={stageNote}
                   disabled={busy || generatingAi}
                   onChange={(e) => setStageNote(e.target.value)}
-                  className="ui-transition h-8 min-w-48 flex-1 rounded-[8px] border border-input bg-input-bg px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                  className="ui-transition h-[var(--ctrl-sm-h)] min-w-48 flex-1 rounded-ctrl-sm border border-input bg-input-bg px-2.5 text-ctrl-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
                 />
                 {ingredient && assets.length > 0 && (
                   <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
@@ -754,7 +748,7 @@ export function IngredientDialog({
                           />
                         )}
                         {asset.is_primary && (
-                          <span className="absolute left-1 top-1 rounded bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-accent-foreground">
+                          <span className="absolute left-1 top-1 rounded-pill bg-accent px-1.5 py-0.5 text-meta font-semibold text-accent-foreground">
                             Chính
                           </span>
                         )}
@@ -781,12 +775,12 @@ export function IngredientDialog({
                               void handleUpdateStageLabel(asset.id, next);
                             }
                           }}
-                          className="w-full rounded border border-input bg-input-bg px-1.5 py-0.5 text-[11px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                          className="w-full rounded-pill border border-input bg-input-bg px-1.5 py-0.5 text-meta text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
                         />
                         <div className="flex items-center justify-between gap-1">
                           <span
                             title={asset.filename}
-                            className="min-w-0 truncate font-mono text-[10px] text-muted-foreground"
+                            className="min-w-0 truncate font-mono text-meta text-muted-foreground"
                           >
                             {asset.filename}
                           </span>

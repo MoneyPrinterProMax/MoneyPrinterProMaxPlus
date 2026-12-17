@@ -599,7 +599,7 @@ export function StageCanvasPanel({
                 }}
                 className="pointer-events-none absolute z-20 rounded-[6px] border border-dashed border-sky-400/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]"
               >
-                <span className="absolute top-1 left-1 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] font-medium text-sky-300">
+                <span className="absolute top-1 left-1 rounded-pill bg-black/75 px-1.5 py-0.5 font-mono text-meta font-medium text-sky-300">
                   Safe Zone Reels · Shorts · TikTok
                 </span>
               </div>

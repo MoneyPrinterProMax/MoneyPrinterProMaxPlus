@@ -27,7 +27,7 @@ Mọi đợt thiết kế hoặc audit UI phải kiểm tra đầy đủ 3 nhán
    - Có thẻ **Preflight** kiểm tra tỷ lệ/thời lượng trước khi bấm đăng và nút **Thử lại** riêng cho từng kênh bị lỗi mà không đăng trùng lên kênh đã thành công.
 
 ## 4. Tiêu chuẩn Mobile PWA bắt buộc
-- Font chữ mọi `<input>`, `<textarea>`, `<select>` trên `<768px` tối thiểu `16px` (`text-base md:text-xs`) để chặn iOS Safari auto-zoom.
-- Vùng chạm điều khiển trên mobile ưu tiên `36-44px`, tối thiểu `>=24x24px` (WCAG 2.2 AA SC 2.5.8).
+- Dùng chung nguồn token `studio/web/src/styles/tokens.css` (`--ctrl-*-h`, `--fs-*`, `--r-*`, `--sp-*`): mọi `<input>`, `AppTextarea`, `AppDropdown`, `AppButton` và `AppTabs` dùng `14px` (`md`) / `13px` (`sm`) trên mobile và `13px` (`md`) / `12px` (`sm`) trên desktop, toàn bộ `<label>` dùng `--fs-label` (`13px` mobile / `12px` desktop), riêng iOS WebKit áp `@supports (-webkit-touch-callout: none)` giữ `>= 16px` khi focus để chặn Safari auto-zoom mà không làm phình ô nhập trên Android.
+- Vùng chạm điều khiển trên mobile `36-44px` (`--ctrl-sm-h`/`--ctrl-md-h`/`--ctrl-lg-h`), tối thiểu `>=24x24px` (WCAG 2.2 AA SC 2.5.8).
 - Bảng nhiều cột (`Video`, `Lịch sử`) tự chuyển sang danh sách thẻ dọc dưới `768px`, không bắt cuộn ngang để bấm thao tác chính.
 - `Toaster` neo phía trên thanh điều hướng đáy + `env(safe-area-inset-bottom)`; bề mặt kéo thả (`Stage`, `NLE`, `Node`) gắn `touch-action: none` và xử lý `pointercancel`.

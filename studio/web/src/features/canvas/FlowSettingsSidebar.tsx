@@ -13,6 +13,7 @@ import { useMemo, useRef, useState } from "react";
 import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
+import { AppTextarea } from "../../components/ui/AppTextarea";
 import {
   type FlowExecutionMode,
   type FlowGeneratorId,
@@ -65,7 +66,7 @@ type FlowSettingsSidebarProps = {
 };
 
 const SELECT_CLS =
-  "ui-transition h-9 w-full rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground hover:border-input-hover focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs";
+  "ui-transition h-[var(--ctrl-sm-h)] w-full rounded-ctrl-sm border border-input bg-input-bg px-2 text-ctrl-sm font-medium text-foreground hover:border-input-hover focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none";
 
 export function FlowSettingsSidebar({
   project,
@@ -250,7 +251,7 @@ export function FlowSettingsSidebar({
 
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] font-medium text-muted-foreground">Tỷ lệ</span>
+              <span className="text-label font-medium text-muted-foreground">Tỷ lệ</span>
               <select
                 aria-label="Tỷ lệ khung hình"
                 value={timeline.aspect}
@@ -266,7 +267,7 @@ export function FlowSettingsSidebar({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] font-medium text-muted-foreground">Phân giải</span>
+              <span className="text-label font-medium text-muted-foreground">Phân giải</span>
               <select
                 aria-label="Độ phân giải video"
                 value={resolutionValue}
@@ -281,7 +282,7 @@ export function FlowSettingsSidebar({
           </div>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-muted-foreground">Nguồn sinh</span>
+            <span className="text-label font-medium text-muted-foreground">Nguồn sinh</span>
             <select
               aria-label="Nguồn sinh video"
               value={generatorId}
@@ -297,7 +298,7 @@ export function FlowSettingsSidebar({
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-muted-foreground">Chế độ</span>
+            <span className="text-label font-medium text-muted-foreground">Chế độ</span>
             <select
               aria-label="Chế độ chạy"
               value={executionMode}
@@ -544,30 +545,24 @@ export function FlowSettingsSidebar({
           )}
 
           {project && (
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-semibold text-foreground">Luật bổ sung</span>
-              <textarea
-                rows={3}
-                name="flow-custom-instructions"
-                autoComplete="off"
-                placeholder="Camera rules, negative rules, continuity constraints..."
-                value={draftFlowInstructions}
-                onChange={(e) => setDraftFlowInstructions(e.target.value)}
-                className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-xs"
-              />
-            </label>
+            <AppTextarea
+              name="flow-custom-instructions"
+              label="Luật bổ sung"
+              rows={3}
+              placeholder="Camera rules, negative rules, continuity constraints..."
+              value={draftFlowInstructions}
+              onChange={setDraftFlowInstructions}
+            />
           )}
 
-          <label className="flex flex-col gap-1.5">
-            <span className="text-xs font-semibold text-foreground">Bản Instructions đầy đủ</span>
-            <textarea
-              rows={9}
-              readOnly
-              name="flow-compiled-instructions"
-              value={modalPreviewInstructions}
-              className="ui-transition w-full rounded-[8px] border border-border bg-muted/60 p-2.5 font-mono text-[11px] leading-relaxed text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
-            />
-          </label>
+          <AppTextarea
+            name="flow-compiled-instructions"
+            label="Bản Instructions đầy đủ"
+            rows={9}
+            readOnly
+            value={modalPreviewInstructions}
+            textareaClassName="font-mono text-ctrl-sm"
+          />
         </div>
       </AppDialog>
     </div>

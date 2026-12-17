@@ -278,7 +278,7 @@ export function SettingsPage({
       {/* Mobile Header + Horizontal Section Tabs */}
       <div className="flex shrink-0 flex-col gap-1.5 border-b border-border bg-card px-3 pt-2 md:hidden">
         <div className="flex items-center justify-between gap-2">
-          <h1 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
+          <h1 className="m-0 text-page font-semibold tracking-[-0.015em] text-foreground">
             {VI.tabSettings}
           </h1>
           <div className="w-28 shrink-0">{themeToggle}</div>
@@ -295,7 +295,7 @@ export function SettingsPage({
       <aside className="hidden w-[200px] shrink-0 flex-col justify-between border-r border-border bg-card md:flex lg:w-[216px]">
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex h-10 shrink-0 items-center border-b border-border px-3">
-            <h1 className="m-0 text-[13px] font-semibold tracking-[-0.01em] text-foreground">
+            <h1 className="m-0 text-page font-semibold tracking-[-0.015em] text-foreground">
               {VI.tabSettings}
             </h1>
           </div>

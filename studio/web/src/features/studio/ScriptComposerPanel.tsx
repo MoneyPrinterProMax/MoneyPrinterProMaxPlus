@@ -4,6 +4,7 @@ import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
 import { AppDropdown } from "../../components/ui/AppDropdown";
 import { AppInput } from "../../components/ui/AppInput";
+import { AppTextarea } from "../../components/ui/AppTextarea";
 import {
   compileProjectPlan,
   generateSocialMetadata,
@@ -338,16 +339,13 @@ export function ScriptComposerPanel({
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="mppm-script-box" className="text-[13px] font-medium text-foreground">
-            {VI.scriptLabel}
-          </label>
-          <textarea
+          <AppTextarea
             id="mppm-script-box"
+            label={VI.scriptLabel}
             rows={6}
             placeholder={VI.scriptPlaceholder}
             value={params.video_script}
-            onChange={(event) => onChange({ video_script: event.target.value })}
-            className="ui-transition w-full resize-y rounded-[8px] border border-input bg-input-bg p-3 text-[13px] leading-relaxed text-foreground placeholder:text-muted-foreground hover:border-input-hover focus:border-ring focus:outline-none"
+            onChange={(next) => onChange({ video_script: next })}
           />
           {mentionSuggestions.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 rounded-[8px] border border-border bg-muted px-2.5 py-1.5 text-xs">

@@ -22,6 +22,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
+import { AppInput } from "../../components/ui/AppInput";
+import { AppTextarea } from "../../components/ui/AppTextarea";
 import type {
   FlowExecutionMode,
   FlowGeneratorId,
@@ -1076,7 +1078,7 @@ export function FlowNodeCanvas({
               aria-label={`Chọn Take cho S${String(slot.slot_index).padStart(2, "0")}`}
               value={slot.selected_file}
               onChange={(e) => void onSwapTake(slot.slot_index, e.target.value)}
-              className="h-7 w-full rounded-[6px] border border-input bg-input-bg px-2 text-[11px] text-foreground focus:outline-none"
+              className="h-[var(--ctrl-sm-h)] w-full rounded-ctrl-sm border border-input bg-input-bg px-2 text-meta text-foreground focus:outline-none"
             >
               {allTakes.map((fname, idx) => (
                 <option key={fname} value={fname}>
@@ -1383,47 +1385,37 @@ export function FlowNodeCanvas({
               </button>
             </div>
 
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-xs">
-              <label className="flex flex-col gap-1">
-                <span className="font-medium text-foreground">Tiêu đề</span>
-                <input
-                  type="text"
-                  name="slot-title"
-                  autoComplete="off"
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
-                />
-              </label>
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-3">
+              <AppInput
+                name="slot-title"
+                label="Tiêu đề"
+                value={editTitle}
+                onChange={setEditTitle}
+              />
 
-              <label className="flex flex-col gap-1">
-                <span className="font-medium text-foreground">Lời thoại</span>
-                <textarea
-                  rows={3}
-                  name="slot-voiceover"
-                  autoComplete="off"
-                  value={editVo}
-                  onChange={(e) => setEditVo(e.target.value)}
-                  className="rounded-[8px] border border-input bg-input-bg p-2 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-xs"
-                />
-              </label>
+              <AppTextarea
+                name="slot-voiceover"
+                label="Lời thoại"
+                rows={3}
+                value={editVo}
+                onChange={setEditVo}
+              />
 
-              <label className="flex flex-col gap-1">
-                <span className="font-medium text-foreground">Prompt video</span>
-                <textarea
-                  rows={5}
-                  name="slot-prompt"
-                  autoComplete="off"
-                  value={editPrompt}
-                  onChange={(e) => setEditPrompt(e.target.value)}
-                  className="rounded-[8px] border border-input bg-input-bg p-2 font-mono text-base leading-relaxed text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[11px]"
-                />
-              </label>
+              <AppTextarea
+                name="slot-prompt"
+                label="Prompt video"
+                rows={5}
+                value={editPrompt}
+                onChange={setEditPrompt}
+                textareaClassName="font-mono"
+              />
 
               {(ingredients.length > 0 || Boolean(onCreateIngredient)) && (
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-foreground">Nguyên liệu</span>
+                    <span className="text-label font-medium text-muted-foreground">
+                      Nguyên liệu
+                    </span>
                     {editTags.length > 3 && (
                       <AppBadge size="sm" variant="warning" label="Tối đa 3 @tag/cảnh" />
                     )}
@@ -1475,13 +1467,13 @@ export function FlowNodeCanvas({
                 </div>
               )}
 
-              <label className="flex flex-col gap-1">
-                <span className="font-medium text-foreground">Nối cảnh</span>
+              <label className="flex flex-col gap-[var(--sp-label)]">
+                <span className="text-label font-medium text-muted-foreground">Nối cảnh</span>
                 <select
                   name="slot-flow-mode"
                   value={editFlowMode}
                   onChange={(e) => setEditFlowMode(e.target.value as FlowMode)}
-                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
+                  className="ui-transition h-[var(--ctrl-md-h)] rounded-ctrl border border-input bg-input-bg px-2 text-field text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
                 >
                   <option value="ingredients">Theo nguyên liệu</option>
                   <option value="frame_relay">Nối End-Frame</option>
@@ -1489,40 +1481,32 @@ export function FlowNodeCanvas({
                 </select>
               </label>
 
-              <label className="flex flex-col gap-1">
-                <span className="font-medium text-foreground">Góc máy</span>
-                <input
-                  type="text"
-                  name="slot-camera-motion"
-                  autoComplete="off"
-                  value={editCamera}
-                  onChange={(e) => setEditCamera(e.target.value)}
-                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
-                />
-              </label>
+              <AppInput
+                name="slot-camera-motion"
+                label="Góc máy"
+                value={editCamera}
+                onChange={setEditCamera}
+              />
 
-              <label className="flex flex-col gap-1">
-                <span className="font-medium text-foreground">Tốc độ phát</span>
-                <input
-                  type="number"
-                  name="slot-target-speed"
-                  step="0.1"
-                  min="0.25"
-                  max="4"
-                  placeholder="Tự động"
-                  value={editTargetSpeed}
-                  onChange={(e) => setEditTargetSpeed(e.target.value)}
-                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
-                />
-              </label>
+              <AppInput
+                type="number"
+                name="slot-target-speed"
+                label="Tốc độ phát"
+                step={0.1}
+                min={0.25}
+                max={4}
+                placeholder="Tự động"
+                value={editTargetSpeed}
+                onChange={setEditTargetSpeed}
+              />
 
-              <label className="flex flex-col gap-1">
-                <span className="font-medium text-foreground">Khung đầu (0%)</span>
+              <label className="flex flex-col gap-[var(--sp-label)]">
+                <span className="text-label font-medium text-muted-foreground">Khung đầu (0%)</span>
                 <select
                   name="slot-start-asset"
                   value={editStartAssetId}
                   onChange={(e) => setEditStartAssetId(e.target.value)}
-                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
+                  className="ui-transition h-[var(--ctrl-md-h)] rounded-ctrl border border-input bg-input-bg px-2 text-field text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
                 >
                   <option value="">Tự động</option>
                   {visualAssetOptions.map((opt) => (
@@ -1533,13 +1517,15 @@ export function FlowNodeCanvas({
                 </select>
               </label>
 
-              <label className="flex flex-col gap-1">
-                <span className="font-medium text-foreground">Khung cuối (100%)</span>
+              <label className="flex flex-col gap-[var(--sp-label)]">
+                <span className="text-label font-medium text-muted-foreground">
+                  Khung cuối (100%)
+                </span>
                 <select
                   name="slot-end-asset"
                   value={editEndAssetId}
                   onChange={(e) => setEditEndAssetId(e.target.value)}
-                  className="h-10 rounded-[8px] border border-input bg-input-bg px-2 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-8 md:text-xs"
+                  className="ui-transition h-[var(--ctrl-md-h)] rounded-ctrl border border-input bg-input-bg px-2 text-field text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
                 >
                   <option value="">Không dùng</option>
                   {visualAssetOptions.map((opt) => (

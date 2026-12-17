@@ -1561,7 +1561,7 @@ export function CanvasEditorPage({
                       setEditingVideoName(false);
                     }
                   }}
-                  className="h-9 w-36 rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:h-7 md:w-32 md:rounded-[6px] md:text-xs xl:w-44"
+                  className="h-[var(--ctrl-sm-h)] w-36 rounded-ctrl-sm border border-input bg-input-bg px-2 text-ctrl-sm font-medium text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:w-32 xl:w-44"
                 />
                 <button
                   type="submit"
@@ -1598,7 +1598,7 @@ export function CanvasEditorPage({
                       onSelectTimeline?.(nextId);
                     });
                   }}
-                  className="h-9 max-w-[136px] truncate rounded-[7px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-7 md:max-w-[200px] md:rounded-[6px] md:px-1.5 md:text-xs lg:max-w-[260px] xl:max-w-[320px]"
+                  className="h-[var(--ctrl-sm-h)] max-w-[136px] truncate rounded-ctrl-sm border border-input bg-input-bg px-2 text-ctrl-sm font-medium text-foreground md:max-w-[200px] md:px-1.5 lg:max-w-[260px] xl:max-w-[320px]"
                 >
                   {timelines.map((tl) => (
                     <option key={tl.id} value={tl.id}>

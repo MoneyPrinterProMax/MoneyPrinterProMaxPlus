@@ -2,8 +2,10 @@ import { Eye, EyeOff } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 
 interface AppInputProps {
+  id?: string;
+  size?: "sm" | "md" | "lg";
   variant?: "default" | "bare";
-  type?: "text" | "password" | "search" | "number" | "url";
+  type?: "text" | "password" | "search" | "number" | "url" | "datetime-local";
   name?: string;
   autoComplete?: string;
   label?: string;
@@ -26,6 +28,8 @@ interface AppInputProps {
 }
 
 export function AppInput({
+  id,
+  size = "md",
   variant = "default",
   type = "text",
   name,
@@ -48,23 +52,35 @@ export function AppInput({
   onKeyDown,
   className = "",
 }: AppInputProps) {
-  const inputId = useId();
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
   const errorId = useId();
   const [revealed, setRevealed] = useState(false);
 
   const isPassword = type === "password";
   const effectiveType = isPassword && revealed ? "text" : type;
+  const wrapperSizeClass =
+    size === "sm"
+      ? "h-[var(--ctrl-sm-h)] rounded-ctrl-sm text-ctrl-sm"
+      : size === "lg"
+        ? "h-[var(--ctrl-lg-h)] rounded-ctrl text-field"
+        : "h-[var(--ctrl-md-h)] rounded-ctrl text-field";
+  const inputTextClass = size === "sm" ? "text-ctrl-sm" : "text-field";
 
   return (
     <div
-      className={fullWidth ? "flex w-full flex-col gap-1 min-w-0" : "flex flex-col gap-1 min-w-0"}
+      className={
+        fullWidth
+          ? "flex w-full flex-col gap-[var(--sp-label)] min-w-0"
+          : "flex flex-col gap-[var(--sp-label)] min-w-0"
+      }
     >
       {(label || labelAction) && (
         <div className="flex items-center justify-between gap-2">
           {label ? (
             <label
               htmlFor={inputId}
-              className="text-xs font-medium leading-tight text-muted-foreground"
+              className="text-label font-medium leading-tight text-muted-foreground"
             >
               {label}
               {required && <span className="ml-0.5 text-destructive">*</span>}
@@ -77,7 +93,8 @@ export function AppInput({
       )}
       <div
         className={[
-          "ui-transition flex h-10 items-center gap-2 rounded-[8px] px-2.5 text-base md:h-8 md:rounded-[7px] md:text-xs",
+          "ui-transition flex items-center gap-2 px-2.5",
+          wrapperSizeClass,
           variant === "bare"
             ? "bg-transparent border-0 px-0"
             : "border border-input bg-input-bg text-foreground hover:border-input-hover focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30",
@@ -106,7 +123,8 @@ export function AppInput({
           onChange={(event) => onChange?.(event.target.value)}
           onKeyDown={onKeyDown}
           className={[
-            "min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none md:text-xs",
+            "min-w-0 flex-1 bg-transparent text-foreground placeholder:text-muted-foreground focus:outline-none",
+            inputTextClass,
             type === "number" ? "tabular-nums" : "",
           ]
             .filter(Boolean)
@@ -119,7 +137,7 @@ export function AppInput({
             aria-pressed={revealed}
             aria-label={revealed ? revealToggleLabel.hide : revealToggleLabel.show}
             onClick={() => setRevealed((prev) => !prev)}
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground md:size-6"
+            className="inline-flex size-[var(--ctrl-sm-h)] shrink-0 items-center justify-center rounded-ctrl-sm text-muted-foreground hover:bg-secondary hover:text-foreground md:size-6"
           >
             {revealed ? (
               <EyeOff className="size-4 md:size-3.5" />
@@ -131,7 +149,7 @@ export function AppInput({
         {iconRight && <span className="shrink-0 text-muted-foreground">{iconRight}</span>}
       </div>
       {error && (
-        <p id={errorId} role="alert" className="m-0 text-xs font-medium text-destructive">
+        <p id={errorId} role="alert" className="m-0 text-label font-medium text-destructive">
           {error}
         </p>
       )}

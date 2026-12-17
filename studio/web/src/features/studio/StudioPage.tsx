@@ -218,7 +218,7 @@ export function StudioPage({
               Video dự án
             </AppButton>
           )}
-          <h1 className="m-0 text-base font-semibold tracking-[-0.01em] text-foreground">
+          <h1 className="m-0 text-page font-semibold tracking-[-0.015em] text-foreground">
             Dựng nhanh Stock · TTS · Phụ đề
           </h1>
         </div>

@@ -36,15 +36,15 @@ const VARIANT_CLASSES: Record<AppButtonVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<AppButtonSize, string> = {
-  sm: "h-9 px-3 text-xs rounded-[7px] md:h-7 md:px-2.5 md:rounded-[6px]",
-  md: "h-10 px-3.5 text-xs rounded-[8px] md:h-8 md:px-3 md:rounded-[7px]",
-  lg: "h-11 px-4 text-[13px] rounded-[8px] md:h-9 md:px-3.5",
+  sm: "h-[var(--ctrl-sm-h)] px-2.5 text-ctrl-sm rounded-ctrl-sm",
+  md: "h-[var(--ctrl-md-h)] px-3 text-ctrl rounded-ctrl",
+  lg: "h-[var(--ctrl-lg-h)] px-3.5 text-ctrl rounded-ctrl",
 };
 
 const ICON_ONLY_SIZE_CLASSES: Record<AppButtonSize, string> = {
-  sm: "size-9 p-0 text-xs rounded-[7px] md:size-7 md:rounded-[6px]",
-  md: "size-10 p-0 text-xs rounded-[8px] md:size-8 md:rounded-[7px]",
-  lg: "size-11 p-0 text-[13px] rounded-[8px] md:size-9",
+  sm: "size-[var(--ctrl-sm-h)] p-0 text-ctrl-sm rounded-ctrl-sm",
+  md: "size-[var(--ctrl-md-h)] p-0 text-ctrl rounded-ctrl",
+  lg: "size-[var(--ctrl-lg-h)] p-0 text-ctrl rounded-ctrl",
 };
 
 export function AppButton({

@@ -240,7 +240,7 @@ export function SocialAccountsForm({ serverId, backendInfo }: SocialAccountsForm
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2 sm:px-5">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
+          <h2 className="m-0 text-section font-semibold tracking-[-0.01em] text-foreground">
             {VI.socialTab}
           </h2>
           <AppBadge

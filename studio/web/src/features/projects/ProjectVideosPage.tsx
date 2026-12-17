@@ -486,7 +486,7 @@ export function ProjectVideosPage({
             <span className="hidden text-xs font-medium md:inline">Dự án</span>
           </button>
 
-          <h1 className="m-0 min-w-0 truncate text-sm font-semibold tracking-[-0.015em] text-foreground">
+          <h1 className="m-0 min-w-0 truncate text-page font-semibold tracking-[-0.015em] text-foreground">
             {project.name}
           </h1>
 
@@ -652,7 +652,7 @@ export function ProjectVideosPage({
                                   cancelRenameRow();
                                 }
                               }}
-                              className="ui-transition h-9 min-w-0 flex-1 rounded-[7px] border border-input bg-input-bg px-2.5 text-base font-medium text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none sm:max-w-xs md:h-8 md:text-[13px]"
+                              className="ui-transition h-[var(--ctrl-sm-h)] min-w-0 flex-1 rounded-ctrl-sm border border-input bg-input-bg px-2.5 text-ctrl-sm font-medium text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none sm:max-w-xs"
                             />
                             <AppButton
                               type="submit"

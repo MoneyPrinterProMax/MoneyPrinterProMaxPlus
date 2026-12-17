@@ -90,10 +90,10 @@ export function AppTabs<K extends string = string>({
 
   const sizeClass =
     size === "sm"
-      ? "h-8 px-2.5 text-xs md:h-6 md:px-2"
+      ? "h-[calc(var(--ctrl-sm-h)-4px)] px-2.5 text-ctrl-sm"
       : size === "lg"
-        ? "h-10 px-3.5 text-[13px] md:h-8"
-        : "h-9 px-3 text-xs md:h-7 md:px-2.5";
+        ? "h-[calc(var(--ctrl-lg-h)-4px)] px-3.5 text-ctrl"
+        : "h-[calc(var(--ctrl-md-h)-4px)] px-3 text-ctrl";
 
   return (
     <div className={["relative inline-flex max-w-full", fullWidth ? "w-full" : ""].join(" ")}>
@@ -111,7 +111,7 @@ export function AppTabs<K extends string = string>({
         className={[
           "inline-flex max-w-full items-center gap-1 overflow-x-auto overflow-y-hidden scroll-px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
           variant === "segmented"
-            ? "rounded-[8px] border border-border bg-muted p-0.5 md:rounded-[7px]"
+            ? "rounded-ctrl border border-border bg-muted p-0.5"
             : variant === "underline"
               ? "gap-4 border-b border-border"
               : "",
@@ -130,8 +130,8 @@ export function AppTabs<K extends string = string>({
                   ? "rounded-full bg-accent-soft text-accent-fg font-semibold"
                   : "rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground font-medium"
                 : selected
-                  ? "rounded-[6px] border border-border bg-card text-foreground font-semibold md:rounded-[5px]"
-                  : "rounded-[6px] border border-transparent text-muted-foreground hover:text-foreground font-medium md:rounded-[5px]";
+                  ? "rounded-ctrl-sm border border-border bg-card text-foreground font-semibold"
+                  : "rounded-ctrl-sm border border-transparent text-muted-foreground hover:text-foreground font-medium";
           return (
             <button
               key={item.key}

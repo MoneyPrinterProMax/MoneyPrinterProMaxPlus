@@ -3,6 +3,7 @@ import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDropdown, type DropdownOption } from "../../components/ui/AppDropdown";
 import { AppInput } from "../../components/ui/AppInput";
+import { AppTextarea } from "../../components/ui/AppTextarea";
 import { AppToggle } from "../../components/ui/AppToggle";
 import type {
   CatalogsResponse,
@@ -350,11 +351,11 @@ export function CanvasInspectorPanel({
 
         {t1Item && (
           <>
-            <textarea
+            <AppTextarea
+              aria-label="Nội dung phụ đề"
               rows={3}
               value={t1Item.text}
-              onChange={(e) => onUpdateT1Item(t1Item.id, { text: e.target.value })}
-              className="w-full rounded-[8px] border border-input bg-input-bg p-2 text-xs text-foreground focus:border-ring focus:outline-none"
+              onChange={(next) => onUpdateT1Item(t1Item.id, { text: next })}
             />
             <div className="grid grid-cols-2 gap-2">
               <AppInput
@@ -381,11 +382,11 @@ export function CanvasInspectorPanel({
 
         {a1Clip && (
           <>
-            <textarea
+            <AppTextarea
+              aria-label="Nội dung lời thoại"
               rows={3}
               value={a1Clip.text}
-              onChange={(e) => onUpdateA1Clip(a1Clip.id, { text: e.target.value })}
-              className="w-full rounded-[8px] border border-input bg-input-bg p-2 text-xs text-foreground focus:border-ring focus:outline-none"
+              onChange={(next) => onUpdateA1Clip(a1Clip.id, { text: next })}
             />
             <AppDropdown
               label="Giọng đọc"

@@ -4,6 +4,7 @@ import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDropdown, type DropdownOption } from "../../components/ui/AppDropdown";
 import { AppTabs } from "../../components/ui/AppTabs";
+import { AppTextarea } from "../../components/ui/AppTextarea";
 import {
   type CatalogsResponse,
   type MediaLibraryItem,
@@ -275,19 +276,16 @@ export function CanvasBinPanel({
               if (next) setVoiceName(next);
             }}
           />
-          <div className="flex min-h-0 flex-1 flex-col gap-1">
-            <label htmlFor="mppm-canvas-script" className="text-xs font-medium text-foreground">
-              Kịch bản theo từng câu (@tag)
-            </label>
-            <textarea
-              id="mppm-canvas-script"
-              rows={6}
-              placeholder="Gõ mỗi câu là một phân cảnh..."
-              value={scriptText}
-              onChange={(e) => setScriptText(e.target.value)}
-              className="ui-transition min-h-[120px] flex-1 resize-none rounded-[8px] border border-input bg-input-bg p-2.5 text-xs leading-relaxed text-foreground focus:border-ring focus:outline-none"
-            />
-          </div>
+          <AppTextarea
+            id="mppm-canvas-script"
+            label="Kịch bản theo từng câu (@tag)"
+            rows={6}
+            placeholder="Gõ mỗi câu là một phân cảnh..."
+            value={scriptText}
+            onChange={setScriptText}
+            className="min-h-0 flex-1"
+            textareaClassName="min-h-[120px] flex-1 resize-none"
+          />
           <AppButton
             size="sm"
             variant="primary"

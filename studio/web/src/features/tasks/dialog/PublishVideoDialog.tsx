@@ -17,6 +17,7 @@ import { AppDialog } from "../../../components/ui/AppDialog";
 import { AppDropdown } from "../../../components/ui/AppDropdown";
 import { AppInput } from "../../../components/ui/AppInput";
 import { AppTabs } from "../../../components/ui/AppTabs";
+import { AppTextarea } from "../../../components/ui/AppTextarea";
 import { AppToggle } from "../../../components/ui/AppToggle";
 import {
   approveTaskPublishDraft,
@@ -847,7 +848,7 @@ export function PublishVideoDialog({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-muted p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[13px] font-semibold text-foreground">
+                    <span className="truncate text-section font-semibold text-foreground">
                       YouTube{" "}
                       {socialQuery.data?.youtube.channel_title
                         ? `· ${socialQuery.data.youtube.channel_title}`
@@ -876,7 +877,7 @@ export function PublishVideoDialog({
 
                 <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-muted p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[13px] font-semibold text-foreground">
+                    <span className="truncate text-section font-semibold text-foreground">
                       Facebook Fanpage
                     </span>
                     <AppToggle
@@ -931,7 +932,7 @@ export function PublishVideoDialog({
                     labelAction={
                       <span
                         className={[
-                          "tabular-nums text-[11px]",
+                          "tabular-nums text-meta",
                           title.length > 100
                             ? "font-semibold text-destructive"
                             : "text-muted-foreground",
@@ -947,19 +948,17 @@ export function PublishVideoDialog({
                   />
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <select
+                  <AppDropdown<AiCopyPlatform>
                     aria-label="Chuẩn gợi ý AI"
+                    fullWidth={false}
+                    searchable={false}
                     disabled={busyPublish || aiBusy}
+                    options={AI_COPY_PLATFORM_OPTIONS}
                     value={aiPlatform}
-                    onChange={(e) => setAiPlatform(e.target.value as AiCopyPlatform)}
-                    className="h-10 rounded-[8px] border border-input bg-input-bg px-2 text-base font-medium text-foreground md:h-8 md:rounded-[7px] md:text-xs"
-                  >
-                    {AI_COPY_PLATFORM_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(next) => {
+                      if (next) setAiPlatform(next);
+                    }}
+                  />
                   <AppButton
                     variant="outline"
                     loading={aiBusy}
@@ -972,23 +971,15 @@ export function PublishVideoDialog({
                 </div>
               </div>
 
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="mppm-publish-desc"
-                  className="text-[13px] font-medium text-foreground"
-                >
-                  {VI.publishDescLabel}
-                </label>
-                <textarea
-                  id="mppm-publish-desc"
-                  rows={3}
-                  disabled={busyPublish}
-                  placeholder="Mô tả nội dung và #hashtag..."
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
-                  className="ui-transition w-full resize-y rounded-[8px] border border-input bg-input-bg p-3 text-base leading-relaxed text-foreground placeholder:text-muted-foreground hover:border-input-hover focus:border-ring focus:outline-none disabled:opacity-50 md:text-[13px]"
-                />
-              </div>
+              <AppTextarea
+                id="mppm-publish-desc"
+                label={VI.publishDescLabel}
+                rows={3}
+                disabled={busyPublish}
+                placeholder="Mô tả nội dung và #hashtag..."
+                value={description}
+                onChange={setDescription}
+              />
 
               <AppInput
                 label="Thẻ tag YouTube"
@@ -998,10 +989,10 @@ export function PublishVideoDialog({
                 onChange={setTagsText}
               />
 
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-[var(--sp-label)]">
                 <label
                   htmlFor="mppm-publish-schedule"
-                  className="text-[13px] font-medium text-foreground"
+                  className="text-label font-medium leading-tight text-muted-foreground"
                 >
                   Hẹn giờ đăng
                 </label>
@@ -1012,7 +1003,7 @@ export function PublishVideoDialog({
                     disabled={busyPublish}
                     value={scheduledLocal}
                     onChange={(event) => setScheduledLocal(event.target.value)}
-                    className="ui-transition h-10 flex-1 rounded-[8px] border border-input bg-input-bg px-3 text-base text-foreground hover:border-input-hover focus:border-ring focus:outline-none disabled:opacity-50 md:h-8 md:rounded-[7px] md:text-xs"
+                    className="ui-transition h-[var(--ctrl-md-h)] flex-1 rounded-ctrl border border-input bg-input-bg px-3 text-field text-foreground hover:border-input-hover focus:border-ring focus:outline-none disabled:opacity-50"
                   />
                   {scheduledLocal && (
                     <AppButton
@@ -1030,7 +1021,7 @@ export function PublishVideoDialog({
               {useYoutube && ytConnected && useFacebook && fbConnected && (
                 <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-muted/50 p-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-foreground">
+                    <span className="text-ctrl font-medium text-foreground">
                       Caption riêng cho Facebook
                     </span>
                     <AppToggle
@@ -1041,14 +1032,10 @@ export function PublishVideoDialog({
                     />
                   </div>
                   {useCustomFbCopy && (
-                    <div className="flex flex-col gap-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <label
-                          htmlFor="mppm-publish-fb-desc"
-                          className="text-xs text-muted-foreground"
-                        >
-                          Nội dung đăng Facebook Reels / Fanpage
-                        </label>
+                    <AppTextarea
+                      id="mppm-publish-fb-desc"
+                      label="Nội dung đăng Facebook Reels / Fanpage"
+                      labelAction={
                         <AppButton
                           size="sm"
                           variant="ghost"
@@ -1059,17 +1046,13 @@ export function PublishVideoDialog({
                         >
                           Gợi ý FB
                         </AppButton>
-                      </div>
-                      <textarea
-                        id="mppm-publish-fb-desc"
-                        rows={3}
-                        disabled={busyPublish}
-                        placeholder="Caption ngắn riêng cho Facebook Reels..."
-                        value={fbDescriptionOverride}
-                        onChange={(e) => setFbDescriptionOverride(e.target.value)}
-                        className="ui-transition w-full resize-y rounded-[8px] border border-input bg-input-bg p-2.5 text-base leading-relaxed text-foreground focus:border-ring focus:outline-none md:text-[13px]"
-                      />
-                    </div>
+                      }
+                      rows={3}
+                      disabled={busyPublish}
+                      placeholder="Caption ngắn riêng cho Facebook Reels..."
+                      value={fbDescriptionOverride}
+                      onChange={setFbDescriptionOverride}
+                    />
                   )}
                 </div>
               )}
@@ -1080,7 +1063,7 @@ export function PublishVideoDialog({
         {/* Mobile & Cross-Platform Quick Share Pack (TikTok / Instagram Reels) */}
         <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-muted/40 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-foreground">
+            <span className="text-section font-semibold text-foreground">
               Chia sẻ nhanh TikTok · IG Reels
             </span>
             <AppTabs<QuickSharePlatform>
@@ -1097,12 +1080,11 @@ export function PublishVideoDialog({
             />
           </div>
           {quickCaption && (
-            <textarea
+            <AppTextarea
               rows={2}
               aria-label="Caption chia sẻ nhanh"
               value={quickCaption}
-              onChange={(e) => setQuickCaption(e.target.value)}
-              className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2 text-base text-foreground focus:border-ring focus:outline-none md:text-xs"
+              onChange={setQuickCaption}
             />
           )}
           <div className="flex flex-wrap items-center gap-1.5">

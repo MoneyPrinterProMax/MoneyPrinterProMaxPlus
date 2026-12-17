@@ -532,7 +532,7 @@ export function MultiTrackTimeline({
                               }}
                               style={{ left: `${Math.max(4, leftPx - 12)}px` }}
                               className={[
-                                "absolute top-1/2 z-20 flex h-7 min-w-7 -translate-y-1/2 items-center justify-center rounded-full border border-white px-1 text-[10px] font-bold text-white shadow md:h-6 md:min-w-6 md:text-[9px]",
+                                "absolute top-1/2 z-20 flex h-7 min-w-7 -translate-y-1/2 items-center justify-center rounded-full border border-white px-1 text-meta font-bold text-white shadow md:h-6 md:min-w-6",
                                 seam.status === "seamless"
                                   ? "bg-success"
                                   : seam.status === "warning"

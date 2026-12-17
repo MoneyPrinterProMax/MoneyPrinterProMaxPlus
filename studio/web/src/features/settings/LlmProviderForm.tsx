@@ -200,7 +200,7 @@ export function LlmProviderForm({
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2 sm:px-5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
+          <h2 className="m-0 text-section font-semibold tracking-[-0.01em] text-foreground">
             {VI.llmTab}
           </h2>
           <AppBadge
@@ -259,13 +259,11 @@ export function LlmProviderForm({
       <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[256px_minmax(0,1fr)] md:overflow-hidden lg:grid-cols-[310px_minmax(0,1fr)]">
         <aside className="flex flex-col gap-2.5 border-b border-border bg-card/40 p-3 md:min-h-0 md:border-r md:border-b-0">
           <div className="flex items-center justify-between gap-2 px-1">
-            <h3 className="m-0 text-xs font-semibold text-foreground">Danh bạ nhà cung cấp</h3>
-            <span className="tabular-nums text-[11px] text-muted-foreground">
-              {providers.length}
-            </span>
+            <h3 className="m-0 text-label font-semibold text-foreground">Danh bạ nhà cung cấp</h3>
+            <span className="tabular-nums text-meta text-muted-foreground">{providers.length}</span>
           </div>
 
-          <div className="ui-transition flex h-10 items-center gap-2 rounded-[8px] border border-input bg-input-bg px-2.5 text-base focus-within:border-ring md:h-9 md:text-[13px]">
+          <div className="ui-transition flex h-[var(--ctrl-md-h)] items-center gap-2 rounded-ctrl border border-input bg-input-bg px-2.5 text-field focus-within:border-ring">
             <Search className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               type="search"
@@ -273,7 +271,7 @@ export function LlmProviderForm({
               placeholder="Tìm nhà cung cấp..."
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
-              className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none md:text-[13px]"
+              className="min-w-0 flex-1 bg-transparent text-field text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
           </div>
 

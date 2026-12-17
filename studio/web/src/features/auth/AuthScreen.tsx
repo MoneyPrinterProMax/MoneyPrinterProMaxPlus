@@ -134,7 +134,7 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
           <div className="space-y-3">
             <div className="flex items-center gap-2.5">
               <AppLogo size="md" appName={VI.brandName} showText={false} />
-              <h1 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
+              <h1 className="m-0 text-page font-semibold tracking-[-0.015em] text-foreground">
                 {heading}
               </h1>
             </div>

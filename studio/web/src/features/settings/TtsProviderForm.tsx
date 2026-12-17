@@ -177,7 +177,7 @@ export function TtsProviderForm({ settings, onSaved }: TtsProviderFormProps) {
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2 sm:px-5">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
+          <h2 className="m-0 text-section font-semibold tracking-[-0.01em] text-foreground">
             {VI.ttsTab}
           </h2>
           <AppBadge size="sm" variant="success" label="Edge TTS miễn phí sẵn sàng" />
@@ -246,7 +246,7 @@ export function TtsProviderForm({ settings, onSaved }: TtsProviderFormProps) {
           className="grid grid-cols-1 overflow-hidden rounded-[12px] border border-border bg-card md:grid-cols-[224px_minmax(0,1fr)] lg:grid-cols-[260px_minmax(0,1fr)]"
         >
           <aside className="flex flex-col gap-1 border-b border-border bg-muted/30 p-2.5 md:border-r md:border-b-0">
-            <h3 className="m-0 px-2 py-1 text-xs font-semibold text-foreground">
+            <h3 className="m-0 px-2 py-1 text-label font-semibold text-foreground">
               Engine giọng đọc
             </h3>
             <div className="flex flex-col gap-1">
@@ -289,7 +289,9 @@ export function TtsProviderForm({ settings, onSaved }: TtsProviderFormProps) {
 
           <div className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-              <h3 className="m-0 text-sm font-semibold text-foreground">{activeGroup.label}</h3>
+              <h3 className="m-0 text-section font-semibold text-foreground">
+                {activeGroup.label}
+              </h3>
               <AppBadge
                 size="sm"
                 variant={isEngineConfigured(activeGroup) ? "success" : "neutral"}

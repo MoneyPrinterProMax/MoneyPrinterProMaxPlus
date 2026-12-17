@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { StudioShell } from "../../layout/StudioShell";
 import { AppDropdown } from "../AppDropdown";
+import { AppTextarea } from "../AppTextarea";
 
 describe("AppDropdown", () => {
   afterEach(() => {
@@ -30,6 +31,51 @@ describe("AppDropdown", () => {
     const match = screen.getByRole("option", { name: "Voice 195" });
     fireEvent.click(match);
     expect(onChange).toHaveBeenCalledWith("v195", options[195]);
+  });
+
+  it("exposes combobox name via aria-label when label is omitted", () => {
+    const onChange = vi.fn();
+    render(
+      <AppDropdown
+        aria-label="Chuẩn gợi ý AI"
+        searchable={false}
+        options={[
+          { label: "YouTube Shorts", value: "youtube_shorts" },
+          { label: "Facebook Reels", value: "facebook_only" },
+        ]}
+        value="youtube_shorts"
+        onChange={onChange}
+      />,
+    );
+
+    const trigger = screen.getByRole("combobox", { name: "Chuẩn gợi ý AI" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("option", { name: "Facebook Reels" }));
+    expect(onChange).toHaveBeenCalledWith("facebook_only", {
+      label: "Facebook Reels",
+      value: "facebook_only",
+    });
+  });
+});
+
+describe("AppTextarea", () => {
+  it("links label, fires onChange, and announces validation errors", () => {
+    const onChange = vi.fn();
+    render(
+      <AppTextarea
+        label="Mô tả video"
+        value="Xin chào"
+        error="Không được để trống"
+        onChange={onChange}
+      />,
+    );
+
+    const field = screen.getByLabelText("Mô tả video");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("alert")).toHaveTextContent("Không được để trống");
+
+    fireEvent.change(field, { target: { value: "Nội dung mới" } });
+    expect(onChange).toHaveBeenCalledWith("Nội dung mới");
   });
 });
 

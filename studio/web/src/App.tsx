@@ -555,7 +555,7 @@ export function App() {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <AppLogo size="sm" appName="MPPMP" showText={false} />
-              <h1 className="m-0 text-sm font-semibold tracking-[-0.01em] text-foreground">
+              <h1 className="m-0 text-page font-semibold tracking-[-0.015em] text-foreground">
                 Bảo mật bắt buộc
               </h1>
             </div>

@@ -29,6 +29,7 @@ interface AppDropdownProps<T = string> {
   value?: T | null;
   onChange: (value: T | null, option?: DropdownOption<T>) => void;
   label?: string;
+  "aria-label"?: string;
   placeholder?: string;
   searchPlaceholder?: string;
   emptyLabel?: string;
@@ -57,6 +58,7 @@ export function AppDropdown<T extends string = string>({
   value,
   onChange,
   label,
+  "aria-label": ariaLabel,
   placeholder = "Chọn...",
   searchPlaceholder = "Tìm kiếm...",
   emptyLabel = "Không tìm thấy",
@@ -217,7 +219,12 @@ export function AppDropdown<T extends string = string>({
     }
   }
 
-  const heightClass = size === "sm" ? "h-9 md:h-7" : size === "lg" ? "h-11 md:h-9" : "h-10 md:h-8";
+  const triggerSizeClass =
+    size === "sm"
+      ? "h-[var(--ctrl-sm-h)] rounded-ctrl-sm text-ctrl-sm"
+      : size === "lg"
+        ? "h-[var(--ctrl-lg-h)] rounded-ctrl text-ctrl"
+        : "h-[var(--ctrl-md-h)] rounded-ctrl text-ctrl";
   // Top-layer <dialog> covers document.body, so portal into the enclosing <dialog> when inside one.
   const portalTarget =
     usePortal && typeof document !== "undefined"
@@ -229,7 +236,7 @@ export function AppDropdown<T extends string = string>({
       ref={panelRef}
       style={usePortal ? panelStyle : undefined}
       className={[
-        "z-50 rounded-[10px] border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_32px_rgba(0,0,0,0.32)]",
+        "z-50 rounded-card border border-border-strong bg-popover text-popover-foreground shadow-[0_12px_32px_rgba(0,0,0,0.32)]",
         usePortal
           ? ""
           : [
@@ -254,7 +261,7 @@ export function AppDropdown<T extends string = string>({
               setActiveIndex(0);
               setVisibleLimit(PAGE_SIZE);
             }}
-            className="min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none md:text-xs"
+            className="min-w-0 flex-1 bg-transparent text-field text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
         </div>
       )}
@@ -266,7 +273,7 @@ export function AppDropdown<T extends string = string>({
         className="m-0 max-h-60 overflow-y-auto overscroll-contain p-1"
       >
         {visibleOptions.length === 0 ? (
-          <div className="px-2.5 py-2 text-xs text-muted-foreground">{emptyLabel}</div>
+          <div className="px-2.5 py-2 text-ctrl-sm text-muted-foreground">{emptyLabel}</div>
         ) : (
           <>
             {visibleOptions.map((opt, idx) => {
@@ -281,7 +288,7 @@ export function AppDropdown<T extends string = string>({
                   disabled={opt.disabled}
                   onClick={() => selectOption(opt)}
                   className={[
-                    "ui-transition flex min-h-10 w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-left text-xs md:min-h-0 md:px-2 md:py-1.5",
+                    "ui-transition flex min-h-[var(--ctrl-md-h)] w-full items-center justify-between gap-2 rounded-ctrl-sm px-2.5 py-2 text-left text-ctrl md:min-h-0 md:px-2 md:py-1.5",
                     isActive
                       ? "bg-secondary text-foreground"
                       : "text-popover-foreground hover:bg-secondary hover:text-foreground",
@@ -294,7 +301,7 @@ export function AppDropdown<T extends string = string>({
                       <span className="truncate">{opt.label}</span>
                     </span>
                     {opt.description && (
-                      <span className="truncate text-[11px] text-muted-foreground">
+                      <span className="truncate text-meta text-muted-foreground">
                         {opt.description}
                       </span>
                     )}
@@ -310,7 +317,7 @@ export function AppDropdown<T extends string = string>({
               <button
                 type="button"
                 onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
-                className="ui-transition mt-1 flex min-h-10 w-full items-center justify-center rounded-[6px] border border-border px-2.5 py-2 text-xs font-medium text-muted-foreground hover:bg-secondary hover:text-foreground md:min-h-0 md:py-1.5"
+                className="ui-transition mt-1 flex min-h-[var(--ctrl-md-h)] w-full items-center justify-center rounded-ctrl-sm border border-border px-2.5 py-2 text-ctrl-sm font-medium text-muted-foreground hover:bg-secondary hover:text-foreground md:min-h-0 md:py-1.5"
               >
                 {VI.loadMoreBtn} ({filtered.length - visibleLimit})
               </button>
@@ -324,12 +331,12 @@ export function AppDropdown<T extends string = string>({
   return (
     <div
       ref={containerRef}
-      className={`relative flex flex-col gap-1 min-w-0 ${fullWidth ? "w-full" : ""}`}
+      className={`relative flex flex-col gap-[var(--sp-label)] min-w-0 ${fullWidth ? "w-full" : ""}`}
     >
       {label && (
         <label
           htmlFor={triggerId}
-          className="text-xs font-medium leading-tight text-muted-foreground"
+          className="text-label font-medium leading-tight text-muted-foreground"
         >
           {label}
         </label>
@@ -341,6 +348,7 @@ export function AppDropdown<T extends string = string>({
           type="button"
           role="combobox"
           disabled={disabled}
+          aria-label={ariaLabel}
           aria-expanded={open}
           aria-controls={listboxId}
           aria-haspopup="listbox"
@@ -355,8 +363,8 @@ export function AppDropdown<T extends string = string>({
           }}
           onKeyDown={handleKeyDown}
           className={[
-            "ui-transition flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[8px] border bg-input-bg px-2.5 text-left text-xs text-foreground hover:border-input-hover md:rounded-[7px]",
-            heightClass,
+            "ui-transition flex min-w-0 flex-1 items-center justify-between gap-2 border bg-input-bg px-2.5 text-left text-foreground hover:border-input-hover",
+            triggerSizeClass,
             error ? "border-destructive" : open ? "border-ring" : "border-input",
             disabled ? "opacity-45 cursor-not-allowed" : "",
           ].join(" ")}
@@ -376,7 +384,7 @@ export function AppDropdown<T extends string = string>({
             type="button"
             aria-label="Xóa lựa chọn"
             onClick={() => onChange(null)}
-            className="ui-transition inline-flex size-10 shrink-0 items-center justify-center rounded-[8px] border border-input bg-input-bg text-muted-foreground hover:border-input-hover hover:text-foreground md:size-8 md:rounded-[7px]"
+            className="ui-transition inline-flex size-[var(--ctrl-md-h)] shrink-0 items-center justify-center rounded-ctrl border border-input bg-input-bg text-muted-foreground hover:border-input-hover hover:text-foreground"
           >
             <X className="size-3.5" />
           </button>
@@ -385,7 +393,7 @@ export function AppDropdown<T extends string = string>({
         {panelNode && (portalTarget ? createPortal(panelNode, portalTarget) : panelNode)}
       </div>
       {error && (
-        <p role="alert" className="m-0 text-xs font-medium text-destructive">
+        <p role="alert" className="m-0 text-label font-medium text-destructive">
           {error}
         </p>
       )}

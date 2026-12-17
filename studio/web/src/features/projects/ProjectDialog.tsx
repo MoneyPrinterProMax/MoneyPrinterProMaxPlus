@@ -5,6 +5,7 @@ import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
 import { AppDropdown } from "../../components/ui/AppDropdown";
 import { AppInput } from "../../components/ui/AppInput";
+import { AppTextarea } from "../../components/ui/AppTextarea";
 import {
   createProject,
   deleteProject,
@@ -468,7 +469,9 @@ export function ProjectDialog({
 
         {templates.length > 0 && (
           <div className="flex flex-col gap-1.5">
-            <span className="text-[13px] font-medium text-foreground">Loại video & mẫu dự án</span>
+            <span className="text-label font-medium text-muted-foreground">
+              Loại video & mẫu dự án
+            </span>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {templates.map((tpl) => {
                 const selected = templateId === tpl.template_id;
@@ -557,7 +560,7 @@ export function ProjectDialog({
             onChange={(next) => setDefaultGenerator((next as FlowGeneratorId) ?? "manual")}
           />
           <div className="flex flex-col gap-1.5">
-            <span className="text-[13px] font-medium text-foreground">Kiểu chạy</span>
+            <span className="text-label font-medium text-muted-foreground">Kiểu chạy</span>
             <div className="grid grid-cols-2 gap-1 rounded-[8px] border border-border bg-muted p-1">
               {(
                 [
@@ -587,47 +590,35 @@ export function ProjectDialog({
           </div>
         </div>
 
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="mppm-proj-visual" className="text-[13px] font-medium text-foreground">
-            Phong cách hình ảnh
-          </label>
-          <textarea
-            id="mppm-proj-visual"
-            name="project-visual-style"
-            autoComplete="off"
-            rows={2}
-            placeholder="Photorealistic, natural lighting…"
-            value={visualStylePrompt}
-            onChange={(e) => {
-              setConfirmDiscard(false);
-              setVisualStylePrompt(e.target.value);
-            }}
-            className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[13px]"
-          />
-        </div>
+        <AppTextarea
+          id="mppm-proj-visual"
+          name="project-visual-style"
+          label="Phong cách hình ảnh"
+          rows={2}
+          placeholder="Photorealistic, natural lighting…"
+          value={visualStylePrompt}
+          onChange={(next) => {
+            setConfirmDiscard(false);
+            setVisualStylePrompt(next);
+          }}
+        />
 
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="mppm-proj-flow-inst" className="text-[13px] font-medium text-foreground">
-            Instructions Google Flow
-          </label>
-          <textarea
-            id="mppm-proj-flow-inst"
-            name="project-flow-instructions"
-            autoComplete="off"
-            rows={3}
-            placeholder="Camera rules, negative rules, continuity constraints…"
-            value={flowInstructions}
-            onChange={(e) => {
-              setConfirmDiscard(false);
-              setFlowInstructions(e.target.value);
-            }}
-            className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[13px]"
-          />
-        </div>
+        <AppTextarea
+          id="mppm-proj-flow-inst"
+          name="project-flow-instructions"
+          label="Instructions Google Flow"
+          rows={3}
+          placeholder="Camera rules, negative rules, continuity constraints…"
+          value={flowInstructions}
+          onChange={(next) => {
+            setConfirmDiscard(false);
+            setFlowInstructions(next);
+          }}
+        />
 
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-foreground">
+            <span className="text-label font-medium text-muted-foreground">
               Nguyên liệu mặc định ({pinnedIds.length})
             </span>
             {onOpenIngredients && (
@@ -673,45 +664,33 @@ export function ProjectDialog({
 
         {mode === "edit" && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="mppm-proj-sys" className="text-[13px] font-medium text-foreground">
-                Vai trò AI
-              </label>
-              <textarea
-                id="mppm-proj-sys"
-                name="project-system-prompt"
-                autoComplete="off"
-                rows={2}
-                value={systemPrompt}
-                onChange={(e) => {
-                  setConfirmDiscard(false);
-                  setSystemPrompt(e.target.value);
-                }}
-                className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[13px]"
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="mppm-proj-scr" className="text-[13px] font-medium text-foreground">
-                Khuôn kịch bản
-              </label>
-              <textarea
-                id="mppm-proj-scr"
-                name="project-script-prompt"
-                autoComplete="off"
-                rows={2}
-                value={scriptPrompt}
-                onChange={(e) => {
-                  setConfirmDiscard(false);
-                  setScriptPrompt(e.target.value);
-                }}
-                className="ui-transition w-full rounded-[8px] border border-input bg-input-bg p-2.5 text-base text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none md:text-[13px]"
-              />
-            </div>
+            <AppTextarea
+              id="mppm-proj-sys"
+              name="project-system-prompt"
+              label="Vai trò AI"
+              rows={2}
+              value={systemPrompt}
+              onChange={(next) => {
+                setConfirmDiscard(false);
+                setSystemPrompt(next);
+              }}
+            />
+            <AppTextarea
+              id="mppm-proj-scr"
+              name="project-script-prompt"
+              label="Khuôn kịch bản"
+              rows={2}
+              value={scriptPrompt}
+              onChange={(next) => {
+                setConfirmDiscard(false);
+                setScriptPrompt(next);
+              }}
+            />
           </div>
         )}
 
         <div className="flex flex-col gap-3 border-t border-border pt-3">
-          <span className="text-[13px] font-medium text-foreground">Kênh đăng mặc định</span>
+          <span className="text-section font-semibold text-foreground">Kênh đăng mặc định</span>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <AppDropdown
               label={VI.youtubePrivacyLabel}

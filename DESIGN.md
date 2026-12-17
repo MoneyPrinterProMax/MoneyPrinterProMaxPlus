@@ -67,16 +67,17 @@ typography:
   sans: "'Noto Sans Variable', 'Noto Sans', ui-sans-serif, system-ui, -apple-system, sans-serif"
   numeric: tabular-nums
 rounded:
-  control: 7px
-  popover: 10px
-  card: 10px
-  dialog: 12px
   pill: 5px
+  control-sm: 6px
+  control: 7px
+  card: 10px
+  dialog: 14px
 ---
 
 # Quiet Graphite Studio Design Spec (MPPMP)
 
-- **Language:** Strictly 100% Vietnamese (`studio/web/src/shared/i18n.ts`), keeping headings <= 6 words and control labels <= 4 words.
+- **Design Tokens (`studio/web/src/styles/tokens.css`):** Single source of truth for sizing (`--ctrl-sm-h`, `--ctrl-md-h`, `--ctrl-lg-h`), typography (`--fs-page`, `--fs-section`, `--fs-ctrl`, `--fs-ctrl-sm`, `--fs-input`, `--fs-label`, `--fs-meta`), border radii (`--r-pill`, `--r-ctrl-sm`, `--r-ctrl`, `--r-card`, `--r-dialog`), and layout/form spacing (`--sp-page-x`, `--sp-page-y`, `--sp-card`, `--sp-dialog`, `--sp-field`, `--sp-label`), mapped via Tailwind v4 `@theme inline` without variable cycles. Mobile (`<768px` / `pointer: coarse`) sets `36/40/44px` control heights and `14px` `md` / `13px` `sm` controls; iOS WebKit gets an isolated `@supports (-webkit-touch-callout: none)` `>= 16px` guard so Android inputs match adjacent buttons and dropdowns.
+- **Language:** Strictly 100% Vietnamese directly in components, keeping headings <= 6 words and control labels <= 4 words.
 - **Default Theme:** `dark` (`#0e1013` canvas, `#13161b` topbar/chrome, `#171a20` cards, `#101318` preview stage), toggleable live to Light (`#f6f7f9` / `#ffffff`) inside `Cài đặt` with zero FOUC via `studio/web/index.html`.
 - **Single Primary Accent:** Cobalt blue (`#2563eb` fill with `#ffffff` text) reserved for primary submission CTAs and active progress; tinted `--accent-soft` + `--accent-fg` for active navigation items and subtle tags.
 - **Shell & Layout:** Compact `40px` (`h-10`) topbar (`[Logo] MPPMP | Agent  Dự án  Nguyên liệu  Lịch sử  Cài đặt` + short status pill & icon-only logout) above a high-density workspace (`px-3 py-3 sm:px-4`, zero filler descriptions). `Dựng phim` runs edge-to-edge (`p-0`); `Cài đặt` renders a slim `184px-200px` left rail + compact form column.

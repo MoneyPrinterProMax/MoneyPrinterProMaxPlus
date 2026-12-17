@@ -1,0 +1,75 @@
+:root {
+  /* Control heights (desktop default) */
+  --ctrl-sm-h: 1.75rem;
+  --ctrl-md-h: 2rem;
+  --ctrl-lg-h: 2.25rem;
+
+  /* Typography scale (desktop default) */
+  --fs-page: 1rem;
+  --fs-section: 0.875rem;
+  --fs-ctrl: 0.8125rem;
+  --fs-ctrl-sm: 0.75rem;
+  --fs-input: var(--fs-ctrl);
+  --fs-label: 0.75rem;
+  --fs-meta: 0.6875rem;
+
+  /* Border radii */
+  --r-pill: 5px;
+  --r-ctrl-sm: 6px;
+  --r-ctrl: 7px;
+  --r-card: 10px;
+  --r-dialog: 14px;
+
+  /* Semantic layout and form spacing */
+  --sp-page-x: 1rem;
+  --sp-page-y: 0.75rem;
+  --sp-card: 0.875rem;
+  --sp-dialog: 1.25rem;
+  --sp-field: 0.75rem;
+  --sp-label: 0.25rem;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  :root {
+    --ctrl-sm-h: 2.25rem;
+    --ctrl-md-h: 2.5rem;
+    --ctrl-lg-h: 2.75rem;
+
+    --fs-ctrl: 0.875rem;
+    --fs-ctrl-sm: 0.8125rem;
+    --fs-input: var(--fs-ctrl);
+    --fs-label: 0.8125rem;
+
+    --r-ctrl-sm: 7px;
+    --r-ctrl: 8px;
+
+    --sp-page-x: 0.75rem;
+    --sp-card: 0.75rem;
+    --sp-dialog: 1rem;
+  }
+}
+
+/* iOS WebKit only: keep focused fields >= 16px without inflating Android inputs. */
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 767px) {
+    :root {
+      --fs-input: 1rem;
+    }
+  }
+}
+
+@theme inline {
+  --text-page: var(--fs-page);
+  --text-section: var(--fs-section);
+  --text-ctrl: var(--fs-ctrl);
+  --text-ctrl-sm: var(--fs-ctrl-sm);
+  --text-field: var(--fs-input);
+  --text-label: var(--fs-label);
+  --text-meta: var(--fs-meta);
+
+  --radius-pill: var(--r-pill);
+  --radius-ctrl-sm: var(--r-ctrl-sm);
+  --radius-ctrl: var(--r-ctrl);
+  --radius-card: var(--r-card);
+  --radius-dialog: var(--r-dialog);
+}

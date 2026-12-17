@@ -60,7 +60,7 @@ export function AppToggle({
       {label && (
         <label
           htmlFor={id}
-          className="cursor-pointer select-none text-[13px] font-medium text-foreground"
+          className="cursor-pointer select-none text-ctrl font-medium text-foreground"
         >
           {label}
         </label>
