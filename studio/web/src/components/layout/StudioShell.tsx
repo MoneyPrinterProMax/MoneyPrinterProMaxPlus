@@ -1,4 +1,14 @@
-import { Bot, Cloud, FolderKanban, History, Layers, LogOut, Server, Settings } from "lucide-react";
+import {
+  BarChart3,
+  Bot,
+  Cloud,
+  FolderKanban,
+  History,
+  Layers,
+  LogOut,
+  Server,
+  Settings,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import type { BootstrapInfo } from "../../shared/api";
 import { VI } from "../../shared/i18n";
@@ -12,6 +22,7 @@ export type StudioTab =
   | "canvas"
   | "ingredients"
   | "tasks"
+  | "analytics"
   | "settings";
 
 interface StudioShellProps {
@@ -61,6 +72,11 @@ export function StudioShell({
       label: VI.tabTasks,
       icon: <History className="size-4 shrink-0" />,
       count: bootstrap?.total_task_count,
+    },
+    {
+      key: "analytics",
+      label: VI.tabAnalytics,
+      icon: <BarChart3 className="size-4 shrink-0" />,
     },
     { key: "settings", label: VI.tabSettings, icon: <Settings className="size-4 shrink-0" /> },
   ];
@@ -207,7 +223,7 @@ export function StudioShell({
       {/* Mobile PWA Bottom Navigation */}
       <nav
         aria-label="Điều hướng di động"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border bg-sidebar pb-[env(safe-area-inset-bottom)] md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-6 border-t border-border bg-sidebar pb-[env(safe-area-inset-bottom)] md:hidden"
       >
         {navItems.map((item) => {
           const active =
@@ -220,7 +236,7 @@ export function StudioShell({
               aria-current={active ? "page" : undefined}
               onClick={() => onTabChange(item.key)}
               className={[
-                "flex min-h-11 flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium [-webkit-tap-highlight-color:transparent]",
+                "flex min-h-11 flex-col items-center justify-center gap-0.5 px-0.5 text-[10px] font-medium [-webkit-tap-highlight-color:transparent]",
                 active ? "text-accent-fg" : "text-muted-foreground",
               ].join(" ")}
             >

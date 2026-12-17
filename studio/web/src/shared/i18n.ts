@@ -4,6 +4,7 @@ export const VI = {
   brandName: "MPPMP",
   tabIngredients: "Nguyên liệu",
   tabTasks: "Lịch sử",
+  tabAnalytics: "Phân tích",
   tabSettings: "Cài đặt",
   projectLabel: "Dự án",
   newProjectBtn: "Dự án mới",

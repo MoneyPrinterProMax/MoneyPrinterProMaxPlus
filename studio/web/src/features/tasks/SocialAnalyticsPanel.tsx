@@ -12,6 +12,7 @@ import {
   type YoutubeAnalyticsVideo,
 } from "../../shared/api";
 import { formatDateTime } from "../../shared/dateTime";
+import { VI } from "../../shared/i18n";
 import { openExternalUrl } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { formatShortScheduleVi } from "./utils/publishPlatforms";
@@ -20,8 +21,6 @@ interface SocialAnalyticsPanelProps {
   serverId?: string;
   projects?: StudioProject[];
   activeProject?: StudioProject | null;
-  projectScope: "all" | "current";
-  onProjectScopeChange: (next: "all" | "current") => void;
   onOpenTimeline?: (projectId: string, timelineId: string) => void;
   onOpenSocialSettings?: () => void;
 }
@@ -170,14 +169,13 @@ export function SocialAnalyticsPanel({
   serverId = "local",
   projects = [],
   activeProject = null,
-  projectScope,
-  onProjectScopeChange,
   onOpenTimeline,
   onOpenSocialSettings,
 }: SocialAnalyticsPanelProps) {
   const queryClient = useQueryClient();
   const [platform, setPlatform] = useState<PlatformFilter>("all");
   const [days, setDays] = useState<WindowDays>(28);
+  const [projectScope, setProjectScope] = useState<"all" | "current">("all");
   const [refreshing, setRefreshing] = useState(false);
 
   const queryKey = ["studio-social-analytics", serverId, days] as const;
@@ -243,6 +241,9 @@ export function SocialAnalyticsPanel({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="m-0 text-page font-semibold tracking-[-0.015em] text-foreground">
+          {VI.tabAnalytics}
+        </h1>
         <div className="flex flex-wrap items-center gap-1.5">
           <AppTabs<PlatformFilter>
             size="sm"
@@ -266,17 +267,15 @@ export function SocialAnalyticsPanel({
               { key: "90", label: "90 ngày" },
             ]}
           />
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
           {activeProject && (
             <AppTabs
               size="sm"
               aria-label="Phạm vi dự án phân tích"
               value={projectScope}
-              onChange={onProjectScopeChange}
+              onChange={setProjectScope}
               items={[
-                { key: "all", label: "Mọi dự án" },
-                { key: "current", label: "Dự án này" },
+                { key: "all", label: VI.allProjectsFilter },
+                { key: "current", label: VI.currentProjectFilter },
               ]}
             />
           )}
@@ -293,7 +292,7 @@ export function SocialAnalyticsPanel({
             loading={refreshing}
             onClick={() => void handleForceRefresh()}
           >
-            Làm mới
+            {VI.refreshBtn}
           </AppButton>
         </div>
       </div>

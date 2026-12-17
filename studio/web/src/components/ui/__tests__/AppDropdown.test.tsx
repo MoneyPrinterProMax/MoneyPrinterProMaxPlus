@@ -97,6 +97,12 @@ describe("StudioShell PWA navigation and status pills", () => {
     if (firstBtn) fireEvent.click(firstBtn);
     expect(onTabChange).toHaveBeenCalledWith("projects");
 
+    const analyticsBtns = screen.getAllByRole("button", { name: "Phân tích" });
+    expect(analyticsBtns.length).toBeGreaterThanOrEqual(1);
+    const firstAnalyticsBtn = analyticsBtns[0];
+    if (firstAnalyticsBtn) fireEvent.click(firstAnalyticsBtn);
+    expect(onTabChange).toHaveBeenCalledWith("analytics");
+
     fireEvent.click(screen.getByRole("button", { name: "Đăng xuất" }));
     expect(onLogout).toHaveBeenCalledTimes(1);
   });

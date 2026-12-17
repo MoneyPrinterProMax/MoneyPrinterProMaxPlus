@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import {
-  BarChart3,
   CheckCircle2,
   Cloud,
   ExternalLink,
@@ -40,7 +39,6 @@ interface AgentHubPageProps {
   onOpenTimelineDeck: (timeline: TimelineSummary) => void;
   onOpenPublishTask: (task: TaskStatusRecord, link?: TaskProjectLink) => void;
   onOpenSettingsSection: (section: "mcp" | "providers" | "security") => void;
-  onOpenAnalytics?: () => void;
 }
 
 function formatTime(epochSec: number): string {
@@ -62,7 +60,6 @@ export function AgentHubPage({
   onOpenTimelineDeck,
   onOpenPublishTask,
   onOpenSettingsSection,
-  onOpenAnalytics,
 }: AgentHubPageProps) {
   const eventsQuery = useQuery({
     queryKey: ["studio-agent-hub-events", serverKey],
@@ -192,16 +189,6 @@ export function AgentHubPage({
               iconLeft={<HardDrive className="size-3" />}
               label={`Máy trạm ${workerOnline}${workerQueued > 0 ? ` (${workerQueued})` : ""}`}
             />
-          )}
-          {onOpenAnalytics && (
-            <AppButton
-              size="sm"
-              variant="ghost"
-              iconLeft={<BarChart3 className="size-3.5" />}
-              onClick={onOpenAnalytics}
-            >
-              Phân tích
-            </AppButton>
           )}
           <AppButton
             size="sm"

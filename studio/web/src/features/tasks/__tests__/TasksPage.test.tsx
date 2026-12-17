@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDateTime } from "../../../shared/dateTime";
 import * as tauri from "../../../shared/tauri";
+import { SocialAnalyticsPanel } from "../SocialAnalyticsPanel";
 import { TasksPage } from "../TasksPage";
 
 const apiMocks = vi.hoisted(() => ({
@@ -181,7 +182,7 @@ describe("TasksPage publication timestamps", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
-        <TasksPage
+        <SocialAnalyticsPanel
           serverId="local"
           projects={[{ id: "proj_1", name: "Dr Cleaner" } as never]}
           activeProject={null}
@@ -190,7 +191,7 @@ describe("TasksPage publication timestamps", () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: "Phân tích kênh" }));
+    expect(screen.getByRole("heading", { name: "Phân tích" })).toBeInTheDocument();
 
     await waitFor(() => {
       expect(apiMocks.fetchSocialAnalytics).toHaveBeenCalledWith({ days: 28, limit: 30 });
