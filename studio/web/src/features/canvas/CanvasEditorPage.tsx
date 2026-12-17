@@ -52,10 +52,10 @@ import {
 import { toast } from "../../shared/toastStore";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
 import { formatShortScheduleVi } from "../tasks/utils/publishPlatforms";
+import { FlowBatchUploadDialog } from "./FlowBatchUploadDialog";
 import { FlowFullPreviewDialog } from "./FlowFullPreviewDialog";
 import { FlowNodeCanvas } from "./FlowNodeCanvas";
 import { FlowSettingsSidebar } from "./FlowSettingsSidebar";
-import { planBatchSlotUploads } from "./flowInstructions";
 
 interface CanvasEditorPageProps {
   serverId: string;
@@ -105,6 +105,7 @@ export function CanvasEditorPage({
   const [rendering, setRendering] = useState(false);
   const [slotUploadProgress, setSlotUploadProgress] = useState<Record<number, number>>({});
   const [batchUploadStatus, setBatchUploadStatus] = useState("");
+  const [pendingBatchFiles, setPendingBatchFiles] = useState<File[] | null>(null);
   const [fullPreviewOpen, setFullPreviewOpen] = useState(false);
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
   const [previewThumbUrl, setPreviewThumbUrl] = useState<string | null>(null);
@@ -518,14 +519,13 @@ export function CanvasEditorPage({
     }
   }
 
-  async function handleBatchUploadFlowFiles(files: File[]) {
+  async function handleBatchUploadFlowPairs(pairs: Array<{ slotIndex: number; file: File }>) {
     if (!draft) return;
-    const pairs = planBatchSlotUploads(files, draft.flow_slots ?? []);
     if (pairs.length === 0) {
       toast.error("Chưa có cảnh nào để gán video");
       return;
     }
-    toast.info(`Đang nạp ${pairs.length} clip theo thứ tự cũ -> mới…`);
+    toast.info(`Đang nạp ${pairs.length} clip…`);
     let latestTimeline: TimelineSequence | null = null;
     let uploadedCount = 0;
     try {
@@ -917,7 +917,7 @@ export function CanvasEditorPage({
         <div className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:shrink-0 md:flex-nowrap md:pb-0">
           {flowSlots.length > 0 && (
             <label
-              title="Chọn nhiều video trong Downloads (tự xếp cũ -> mới vào S01..SN)"
+              title="Chọn nhiều clip (tự xếp cũ -> mới, xem trước & kéo đổi vị trí)"
               className={[
                 "ui-transition inline-flex h-[var(--ctrl-sm-h)] shrink-0 items-center justify-center gap-1.5 rounded-ctrl-sm border border-border bg-secondary px-2.5 text-ctrl-sm font-medium text-secondary-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
                 batchUploadStatus ? "pointer-events-none opacity-60" : "cursor-pointer",
@@ -939,7 +939,7 @@ export function CanvasEditorPage({
                 onChange={(e) => {
                   const picked = e.target.files ? Array.from(e.target.files) : [];
                   e.target.value = "";
-                  if (picked.length > 0) void handleBatchUploadFlowFiles(picked);
+                  if (picked.length > 0) setPendingBatchFiles(picked);
                 }}
               />
             </label>
@@ -1091,6 +1091,18 @@ export function CanvasEditorPage({
           />
         </div>
       </div>
+
+      <FlowBatchUploadDialog
+        open={Boolean(pendingBatchFiles)}
+        files={pendingBatchFiles ?? []}
+        slots={flowSlots}
+        aspect={draft.aspect}
+        onClose={() => setPendingBatchFiles(null)}
+        onConfirm={(pairs) => {
+          setPendingBatchFiles(null);
+          void handleBatchUploadFlowPairs(pairs);
+        }}
+      />
 
       <FlowFullPreviewDialog
         open={fullPreviewOpen}

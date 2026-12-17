@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { IngredientAsset, StudioIngredient } from "../../../shared/api";
 import {
+  appendFilesToBatchPlan,
+  assignExtraToBatchSlot,
+  batchPlanToPairs,
+  buildBatchSlotPlan,
   ingredientDownloadFilename,
   ingredientDownloadUrl,
+  moveBatchSlotFile,
   planBatchSlotUploads,
+  swapBatchSlotFiles,
 } from "../flowInstructions";
 
 function makeAsset(overrides: Partial<IngredientAsset> = {}): IngredientAsset {
@@ -131,5 +137,62 @@ describe("flowInstructions download helpers", () => {
       [1, f1Oldest.name],
       [2, f4Newest.name],
     ]);
+  });
+
+  it("supports sort modes, overflow extras, swap, move, assign-extra, and append", () => {
+    const fA = new File(["a"], "take_10.mp4", { lastModified: 1000 });
+    const fB = new File(["b"], "take_2.mp4", { lastModified: 3000 });
+    const fC = new File(["c"], "alpha.mp4", { lastModified: 2000 });
+    const fDup = new File(["d"], "S01_dup.mp4", { lastModified: 500 });
+    const fS1 = new File(["e"], "S01_first.mp4", { lastModified: 4000 });
+
+    const slots = [
+      { slot_index: 1, status: "missing" as const },
+      { slot_index: 2, status: "missing" as const },
+    ];
+
+    const oldestPlan = buildBatchSlotPlan([fA, fB, fC, fS1, fDup], slots, "oldest", true);
+    expect(oldestPlan.assignments[1]?.name).toBe("S01_first.mp4");
+    expect(oldestPlan.assignments[2]?.name).toBe("take_10.mp4");
+    expect(oldestPlan.extras.map((f) => f.name)).toEqual([
+      "S01_dup.mp4",
+      "alpha.mp4",
+      "take_2.mp4",
+    ]);
+
+    const newestPlan = buildBatchSlotPlan([fA, fB, fC], slots, "newest", false);
+    expect(batchPlanToPairs(newestPlan, [1, 2]).map((p) => [p.slotIndex, p.file.name])).toEqual([
+      [1, "take_2.mp4"],
+      [2, "alpha.mp4"],
+    ]);
+    expect(newestPlan.extras.map((f) => f.name)).toEqual(["take_10.mp4"]);
+
+    const namePlan = buildBatchSlotPlan([fA, fB, fC], slots, "name", false);
+    expect(batchPlanToPairs(namePlan, [1, 2]).map((p) => [p.slotIndex, p.file.name])).toEqual([
+      [1, "alpha.mp4"],
+      [2, "take_2.mp4"],
+    ]);
+
+    const swapped = swapBatchSlotFiles(namePlan.assignments, 1, 2);
+    expect(swapped[1]?.name).toBe("take_2.mp4");
+    expect(swapped[2]?.name).toBe("alpha.mp4");
+
+    const moved = moveBatchSlotFile(swapped, [1, 2], 1, 1);
+    expect(moved[1]?.name).toBe("alpha.mp4");
+    expect(moved[2]?.name).toBe("take_2.mp4");
+    expect(moveBatchSlotFile(moved, [1, 2], 1, -1)).toBe(moved);
+
+    const assignedExtra = assignExtraToBatchSlot(namePlan, 0, 1);
+    expect(assignedExtra.assignments[1]?.name).toBe("take_10.mp4");
+    expect(assignedExtra.extras.map((f) => f.name)).toEqual(["alpha.mp4"]);
+
+    const appended = appendFilesToBatchPlan(
+      { assignments: { 1: fA, 2: null }, extras: [] },
+      [fB, fC],
+      slots,
+    );
+    expect(appended.assignments[1]?.name).toBe("take_10.mp4");
+    expect(appended.assignments[2]?.name).toBe("alpha.mp4");
+    expect(appended.extras.map((f) => f.name)).toEqual(["take_2.mp4"]);
   });
 });

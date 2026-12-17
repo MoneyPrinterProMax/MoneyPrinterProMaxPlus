@@ -145,6 +145,189 @@ export function ingredientDownloadFilename(ing: StudioIngredient, asset?: Ingred
 const EXPLICIT_SLOT_PREFIX_RE =
   /^(?:(?:s|sc|scene|canh|clip|shot)[-_. ]*0*([1-9]\d?)|0*([1-9]\d?))(?:$|[-_. (]|[a-h](?:$|[-_. ]))/i;
 
+export type BatchSortMode = "oldest" | "newest" | "name";
+
+export interface BatchSlotPlan {
+  assignments: Record<number, File | null>;
+  extras: File[];
+}
+
+function compareBatchFiles(a: File, b: File, sortMode: BatchSortMode): number {
+  if (sortMode === "newest") {
+    return b.lastModified - a.lastModified || a.name.localeCompare(b.name);
+  }
+  if (sortMode === "name") {
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  }
+  return a.lastModified - b.lastModified || a.name.localeCompare(b.name);
+}
+
+/**
+ * Plan batch slot assignments: optional explicit S01..SN filename prefix matching first,
+ * then remaining files ordered by `sortMode` into missing slots (or all unclaimed slots).
+ */
+export function buildBatchSlotPlan(
+  files: File[],
+  slots: Array<Pick<TimelineFlowSlot, "slot_index" | "status">>,
+  sortMode: BatchSortMode = "oldest",
+  respectExplicitPrefix = sortMode === "oldest",
+): BatchSlotPlan {
+  const orderedSlots = [...slots].sort((a, b) => a.slot_index - b.slot_index);
+  const assignments: Record<number, File | null> = {};
+  for (const slot of orderedSlots) {
+    assignments[slot.slot_index] = null;
+  }
+  if (files.length === 0 || orderedSlots.length === 0) {
+    return { assignments, extras: [...files] };
+  }
+
+  const slotSet = new Set(orderedSlots.map((s) => s.slot_index));
+  const claimedSlots = new Set<number>();
+  const remaining: File[] = [];
+  const extras: File[] = [];
+
+  for (const file of files) {
+    if (respectExplicitPrefix) {
+      const stem = file.name.replace(/\.[^.]+$/, "");
+      const m = EXPLICIT_SLOT_PREFIX_RE.exec(stem);
+      const num = m ? Number(m[1] || m[2]) : Number.NaN;
+      if (Number.isInteger(num) && slotSet.has(num)) {
+        if (!claimedSlots.has(num)) {
+          assignments[num] = file;
+          claimedSlots.add(num);
+        } else {
+          extras.push(file);
+        }
+        continue;
+      }
+    }
+    remaining.push(file);
+  }
+
+  remaining.sort((a, b) => compareBatchFiles(a, b, sortMode));
+
+  const unclaimed = orderedSlots.filter((s) => !claimedSlots.has(s.slot_index));
+  const missingTargets = unclaimed.filter((s) => s.status === "missing");
+  const targets =
+    missingTargets.length > 0 && remaining.length <= missingTargets.length
+      ? missingTargets
+      : unclaimed;
+
+  remaining.forEach((file, idx) => {
+    const target = targets[idx];
+    if (target) {
+      assignments[target.slot_index] = file;
+    } else {
+      extras.push(file);
+    }
+  });
+
+  return { assignments, extras };
+}
+
+export function batchPlanToPairs(
+  plan: BatchSlotPlan,
+  orderedSlotIndices: number[],
+): Array<{ slotIndex: number; file: File }> {
+  const pairs: Array<{ slotIndex: number; file: File }> = [];
+  for (const slotIndex of orderedSlotIndices) {
+    const file = plan.assignments[slotIndex];
+    if (file) {
+      pairs.push({ slotIndex, file });
+    }
+  }
+  return pairs;
+}
+
+export function swapBatchSlotFiles(
+  assignments: Record<number, File | null>,
+  fromSlot: number,
+  toSlot: number,
+): Record<number, File | null> {
+  if (fromSlot === toSlot) return assignments;
+  return {
+    ...assignments,
+    [fromSlot]: assignments[toSlot] ?? null,
+    [toSlot]: assignments[fromSlot] ?? null,
+  };
+}
+
+export function moveBatchSlotFile(
+  assignments: Record<number, File | null>,
+  orderedSlotIndices: number[],
+  slotIndex: number,
+  delta: -1 | 1,
+): Record<number, File | null> {
+  const pos = orderedSlotIndices.indexOf(slotIndex);
+  if (pos < 0) return assignments;
+  const targetSlot = orderedSlotIndices[pos + delta];
+  if (targetSlot === undefined) return assignments;
+  return swapBatchSlotFiles(assignments, slotIndex, targetSlot);
+}
+
+export function assignExtraToBatchSlot(
+  plan: BatchSlotPlan,
+  extraIndex: number,
+  targetSlot: number,
+): BatchSlotPlan {
+  const incoming = plan.extras[extraIndex];
+  if (!incoming) return plan;
+  const displaced = plan.assignments[targetSlot] ?? null;
+  const nextExtras = [...plan.extras];
+  if (displaced) {
+    nextExtras[extraIndex] = displaced;
+  } else {
+    nextExtras.splice(extraIndex, 1);
+  }
+  return {
+    assignments: {
+      ...plan.assignments,
+      [targetSlot]: incoming,
+    },
+    extras: nextExtras,
+  };
+}
+
+export function appendFilesToBatchPlan(
+  plan: BatchSlotPlan,
+  newFiles: File[],
+  orderedSlots: Array<Pick<TimelineFlowSlot, "slot_index" | "status">>,
+): BatchSlotPlan {
+  if (newFiles.length === 0) return plan;
+  const assignments: Record<number, File | null> = { ...plan.assignments };
+  const extras = [...plan.extras];
+  const emptySet = new Set(
+    orderedSlots.filter((s) => !assignments[s.slot_index]).map((s) => s.slot_index),
+  );
+  const unnumbered: File[] = [];
+
+  for (const file of newFiles) {
+    const stem = file.name.replace(/\.[^.]+$/, "");
+    const m = EXPLICIT_SLOT_PREFIX_RE.exec(stem);
+    const num = m ? Number(m[1] || m[2]) : Number.NaN;
+    if (Number.isInteger(num) && emptySet.has(num)) {
+      assignments[num] = file;
+      emptySet.delete(num);
+    } else {
+      unnumbered.push(file);
+    }
+  }
+
+  unnumbered.sort((a, b) => compareBatchFiles(a, b, "oldest"));
+  const remainingEmpty = orderedSlots.filter((s) => emptySet.has(s.slot_index));
+
+  unnumbered.forEach((file, idx) => {
+    const target = remainingEmpty[idx];
+    if (target) {
+      assignments[target.slot_index] = file;
+    } else {
+      extras.push(file);
+    }
+  });
+
+  return { assignments, extras };
+}
+
 /**
  * Map a batch of local files onto Flow scenes: numbered filenames match directly, while
  * unnumbered Google Flow downloads are sorted oldest-to-newest (`lastModified`) into S01..SN.
@@ -153,39 +336,8 @@ export function planBatchSlotUploads(
   files: File[],
   slots: Array<Pick<TimelineFlowSlot, "slot_index" | "status">>,
 ): Array<{ slotIndex: number; file: File }> {
-  if (files.length === 0 || slots.length === 0) return [];
-  const orderedSlots = [...slots].sort((a, b) => a.slot_index - b.slot_index);
-  const slotSet = new Set(orderedSlots.map((s) => s.slot_index));
-
-  const explicit: Array<{ slotIndex: number; file: File }> = [];
-  const claimedSlots = new Set<number>();
-  const unnumbered: File[] = [];
-
-  for (const file of files) {
-    const stem = file.name.replace(/\.[^.]+$/, "");
-    const m = EXPLICIT_SLOT_PREFIX_RE.exec(stem);
-    const num = m ? Number(m[1] || m[2]) : Number.NaN;
-    if (Number.isInteger(num) && slotSet.has(num)) {
-      explicit.push({ slotIndex: num, file });
-      claimedSlots.add(num);
-    } else {
-      unnumbered.push(file);
-    }
-  }
-
-  unnumbered.sort((a, b) => a.lastModified - b.lastModified || a.name.localeCompare(b.name));
-
-  const unclaimed = orderedSlots.filter((s) => !claimedSlots.has(s.slot_index));
-  const missingTargets = unclaimed.filter((s) => s.status === "missing");
-  const targets =
-    missingTargets.length > 0 && unnumbered.length <= missingTargets.length
-      ? missingTargets
-      : unclaimed;
-
-  const assignedUnnumbered = unnumbered.slice(0, targets.length).map((file, idx) => ({
-    slotIndex: (targets[idx] as Pick<TimelineFlowSlot, "slot_index">).slot_index,
-    file,
-  }));
-
-  return [...explicit, ...assignedUnnumbered].sort((a, b) => a.slotIndex - b.slotIndex);
+  const orderedIndices = [...slots]
+    .sort((a, b) => a.slot_index - b.slot_index)
+    .map((s) => s.slot_index);
+  return batchPlanToPairs(buildBatchSlotPlan(files, slots, "oldest", true), orderedIndices);
 }

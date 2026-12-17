@@ -8,7 +8,7 @@
 Mọi đợt thiết kế hoặc audit UI phải kiểm tra đầy đủ 3 nhánh sản xuất video:
 1. **AI Storyboard / Flow song ngữ (`CanvasEditorPage` - Sơ đồ Node):**
    - Hỗ trợ cả chế độ chạy `Đồng loạt` (`parallel`, KOC Review / Kiến thức) và `Nối khung` (`chained`, Timelapse ASMR 3 hồi `Slow + Macro -> Hyper-Timelapse -> Slow + Macro`).
-   - Hiển thị sơ đồ 2D Node trên desktop (`>=768px`) và danh sách Node dọc trên mobile (`<768px`), đi kèm `FlowSettingsSidebar` (bên trái desktop, drawer trên mobile) hỗ trợ xem ảnh `Khung đầu / Khung cuối`, copy prompt 1 chạm, nạp clip từng cảnh / nạp loạt clip và `Xuất MP4`.
+   - Hiển thị sơ đồ 2D Node trên desktop (`>=768px`) và danh sách Node dọc trên mobile (`<768px`), đi kèm `FlowSettingsSidebar` (bên trái desktop, drawer trên mobile) hỗ trợ xem ảnh `Khung đầu / Khung cuối`, copy prompt 1 chạm, nạp clip từng cảnh / `Nạp loạt clip` (tự xếp tiền tố `S01..SN` và cũ -> mới `lastModified`, mở modal xem thumbnail + sắp xếp nhanh + kéo thả cảm ứng đổi vị trí trước khi tải) và `Xuất MP4`.
 2. **Dựng nhanh Stock / TTS / Phụ đề Video có sẵn (`StudioPage`):**
    - Có lối vào trực tiếp từ danh sách Video của Dự án (`Stock · Phụ đề`) và từ Lịch sử (`Tạo bản mới từ đây`) cho nhu cầu ghép kho Pexels/Pixabay hoặc tải video có sẵn lên chèn phụ đề, dịch, lồng tiếng.
 3. **Nhất quán Tỷ lệ khung hình:**
