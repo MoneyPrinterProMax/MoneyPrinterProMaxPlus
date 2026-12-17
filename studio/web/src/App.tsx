@@ -78,6 +78,7 @@ function readInitialRouteFromUrl(): {
   tab: StudioTab;
   projectId: string | null;
   timelineId: string | null;
+  tasksView: "videos" | "analytics";
 } {
   try {
     const params = new URLSearchParams(window.location.search);
@@ -85,9 +86,10 @@ function readInitialRouteFromUrl(): {
     const tab: StudioTab = VALID_TABS.has(rawTab) ? rawTab : "agent";
     const projectId = params.get("project")?.trim() || null;
     const timelineId = params.get("video")?.trim() || null;
-    return { tab, projectId, timelineId: projectId ? timelineId : null };
+    const tasksView = params.get("view") === "analytics" ? "analytics" : "videos";
+    return { tab, projectId, timelineId: projectId ? timelineId : null, tasksView };
   } catch {
-    return { tab: "agent", projectId: null, timelineId: null };
+    return { tab: "agent", projectId: null, timelineId: null, tasksView: "videos" };
   }
 }
 
@@ -100,6 +102,9 @@ export function App() {
   );
   const [openedTimelineId, setOpenedTimelineId] = useState<string | null>(
     initialRouteRef.current.timelineId,
+  );
+  const [tasksView, setTasksView] = useState<"videos" | "analytics">(
+    initialRouteRef.current.tasksView,
   );
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("llm");
@@ -267,6 +272,11 @@ export function App() {
         params.delete("video");
         params.delete("vfilter");
       }
+      if (activeTab === "tasks" && tasksView === "analytics") {
+        params.set("view", "analytics");
+      } else {
+        params.delete("view");
+      }
       const nextSearch = params.toString();
       const targetUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
       const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -276,7 +286,7 @@ export function App() {
     } catch {
       // Ignore history errors in restricted environments.
     }
-  }, [activeTab, openedProjectId, openedTimelineId]);
+  }, [activeTab, openedProjectId, openedTimelineId, tasksView]);
 
   useEffect(() => {
     function handlePopState() {
@@ -284,6 +294,7 @@ export function App() {
       setActiveTab(next.tab);
       setOpenedProjectId(next.projectId);
       setOpenedTimelineId(next.timelineId);
+      setTasksView(next.tasksView);
     }
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -622,6 +633,10 @@ export function App() {
             setSettingsSection(sec);
             setActiveTab("settings");
           }}
+          onOpenAnalytics={() => {
+            setTasksView("analytics");
+            setActiveTab("tasks");
+          }}
         />
       )}
       {isProjectsWorkspace &&
@@ -724,11 +739,16 @@ export function App() {
           serverId={serverId}
           projects={projects}
           activeProject={activeProject}
+          view={tasksView}
+          onViewChange={setTasksView}
           onRemixTask={(task, link) => void handleRemixTask(task, link)}
           onCreateNew={() => {
             setOpenedTimelineId(null);
             setOpenedProjectId(activeProject?.id ?? projects[0]?.id ?? null);
             setActiveTab("projects");
+          }}
+          onOpenTimeline={(projectId, timelineId) => {
+            void handleOpenProjectTimeline(projectId, timelineId);
           }}
           onOpenSocialSettings={() => {
             setSettingsSection("social");
@@ -754,6 +774,10 @@ export function App() {
           onSecurityUpdated={() => {
             void authStatusQuery.refetch();
             void queryClient.invalidateQueries();
+          }}
+          onOpenAnalytics={() => {
+            setTasksView("analytics");
+            setActiveTab("tasks");
           }}
         />
       )}

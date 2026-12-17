@@ -1019,6 +1019,8 @@ def test_social_analytics_cache_sanitization_and_graceful_403(
                 status_code=200,
                 json=lambda: {"data": [{"id": "fb_r1", "description": "Reel 1\x00desc", "length": 29.8}]},
             )
+        if url.endswith("/pg1/videos"):
+            return SimpleNamespace(status_code=200, json=lambda: {"data": []})
         if url.endswith("/fb_r1"):
             return SimpleNamespace(
                 status_code=200,
@@ -1059,6 +1061,232 @@ def test_social_analytics_cache_sanitization_and_graceful_403(
     assert second["cached"] is True
     assert calls["yt_analytics"] == 1
     assert calls["fb_insights"] == 1
+
+
+def test_social_analytics_uploads_fallback_scheduled_fb_and_refresh_throttle(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timezone
+
+    from studio.backend import project_store
+
+    base_now = float(int(time.time()))
+    now_ref = {"t": base_now}
+    monkeypatch.setattr(social_publishers.time, "time", lambda: now_ref["t"])
+    sched_epoch = int(base_now) + 7200
+    sched_iso = (
+        datetime.fromtimestamp(sched_epoch, tz=timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+    task_id = "task-ana-sched"
+    sm.state.update_task(
+        task_id,
+        state=1,
+        progress=100,
+        timeline_id="tl_999",
+        cross_post_results=[
+            {"platform": "youtube", "success": True, "video_id": "yt_new"},
+            {"platform": "facebook", "success": True, "video_id": "fb_sched"},
+        ],
+    )
+    project_store.link_task_to_project(
+        task_id=task_id,
+        project_id="default",
+        params_snapshot={"video_subject": "Ep 2 Koi"},
+    )
+    project_store.save_task_publish_draft(
+        task_id,
+        {
+            "platforms": ["youtube", "facebook"],
+            "title": "Ho Ca Koi ASMR",
+            "description": "Don dep ho ca",
+            "tags": ["asmr"],
+            "scheduled_at": sched_iso,
+        },
+    )
+    social_store.update_youtube_config(
+        client_id="cid", client_secret="csec", default_privacy="private", made_for_kids=False
+    )
+    social_store.save_youtube_tokens(
+        access_token="yt-acc",
+        refresh_token="yt-ref",
+        expires_at=base_now + 7200,
+        channel_id="UC2",
+        channel_title="Dr Cleaner ASMR",
+    )
+    social_store.save_facebook_connection(
+        app_id="app1",
+        app_secret="fb-sec",
+        pages=[{"id": "pg2", "name": "Dr Cleaner Page", "access_token": "ptok"}],
+        default_page_id="pg2",
+        default_mode="auto",
+    )
+
+    calls = {"playlist": 0, "yt_videos": 0, "fb_meta_direct": 0, "fb_insights": 0}
+
+    def fake_get(url, params=None, headers=None, **kwargs):
+        assert kwargs.get("allow_redirects") is False
+        if url == social_publishers.YOUTUBE_CHANNELS_URL:
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "items": [
+                        {
+                            "id": "UC2",
+                            "snippet": {"title": "Dr Cleaner ASMR"},
+                            "statistics": {"subscriberCount": "10", "viewCount": "200", "videoCount": "1"},
+                            "contentDetails": {"relatedPlaylists": {"uploads": "UU2"}},
+                        }
+                    ]
+                },
+            )
+        if url == social_publishers.YOUTUBE_PLAYLIST_ITEMS_URL:
+            calls["playlist"] += 1
+            assert params["playlistId"] == "UU2"
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"items": [{"contentDetails": {"videoId": "yt_pl_only"}}]},
+            )
+        if url == social_publishers.YOUTUBE_ANALYTICS_URL:
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"columnHeaders": [{"name": "views"}], "rows": []},
+            )
+        if url == social_publishers.YOUTUBE_VIDEOS_URL:
+            calls["yt_videos"] += 1
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "items": [
+                        {
+                            "id": "yt_new",
+                            "snippet": {"title": "", "publishedAt": "2026-12-17T00:00:00Z"},
+                            "statistics": {"viewCount": "15", "likeCount": "2", "commentCount": "1"},
+                            "status": {"privacyStatus": "private", "publishAt": sched_iso},
+                            "contentDetails": {"duration": "PT1M15S"},
+                        },
+                        {
+                            "id": "yt_pl_only",
+                            "snippet": {"title": "Uploaded via Playlist", "publishedAt": "2026-12-16T00:00:00Z"},
+                            "statistics": {"viewCount": "88", "likeCount": "9", "commentCount": "0"},
+                            "status": {"privacyStatus": "public", "publishAt": ""},
+                            "contentDetails": {"duration": "PT42S"},
+                        },
+                    ]
+                },
+            )
+        if url.endswith("/pg2"):
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"id": "pg2", "name": "Dr Cleaner Page", "followers_count": 50, "fan_count": 45},
+            )
+        if url.endswith("/pg2/video_reels"):
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "data": [
+                        {
+                            "id": "fb_pub_1",
+                            "description": "Pub Reel 1",
+                            "created_time": "2026-12-16T00:00:00Z",
+                            "length": 30,
+                            "published": True,
+                            "views": 120,
+                            "likes": {"summary": {"total_count": 10}},
+                            "comments": {"summary": {"total_count": 2}},
+                        },
+                        {
+                            "id": "fb_pub_2",
+                            "description": "Pub Reel 2",
+                            "created_time": "2026-12-15T00:00:00Z",
+                            "length": 25,
+                            "published": True,
+                            "views": 80,
+                            "likes": {"summary": {"total_count": 5}},
+                            "comments": {"summary": {"total_count": 1}},
+                        },
+                    ]
+                },
+            )
+        if url.endswith("/pg2/videos"):
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "data": [
+                        {
+                            "id": "fb_sched",
+                            "title": "Scheduled FB",
+                            "permalink_url": "/DrCleanerASMR/videos/999/",
+                            "published": False,
+                            "scheduled_publish_time": sched_epoch,
+                            "length": 45,
+                            "likes": {"summary": {"total_count": 0}},
+                            "comments": {"summary": {"total_count": 0}},
+                        }
+                    ]
+                },
+            )
+        if url.endswith("/fb_sched") or url.endswith("/fb_pub_1") or url.endswith("/fb_pub_2"):
+            calls["fb_meta_direct"] += 1
+            raise AssertionError("Should skip redundant /{vid} calls when likes summary is present")
+        if url.endswith("/video_insights"):
+            calls["fb_insights"] += 1
+            return SimpleNamespace(status_code=403, json=lambda: {"error": {"message": "no read_insights"}})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(social_publishers.requests, "get", fake_get)
+    first = social_publishers.get_social_analytics(days=28, platforms=["youtube", "facebook"], limit=10)
+    assert first["cached"] is False
+    assert calls["playlist"] == 1
+    assert calls["fb_meta_direct"] == 0
+    # 403 on first published video short-circuits remaining video_insights requests.
+    assert calls["fb_insights"] == 1
+    yt_by_id = {v["video_id"]: v for v in first["youtube"]["videos"]}
+    assert yt_by_id["yt_new"]["duration_sec"] == 75.0
+    assert yt_by_id["yt_new"]["title"] == "Ho Ca Koi ASMR"
+    assert yt_by_id["yt_pl_only"]["duration_sec"] == 42.0
+
+    fb_by_id = {v["video_id"]: v for v in first["facebook"]["videos"]}
+    assert fb_by_id["fb_sched"]["url"] == "https://www.facebook.com/DrCleanerASMR/videos/999/"
+    assert fb_by_id["fb_sched"]["published"] is False
+    assert fb_by_id["fb_sched"]["scheduled_publish_time"] == sched_iso
+    assert first["facebook"]["analytics_warning"]
+    assert first["facebook"]["summary_totals"] == {
+        "plays": 200,
+        "replays": 0,
+        "reach": 0,
+        "likes": 15,
+        "comments": 3,
+        "published_count": 2,
+        "scheduled_count": 1,
+    }
+
+    # force_refresh within < 15s stays cached to protect upstream quota.
+    now_ref["t"] += 10.0
+    throttled = social_publishers.get_social_analytics(
+        days=28, platforms=["youtube", "facebook"], limit=10, force_refresh=True
+    )
+    assert throttled["cached"] is True
+    assert calls["yt_videos"] == 1
+
+    # force_refresh after >= 15s bypasses the 120s cache.
+    now_ref["t"] += 10.0
+    refreshed = social_publishers.get_social_analytics(
+        days=28, platforms=["youtube", "facebook"], limit=10, force_refresh=True
+    )
+    assert refreshed["cached"] is False
+    assert calls["yt_videos"] == 2
+
+    # clear_analytics_cache() invalidates immediately regardless of age.
+    social_publishers.clear_analytics_cache()
+    after_clear = social_publishers.get_social_analytics(
+        days=28, platforms=["youtube", "facebook"], limit=10
+    )
+    assert after_clear["cached"] is False
+    assert calls["yt_videos"] == 3
 
 
 def test_pre_scheduled_draft_normalization_locking_and_past_read(

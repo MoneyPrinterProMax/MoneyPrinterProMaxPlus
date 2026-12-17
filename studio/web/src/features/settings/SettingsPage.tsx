@@ -45,6 +45,7 @@ interface SettingsPageProps {
   onDisconnectRemote?: () => void;
   securityMandatoryReason?: "CHANGE_PASSWORD_REQUIRED" | "SETUP_2FA_REQUIRED" | null;
   onSecurityUpdated?: () => void;
+  onOpenAnalytics?: () => void;
 }
 
 const MATERIAL_SECRET_KEYS = [
@@ -104,6 +105,7 @@ export function SettingsPage({
   onDisconnectRemote,
   securityMandatoryReason,
   onSecurityUpdated,
+  onOpenAnalytics,
 }: SettingsPageProps) {
   const isRemote = backendInfo?.isRemote ?? bootstrap?.remote_mode ?? false;
   const chatGptOAuthSupported =
@@ -365,7 +367,11 @@ export function SettingsPage({
           <CustomProvidersForm serverKey={serverId} onSaved={handleSaved} />
         )}
         {section === "social" && (
-          <SocialAccountsForm serverId={serverId} backendInfo={backendInfo} />
+          <SocialAccountsForm
+            serverId={serverId}
+            backendInfo={backendInfo}
+            onOpenAnalytics={onOpenAnalytics}
+          />
         )}
         {section === "mcp" && <McpAgentCard bootstrap={bootstrap} backendInfo={backendInfo} />}
         {section === "security" && (

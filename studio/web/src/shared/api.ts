@@ -596,6 +596,134 @@ export interface PublishTaskPayload {
 export const fetchSocialAccounts = () =>
   apiRequest<SocialAccountsSummary>("/api/studio/social/accounts");
 
+export interface YoutubeAnalyticsChannelTotals {
+  subscribers?: number;
+  views?: number;
+  videos?: number;
+}
+
+export interface YoutubeAnalyticsPeriodMetrics {
+  views?: number;
+  estimated_minutes_watched?: number;
+  average_view_duration_sec?: number;
+  average_view_percentage?: number;
+  likes?: number;
+  comments?: number;
+  shares?: number;
+  subscribers_gained?: number;
+  subscribers_lost?: number;
+}
+
+export interface YoutubeTrafficSourceItem {
+  source: string;
+  views: number;
+  estimated_minutes_watched: number;
+}
+
+export interface YoutubeAnalyticsVideo {
+  video_id: string;
+  url: string;
+  title?: string;
+  episode_title?: string;
+  published_at?: string;
+  publish_at?: string;
+  scheduled_at?: string;
+  privacy_status?: string;
+  duration_sec?: number;
+  views_total?: number;
+  likes_total?: number;
+  comments_total?: number;
+  views_period?: number;
+  estimated_minutes_watched?: number;
+  average_view_duration_sec?: number;
+  average_view_percentage?: number;
+  likes_period?: number;
+  comments_period?: number;
+  shares_period?: number;
+  task_id?: string;
+  timeline_id?: string;
+  project_id?: string;
+}
+
+export interface YoutubeAnalyticsSection {
+  connected: boolean;
+  channel_id?: string;
+  channel_title?: string;
+  channel_totals?: YoutubeAnalyticsChannelTotals;
+  period_metrics?: YoutubeAnalyticsPeriodMetrics;
+  traffic_sources?: YoutubeTrafficSourceItem[];
+  videos?: YoutubeAnalyticsVideo[];
+  analytics_warning?: string;
+}
+
+export interface FacebookPageTotals {
+  followers_count?: number;
+  fan_count?: number;
+}
+
+export interface FacebookSummaryTotals {
+  plays?: number;
+  replays?: number;
+  reach?: number;
+  likes?: number;
+  comments?: number;
+  published_count?: number;
+  scheduled_count?: number;
+}
+
+export interface FacebookAnalyticsVideo {
+  video_id: string;
+  url: string;
+  title?: string;
+  episode_title?: string;
+  created_time?: string;
+  length_sec?: number;
+  published?: boolean;
+  scheduled_publish_time?: string;
+  scheduled_at?: string;
+  views_count?: number;
+  likes_count?: number;
+  comments_count?: number;
+  metrics?: Record<string, number>;
+  task_id?: string;
+  timeline_id?: string;
+  project_id?: string;
+}
+
+export interface FacebookAnalyticsSection {
+  connected: boolean;
+  page_id?: string;
+  page_name?: string;
+  page_totals?: FacebookPageTotals;
+  summary_totals?: FacebookSummaryTotals;
+  videos?: FacebookAnalyticsVideo[];
+  analytics_warning?: string;
+}
+
+export interface SocialAnalyticsResponse {
+  window_days: number;
+  generated_at: string;
+  cached: boolean;
+  untrusted_external_metadata?: boolean;
+  youtube?: YoutubeAnalyticsSection;
+  facebook?: FacebookAnalyticsSection;
+}
+
+export const fetchSocialAnalytics = (params?: {
+  days?: number;
+  platforms?: string;
+  limit?: number;
+  refresh?: boolean;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.days !== undefined) qs.set("days", String(params.days));
+  if (params?.platforms) qs.set("platforms", params.platforms);
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params?.refresh) qs.set("refresh", "true");
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiRequest<SocialAnalyticsResponse>(`/api/studio/social/analytics${suffix}`);
+};
+
 export const saveYoutubeSocialConfig = (payload: {
   client_id: string;
   client_secret: string;

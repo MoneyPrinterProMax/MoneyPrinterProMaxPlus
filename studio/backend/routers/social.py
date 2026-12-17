@@ -131,11 +131,12 @@ def get_social_analytics(
     days: int = Query(default=28, ge=1, le=90),
     platforms: str = Query(default="youtube,facebook", max_length=64),
     limit: int = Query(default=20, ge=1, le=50),
+    refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
     """Read numeric-only YouTube & Facebook analytics mapped back to Studio tasks."""
     wanted = [p.strip().lower() for p in platforms.split(",") if p.strip()]
     return social_publishers.get_social_analytics(
-        days=days, platforms=wanted, limit=limit
+        days=days, platforms=wanted, limit=limit, force_refresh=refresh
     )
 
 
@@ -204,6 +205,7 @@ def disconnect_youtube(request: Request) -> dict[str, Any]:
     """Disconnect stored YouTube tokens while preserving saved GCP client ID/secret."""
     auth_router.require_human_approval_session(request)
     store = social_store.disconnect_youtube()
+    social_publishers.clear_analytics_cache()
     return social_store.get_public_summary(store)
 
 
@@ -228,6 +230,7 @@ def patch_facebook_defaults(body: FacebookDefaultsRequest, request: Request) -> 
         default_page_id=body.default_page_id,
         default_mode=body.default_mode,
     )
+    social_publishers.clear_analytics_cache()
     return social_store.get_public_summary(store)
 
 
@@ -236,6 +239,7 @@ def disconnect_facebook(request: Request) -> dict[str, Any]:
     """Clear stored Facebook Fanpage tokens."""
     auth_router.require_human_approval_session(request)
     store = social_store.disconnect_facebook()
+    social_publishers.clear_analytics_cache()
     return social_store.get_public_summary(store)
 
 

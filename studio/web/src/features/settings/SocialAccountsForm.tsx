@@ -1,5 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, ExternalLink, KeyRound, RefreshCw, Save, Unplug } from "lucide-react";
+import {
+  BarChart3,
+  Check,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  RefreshCw,
+  Save,
+  Unplug,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -25,6 +34,7 @@ import { MASK_SENTINEL } from "./utils/settingsMask";
 interface SocialAccountsFormProps {
   serverId: string;
   backendInfo?: BackendInfo;
+  onOpenAnalytics?: () => void;
 }
 
 const PRIVACY_OPTIONS = [
@@ -39,7 +49,11 @@ const FACEBOOK_MODE_OPTIONS = [
   { label: "Video Fanpage", value: "video" },
 ];
 
-export function SocialAccountsForm({ serverId, backendInfo }: SocialAccountsFormProps) {
+export function SocialAccountsForm({
+  serverId,
+  backendInfo,
+  onOpenAnalytics,
+}: SocialAccountsFormProps) {
   const queryClient = useQueryClient();
   const [ytPending, setYtPending] = useState(false);
 
@@ -262,18 +276,30 @@ export function SocialAccountsForm({ serverId, backendInfo }: SocialAccountsForm
             }
           />
         </div>
-        <AppButton
-          size="sm"
-          variant="ghost"
-          iconLeft={
-            <RefreshCw
-              className={accountsQuery.isFetching ? "size-3.5 animate-spin" : "size-3.5"}
-            />
-          }
-          onClick={() => void refreshAccounts()}
-        >
-          {VI.refreshBtn}
-        </AppButton>
+        <div className="flex items-center gap-1.5">
+          {(ytConnected || fbConnected) && onOpenAnalytics && (
+            <AppButton
+              size="sm"
+              variant="outline"
+              iconLeft={<BarChart3 className="size-3.5" />}
+              onClick={onOpenAnalytics}
+            >
+              Phân tích
+            </AppButton>
+          )}
+          <AppButton
+            size="sm"
+            variant="ghost"
+            iconLeft={
+              <RefreshCw
+                className={accountsQuery.isFetching ? "size-3.5 animate-spin" : "size-3.5"}
+              />
+            }
+            onClick={() => void refreshAccounts()}
+          >
+            {VI.refreshBtn}
+          </AppButton>
+        </div>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">

@@ -8,6 +8,7 @@ import { TasksPage } from "../TasksPage";
 const apiMocks = vi.hoisted(() => ({
   fetchTasks: vi.fn(),
   fetchTaskLinks: vi.fn(),
+  fetchSocialAnalytics: vi.fn(),
   deleteTask: vi.fn(),
 }));
 
@@ -105,5 +106,118 @@ describe("TasksPage publication timestamps", () => {
     expect(
       within(dialog).getByText(new RegExp(formatDateTime(publishedEpoch).replace(/\//g, "\\/"))),
     ).toBeInTheDocument();
+  });
+
+  it("switches to channel analytics view, refreshes, changes window, and opens episode", async () => {
+    const onOpenTimeline = vi.fn();
+    apiMocks.fetchTasks.mockResolvedValue({ tasks: [], total: 0, page: 1, page_size: 50 });
+    apiMocks.fetchTaskLinks.mockResolvedValue({ links: {} });
+    apiMocks.fetchSocialAnalytics.mockResolvedValue({
+      window_days: 28,
+      generated_at: "2026-12-17T10:00:00Z",
+      cached: false,
+      youtube: {
+        connected: true,
+        channel_title: "Dr Cleaner ASMR",
+        channel_totals: { subscribers: 120, views: 5400, videos: 2 },
+        period_metrics: {
+          views: 1800,
+          estimated_minutes_watched: 92.5,
+          average_view_duration_sec: 28,
+          average_view_percentage: 86.4,
+          likes: 90,
+          comments: 7,
+          shares: 5,
+          subscribers_gained: 12,
+          subscribers_lost: 1,
+        },
+        traffic_sources: [{ source: "YT_SHORTS", views: 1500, estimated_minutes_watched: 70 }],
+        analytics_warning: "Thiếu quyền yt-analytics.readonly",
+        videos: [
+          {
+            video_id: "yt_1",
+            url: "https://youtu.be/yt_1",
+            title: "Tập 2 Hồ Cá Koi",
+            privacy_status: "private",
+            publish_at: "2026-12-17T16:30:00Z",
+            duration_sec: 32,
+            views_total: 10,
+            likes_total: 1,
+            comments_total: 0,
+            project_id: "proj_1",
+            timeline_id: "tl_123",
+          },
+        ],
+      },
+      facebook: {
+        connected: true,
+        page_name: "Dr Cleaner Page",
+        page_totals: { followers_count: 80, fan_count: 75 },
+        summary_totals: {
+          plays: 2500,
+          replays: 400,
+          reach: 2100,
+          likes: 110,
+          comments: 14,
+          published_count: 1,
+          scheduled_count: 1,
+        },
+        videos: [
+          {
+            video_id: "fb_1",
+            url: "https://www.facebook.com/reel/fb_1",
+            title: "Reel 1 Hiên Gỗ",
+            created_time: "2026-12-16T10:00:00Z",
+            length_sec: 29,
+            published: true,
+            likes_count: 110,
+            comments_count: 14,
+            metrics: { blue_reels_play_count: 2500, fb_reels_replay_count: 400 },
+          },
+        ],
+      },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <TasksPage
+          serverId="local"
+          projects={[{ id: "proj_1", name: "Dr Cleaner" } as never]}
+          activeProject={null}
+          onOpenTimeline={onOpenTimeline}
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Phân tích kênh" }));
+
+    await waitFor(() => {
+      expect(apiMocks.fetchSocialAnalytics).toHaveBeenCalledWith({ days: 28, limit: 30 });
+      expect(screen.getByText("Dr Cleaner ASMR")).toBeInTheDocument();
+      expect(screen.getByText("Dr Cleaner Page")).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Thiếu quyền yt-analytics.readonly");
+    expect(screen.getByText("Tập 2 Hồ Cá Koi")).toBeInTheDocument();
+    expect(screen.getByText(/^Hẹn \d{2}\/\d{2}/)).toBeInTheDocument();
+    expect(screen.getByText("Reel 1 Hiên Gỗ")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mở tập" }));
+    expect(onOpenTimeline).toHaveBeenCalledWith("proj_1", "tl_123");
+
+    fireEvent.click(screen.getByRole("tab", { name: "7 ngày" }));
+    await waitFor(() => {
+      expect(apiMocks.fetchSocialAnalytics).toHaveBeenCalledWith({ days: 7, limit: 30 });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Làm mới" }));
+    await waitFor(() => {
+      expect(apiMocks.fetchSocialAnalytics).toHaveBeenCalledWith({
+        days: 7,
+        limit: 30,
+        refresh: true,
+      });
+    });
   });
 });
