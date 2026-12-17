@@ -1308,3 +1308,127 @@ def test_direct_scheduled_publish_syncs_draft_and_delete_cleans_task_link(
             "deleted": False,
             "task_id": orphan_id,
         }
+
+
+def test_youtube_thumbnail_waits_for_shorts_processing_and_refreshes_stale_cover(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import io
+
+    from PIL import Image
+
+    from studio.backend import export_bundle, project_store, timeline_store
+
+    monkeypatch.setattr(social_publishers, "_YT_PROCESSING_POLL_INTERVAL_SEC", 0.01)
+    monkeypatch.setattr(social_publishers, "_YT_THUMB_RETRY_DELAYS_SEC", (0.01,))
+
+    social_store.update_youtube_config(
+        client_id="cid", client_secret="csec", default_privacy="private", made_for_kids=False
+    )
+    social_store.save_youtube_tokens(
+        access_token="yt-acc",
+        refresh_token="yt-ref",
+        expires_at=time.time() + 3600,
+        channel_id="UC1",
+        channel_title="Channel",
+    )
+
+    tl = timeline_store.create_timeline({"name": "Ep 3 Shorts Cover", "aspect": "9:16"})
+    tid = tl["id"]
+    task_id = "task-yt-shorts-thumb"
+    task_dir = Path(utils.task_dir(task_id))
+    task_dir.mkdir(parents=True, exist_ok=True)
+    vid_file = task_dir / "final-1.mp4"
+    vid_file.write_bytes(b"mp4-shorts")
+
+    # Simulate stale auto-frame written earlier at render time.
+    stale_buf = io.BytesIO()
+    Image.new("RGB", (1080, 1920), (10, 10, 10)).save(stale_buf, format="JPEG")
+    stale_thumb = task_dir / "thumbnail-1.jpg"
+    stale_thumb.write_bytes(stale_buf.getvalue())
+    old_ts = time.time() - 60.0
+    import os
+
+    os.utime(stale_thumb, (old_ts, old_ts))
+
+    sm.state.update_task(task_id, state=1, progress=100, timeline_id=tid, videos=[str(vid_file)])
+    project_store.link_task_to_project(
+        task_id=task_id,
+        project_id="default",
+        params_snapshot={"timeline_id": tid, "video_aspect": "9:16"},
+    )
+
+    # Agent uploads a new bright green custom cover onto the timeline AFTER render.
+    fresh_buf = io.BytesIO()
+    Image.new("RGB", (1080, 1920), (20, 230, 80)).save(fresh_buf, format="JPEG")
+    export_bundle.save_timeline_custom_thumbnail(tid, fresh_buf.getvalue(), task_id=task_id)
+
+    events: list[str] = []
+    poll_states = [
+        {"processingDetails": {"processingStatus": "processing", "thumbnailsAvailability": "inProgress"}, "status": {"uploadStatus": "uploaded"}},
+        {"processingDetails": {"processingStatus": "succeeded", "thumbnailsAvailability": "inProgress"}, "status": {"uploadStatus": "processed"}},
+        {"processingDetails": {"processingStatus": "succeeded", "thumbnailsAvailability": "available"}, "status": {"uploadStatus": "processed"}},
+    ]
+
+    def fake_get(url, params=None, headers=None, **kwargs):
+        assert url == social_publishers.YOUTUBE_VIDEOS_URL
+        assert params == {"part": "processingDetails,status", "id": "yt_short_99"}
+        assert kwargs.get("allow_redirects") is False
+        idx = min(len(events), len(poll_states) - 1)
+        state_obj = poll_states[idx]
+        events.append(f"poll:{state_obj['processingDetails']['processingStatus']}:{state_obj['processingDetails']['thumbnailsAvailability']}")
+        return SimpleNamespace(status_code=200, json=lambda: {"items": [{"id": "yt_short_99", **state_obj}]})
+
+    uploaded_thumb_bytes: list[bytes] = []
+
+    def fake_post(url, params=None, headers=None, data=None, **kwargs):
+        assert url == "https://www.googleapis.com/upload/youtube/v3/thumbnails/set"
+        assert params == {"videoId": "yt_short_99", "uploadType": "media"}
+        assert headers["Content-Type"] == "image/jpeg"
+        events.append("set_thumb")
+        uploaded_thumb_bytes.append(bytes(data))
+        if len(uploaded_thumb_bytes) == 1:
+            return SimpleNamespace(status_code=503, json=lambda: {"error": {"message": "transient"}})
+        return SimpleNamespace(status_code=200, json=lambda: {"items": []})
+
+    monkeypatch.setattr(social_publishers.requests, "get", fake_get)
+    monkeypatch.setattr(social_publishers.requests, "post", fake_post)
+    monkeypatch.setattr(
+        social_publishers,
+        "upload_to_youtube",
+        lambda *_a, **_kw: {
+            "platform": "youtube",
+            "success": True,
+            "video_id": "yt_short_99",
+            "url": "https://youtu.be/yt_short_99",
+            "privacy_status": "scheduled",
+        },
+    )
+
+    assert social_publishers.set_youtube_video_thumbnail("../bad", stale_thumb) is False
+
+    social_publishers.schedule_task_publish(
+        task_id,
+        platforms=["youtube"],
+        title="Ep 3 #shorts",
+        description="Desc #shorts",
+        tags=["shorts"],
+        youtube_privacy="private",
+    )
+    social_publishers.wait_for_publish(task_id)
+
+    assert events == [
+        "poll:processing:inProgress",
+        "poll:succeeded:inProgress",
+        "poll:succeeded:available",
+        "set_thumb",
+        "set_thumb",
+    ]
+    assert len(uploaded_thumb_bytes) == 2
+    with Image.open(io.BytesIO(uploaded_thumb_bytes[-1])) as uploaded_im:
+        r, g, b = uploaded_im.getpixel((540, 960))
+        assert g > 180 and r < 60 and b < 120
+
+    task_done = sm.state.get_task(task_id)
+    assert task_done is not None
+    assert task_done["cross_post_results"][0]["thumbnail_uploaded"] is True

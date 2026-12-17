@@ -810,3 +810,75 @@ def test_http_mcp_blocks_approve_and_unapproved_schedule(mcp_client: TestClient)
     ana_data = json.loads(ana_res.json()["result"]["content"][0]["text"])
     assert ana_data["youtube"]["connected"] is False
     assert ana_data["facebook"]["connected"] is False
+
+
+def test_http_mcp_agent_drawn_base64_thumbnail_upload_and_task_sync(mcp_client: TestClient):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from app.services import state as sm
+    from app.utils import utils
+
+    headers = _auth_headers()
+    tl_res = mcp_client.post(
+        "/mcp",
+        headers=headers,
+        json=_rpc(
+            "tools/call",
+            {
+                "name": "studio_upsert_timeline",
+                "arguments": {"name": "MCP Drawn Thumb Ep", "aspect": "9:16"},
+            },
+            req_id=20,
+        ),
+    )
+    assert tl_res.status_code == 200
+    tl_id = json.loads(tl_res.json()["result"]["content"][0]["text"])["timeline"]["id"]
+
+    task_id = "task-mcp-b64-thumb"
+    task_dir = Path(utils.task_dir(task_id))
+    task_dir.mkdir(parents=True, exist_ok=True)
+    vid_path = task_dir / "final-1.mp4"
+    vid_path.write_bytes(b"mp4-bytes")
+    sm.state.update_task(task_id, state=1, progress=100, timeline_id=tl_id, videos=[str(vid_path)])
+
+    buf = io.BytesIO()
+    Image.new("RGB", (720, 1280), (245, 165, 10)).save(buf, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    up_res = mcp_client.post(
+        "/mcp",
+        headers=headers,
+        json=_rpc(
+            "tools/call",
+            {
+                "name": "studio_generate_thumbnail",
+                "arguments": {
+                    "timeline_id": tl_id,
+                    "task_id": task_id,
+                    "image_base64": data_url,
+                },
+            },
+            req_id=21,
+        ),
+    )
+    assert up_res.status_code == 200
+    assert up_res.json()["result"]["isError"] is False
+    up_data = json.loads(up_res.json()["result"]["content"][0]["text"])
+    assert up_data["width"] == 1080 and up_data["height"] == 1920
+    assert (task_dir / "thumbnail-1.jpg").is_file()
+
+    get_res = mcp_client.post(
+        "/mcp",
+        headers=headers,
+        json=_rpc(
+            "tools/call",
+            {"name": "studio_get_task", "arguments": {"task_id": task_id}},
+            req_id=22,
+        ),
+    )
+    assert get_res.status_code == 200
+    task_summary = json.loads(get_res.json()["result"]["content"][0]["text"])
+    assert "/thumbnail" in task_summary["thumbnail_url"]

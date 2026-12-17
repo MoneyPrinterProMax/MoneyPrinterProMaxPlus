@@ -110,17 +110,20 @@ def _find_timeline_custom_thumbnail(timeline_id: str) -> Path | None:
         for item in folder.iterdir():
             if item.is_file() and _CUSTOM_THUMB_RE.match(item.name):
                 candidates.append(item)
+    best_local: Path | None = None
+    best_local_mtime = 0.0
     if candidates:
         candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        return candidates[0]
+        best_local = candidates[0]
+        best_local_mtime = best_local.stat().st_mtime
 
     if not r2_storage.is_r2_enabled():
-        return None
+        return best_local
 
     with db.connect_db(write=False) as conn:
         rows = conn.execute(
             """
-            SELECT r2_key, filename FROM media_objects
+            SELECT r2_key, filename, created_at FROM media_objects
             WHERE category = 'timeline' AND entity_id = ?
             ORDER BY created_at DESC
             """,
@@ -133,14 +136,22 @@ def _find_timeline_custom_thumbnail(timeline_id: str) -> Path | None:
         r2_key = str(row["r2_key"] or "")
         if not r2_key:
             continue
+        r2_ts = float(row["created_at"] or 0.0)
+        if best_local is not None and r2_ts <= best_local_mtime + 0.001:
+            return best_local
         try:
             local_dest = r2_storage.local_path_for_key(r2_key)
             r2_storage.download_to_path(r2_key, local_dest)
             if local_dest.is_file() and local_dest.stat().st_size > 0:
+                if r2_ts > 0:
+                    try:
+                        os.utime(local_dest, (r2_ts, r2_ts))
+                    except OSError:
+                        pass
                 return local_dest
         except StudioHttpError:
             continue
-    return None
+    return best_local
 
 
 def _extract_video_frame_to_jpeg(
@@ -208,10 +219,16 @@ def ensure_task_thumbnail(task_id: str, video_path: Path, timeline_id: str = "")
         except StudioHttpError:
             tl = None
 
-    custom_thumb = _find_timeline_custom_thumbnail(timeline_id)
-    custom_ts = max(
-        float((tl or {}).get("custom_thumbnail_updated_at") or 0.0),
-        custom_thumb.stat().st_mtime if custom_thumb and custom_thumb.is_file() else 0.0,
+    tl_last_tid = str((tl or {}).get("last_task_id") or "").strip()
+    use_tl_custom = not tl_last_tid or tl_last_tid == task_id
+    custom_thumb = _find_timeline_custom_thumbnail(timeline_id) if use_tl_custom else None
+    custom_ts = (
+        max(
+            float((tl or {}).get("custom_thumbnail_updated_at") or 0.0),
+            custom_thumb.stat().st_mtime if custom_thumb and custom_thumb.is_file() else 0.0,
+        )
+        if custom_thumb is not None
+        else 0.0
     )
 
     if dest.is_file() and dest.stat().st_size > 0:
@@ -265,11 +282,36 @@ def ensure_task_thumbnail(task_id: str, video_path: Path, timeline_id: str = "")
     return dest if dest.is_file() and dest.stat().st_size > 0 else None
 
 
-def save_timeline_custom_thumbnail(timeline_id: str, raw_image_bytes: bytes) -> dict[str, Any]:
-    """Normalize an uploaded/generated cover image, persist on timeline + R2, and refresh last export."""
+def save_timeline_custom_thumbnail(
+    timeline_id: str, raw_image_bytes: bytes, *, task_id: str = ""
+) -> dict[str, Any]:
+    """Normalize an uploaded/generated cover image, persist on timeline + R2, and refresh target task exports."""
     if not raw_image_bytes:
         raise StudioHttpError(400, "Tệp ảnh bìa bị rỗng", "INVALID_THUMBNAIL_IMAGE")
     tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+    explicit_tid = str(task_id or "").strip()
+    if explicit_tid:
+        t_rec = sm.state.get_task(explicit_tid)
+        if t_rec is None:
+            raise StudioHttpError(404, "Không tìm thấy tác vụ", "TASK_NOT_FOUND")
+        t_link = project_store.get_task_link(explicit_tid) or {}
+        t_tl = str(
+            t_rec.get("timeline_id")
+            or (t_link.get("params_snapshot") or {}).get("timeline_id")
+            or ""
+        ).strip()
+        if t_tl and t_tl != timeline_id:
+            raise StudioHttpError(
+                400, "Tác vụ không thuộc Timeline này", "TASK_TIMELINE_MISMATCH"
+            )
+        t_draft = t_link.get("publish_draft")
+        if isinstance(t_draft, dict) and t_draft.get("approval_state") == "scheduled":
+            raise StudioHttpError(
+                409,
+                "Tác vụ đã được hẹn giờ đăng, không thể ghi đè ảnh bìa",
+                "PUBLISH_ALREADY_SCHEDULED",
+            )
+
     target_size = target_thumbnail_size_for_aspect(str(tl.get("aspect") or "9:16"))
     media_dest = continuity.timeline_dir(timeline_id) / "media" / CUSTOM_THUMBNAIL_FILENAME
     try:
@@ -287,28 +329,39 @@ def save_timeline_custom_thumbnail(timeline_id: str, raw_image_bytes: bytes) -> 
         )
 
     last_task_id = str(tl.get("last_task_id") or "").strip()
-    if last_task_id:
-        tasks_base = Path(utils.task_dir()).resolve()
-        task_dest = (tasks_base / last_task_id / THUMBNAIL_FILENAME).resolve()
+    target_task_ids: list[str] = []
+    for candidate_tid in (last_task_id, explicit_tid):
+        if not candidate_tid or candidate_tid in target_task_ids:
+            continue
+        if candidate_tid == last_task_id and candidate_tid != explicit_tid:
+            l_draft = (project_store.get_task_link(candidate_tid) or {}).get("publish_draft")
+            if isinstance(l_draft, dict) and l_draft.get("approval_state") == "scheduled":
+                continue
+        target_task_ids.append(candidate_tid)
+
+    cover_bytes = media_dest.read_bytes()
+    tasks_base = Path(utils.task_dir()).resolve()
+    for tid in target_task_ids:
+        task_dest = (tasks_base / tid / THUMBNAIL_FILENAME).resolve()
         if task_dest.parent.parent == tasks_base:
             task_dest.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp_name = tempfile.mkstemp(prefix=".thumb-", suffix=".jpg", dir=str(task_dest.parent))
             os.close(fd)
             tmp_path = Path(tmp_name)
             try:
-                tmp_path.write_bytes(media_dest.read_bytes())
+                tmp_path.write_bytes(cover_bytes)
                 os.replace(tmp_path, task_dest)
             finally:
                 tmp_path.unlink(missing_ok=True)
             if r2_storage.is_r2_enabled():
                 r2_storage.upload_file(
                     task_dest,
-                    r2_storage.build_r2_key("task", last_task_id, THUMBNAIL_FILENAME),
+                    r2_storage.build_r2_key("task", tid, THUMBNAIL_FILENAME),
                     category="task",
-                    entity_id=last_task_id,
+                    entity_id=tid,
                 )
             project_store.revoke_task_publish_approval(
-                last_task_id,
+                tid,
                 actor="system",
                 reason="Ảnh bìa timeline vừa được cập nhật",
             )
@@ -316,7 +369,7 @@ def save_timeline_custom_thumbnail(timeline_id: str, raw_image_bytes: bytes) -> 
     updated_tl = timeline_store.record_timeline_custom_thumbnail(
         timeline_id,
         filename=CUSTOM_THUMBNAIL_FILENAME,
-        also_mark_exported=bool(last_task_id),
+        also_mark_exported=bool(last_task_id or explicit_tid),
     )
     return {
         "timeline": updated_tl,
@@ -358,6 +411,7 @@ def generate_timeline_ai_thumbnail(
     aspect_ratio: str = "",
     allow_text: bool = True,
     references: list[dict[str, Any]] | None = None,
+    task_id: str = "",
 ) -> dict[str, Any]:
     """Generate a cover thumbnail via Gemini/custom Image API from up to 4 Studio references."""
     tl = timeline_store.get_timeline(timeline_id, run_audit=False)
@@ -423,7 +477,7 @@ def generate_timeline_ai_thumbnail(
         reference_images=resolved_refs,
         allow_text=allow_text,
     )
-    return save_timeline_custom_thumbnail(timeline_id, raw_bytes)
+    return save_timeline_custom_thumbnail(timeline_id, raw_bytes, task_id=task_id)
 
 
 def _strip_short_hashtags_from_title(raw: str) -> str:

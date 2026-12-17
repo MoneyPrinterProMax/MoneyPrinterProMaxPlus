@@ -273,6 +273,7 @@ export interface TaskLiveResponse {
   task_dir: string;
   local_files: string[];
   video_urls?: string[];
+  thumbnail_url?: string;
   publish_draft?: PublishDraft | null;
   next_seq: number;
   lines: Array<{ seq: number; level: string; text: string }>;

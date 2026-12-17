@@ -135,6 +135,66 @@ def get_task_live(task_id: str, after: int = Query(default=0, ge=0)) -> dict[str
                             video_urls.append(url)
 
     link_record = project_store.get_task_link(task_id) if task_id != GLOBAL_LOG_KEY else None
+    thumbnail_url = ""
+    if task is not None:
+        base_dir = Path(utils.task_dir()).resolve()
+        candidate = (base_dir / task_id).resolve()
+        task_thumb = (
+            candidate / export_bundle.THUMBNAIL_FILENAME
+            if candidate.parent == base_dir
+            else None
+        )
+        task_thumb_mtime = (
+            task_thumb.stat().st_mtime
+            if task_thumb is not None and task_thumb.is_file() and task_thumb.stat().st_size > 0
+            else 0.0
+        )
+        tl_id = str(
+            task.get("timeline_id")
+            or ((link_record or {}).get("params_snapshot") or {}).get("timeline_id")
+            or ""
+        ).strip()
+        tl_custom_url = ""
+        tl_custom_ts = 0.0
+        tl_fallback_url = ""
+        if tl_id:
+            from studio.backend import timeline_store
+
+            try:
+                tl_rec = timeline_store.get_timeline(tl_id, run_audit=False)
+                tl_last_tid = str(tl_rec.get("last_task_id") or "").strip()
+                if not tl_last_tid or tl_last_tid == task_id:
+                    tl_fallback_url = str(tl_rec.get("thumbnail_url") or "")
+                    if tl_rec.get("custom_thumbnail_filename"):
+                        tl_custom_url = tl_fallback_url
+                        tl_custom_ts = float(tl_rec.get("custom_thumbnail_updated_at") or 0.0)
+            except StudioHttpError:
+                pass
+        if tl_custom_url and (task_thumb_mtime <= 0.0 or tl_custom_ts > task_thumb_mtime + 0.001):
+            thumbnail_url = tl_custom_url
+        elif task_thumb_mtime > 0.0:
+            thumbnail_url = (
+                f"/tasks/{quote(task_id, safe='')}/{export_bundle.THUMBNAIL_FILENAME}"
+                f"?v={int(task_thumb_mtime * 1000)}"
+            )
+        elif tl_fallback_url:
+            thumbnail_url = tl_fallback_url
+        elif int(task.get("state") or 0) == 1 and video_urls:
+            from studio.backend import db, r2_storage
+
+            if r2_storage.is_r2_enabled():
+                r2_key = r2_storage.build_r2_key("task", task_id, export_bundle.THUMBNAIL_FILENAME)
+                with db.connect_db(write=False) as conn:
+                    row = conn.execute(
+                        "SELECT created_at FROM media_objects WHERE r2_key = ? LIMIT 1",
+                        (r2_key,),
+                    ).fetchone()
+                if row is not None:
+                    thumbnail_url = (
+                        f"/tasks/{quote(task_id, safe='')}/{export_bundle.THUMBNAIL_FILENAME}"
+                        f"?v={int(float(row['created_at'] or 0.0) * 1000)}"
+                    )
+
     return {
         "task_id": task_id,
         "task": task,
@@ -142,6 +202,7 @@ def get_task_live(task_id: str, after: int = Query(default=0, ge=0)) -> dict[str
         "task_dir": task_dir,
         "local_files": local_files,
         "video_urls": video_urls,
+        "thumbnail_url": thumbnail_url,
         "publish_draft": link_record.get("publish_draft") if link_record else None,
         "next_seq": next_seq,
         "lines": lines,

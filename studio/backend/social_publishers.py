@@ -477,30 +477,108 @@ def _parse_committed_offset(range_header: str | None) -> int | None:
     return int(match.group(1)) + 1
 
 
-def set_youtube_video_thumbnail(video_id: str, thumb_path: Path) -> bool:
-    """Best-effort YouTube thumbnails.set call using existing youtube.upload OAuth scope."""
+_YT_PROCESSING_POLL_INTERVAL_SEC = 3.0
+_YT_PROCESSING_MAX_WAIT_SEC = 180.0
+_YT_THUMB_RETRY_DELAYS_SEC: tuple[float, ...] = (2.0, 4.0)
+_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _wait_for_youtube_processing(video_id: str, token: str) -> tuple[str, bool]:
+    """Poll YouTube videos.list until Shorts transcoding & auto-thumbnails finish so thumbnails.set is not overwritten."""
+    started = time.monotonic()
+    refreshed = False
+    while (time.monotonic() - started) < _YT_PROCESSING_MAX_WAIT_SEC:
+        try:
+            resp = requests.get(
+                YOUTUBE_VIDEOS_URL,
+                params={"part": "processingDetails,status", "id": video_id},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=15,
+                allow_redirects=False,
+            )
+        except Exception:
+            return token, False
+        if resp.status_code == 401 and not refreshed:
+            refreshed = True
+            try:
+                token = ensure_youtube_access_token(force_refresh=True)
+            except Exception:
+                return token, False
+            continue
+        if resp.status_code != 200:
+            return token, False
+        try:
+            items = (resp.json() or {}).get("items") or []
+        except ValueError:
+            return token, False
+        if not items or not isinstance(items[0], dict):
+            return token, False
+
+        item = items[0]
+        proc = item.get("processingDetails") or {}
+        st = item.get("status") or {}
+        proc_status = str(proc.get("processingStatus") or "").strip().lower()
+        thumbs_avail = str(proc.get("thumbnailsAvailability") or "").strip().lower()
+        upload_status = str(st.get("uploadStatus") or "").strip().lower()
+
+        if proc_status in {"failed", "terminated"} or upload_status in {"failed", "rejected", "deleted"}:
+            return token, False
+        if proc_status == "succeeded" and thumbs_avail != "inprogress":
+            return token, True
+        if not proc_status and upload_status == "processed" and thumbs_avail != "inprogress":
+            return token, True
+        time.sleep(_YT_PROCESSING_POLL_INTERVAL_SEC)
+    return token, False
+
+
+def set_youtube_video_thumbnail(
+    video_id: str, thumb_path: Path, *, wait_for_processing: bool = True
+) -> bool:
+    """Best-effort YouTube thumbnails.set call after Shorts processing finishes."""
     clean_vid = str(video_id or "").strip()
-    if not clean_vid or not thumb_path.is_file():
+    if not clean_vid or not _VIDEO_ID_RE.fullmatch(clean_vid) or not thumb_path.is_file():
+        return False
+    try:
+        thumb_bytes = thumb_path.read_bytes()
+    except OSError:
+        return False
+    if not thumb_bytes:
         return False
     try:
         token = ensure_youtube_access_token()
-        thumb_bytes = thumb_path.read_bytes()
-        for attempt in range(2):
-            resp = requests.post(
-                "https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
-                params={"videoId": clean_vid, "uploadType": "media"},
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "image/jpeg",
-                },
-                data=thumb_bytes,
-                timeout=60,
-                allow_redirects=False,
-            )
-            if resp.status_code == 401 and attempt == 0:
+        if wait_for_processing:
+            token, _ = _wait_for_youtube_processing(clean_vid, token)
+        mime = "image/png" if thumb_path.suffix.lower() == ".png" else "image/jpeg"
+        refreshed = False
+        max_attempts = len(_YT_THUMB_RETRY_DELAYS_SEC) + 1
+        for attempt in range(max_attempts):
+            try:
+                resp = requests.post(
+                    "https://www.googleapis.com/upload/youtube/v3/thumbnails/set",
+                    params={"videoId": clean_vid, "uploadType": "media"},
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": mime,
+                    },
+                    data=thumb_bytes,
+                    timeout=60,
+                    allow_redirects=False,
+                )
+            except Exception:
+                if attempt >= len(_YT_THUMB_RETRY_DELAYS_SEC):
+                    return False
+                time.sleep(_YT_THUMB_RETRY_DELAYS_SEC[attempt])
+                continue
+            if resp.status_code == 401 and not refreshed:
+                refreshed = True
                 token = ensure_youtube_access_token(force_refresh=True)
                 continue
-            return 200 <= resp.status_code < 300
+            if 200 <= resp.status_code < 300:
+                return True
+            if resp.status_code not in {429, 500, 502, 503, 504}:
+                return False
+            if attempt < len(_YT_THUMB_RETRY_DELAYS_SEC):
+                time.sleep(_YT_THUMB_RETRY_DELAYS_SEC[attempt])
         return False
     except Exception:
         return False
@@ -861,7 +939,6 @@ def resolve_facebook_mode(
 
 
 _FB_THUMB_RETRY_DELAYS_SEC: tuple[float, ...] = (1.5, 3.0)
-_FB_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def set_facebook_video_thumbnail(
@@ -874,7 +951,7 @@ def set_facebook_video_thumbnail(
     """Best-effort Meta Graph API /{video_id}/thumbnails upload with is_preferred=true."""
     clean_vid = str(video_id or "").strip()
     clean_tok = str(page_token or "").strip()
-    if not clean_vid or not clean_tok or not _FB_VIDEO_ID_RE.fullmatch(clean_vid):
+    if not clean_vid or not clean_tok or not _VIDEO_ID_RE.fullmatch(clean_vid):
         return False
     if not thumb_path.is_file():
         return False
@@ -1872,6 +1949,22 @@ def schedule_task_publish(
                             res["published_at"] = time.time()
                             if res.get("video_id") and plat in {"youtube", "facebook"}:
                                 thumb_file = target_file.parent / "thumbnail-1.jpg"
+                                if not finalize_draft_approval:
+                                    from studio.backend import export_bundle, project_store
+
+                                    tl_id = str(
+                                        task.get("timeline_id")
+                                        or (
+                                            (project_store.get_task_link(task_id) or {}).get(
+                                                "params_snapshot"
+                                            )
+                                            or {}
+                                        ).get("timeline_id")
+                                        or ""
+                                    ).strip()
+                                    export_bundle.ensure_task_thumbnail(
+                                        task_id, target_file, timeline_id=tl_id
+                                    )
                                 if not thumb_file.is_file() and r2_storage.is_r2_enabled():
                                     try:
                                         r2_storage.download_to_path(
@@ -1882,6 +1975,11 @@ def schedule_task_publish(
                                         pass
                                 if thumb_file.is_file():
                                     if plat == "youtube":
+                                        log_buffer.append(
+                                            task_id,
+                                            "INFO",
+                                            "[Publish] Chờ YouTube xử lý xong Shorts trước khi gắn ảnh bìa...",
+                                        )
                                         thumb_ok = set_youtube_video_thumbnail(
                                             str(res["video_id"]), thumb_file
                                         )

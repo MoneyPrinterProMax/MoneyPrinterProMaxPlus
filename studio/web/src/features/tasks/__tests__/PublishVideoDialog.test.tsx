@@ -553,6 +553,7 @@ describe("PublishVideoDialog multi-platform & MCP draft integrity", () => {
       },
       task_dir: "/tasks/task_san_1",
       local_files: ["final-1.mp4"],
+      thumbnail_url: "/tasks/task_san_1/thumbnail-1.jpg?v=12345",
       next_seq: 0,
       lines: [],
     });
@@ -598,6 +599,8 @@ describe("PublishVideoDialog multi-platform & MCP draft integrity", () => {
 
     expect(await screen.findByText(/^Đã hẹn \d{2}\/\d{2} \d{2}:\d{2}$/)).toBeInTheDocument();
     expect(screen.getAllByText("Đã hẹn giờ")).toHaveLength(2);
+    const coverImg = await screen.findByAltText("Ảnh bìa");
+    expect(coverImg.getAttribute("src")).toContain("/tasks/task_san_1/thumbnail-1.jpg?v=12345");
 
     fireEvent.click(screen.getByRole("button", { name: "Lưu nháp" }));
     await waitFor(() => {

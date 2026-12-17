@@ -550,3 +550,73 @@ def test_export_metadata_preserves_multiword_yt_tags_and_strips_fb_shorts(
     assert "cleaning asmr, abandoned koi pond restoration, shorts" in md
     fb_section = md.split("## Facebook Reels")[1]
     assert "#shorts" not in fb_section.lower()
+
+
+def test_r2_newer_custom_thumbnail_overrides_stale_local_and_explicit_task_sync(
+    export_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import time
+
+    from app.services import state as sm
+    from studio.backend import project_store
+    from studio.backend.errors import StudioHttpError
+
+    db.ensure_schema()
+    monkeypatch.setattr(r2_storage, "is_r2_enabled", lambda: True)
+
+    tl = timeline_store.create_timeline({"name": "R2 Fresh Thumb", "aspect": "9:16"})
+    tid = tl["id"]
+
+    # Place an older RED local thumbnail on disk.
+    media_dir = continuity.timeline_dir(tid) / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    stale_local = media_dir / "thumbnail-custom.jpg"
+    stale_local.write_bytes(_make_sample_jpeg(export_env / "old_red.jpg", (230, 20, 20)).read_bytes())
+    old_ts = time.time() - 120.0
+    os.utime(stale_local, (old_ts, old_ts))
+
+    # Record a newer BLUE thumbnail in R2 media_objects.
+    fresh_blue_bytes = _make_sample_jpeg(export_env / "new_blue.jpg", (20, 40, 235)).read_bytes()
+    r2_key = f"timelines/{tid}/media/thumbnail-custom.jpg"
+    r2_storage.record_media_object(
+        r2_key=r2_key,
+        category="timeline",
+        entity_id=tid,
+        filename="thumbnail-custom.jpg",
+        mime_type="image/jpeg",
+        size_bytes=len(fresh_blue_bytes),
+        storage_backend="r2",
+    )
+
+    monkeypatch.setattr(
+        r2_storage,
+        "download_to_path",
+        lambda key, dest: (dest.parent.mkdir(parents=True, exist_ok=True), dest.write_bytes(fresh_blue_bytes), dest)[2]
+        if key == r2_key
+        else (_ for _ in ()).throw(StudioHttpError(404, "missing", "MEDIA_NOT_FOUND")),
+    )
+    monkeypatch.setattr(
+        r2_storage,
+        "upload_file",
+        lambda local_path, key, **_kw: {"r2_key": key, "storage_backend": "r2", "size_bytes": local_path.stat().st_size},
+    )
+
+    out_thumb = export_bundle.ensure_task_thumbnail(
+        "task-r2-override", export_env / "no_video.mp4", timeline_id=tid
+    )
+    assert out_thumb is not None and out_thumb.is_file()
+    with Image.open(out_thumb) as im:
+        r, g, b = im.getpixel((540, 960))
+        assert b > 180 and r < 70
+
+    # Explicit task_id syncs matching task and rejects mismatched timeline task.
+    sm.state.update_task("task-explicit-ok", state=1, progress=100, timeline_id=tid)
+    sm.state.update_task("task-other-tl", state=1, progress=100, timeline_id="tl_other")
+    export_bundle.save_timeline_custom_thumbnail(tid, fresh_blue_bytes, task_id="task-explicit-ok")
+    assert (Path(export_env) / "storage" / "tasks" / "task-explicit-ok" / "thumbnail-1.jpg").is_file()
+
+    with pytest.raises(StudioHttpError) as mismatch_exc:
+        export_bundle.save_timeline_custom_thumbnail(tid, fresh_blue_bytes, task_id="task-other-tl")
+    assert mismatch_exc.value.code == "TASK_TIMELINE_MISMATCH"
+    _ = project_store

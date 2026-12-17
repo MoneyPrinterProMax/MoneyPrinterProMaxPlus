@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import mimetypes
 import os
 import re
@@ -16,6 +18,9 @@ TASK_STATE_COMPLETE = 1
 TASK_STATE_PROCESSING = 4
 
 _MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+_MAX_THUMB_DECODED_BYTES = 24 * 1024 * 1024
+_MAX_THUMB_B64_CHARS = 34 * 1024 * 1024
+_DATA_URL_IMAGE_RE = re.compile(r"^data:(image/[a-zA-Z0-9.+-]+);base64,", re.IGNORECASE)
 _SAFE_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _STATE_LABELS = {
     TASK_STATE_FAILED: "failed",
@@ -131,6 +136,7 @@ def _summarize_task_live(
 
     lines = live.get("lines") or []
     recent_lines = lines[-log_limit:] if log_limit > 0 else []
+    raw_thumb = str(live.get("thumbnail_url") or "").strip()
 
     return {
         "task_id": task_id,
@@ -145,6 +151,7 @@ def _summarize_task_live(
         "local_files": live.get("local_files") or [],
         "stream_urls": [_absolute_url(public_base_url, u) for u in video_urls],
         "download_urls": download_urls,
+        "thumbnail_url": _absolute_url(public_base_url, raw_thumb) if raw_thumb else "",
         "cross_post_state": task.get("cross_post_state"),
         "cross_post_results": task.get("cross_post_results") or [],
         "cross_post_error": task.get("cross_post_error"),
@@ -598,16 +605,29 @@ _BASE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_generate_thumbnail",
         "description": (
-            "Generate a normalized cover thumbnail (1080x1920 for 9:16, 1920x1080 for 16:9, "
-            "1080x1080 for 1:1, progressive JPEG < 1.8 MB) via AI from up to 4 Studio ingredient "
-            "images, local materials, Flow slot clips, or timeline clips. Supports display text "
-            "when allow_text=true and refreshes the latest exported task thumbnail automatically."
+            "Upload an agent-drawn cover thumbnail (via image_base64 over HTTP/stdio MCP) OR generate "
+            "one via Studio AI (via prompt + up to 4 Studio references). Normalizes to 1080x1920 (9:16), "
+            "1920x1080 (16:9), or 1080x1080 (1:1) progressive JPEG < 1.8 MB and refreshes the timeline "
+            "and target exported task thumbnail-1.jpg automatically."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "timeline_id": {"type": "string", "minLength": 1},
-                "prompt": {"type": "string", "minLength": 1},
+                "image_base64": {
+                    "type": "string",
+                    "default": "",
+                    "description": (
+                        "Optional raw base64 or data:image/...;base64,... of an agent-drawn cover image. "
+                        "When provided, uploads and normalizes this image directly without calling Studio's Gemini key."
+                    ),
+                },
+                "task_id": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional completed task_id belonging to timeline_id whose thumbnail-1.jpg should also be refreshed.",
+                },
+                "prompt": {"type": "string", "default": ""},
                 "aspect_ratio": {"type": "string", "enum": ["", "9:16", "16:9", "1:1"], "default": ""},
                 "allow_text": {"type": "boolean", "default": True},
                 "references": {
@@ -633,7 +653,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     },
                 },
             },
-            "required": ["timeline_id", "prompt"],
+            "required": ["timeline_id"],
             "additionalProperties": False,
         },
         "annotations": {
@@ -1162,6 +1182,11 @@ _LOCAL_FILE_TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "default": "",
                     "description": "Required when kind='flow_inbox' or kind='timeline_thumbnail'.",
+                },
+                "task_id": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional completed task_id to sync when kind='timeline_thumbnail'.",
                 },
                 "ingredient_id": {
                     "type": "string",
@@ -2407,15 +2432,52 @@ async def _handle_generate_thumbnail(
     tid = str(args.get("timeline_id") or "").strip()
     if not tid:
         raise McpToolError("timeline_id is required")
+    raw_task_id = str(args.get("task_id") or "").strip()
+    task_id = _validate_task_id(raw_task_id) if raw_task_id else ""
+
+    raw_b64 = str(args.get("image_base64") or "").strip()
+    if raw_b64:
+        if len(raw_b64) > _MAX_THUMB_B64_CHARS:
+            raise McpToolError("image_base64 exceeds 24 MiB decoded limit")
+        mime = "image/jpeg"
+        ext = "jpg"
+        match = _DATA_URL_IMAGE_RE.match(raw_b64)
+        if match:
+            mime = match.group(1).lower()
+            if "png" in mime:
+                ext = "png"
+            elif "webp" in mime:
+                ext = "webp"
+            raw_b64 = raw_b64[match.end() :]
+        clean_b64 = "".join(raw_b64.split())
+        try:
+            raw_bytes = base64.b64decode(clean_b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise McpToolError(f"Invalid image_base64 payload: {exc}") from exc
+        if not raw_bytes:
+            raise McpToolError("Decoded image_base64 payload is empty")
+        if len(raw_bytes) > _MAX_THUMB_DECODED_BYTES:
+            raise McpToolError(f"Decoded image exceeds 24 MiB limit ({len(raw_bytes)} bytes)")
+        return await requester.request_json(
+            "POST",
+            f"/api/studio/timelines/{quote(tid, safe='')}/thumbnail/upload",
+            query={"task_id": task_id} if task_id else None,
+            multipart_file=("file", f"thumbnail-custom.{ext}", raw_bytes, mime),
+        )
+
     prompt = str(args.get("prompt") or "").strip()
     if not prompt:
-        raise McpToolError("prompt is required")
+        raise McpToolError(
+            "Provide either image_base64 (agent-drawn cover) or prompt (Studio AI generation)"
+        )
     body: dict[str, Any] = {
         "prompt": prompt,
         "aspect_ratio": str(args.get("aspect_ratio") or "").strip(),
         "allow_text": bool(args.get("allow_text", True)),
         "references": args.get("references") if isinstance(args.get("references"), list) else [],
     }
+    if task_id:
+        body["task_id"] = task_id
     return await requester.request_json(
         "POST",
         f"/api/studio/timelines/{quote(tid, safe='')}/thumbnail/generate",
@@ -2593,9 +2655,12 @@ async def _handle_upload_local_file(requester: StudioRequester, args: dict[str, 
     if kind == "timeline_thumbnail":
         if not timeline_id:
             raise McpToolError("timeline_id is required when kind='timeline_thumbnail'")
+        raw_task_id = str(args.get("task_id") or "").strip()
+        clean_task_id = _validate_task_id(raw_task_id) if raw_task_id else ""
         resp = await requester.request_json(
             "POST",
             f"/api/studio/timelines/{quote(timeline_id, safe='')}/thumbnail/upload",
+            query={"task_id": clean_task_id} if clean_task_id else None,
             multipart_file=("file", resolved.name, data, mime_type or "image/jpeg"),
         )
         return {

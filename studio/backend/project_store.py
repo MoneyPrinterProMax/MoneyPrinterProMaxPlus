@@ -675,11 +675,14 @@ def resolve_task_media_digests(
 
     target_video = social_publishers._resolve_task_video_file(task_id, task, video_file)
     thumb_file = target_video.parent / "thumbnail-1.jpg"
-    if ensure_thumb and not thumb_file.is_file():
-        export_bundle.ensure_task_thumbnail(
-            task_id, target_video, timeline_id=str(task.get("timeline_id") or "")
-        )
-    elif not thumb_file.is_file() and r2_storage.is_r2_enabled():
+    if ensure_thumb:
+        tl_id = str(
+            task.get("timeline_id")
+            or ((get_task_link(task_id) or {}).get("params_snapshot") or {}).get("timeline_id")
+            or ""
+        ).strip()
+        export_bundle.ensure_task_thumbnail(task_id, target_video, timeline_id=tl_id)
+    if not thumb_file.is_file() and r2_storage.is_r2_enabled():
         try:
             r2_storage.download_to_path(
                 r2_storage.build_r2_key("task", task_id, "thumbnail-1.jpg"),

@@ -135,6 +135,7 @@ export function PublishVideoDialog({
   const [quickCaption, setQuickCaption] = useState("");
   const [probedDurationSec, setProbedDurationSec] = useState(0);
   const [probedAspect, setProbedAspect] = useState<string>("");
+  const [failedThumbSrc, setFailedThumbSrc] = useState("");
 
   const defaultsSeededRef = useRef<string | null>(null);
   const socialSeededRef = useRef<string | null>(null);
@@ -301,6 +302,9 @@ export function PublishVideoDialog({
   const selectedRawVideo = videoFile || videoOptions[0]?.value || "";
   const previewSrc =
     selectedRawVideo && backendInfo ? resolveMediaSrc(selectedRawVideo, backendInfo) : "";
+  const rawThumbUrl = liveQuery.data?.thumbnail_url ?? "";
+  const thumbnailSrc = rawThumbUrl && backendInfo ? resolveMediaSrc(rawThumbUrl, backendInfo) : "";
+  const showCoverImg = Boolean(thumbnailSrc) && failedThumbSrc !== thumbnailSrc;
   const downloadHref =
     selectedRawVideo && backendInfo ? resolveDownloadUrl(selectedRawVideo, backendInfo) : "";
 
@@ -732,8 +736,19 @@ export function PublishVideoDialog({
         )}
 
         {/* Video Preflight Summary */}
-        {(selectedRawVideo || effectiveAspect) && (
+        {(selectedRawVideo || effectiveAspect || showCoverImg) && (
           <div className="flex items-center gap-3 rounded-[10px] border border-border bg-muted/60 p-2.5">
+            {showCoverImg && (
+              <img
+                src={thumbnailSrc}
+                alt="Ảnh bìa"
+                onError={() => setFailedThumbSrc(thumbnailSrc)}
+                className={[
+                  "shrink-0 rounded-[6px] border border-border bg-black object-cover",
+                  effectiveAspect === "16:9" ? "h-12 w-20" : "h-16 w-10",
+                ].join(" ")}
+              />
+            )}
             {previewSrc && (
               <video
                 src={previewSrc}
@@ -750,10 +765,14 @@ export function PublishVideoDialog({
                     setProbedAspect(ratio > 1.2 ? "16:9" : ratio > 0.85 ? "1:1" : "9:16");
                   }
                 }}
-                className={[
-                  "shrink-0 rounded-[6px] border border-border bg-black object-cover",
-                  effectiveAspect === "16:9" ? "h-12 w-20" : "h-16 w-10",
-                ].join(" ")}
+                className={
+                  showCoverImg
+                    ? "hidden"
+                    : [
+                        "shrink-0 rounded-[6px] border border-border bg-black object-cover",
+                        effectiveAspect === "16:9" ? "h-12 w-20" : "h-16 w-10",
+                      ].join(" ")
+                }
               >
                 <track kind="captions" />
               </video>

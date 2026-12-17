@@ -748,6 +748,7 @@ class TimelineThumbnailGenerateRequest(BaseModel):
     aspect_ratio: str = Field(default="", max_length=16)
     allow_text: bool = True
     references: list[ThumbnailReferenceItem] = Field(default_factory=list, max_length=4)
+    task_id: str = Field(default="", max_length=128)
 
 
 _MAX_THUMBNAIL_UPLOAD_BYTES = 32 * 1024 * 1024
@@ -767,6 +768,7 @@ async def generate_timeline_thumbnail_route(
             aspect_ratio=body.aspect_ratio,
             allow_text=body.allow_text,
             references=refs,
+            task_id=body.task_id,
         )
     )
 
@@ -775,6 +777,7 @@ async def generate_timeline_thumbnail_route(
 async def upload_timeline_thumbnail_route(
     timeline_id: str,
     file: UploadFile = File(...),
+    task_id: str = Query(default="", max_length=128),
 ) -> dict[str, Any]:
     """Upload and normalize a dedicated cover thumbnail without altering Flow scene slots."""
     chunks: list[bytes] = []
@@ -792,5 +795,7 @@ async def upload_timeline_thumbnail_route(
         await file.close()
     raw_bytes = b"".join(chunks)
     return await anyio.to_thread.run_sync(
-        lambda: export_bundle.save_timeline_custom_thumbnail(timeline_id, raw_bytes)
+        lambda: export_bundle.save_timeline_custom_thumbnail(
+            timeline_id, raw_bytes, task_id=task_id
+        )
     )
