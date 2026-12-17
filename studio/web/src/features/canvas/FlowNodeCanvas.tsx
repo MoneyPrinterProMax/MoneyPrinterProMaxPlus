@@ -58,7 +58,6 @@ interface FlowNodeCanvasProps {
   onGenerateSlot: (slotIndex: number) => Promise<void>;
   onCancelGeneration: () => Promise<void>;
   onSwapTake: (slotIndex: number, filename: string) => Promise<void>;
-  onOpenNle: () => void;
 }
 
 const NODE_W = 284;
@@ -148,7 +147,6 @@ export function FlowNodeCanvas({
   onGenerateSlot,
   onCancelGeneration,
   onSwapTake,
-  onOpenNle,
 }: FlowNodeCanvasProps) {
   const slots = timeline.flow_slots ?? [];
   const isManualMode = generatorId === "manual" || !generatorHasKey;
@@ -1263,11 +1261,6 @@ export function FlowNodeCanvas({
                 >
                   Thêm cảnh
                 </AppButton>
-                {timeline.v1_clips.length > 0 && (
-                  <AppButton size="sm" variant="outline" onClick={onOpenNle}>
-                    Bàn cắt NLE ({timeline.v1_clips.length} clip)
-                  </AppButton>
-                )}
               </div>
             </div>
           </div>
@@ -1349,11 +1342,6 @@ export function FlowNodeCanvas({
               >
                 Thêm cảnh
               </AppButton>
-              {timeline.v1_clips.length > 0 && (
-                <AppButton size="sm" variant="outline" onClick={onOpenNle}>
-                  Bàn cắt NLE ({timeline.v1_clips.length} clip)
-                </AppButton>
-              )}
             </div>
           </div>
         )}

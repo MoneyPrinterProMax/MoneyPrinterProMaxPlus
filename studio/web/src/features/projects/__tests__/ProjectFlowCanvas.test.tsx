@@ -349,7 +349,6 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
           onGenerateSlot={vi.fn(async () => {})}
           onCancelGeneration={vi.fn(async () => {})}
           onSwapTake={vi.fn(async () => {})}
-          onOpenNle={vi.fn()}
         />
       </div>,
     );
@@ -617,7 +616,6 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
       onGenerateSlot: vi.fn(async () => {}),
       onCancelGeneration: vi.fn(async () => {}),
       onSwapTake: vi.fn(async () => {}),
-      onOpenNle: vi.fn(),
     };
 
     const { rerender } = render(<FlowNodeCanvas {...baseProps} slotUploadProgress={{ 1: 45 }} />);
@@ -691,7 +689,6 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
         onGenerateSlot={vi.fn(async () => {})}
         onCancelGeneration={vi.fn(async () => {})}
         onSwapTake={vi.fn(async () => {})}
-        onOpenNle={vi.fn()}
       />,
     );
 
@@ -755,7 +752,6 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     });
     vi.spyOn(api, "fetchTimelines").mockResolvedValue({ timelines: [tlSummary] });
     vi.spyOn(api, "fetchTimeline").mockResolvedValue({ timeline: SAMPLE_TIMELINE });
-    vi.spyOn(api, "fetchMediaLibrary").mockResolvedValue({ local_materials: [], bgm_files: [] });
     const patchSpy = vi.spyOn(api, "patchTimeline").mockResolvedValue({
       timeline: { ...SAMPLE_TIMELINE, resolution: "720p", updated_at: 10 },
     });
@@ -835,10 +831,6 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
             ],
           },
         });
-      vi.spyOn(api, "fetchMediaLibrary").mockResolvedValue({
-        local_materials: [],
-        bgm_files: [],
-      });
       vi.spyOn(api, "startFlowGeneration").mockResolvedValue({
         timeline: {
           ...geminiTimeline,
@@ -1009,7 +1001,6 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     vi.spyOn(api, "fetchTimeline").mockResolvedValue({
       timeline: { ...SAMPLE_TIMELINE, flow_generator: "manual" },
     });
-    vi.spyOn(api, "fetchMediaLibrary").mockResolvedValue({ local_materials: [], bgm_files: [] });
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -1025,9 +1016,8 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
 
     const canvasRegion = await screen.findByLabelText("Sơ đồ phân cảnh");
     expect(canvasRegion).toBeInTheDocument();
-    const tabs = screen.getAllByRole("tab");
-    expect(tabs[0]?.textContent).toBe("Node");
-    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("tablist", { name: "Chế độ dựng phim" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
     vi.restoreAllMocks();
   });
 
@@ -1065,7 +1055,6 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
       onGenerateSlot: vi.fn(async () => {}),
       onCancelGeneration: vi.fn(async () => {}),
       onSwapTake: vi.fn(async () => {}),
-      onOpenNle: vi.fn(),
     };
 
     const { container, rerender } = render(
@@ -1195,7 +1184,6 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     });
     vi.spyOn(api, "fetchTimelines").mockResolvedValue({ timelines: [tlSummary] });
     vi.spyOn(api, "fetchTimeline").mockResolvedValue({ timeline: exportedTimeline });
-    vi.spyOn(api, "fetchMediaLibrary").mockResolvedValue({ local_materials: [], bgm_files: [] });
     vi.spyOn(api, "fetchTaskLinks").mockResolvedValue({
       links: {
         task_pub_ready: {

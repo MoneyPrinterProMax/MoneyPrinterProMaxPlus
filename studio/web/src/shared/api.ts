@@ -1431,23 +1431,6 @@ export interface TimelineSummary {
   updated_at: number;
 }
 
-export interface MediaLibraryItem {
-  name: string;
-  file: string;
-  size: number;
-  media_kind?: "image" | "video" | "audio";
-  is_image?: boolean;
-  duration: number;
-  width?: number;
-  height?: number;
-  stream_url: string;
-}
-
-export interface MediaLibraryResponse {
-  local_materials: MediaLibraryItem[];
-  bgm_files: MediaLibraryItem[];
-}
-
 export const fetchTimelines = (projectId = "") =>
   apiRequest<{ timelines: TimelineSummary[] }>(
     `/api/studio/timelines${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
@@ -1839,27 +1822,6 @@ export const deleteTimeline = (timelineId: string) =>
     method: "DELETE",
   });
 
-export const harmonizeTimeline = (timelineId: string) =>
-  apiRequest<{ timeline: TimelineSequence; continuity: ContinuityAuditReport }>(
-    `/api/studio/timelines/${encodeURIComponent(timelineId)}/harmonize`,
-    { method: "POST" },
-  );
-
-export const synthesizeTimelineBeats = (
-  timelineId: string,
-  payload?: {
-    beat_ids?: string[];
-    voice_name?: string;
-    voice_rate?: number;
-    sync_v1_duration?: boolean;
-    sync_t1_subtitle?: boolean;
-  },
-) =>
-  apiRequest<{ timeline: TimelineSequence }>(
-    `/api/studio/timelines/${encodeURIComponent(timelineId)}/beats/synthesize`,
-    { method: "POST", body: JSON.stringify(payload ?? {}) },
-  );
-
 export type TimelineRenderTarget = "auto" | "cloud_fast" | "windows_worker";
 
 export const renderTimeline = (
@@ -1889,9 +1851,6 @@ export const renderTimeline = (
     method: "POST",
     body: JSON.stringify(payload ?? {}),
   });
-
-export const fetchMediaLibrary = () =>
-  apiRequest<MediaLibraryResponse>("/api/studio/media/library");
 
 export const deleteIngredientAsset = (ingredientId: string, assetId: string) =>
   apiRequest<{ ingredient: StudioIngredient }>(

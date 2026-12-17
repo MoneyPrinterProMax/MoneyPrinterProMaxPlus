@@ -423,7 +423,6 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
     }
     if (types.has("media")) {
-      void queryClient.invalidateQueries({ queryKey: ["media-library"] });
       void queryClient.invalidateQueries({ queryKey: ["studio-catalogs"] });
     }
     if (types.has("settings")) {
@@ -669,7 +668,6 @@ export function App() {
             serverId={serverId}
             activeProject={activeProject}
             ingredients={ingredients}
-            catalogs={catalogsQuery.data}
             generators={generators}
             requestedTimelineId={openedTimelineId}
             onSelectTimeline={(tid) => setOpenedTimelineId(tid)}
@@ -830,7 +828,6 @@ export function App() {
         onSaved={(saved) => {
           void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
           void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
-          void queryClient.invalidateQueries({ queryKey: ["media-library"] });
           const cb = quickIngredientCallbackRef.current;
           quickIngredientCallbackRef.current = null;
           cb?.(saved);
