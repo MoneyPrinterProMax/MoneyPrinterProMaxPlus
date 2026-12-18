@@ -1,16 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ExternalLink, RefreshCw, Share2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
 import { AppTabs } from "../../components/ui/AppTabs";
 import {
   type FacebookAnalyticsVideo,
-  fetchActionJobs,
   fetchSocialAnalytics,
   type StudioProject,
-  startActionJob,
   type YoutubeAnalyticsVideo,
 } from "../../shared/api";
 import { formatDateTime } from "../../shared/dateTime";
@@ -195,7 +193,6 @@ export function SocialAnalyticsPanel({
   const [days, setDays] = useState<WindowDays>(28);
   const [projectScope, setProjectScope] = useState<"all" | "current">("all");
   const [refreshing, setRefreshing] = useState(false);
-  const wasRefreshJobRunningRef = useRef(false);
 
   const queryKey = ["studio-social-analytics", serverId, days] as const;
   const analyticsQuery = useQuery({
@@ -203,30 +200,6 @@ export function SocialAnalyticsPanel({
     queryFn: () => fetchSocialAnalytics({ days, limit: 30 }),
     staleTime: 60_000,
   });
-
-  const refreshJobQuery = useQuery({
-    queryKey: ["studio-analytics-refresh-job", serverId, days],
-    queryFn: () =>
-      fetchActionJobs({
-        action_type: "social_analytics_refresh",
-        scope_type: "global",
-        scope_id: `analytics_${days}`,
-        active_only: true,
-      }),
-    refetchInterval: (query) => ((query.state.data?.jobs?.length ?? 0) > 0 ? 1_500 : false),
-  });
-
-  const isRefreshJobRunning = (refreshJobQuery.data?.jobs?.length ?? 0) > 0;
-
-  useEffect(() => {
-    if (wasRefreshJobRunningRef.current && !isRefreshJobRunning) {
-      void queryClient.invalidateQueries({
-        queryKey: ["studio-social-analytics", serverId, days],
-      });
-      toast.success("Đã làm mới số liệu kênh");
-    }
-    wasRefreshJobRunningRef.current = isRefreshJobRunning;
-  }, [isRefreshJobRunning, queryClient, serverId, days]);
 
   const data = analyticsQuery.data;
   const yt = data?.youtube;
@@ -258,18 +231,12 @@ export function SocialAnalyticsPanel({
   }, [platform, yt?.videos, fb?.videos, projectScope, activeProject]);
 
   async function handleForceRefresh() {
-    if (refreshing || isRefreshJobRunning) return;
+    if (refreshing) return;
     setRefreshing(true);
     try {
-      await startActionJob({
-        action_type: "social_analytics_refresh",
-        scope_type: "global",
-        scope_id: `analytics_${days}`,
-        payload: { days, limit: 30 },
-      });
-      wasRefreshJobRunningRef.current = true;
-      await refreshJobQuery.refetch();
-      toast.info("Đang làm mới số liệu ở máy chủ");
+      const fresh = await fetchSocialAnalytics({ days, limit: 30, refresh: true });
+      queryClient.setQueryData(queryKey, fresh);
+      toast.success("Đã làm mới số liệu kênh");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Làm mới số liệu thất bại");
     } finally {
@@ -334,13 +301,11 @@ export function SocialAnalyticsPanel({
             iconLeft={
               <RefreshCw
                 className={
-                  refreshing || isRefreshJobRunning || analyticsQuery.isFetching
-                    ? "size-3.5 animate-spin"
-                    : "size-3.5"
+                  refreshing || analyticsQuery.isFetching ? "size-3.5 animate-spin" : "size-3.5"
                 }
               />
             }
-            loading={refreshing || isRefreshJobRunning}
+            loading={refreshing}
             onClick={() => void handleForceRefresh()}
           >
             {VI.refreshBtn}

@@ -20,7 +20,6 @@ import { AppTextarea } from "../../../components/ui/AppTextarea";
 import { AppToggle } from "../../../components/ui/AppToggle";
 import {
   approveTaskPublishDraft,
-  fetchActionJobs,
   fetchSocialAccounts,
   fetchTaskLive,
   type ProjectSocialDefaults,
@@ -28,7 +27,7 @@ import {
   publishTaskVideo,
   revokeTaskPublishApproval,
   saveTaskPublishDraft,
-  startActionJob,
+  syncSocialPublishStatus,
   type TaskStatusRecord,
   type TaskVideoPayload,
 } from "../../../shared/api";
@@ -111,7 +110,6 @@ export function PublishVideoDialog({
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [copiedQuick, setCopiedQuick] = useState(false);
   const [syncingStatus, setSyncingStatus] = useState(false);
-  const wasSyncJobRunningRef = useRef(false);
 
   const [useYoutube, setUseYoutube] = useState(false);
   const [useFacebook, setUseFacebook] = useState(false);
@@ -176,47 +174,23 @@ export function PublishVideoDialog({
   const activeSchedIso = isTaskStillScheduled(activeTask, activeDraft);
   const hasSyncableResult = crossResults.some((item) => item.success && Boolean(item.video_id));
 
-  const syncJobQuery = useQuery({
-    queryKey: ["publish-sync-job", serverId, taskId ?? ""],
-    queryFn: () =>
-      fetchActionJobs({
-        action_type: "social_sync_status",
-        scope_type: "global",
-        scope_id: taskId ?? "",
-        active_only: true,
-      }),
-    enabled: open && Boolean(taskId),
-    refetchInterval: (query) => ((query.state.data?.jobs?.length ?? 0) > 0 ? 1_500 : false),
-  });
-  const isSyncJobRunning = (syncJobQuery.data?.jobs?.length ?? 0) > 0;
-
-  useEffect(() => {
-    if (wasSyncJobRunningRef.current && !isSyncJobRunning) {
-      void Promise.all([
+  async function handleSyncRemoteStatus() {
+    if (!taskId || syncingStatus) return;
+    setSyncingStatus(true);
+    try {
+      const res = await syncSocialPublishStatus({ task_ids: [taskId], force: true });
+      await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["studio-task-live"] }),
         queryClient.invalidateQueries({ queryKey: ["tasks-list"] }),
         queryClient.invalidateQueries({ queryKey: ["studio-task-links"] }),
         queryClient.invalidateQueries({ queryKey: ["studio-social-analytics"] }),
         liveQuery.refetch(),
       ]);
-      toast.success("Đã kiểm tra trạng thái kênh");
-    }
-    wasSyncJobRunningRef.current = isSyncJobRunning;
-  }, [isSyncJobRunning, queryClient, liveQuery]);
-
-  async function handleSyncRemoteStatus() {
-    if (!taskId || syncingStatus || isSyncJobRunning) return;
-    setSyncingStatus(true);
-    try {
-      await startActionJob({
-        action_type: "social_sync_status",
-        scope_type: "global",
-        scope_id: taskId,
-        payload: { task_ids: [taskId], force: true },
-      });
-      wasSyncJobRunningRef.current = true;
-      await syncJobQuery.refetch();
-      toast.info("Đang kiểm tra trạng thái kênh ở máy chủ");
+      toast.success(
+        res.updated_count > 0
+          ? "Đã cập nhật trạng thái kênh mới nhất"
+          : "Trạng thái kênh vẫn giữ nguyên",
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Kiểm tra trạng thái thất bại");
     } finally {
@@ -1072,7 +1046,7 @@ export function PublishVideoDialog({
                   <AppButton
                     size="sm"
                     variant="ghost"
-                    loading={syncingStatus || isSyncJobRunning}
+                    loading={syncingStatus}
                     iconLeft={<RefreshCw className="size-3" />}
                     onClick={() => void handleSyncRemoteStatus()}
                   >

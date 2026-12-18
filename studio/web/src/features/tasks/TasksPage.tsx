@@ -9,7 +9,7 @@ import {
   Share2,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
@@ -17,12 +17,11 @@ import { AppDialog } from "../../components/ui/AppDialog";
 import { AppTabs } from "../../components/ui/AppTabs";
 import {
   deleteTask,
-  fetchActionJobs,
   fetchTaskLinks,
   fetchTasks,
   promoteMaterialToIngredient,
   type StudioProject,
-  startActionJob,
+  syncSocialPublishStatus,
   type TaskProjectLink,
   type TaskStatusRecord,
 } from "../../shared/api";
@@ -77,6 +76,7 @@ export function TasksPage({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [promotingId, setPromotingId] = useState<string | null>(null);
   const [downloadingTaskId, setDownloadingTaskId] = useState<string | null>(null);
+  const [syncingSocial, setSyncingSocial] = useState(false);
   const [publishTask, setPublishTask] = useState<TaskStatusRecord | null>(null);
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [previewTask, setPreviewTask] = useState<{
@@ -115,28 +115,6 @@ export function TasksPage({
     queryKey: ["studio-task-links", serverId],
     queryFn: fetchTaskLinks,
   });
-
-  const wasSyncJobRunningRef = useRef(false);
-  const syncJobQuery = useQuery({
-    queryKey: ["studio-social-sync-job", serverId],
-    queryFn: () =>
-      fetchActionJobs({
-        action_type: "social_sync_status",
-        scope_type: "global",
-        scope_id: "social_sync",
-        active_only: true,
-      }),
-    refetchInterval: (query) => ((query.state.data?.jobs?.length ?? 0) > 0 ? 1_500 : false),
-  });
-  const isSyncJobRunning = (syncJobQuery.data?.jobs?.length ?? 0) > 0;
-
-  useEffect(() => {
-    if (wasSyncJobRunningRef.current && !isSyncJobRunning) {
-      void tasksQuery.refetch();
-      void linksQuery.refetch();
-    }
-    wasSyncJobRunningRef.current = isSyncJobRunning;
-  }, [isSyncJobRunning, tasksQuery, linksQuery]);
 
   const taskLinks = linksQuery.data?.links ?? {};
   const projectMap = new Map(projects.map((p) => [p.id, p]));
@@ -254,21 +232,22 @@ export function TasksPage({
             size="sm"
             variant="outline"
             iconLeft={<RefreshCw className="size-3.5" />}
-            loading={tasksQuery.isFetching || isSyncJobRunning}
+            loading={tasksQuery.isFetching || syncingSocial}
             onClick={() => {
               void tasksQuery.refetch();
               void linksQuery.refetch();
-              void startActionJob({
-                action_type: "social_sync_status",
-                scope_type: "global",
-                scope_id: "social_sync",
-                payload: { force: true },
-              })
-                .then(() => {
-                  wasSyncJobRunningRef.current = true;
-                  void syncJobQuery.refetch();
-                })
-                .catch(() => undefined);
+              if (!syncingSocial) {
+                setSyncingSocial(true);
+                void syncSocialPublishStatus({ force: true })
+                  .then((res) => {
+                    if (res.updated_count > 0) {
+                      void tasksQuery.refetch();
+                      void linksQuery.refetch();
+                    }
+                  })
+                  .catch(() => undefined)
+                  .finally(() => setSyncingSocial(false));
+              }
             }}
           >
             {VI.refreshBtn}

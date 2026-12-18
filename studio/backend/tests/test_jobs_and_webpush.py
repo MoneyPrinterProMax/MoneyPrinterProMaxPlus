@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from app import paths
 from studio.backend import db, db_state, job_runner, project_store, timeline_store, web_push
 from studio.backend.errors import StudioHttpError
+from studio.backend.routers import jobs as jobs_router
 from studio.backend.server import create_studio_app
 
 SESSION_TOKEN = "jobs-push-test-token"
@@ -264,3 +265,73 @@ def test_action_jobs_dedup_completion_and_timeline_last_task(
         time.sleep(0.03)
     assert final_job is not None
     assert final_job["result"]["matched_count"] == 2
+
+
+def test_detached_jobs_strict_bijection_with_push_categories(
+    isolated_app: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = isolated_app
+    assert jobs_router.LONG_ACTION_JOB_CATEGORIES
+    assert set(jobs_router.LONG_ACTION_JOB_CATEGORIES.values()) <= web_push.VALID_CATEGORY_IDS
+
+    for short_action in (
+        "social_analytics_refresh",
+        "social_sync_status",
+        "flow_swap_take",
+        "llm_test",
+        "custom_provider_test",
+    ):
+        resp = client.post(
+            "/api/studio/jobs",
+            headers=HEADERS,
+            json={"action_type": short_action, "scope_type": "global", "scope_id": "x"},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["code"] == "INVALID_ACTION_TYPE"
+
+    with pytest.raises(ValueError, match="valid Web Push category"):
+        job_runner.submit_or_attach_job(
+            action_type="short_test",
+            fn=lambda: {"ok": True},
+            notify_category="",
+        )
+
+    notifications: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        web_push,
+        "notify_action_event_async",
+        lambda category, **kw: notifications.append({"category": category, **kw}),
+    )
+    from studio.backend import flow_bridge
+
+    monkeypatch.setattr(
+        flow_bridge,
+        "sync_flow_inbox",
+        lambda tid, **_kw: {"timeline": {"id": tid, "updated_at": 1.0}, "matched_count": 1},
+    )
+    proj = project_store.create_project(name="Fast Push Proj", template_id="blank")
+    tl = timeline_store.create_timeline({"project_id": proj["id"], "name": "Fast Cut"})
+    tid = tl["id"]
+
+    start_resp = client.post(
+        "/api/studio/jobs",
+        headers=HEADERS,
+        json={"action_type": "flow_sync", "scope_type": "timeline", "scope_id": tid},
+    )
+    assert start_resp.status_code == 200
+    job_id = start_resp.json()["job"]["job_id"]
+
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        polled = job_runner.get_job(job_id)
+        if polled and polled["status"] == "completed":
+            break
+        time.sleep(0.02)
+
+    deadline_notif = time.monotonic() + 1.0
+    while not notifications and time.monotonic() < deadline_notif:
+        time.sleep(0.01)
+
+    assert len(notifications) == 1
+    assert notifications[0]["category"] == "flow_storyboard_tts"
+    assert notifications[0]["title"] == "Đã hoàn tất"

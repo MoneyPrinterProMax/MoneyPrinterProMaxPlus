@@ -1892,7 +1892,7 @@ export const uploadTimelineThumbnail = (timelineId: string, file: File) => {
 
 export const swapFlowSlotTake = (
   timelineId: string,
-  payload: { slot_index: number; filename: string },
+  payload: { slot_index: number; filename: string; auto_synthesize_tts?: boolean },
 ) =>
   apiRequest<FlowSyncResponse>(
     `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/swap-take`,

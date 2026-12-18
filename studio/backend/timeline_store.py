@@ -1183,6 +1183,17 @@ def synthesize_timeline_beats(
         tl["updated_at"] = time.time()
         _write_timeline_locked(timeline_id, tl)
 
+    if synthesized:
+        from studio.backend import web_push
+
+        web_push.notify_action_event_async(
+            "flow_storyboard_tts",
+            title="Đã xong lồng tiếng",
+            body=f"{tl.get('name') or 'video'} ({len(synthesized)} câu)",
+            url=f"/?tab=projects&project={tl.get('project_id') or 'default'}&video={timeline_id}",
+            tag=f"tts-{timeline_id}",
+        )
+
     return get_timeline(timeline_id, run_audit=True)
 
 

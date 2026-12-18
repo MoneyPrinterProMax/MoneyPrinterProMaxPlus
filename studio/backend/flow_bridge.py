@@ -949,7 +949,6 @@ def generate_flow_storyboard(
     auto_synthesize_tts: bool = True,
 ) -> dict[str, Any]:
     """Compile an idea or agent-authored scenes into Google Flow slots + measured Vietnamese TTS beats."""
-    started_mono = time.monotonic()
     with timeline_store._timeline_lock(timeline_id):
         tl = timeline_store._read_timeline_locked(timeline_id)
 
@@ -1165,7 +1164,7 @@ def generate_flow_storyboard(
         auto_harmonize=True,
         auto_synthesize_tts=can_synth,
     )
-    if (time.monotonic() - started_mono) >= 3.0:
+    if built_slots:
         from studio.backend import web_push
 
         done_tl = synced.get("timeline") or tl

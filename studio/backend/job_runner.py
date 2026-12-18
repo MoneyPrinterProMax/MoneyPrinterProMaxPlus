@@ -13,7 +13,6 @@ from studio.backend import db, web_push
 
 _JOB_LOCK = threading.Lock()
 _JOB_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="studio-action-job")
-_LONG_ACTION_PUSH_MIN_SEC = 3.0
 
 
 def _decode_row(row: Any) -> dict[str, Any]:
@@ -140,12 +139,15 @@ def submit_or_attach_job(
     label: str = "",
     payload: dict[str, Any] | None = None,
     fn: Callable[[], Any],
-    notify_category: str = "",
+    notify_category: str,
     notify_url: str = "/",
-    notify_min_sec: float = _LONG_ACTION_PUSH_MIN_SEC,
 ) -> dict[str, Any]:
     """Start a detached backend job or attach to an existing active job for the same scope."""
     clean_action = str(action_type or "").strip()
+    if notify_category not in web_push.VALID_CATEGORY_IDS:
+        raise ValueError(
+            f"Detached job '{clean_action}' requires a valid Web Push category"
+        )
     clean_scope_type = str(scope_type or "global").strip()
     clean_scope_id = str(scope_id or "").strip()
     clean_label = str(label or clean_action).strip()[:120]
@@ -193,8 +195,6 @@ def submit_or_attach_job(
         job_dict = _decode_row(created_row)
         job_dict["deduped"] = False
 
-    started_mono = time.monotonic()
-
     def _run() -> None:
         try:
             raw_res = fn()
@@ -210,15 +210,13 @@ def submit_or_attach_job(
                     """,
                     (json.dumps(compact, ensure_ascii=False, default=str), done_ts, done_ts, job_id),
                 )
-            elapsed = time.monotonic() - started_mono
-            if notify_category and elapsed >= notify_min_sec:
-                web_push.notify_action_event_async(
-                    notify_category,
-                    title="Đã hoàn tất",
-                    body=clean_label,
-                    url=notify_url,
-                    tag=f"job-{clean_action}-{clean_scope_id or 'global'}",
-                )
+            web_push.notify_action_event_async(
+                notify_category,
+                title="Đã hoàn tất",
+                body=clean_label,
+                url=notify_url,
+                tag=f"job-{clean_action}-{clean_scope_id or 'global'}",
+            )
         except Exception as exc:
             msg = str(getattr(exc, "message", exc) or "Tác vụ thất bại")[:500]
             fail_ts = time.time()
@@ -231,15 +229,13 @@ def submit_or_attach_job(
                     """,
                     (msg, fail_ts, fail_ts, job_id),
                 )
-            elapsed = time.monotonic() - started_mono
-            if notify_category and elapsed >= notify_min_sec:
-                web_push.notify_action_event_async(
-                    notify_category,
-                    title="Tác vụ thất bại",
-                    body=f"{clean_label}: {msg}"[:180],
-                    url=notify_url,
-                    tag=f"job-{clean_action}-{clean_scope_id or 'global'}",
-                )
+            web_push.notify_action_event_async(
+                notify_category,
+                title="Tác vụ thất bại",
+                body=f"{clean_label}: {msg}"[:180],
+                url=notify_url,
+                tag=f"job-{clean_action}-{clean_scope_id or 'global'}",
+            )
 
     _JOB_EXECUTOR.submit(_run)
     return job_dict

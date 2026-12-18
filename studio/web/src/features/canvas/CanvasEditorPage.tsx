@@ -36,7 +36,7 @@ import {
   type StudioProject,
   startActionJob,
   startFlowGeneration,
-  syncFlowInbox,
+  swapFlowSlotTake,
   type TimelineAspect,
   type TimelineFlowSlot,
   type TimelineResolution,
@@ -605,13 +605,16 @@ export function CanvasEditorPage({
         applyRemoteTimeline(latestTimeline);
       } else if (uploadedCount > 0) {
         try {
-          const synced = await syncFlowInbox(draft.id, {
-            pace_mode: "smart_fit",
-            auto_harmonize: true,
+          await startActionJob({
+            action_type: "flow_sync",
+            scope_type: "timeline",
+            scope_id: draft.id,
+            payload: {
+              pace_mode: "smart_fit",
+              auto_harmonize: true,
+            },
           });
-          if (synced.timeline) {
-            applyRemoteTimeline(synced.timeline);
-          }
+          void timelineJobsQuery.refetch();
         } catch {
           // Ignore fallback sync error so original upload error surfaces cleanly.
         }
@@ -662,13 +665,14 @@ export function CanvasEditorPage({
   async function handleSwapTake(slotIndex: number, filename: string) {
     if (!draft) return;
     try {
-      await startActionJob({
-        action_type: "flow_swap_take",
-        scope_type: "timeline",
-        scope_id: draft.id,
-        payload: { slot_index: slotIndex, filename },
+      const res = await swapFlowSlotTake(draft.id, {
+        slot_index: slotIndex,
+        filename,
+        auto_synthesize_tts: false,
       });
-      void timelineJobsQuery.refetch();
+      if (res.timeline) {
+        applyRemoteTimeline(res.timeline);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể đổi Take");
     }

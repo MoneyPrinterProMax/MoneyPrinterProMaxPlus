@@ -417,6 +417,8 @@ def notify_action_event_async(
     tag: str = "",
 ) -> None:
     """Queue a non-blocking Web Push notification if the category toggle is enabled."""
+    if category not in VALID_CATEGORY_IDS:
+        return
     try:
         prefs = get_notification_preferences()
         if not prefs.get(category, True):
