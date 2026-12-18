@@ -46,6 +46,18 @@ MIN_SCHEDULE_LEAD_SEC = 15 * 60
 MAX_SCHEDULE_HORIZON_SEC = 28 * 86400
 _ANALYTICS_CACHE_TTL_SEC = 120.0
 _ANALYTICS_MIN_REFRESH_AGE_SEC = 15.0
+_TIER1_COUNTRY_CODES = frozenset({"US", "GB", "CA", "AU", "NZ"})
+_FB_REEL_CORE_METRICS = (
+    "blue_reels_play_count",
+    "fb_reels_replay_count",
+    "fb_reels_total_plays",
+)
+_FB_REEL_EXTENDED_METRICS = (
+    "post_video_avg_time_watched",
+    "post_video_view_time",
+    "total_video_views",
+    "post_total_media_view_unique",
+)
 VALID_REMOTE_STATUSES = ("scheduled", "published", "private", "removed")
 _SAFE_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _SYNC_FORCE_COOLDOWN_SEC = 15.0
@@ -1459,9 +1471,14 @@ def _fetch_youtube_analytics(
         "channel_totals": {},
         "period_metrics": {},
         "traffic_sources": [],
+        "countries": [],
+        "devices": [],
+        "tier1_views_share_pct": 0.0,
+        "analytics_lag_pending": False,
         "videos": [],
         "analytics_warning": "",
     }
+
     def _yt_get_with_refresh(url: str, *, params: dict[str, str], timeout: int) -> Any:
         nonlocal token, headers
         resp = requests.get(url, params=params, headers=headers, timeout=timeout, allow_redirects=False)
@@ -1469,6 +1486,16 @@ def _fetch_youtube_analytics(
             token = ensure_youtube_access_token(force_refresh=True)
             headers = {"Authorization": f"Bearer {token}"}
             resp = requests.get(url, params=params, headers=headers, timeout=timeout, allow_redirects=False)
+        return resp
+
+    def _yt_query_with_engaged_fallback(params: dict[str, str], fallback_metrics: str) -> Any:
+        resp = _yt_get_with_refresh(YOUTUBE_ANALYTICS_URL, params=params, timeout=20)
+        if resp.status_code == 400:
+            resp = _yt_get_with_refresh(
+                YOUTUBE_ANALYTICS_URL,
+                params={**params, "metrics": fallback_metrics},
+                timeout=20,
+            )
         return resp
 
     uploads_playlist_id = ""
@@ -1503,20 +1530,25 @@ def _fetch_youtube_analytics(
     s_iso, e_iso = start_date.isoformat(), end_date.isoformat()
 
     period_video_metrics: dict[str, dict[str, Any]] = {}
+    ov_fallback_metrics = (
+        "views,estimatedMinutesWatched,averageViewDuration,"
+        "averageViewPercentage,likes,comments,shares,"
+        "subscribersGained,subscribersLost"
+    )
+    ov_primary_metrics = (
+        "views,engagedViews,estimatedMinutesWatched,averageViewDuration,"
+        "averageViewPercentage,likes,comments,shares,"
+        "subscribersGained,subscribersLost"
+    )
     try:
-        ov_resp = _yt_get_with_refresh(
-            YOUTUBE_ANALYTICS_URL,
-            params={
+        ov_resp = _yt_query_with_engaged_fallback(
+            {
                 "ids": "channel==MINE",
                 "startDate": s_iso,
                 "endDate": e_iso,
-                "metrics": (
-                    "views,estimatedMinutesWatched,averageViewDuration,"
-                    "averageViewPercentage,likes,comments,shares,"
-                    "subscribersGained,subscribersLost"
-                ),
+                "metrics": ov_primary_metrics,
             },
-            timeout=20,
+            ov_fallback_metrics,
         )
         if ov_resp.status_code == 200:
             ov = ov_resp.json() or {}
@@ -1524,7 +1556,7 @@ def _fetch_youtube_analytics(
             rows = ov.get("rows") or []
             if rows and cols:
                 row_map = dict(zip(cols, rows[0]))
-                out["period_metrics"] = {
+                period_metrics: dict[str, Any] = {
                     "views": _parse_int(row_map.get("views")),
                     "estimated_minutes_watched": _parse_float(row_map.get("estimatedMinutesWatched")),
                     "average_view_duration_sec": _parse_float(row_map.get("averageViewDuration")),
@@ -1535,6 +1567,14 @@ def _fetch_youtube_analytics(
                     "subscribers_gained": _parse_int(row_map.get("subscribersGained")),
                     "subscribers_lost": _parse_int(row_map.get("subscribersLost")),
                 }
+                if "engagedViews" in row_map and row_map.get("engagedViews") is not None:
+                    engaged = _parse_int(row_map.get("engagedViews"))
+                    period_metrics["engaged_views"] = engaged
+                    if period_metrics["views"] > 0:
+                        period_metrics["engaged_view_rate_pct"] = round(
+                            engaged / period_metrics["views"] * 100.0, 1
+                        )
+                out["period_metrics"] = period_metrics
         elif ov_resp.status_code in (401, 403):
             out["analytics_warning"] = (
                 "Thiếu quyền yt-analytics.readonly hoặc chưa bật YouTube Analytics API; "
@@ -1548,22 +1588,26 @@ def _fetch_youtube_analytics(
         out["analytics_warning"] = f"analytics_network_error: {str(exc)[:120]}"
 
     if not out["analytics_warning"]:
+        vid_fallback_metrics = (
+            "views,estimatedMinutesWatched,averageViewDuration,"
+            "averageViewPercentage,likes,comments,shares"
+        )
+        vid_primary_metrics = (
+            "views,engagedViews,estimatedMinutesWatched,averageViewDuration,"
+            "averageViewPercentage,likes,comments,shares"
+        )
         try:
-            vid_rep = _yt_get_with_refresh(
-                YOUTUBE_ANALYTICS_URL,
-                params={
+            vid_rep = _yt_query_with_engaged_fallback(
+                {
                     "ids": "channel==MINE",
                     "startDate": s_iso,
                     "endDate": e_iso,
                     "dimensions": "video",
-                    "metrics": (
-                        "views,estimatedMinutesWatched,averageViewDuration,"
-                        "averageViewPercentage,likes,comments,shares"
-                    ),
+                    "metrics": vid_primary_metrics,
                     "sort": "-views",
                     "maxResults": str(limit),
                 },
-                timeout=20,
+                vid_fallback_metrics,
             )
             if vid_rep.status_code == 200:
                 vp = vid_rep.json() or {}
@@ -1572,7 +1616,7 @@ def _fetch_youtube_analytics(
                     rmap = dict(zip(vcols, row))
                     vid_id = str(rmap.get("video") or "").strip()
                     if vid_id:
-                        period_video_metrics[vid_id] = {
+                        v_metrics: dict[str, Any] = {
                             "views_period": _parse_int(rmap.get("views")),
                             "estimated_minutes_watched": _parse_float(rmap.get("estimatedMinutesWatched")),
                             "average_view_duration_sec": _parse_float(rmap.get("averageViewDuration")),
@@ -1581,6 +1625,14 @@ def _fetch_youtube_analytics(
                             "comments_period": _parse_int(rmap.get("comments")),
                             "shares_period": _parse_int(rmap.get("shares")),
                         }
+                        if "engagedViews" in rmap and rmap.get("engagedViews") is not None:
+                            engaged = _parse_int(rmap.get("engagedViews"))
+                            v_metrics["engaged_views"] = engaged
+                            if v_metrics["views_period"] > 0:
+                                v_metrics["engaged_view_rate_pct"] = round(
+                                    engaged / v_metrics["views_period"] * 100.0, 1
+                                )
+                        period_video_metrics[vid_id] = v_metrics
         except requests.RequestException:
             pass
 
@@ -1609,6 +1661,105 @@ def _fetch_youtube_analytics(
                             "estimated_minutes_watched": _parse_float(rmap.get("estimatedMinutesWatched")),
                         }
                     )
+        except requests.RequestException:
+            pass
+
+        try:
+            country_rep = _yt_get_with_refresh(
+                YOUTUBE_ANALYTICS_URL,
+                params={
+                    "ids": "channel==MINE",
+                    "startDate": s_iso,
+                    "endDate": e_iso,
+                    "dimensions": "country",
+                    "metrics": "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage",
+                    "sort": "-views",
+                    "maxResults": "15",
+                },
+                timeout=20,
+            )
+            if country_rep.status_code == 200:
+                cp = country_rep.json() or {}
+                ccols = [c.get("name") for c in (cp.get("columnHeaders") or [])]
+                country_rows: list[dict[str, Any]] = []
+                for row in (cp.get("rows") or [])[:15]:
+                    rmap = dict(zip(ccols, row))
+                    code = _sanitize_untrusted_label(rmap.get("country"), 8).upper()
+                    if not code:
+                        continue
+                    country_rows.append(
+                        {
+                            "country": code,
+                            "views": _parse_int(rmap.get("views")),
+                            "estimated_minutes_watched": _parse_float(
+                                rmap.get("estimatedMinutesWatched")
+                            ),
+                            "average_view_duration_sec": _parse_float(
+                                rmap.get("averageViewDuration")
+                            ),
+                            "average_view_percentage": _parse_float(
+                                rmap.get("averageViewPercentage")
+                            ),
+                        }
+                    )
+                denom = max(
+                    _parse_int(out["period_metrics"].get("views")),
+                    sum(item["views"] for item in country_rows),
+                )
+                for item in country_rows:
+                    item["views_share_pct"] = (
+                        round(item["views"] / denom * 100.0, 1) if denom > 0 else 0.0
+                    )
+                    out["countries"].append(item)
+                tier1_views = sum(
+                    c["views"] for c in out["countries"] if c["country"] in _TIER1_COUNTRY_CODES
+                )
+                out["tier1_views_share_pct"] = (
+                    round(tier1_views / denom * 100.0, 1) if denom > 0 else 0.0
+                )
+        except requests.RequestException:
+            pass
+
+        try:
+            dev_params = {
+                "ids": "channel==MINE",
+                "startDate": s_iso,
+                "endDate": e_iso,
+                "dimensions": "deviceType",
+                "metrics": "views,estimatedMinutesWatched",
+                "sort": "-views",
+            }
+            dev_rep = _yt_get_with_refresh(YOUTUBE_ANALYTICS_URL, params=dev_params, timeout=20)
+            if dev_rep.status_code == 400:
+                dev_params_no_sort = {k: v for k, v in dev_params.items() if k != "sort"}
+                dev_rep = _yt_get_with_refresh(
+                    YOUTUBE_ANALYTICS_URL, params=dev_params_no_sort, timeout=20
+                )
+            if dev_rep.status_code == 200:
+                dp = dev_rep.json() or {}
+                dcols = [c.get("name") for c in (dp.get("columnHeaders") or [])]
+                dev_rows: list[dict[str, Any]] = []
+                for row in dp.get("rows") or []:
+                    rmap = dict(zip(dcols, row))
+                    dtype = _sanitize_untrusted_label(rmap.get("deviceType"), 32).upper()
+                    if not dtype:
+                        continue
+                    dev_rows.append(
+                        {
+                            "device_type": dtype,
+                            "views": _parse_int(rmap.get("views")),
+                            "estimated_minutes_watched": _parse_float(
+                                rmap.get("estimatedMinutesWatched")
+                            ),
+                        }
+                    )
+                dev_rows.sort(key=lambda item: item["views"], reverse=True)
+                dev_denom = sum(d["views"] for d in dev_rows)
+                for item in dev_rows:
+                    item["views_share_pct"] = (
+                        round(item["views"] / dev_denom * 100.0, 1) if dev_denom > 0 else 0.0
+                    )
+                    out["devices"].append(item)
         except requests.RequestException:
             pass
 
@@ -1686,6 +1837,14 @@ def _fetch_youtube_analytics(
         if not merged.get("title") and link_meta.get("episode_title"):
             merged["title"] = link_meta["episode_title"]
         out["videos"].append(merged)
+    has_live_views = _parse_int(out["channel_totals"].get("views")) > 0 or any(
+        _parse_int(v.get("views_total")) > 0 for v in out["videos"]
+    )
+    out["analytics_lag_pending"] = bool(
+        not out["analytics_warning"]
+        and _parse_int(out["period_metrics"].get("views")) == 0
+        and has_live_views
+    )
     return out
 
 
@@ -1809,43 +1968,70 @@ def _fetch_facebook_analytics(
             vid_ids.append(vid)
     vid_ids = vid_ids[:limit]
 
-    metric_full = (
-        "blue_reels_play_count,fb_reels_replay_count,"
-        "post_impressions_unique,fb_reels_total_plays,post_video_avg_time_watched"
-    )
-    metric_fallback = "blue_reels_play_count,fb_reels_replay_count"
+    def _parse_fb_metrics(payload: Any) -> dict[str, int | float]:
+        metrics: dict[str, int | float] = {}
+        rows = (payload or {}).get("data") or [] if isinstance(payload, dict) else []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            mname = str(row.get("name") or "").strip()
+            vals = row.get("values") or []
+            raw_val = vals[0].get("value") if vals and isinstance(vals[0], dict) else None
+            if mname and isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+                metrics[mname] = raw_val
+        return metrics
 
-    def _fetch_one_insight(vid: str) -> tuple[int, dict[str, int | float]]:
+    def _request_video_insights(vid: str, metric_csv: str) -> tuple[int, dict[str, int | float]]:
         try:
             ins_r = requests.get(
                 f"{FB_GRAPH_BASE}/{vid}/video_insights",
-                params={"metric": metric_full, **proof},
+                params={"metric": metric_csv, **proof},
                 headers=headers,
                 timeout=15,
                 allow_redirects=False,
             )
-            if ins_r.status_code == 400:
-                ins_r = requests.get(
-                    f"{FB_GRAPH_BASE}/{vid}/video_insights",
-                    params={"metric": metric_fallback, **proof},
-                    headers=headers,
-                    timeout=15,
-                    allow_redirects=False,
-                )
             if ins_r.status_code == 200:
-                metrics: dict[str, int | float] = {}
-                for row in (ins_r.json() or {}).get("data") or []:
-                    if not isinstance(row, dict):
-                        continue
-                    mname = str(row.get("name") or "").strip()
-                    vals = row.get("values") or []
-                    raw_val = vals[0].get("value") if vals and isinstance(vals[0], dict) else None
-                    if mname and isinstance(raw_val, (int, float)):
-                        metrics[mname] = raw_val
-                return 200, metrics
+                return 200, _parse_fb_metrics(ins_r.json())
             return int(ins_r.status_code), {}
         except requests.RequestException:
             return 0, {}
+
+    def _discover_and_fetch_first_insight(
+        vid: str,
+    ) -> tuple[int, dict[str, int | float], list[str]]:
+        # Meta rejects the whole batch on one unsupported metric; probe once on video 1 if 400.
+        all_candidates = (*_FB_REEL_CORE_METRICS, *_FB_REEL_EXTENDED_METRICS)
+        st, metrics = _request_video_insights(vid, ",".join(all_candidates))
+        if st == 200:
+            return 200, metrics, list(all_candidates)
+        if st != 400:
+            return st, {}, []
+
+        active: list[str] = []
+        merged: dict[str, int | float] = {}
+        core_st, core_m = _request_video_insights(vid, ",".join(_FB_REEL_CORE_METRICS))
+        if core_st == 200:
+            active.extend(_FB_REEL_CORE_METRICS)
+            merged.update(core_m)
+        elif core_st == 400:
+            for metric in _FB_REEL_CORE_METRICS:
+                m_st, m_vals = _request_video_insights(vid, metric)
+                if m_st == 200:
+                    active.append(metric)
+                    merged.update(m_vals)
+                elif m_st in (401, 403) or m_st == 0:
+                    return m_st, merged, active
+        else:
+            return core_st, merged, active
+
+        for metric in _FB_REEL_EXTENDED_METRICS:
+            m_st, m_vals = _request_video_insights(vid, metric)
+            if m_st == 200:
+                active.append(metric)
+                merged.update(m_vals)
+            elif m_st in (401, 403) or m_st == 0:
+                return m_st, merged, active
+        return 200, merged, active
 
     entries_by_vid: dict[str, dict[str, Any]] = {}
     published_vids: list[str] = []
@@ -1911,18 +2097,29 @@ def _fetch_facebook_analytics(
     # Probe the first published video so missing read_insights short-circuits immediately.
     if published_vids:
         first_vid = published_vids[0]
-        first_status, first_metrics = _fetch_one_insight(first_vid)
+        first_status, first_metrics, active_metrics = _discover_and_fetch_first_insight(first_vid)
         entries_by_vid[first_vid]["metrics"] = first_metrics
         if first_status in (401, 403):
             if not out["analytics_warning"]:
                 out["analytics_warning"] = (
                     "Token Facebook thiếu quyền read_insights để đọc thống kê video."
                 )
-        elif len(published_vids) > 1:
+        elif active_metrics and len(published_vids) > 1:
+            active_csv = ",".join(active_metrics)
+            core_fallback_csv = ",".join(
+                m for m in ("blue_reels_play_count", "fb_reels_replay_count") if m in active_metrics
+            )
+
+            def _fetch_remaining_insight(vid: str) -> tuple[int, dict[str, int | float]]:
+                st_code, metrics = _request_video_insights(vid, active_csv)
+                if st_code == 400 and core_fallback_csv and core_fallback_csv != active_csv:
+                    return _request_video_insights(vid, core_fallback_csv)
+                return st_code, metrics
+
             remaining = published_vids[1:]
             with ThreadPoolExecutor(max_workers=4, thread_name_prefix="studio-fb-insights") as pool:
                 for vid, (st_code, metrics) in zip(
-                    remaining, pool.map(_fetch_one_insight, remaining)
+                    remaining, pool.map(_fetch_remaining_insight, remaining)
                 ):
                     entries_by_vid[vid]["metrics"] = metrics
                     if st_code in (401, 403) and not out["analytics_warning"]:
@@ -1933,27 +2130,54 @@ def _fetch_facebook_analytics(
     total_plays = 0
     total_replays = 0
     total_reach = 0
+    total_views_3s = 0
     total_likes = 0
     total_comments = 0
+    weighted_watch_ms = 0.0
+    weighted_plays = 0
     published_count = 0
     scheduled_count = 0
     for v in out["videos"]:
         m = v.get("metrics") or {}
-        total_plays += _parse_int(
+        plays = _parse_int(
             m.get("blue_reels_play_count")
             or m.get("fb_reels_total_plays")
             or v.get("views_count")
             or 0
         )
-        total_replays += _parse_int(m.get("fb_reels_replay_count") or 0)
-        total_reach += _parse_int(m.get("post_impressions_unique") or 0)
+        replays = _parse_int(m.get("fb_reels_replay_count") or 0)
+        avg_watch_ms = _parse_float(m.get("post_video_avg_time_watched") or 0)
+        total_watch_ms = _parse_float(m.get("post_video_view_time") or 0)
+        views_3s = _parse_int(m.get("total_video_views") or 0)
+        reach = _parse_int(
+            m.get("post_total_media_view_unique") or m.get("post_impressions_unique") or 0
+        )
+        if avg_watch_ms > 0:
+            v["avg_watch_time_sec"] = round(avg_watch_ms / 1000.0, 2)
+            weight = max(1, plays)
+            weighted_watch_ms += avg_watch_ms * weight
+            weighted_plays += weight
+        if total_watch_ms > 0:
+            v["total_watch_time_sec"] = round(total_watch_ms / 1000.0, 1)
+        if views_3s > 0:
+            v["views_3s"] = views_3s
+            if plays > 0:
+                v["hold_3s_pct"] = round(views_3s / plays * 100.0, 1)
+        if plays > 0 and replays > 0:
+            v["replay_rate_pct"] = round(replays / plays * 100.0, 1)
+        if reach > 0:
+            v["reach"] = reach
+        total_plays += plays
+        total_replays += replays
+        total_reach += reach
+        total_views_3s += views_3s
         total_likes += _parse_int(v.get("likes_count") or 0)
         total_comments += _parse_int(v.get("comments_count") or 0)
         if v.get("published") is False:
             scheduled_count += 1
         else:
             published_count += 1
-    out["summary_totals"] = {
+    summary_totals: dict[str, int | float] = {
         "plays": total_plays,
         "replays": total_replays,
         "reach": total_reach,
@@ -1962,6 +2186,11 @@ def _fetch_facebook_analytics(
         "published_count": published_count,
         "scheduled_count": scheduled_count,
     }
+    if weighted_plays > 0:
+        summary_totals["avg_watch_time_sec"] = round((weighted_watch_ms / weighted_plays) / 1000.0, 2)
+    if total_views_3s > 0:
+        summary_totals["views_3s"] = total_views_3s
+    out["summary_totals"] = summary_totals
     return out
 
 

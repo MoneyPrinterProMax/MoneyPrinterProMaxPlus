@@ -223,6 +223,93 @@ describe("TasksPage publication timestamps", () => {
     });
   });
 
+  it("renders sub-second Facebook watch time, YouTube Tier-1 countries, and lag notice", async () => {
+    apiMocks.fetchSocialAnalytics.mockResolvedValue({
+      window_days: 28,
+      generated_at: "2026-12-18T02:00:00Z",
+      cached: false,
+      youtube: {
+        connected: true,
+        channel_title: "Dr Cleaner ASMR",
+        channel_totals: { subscribers: 5, views: 116, videos: 2 },
+        period_metrics: {},
+        analytics_lag_pending: true,
+        countries: [
+          {
+            country: "US",
+            views: 80,
+            estimated_minutes_watched: 4,
+            average_view_duration_sec: 12,
+            average_view_percentage: 50,
+            views_share_pct: 69,
+          },
+          {
+            country: "GB",
+            views: 20,
+            estimated_minutes_watched: 1,
+            average_view_duration_sec: 10,
+            average_view_percentage: 42,
+            views_share_pct: 17.2,
+          },
+        ],
+        tier1_views_share_pct: 86.2,
+        videos: [],
+      },
+      facebook: {
+        connected: true,
+        page_name: "Dr Cleaner Page",
+        page_totals: { followers_count: 2, fan_count: 2 },
+        summary_totals: {
+          plays: 200,
+          replays: 20,
+          reach: 0,
+          avg_watch_time_sec: 0.85,
+          views_3s: 90,
+          likes: 3,
+          comments: 0,
+          published_count: 1,
+          scheduled_count: 0,
+        },
+        videos: [
+          {
+            video_id: "fb_fast",
+            url: "https://www.facebook.com/reel/fb_fast",
+            title: "Reel Fast",
+            length_sec: 24,
+            published: true,
+            likes_count: 3,
+            comments_count: 0,
+            hold_3s_pct: 45,
+            metrics: {
+              blue_reels_play_count: 200,
+              fb_reels_replay_count: 20,
+              post_video_avg_time_watched: 850,
+            },
+          },
+        ],
+      },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <SocialAnalyticsPanel serverId="local" />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Reel Fast")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("0,9s TB · 3s 45%")).toBeInTheDocument();
+    expect(screen.queryByText(/850s TB/)).not.toBeInTheDocument();
+    expect(screen.getByText("Chờ 24-48h")).toBeInTheDocument();
+    expect(screen.getByText("US 69% · GB 17,2% · Tier-1 86,2%")).toBeInTheDocument();
+    expect(screen.getByText("Xem TB")).toBeInTheDocument();
+    expect(screen.getByText("0,9s")).toBeInTheDocument();
+    expect(screen.getByText("3s: 90")).toBeInTheDocument();
+  });
+
   it("auto-syncs overdue scheduled task and promotes badge from Đã hẹn giờ to Đã đăng", async () => {
     const overdueIso = "2026-12-17T00:00:00Z";
     const taskBefore = {

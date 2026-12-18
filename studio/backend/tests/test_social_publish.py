@@ -2014,3 +2014,241 @@ def test_sync_social_publish_status_security_scopes_validation_removed_and_fails
         assert by_plat["youtube"]["remote_status"] == "removed"
         assert by_plat["facebook"]["remote_status"] == "removed"
         assert sm.state.get_task(task_id)["cross_post_scheduled_at"] is None
+
+
+def test_social_analytics_fb_metric_isolation_and_yt_engaged_geo_devices(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    social_store.update_youtube_config(
+        client_id="cid", client_secret="csec", default_privacy="private", made_for_kids=False
+    )
+    social_store.save_youtube_tokens(
+        access_token="yt-acc",
+        refresh_token="yt-ref",
+        expires_at=time.time() + 3600,
+        channel_id="UC3",
+        channel_title="Dr Cleaner ASMR",
+    )
+    social_store.save_facebook_connection(
+        app_id="app1",
+        app_secret="fb-sec",
+        pages=[{"id": "pg3", "name": "Dr Cleaner Page", "access_token": "ptok"}],
+        default_page_id="pg3",
+        default_mode="reels",
+    )
+
+    fb_v2_calls: list[str] = []
+    mode = {"yt_lag": False}
+
+    def fake_get(url, params=None, headers=None, **kwargs):
+        assert kwargs.get("allow_redirects") is False
+        if url == social_publishers.YOUTUBE_CHANNELS_URL:
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "items": [
+                        {
+                            "id": "UC3",
+                            "snippet": {"title": "Dr Cleaner ASMR"},
+                            "statistics": {"subscriberCount": "10", "viewCount": "120", "videoCount": "1"},
+                        }
+                    ]
+                },
+            )
+        if url == social_publishers.YOUTUBE_ANALYTICS_URL:
+            dims = (params or {}).get("dimensions", "")
+            metrics = (params or {}).get("metrics", "")
+            if mode["yt_lag"]:
+                if "engagedViews" in metrics:
+                    return SimpleNamespace(status_code=400, json=lambda: {"error": {"message": "unsupported"}})
+                return SimpleNamespace(status_code=200, json=lambda: {"columnHeaders": [], "rows": []})
+            if not dims:
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "columnHeaders": [
+                            {"name": "views"},
+                            {"name": "engagedViews"},
+                            {"name": "estimatedMinutesWatched"},
+                            {"name": "averageViewDuration"},
+                            {"name": "averageViewPercentage"},
+                            {"name": "likes"},
+                            {"name": "comments"},
+                            {"name": "shares"},
+                            {"name": "subscribersGained"},
+                            {"name": "subscribersLost"},
+                        ],
+                        "rows": [[1000, 300, 18.5, 22, 74.0, 20, 2, 1, 5, 0]],
+                    },
+                )
+            if dims == "video":
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "columnHeaders": [
+                            {"name": "video"},
+                            {"name": "views"},
+                            {"name": "engagedViews"},
+                            {"name": "estimatedMinutesWatched"},
+                            {"name": "averageViewDuration"},
+                            {"name": "averageViewPercentage"},
+                            {"name": "likes"},
+                            {"name": "comments"},
+                            {"name": "shares"},
+                        ],
+                        "rows": [["yt_1", 1000, 250, 18.5, 22, 74.0, 20, 2, 1]],
+                    },
+                )
+            if dims == "insightTrafficSourceType":
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "columnHeaders": [{"name": "insightTrafficSourceType"}, {"name": "views"}, {"name": "estimatedMinutesWatched"}],
+                        "rows": [["YT_SHORTS", 950, 17.5]],
+                    },
+                )
+            if dims == "country":
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "columnHeaders": [
+                            {"name": "country"},
+                            {"name": "views"},
+                            {"name": "estimatedMinutesWatched"},
+                            {"name": "averageViewDuration"},
+                            {"name": "averageViewPercentage"},
+                        ],
+                        "rows": [
+                            ["US", 600, 11.0, 23, 76.0],
+                            ["GB", 200, 4.0, 21, 70.0],
+                            ["VN", 200, 3.5, 19, 65.0],
+                        ],
+                    },
+                )
+            if dims == "deviceType":
+                if "sort" in (params or {}):
+                    return SimpleNamespace(status_code=400, json=lambda: {"error": {"message": "sort unsupported"}})
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "columnHeaders": [{"name": "deviceType"}, {"name": "views"}, {"name": "estimatedMinutesWatched"}],
+                        "rows": [["TV", 300, 6.0], ["MOBILE", 700, 12.5]],
+                    },
+                )
+        if url == social_publishers.YOUTUBE_VIDEOS_URL:
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "items": [
+                        {
+                            "id": "yt_1",
+                            "snippet": {"title": "Ep 2", "publishedAt": "2026-12-17T16:30:00Z"},
+                            "statistics": {"viewCount": "120", "likeCount": "3", "commentCount": "0"},
+                            "status": {"privacyStatus": "public", "publishAt": ""},
+                            "contentDetails": {"duration": "PT24S"},
+                        }
+                    ]
+                },
+            )
+        if url.endswith("/pg3"):
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"id": "pg3", "name": "Dr Cleaner Page", "followers_count": 2, "fan_count": 2},
+            )
+        if url.endswith("/pg3/video_reels"):
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "data": [
+                        {
+                            "id": "fb_v1",
+                            "description": "Reel 1",
+                            "published": True,
+                            "likes": {"summary": {"total_count": 10}},
+                            "comments": {"summary": {"total_count": 1}},
+                        },
+                        {
+                            "id": "fb_v2",
+                            "description": "Reel 2",
+                            "published": True,
+                            "likes": {"summary": {"total_count": 4}},
+                            "comments": {"summary": {"total_count": 0}},
+                        },
+                    ]
+                },
+            )
+        if url.endswith("/pg3/videos"):
+            return SimpleNamespace(status_code=200, json=lambda: {"data": []})
+        if url.endswith("/fb_v1/video_insights") or url.endswith("/fb_v2/video_insights"):
+            requested = [m for m in str((params or {}).get("metric") or "").split(",") if m]
+            if url.endswith("/fb_v2/video_insights"):
+                fb_v2_calls.append(",".join(requested))
+            if "post_total_media_view_unique" in requested:
+                return SimpleNamespace(status_code=400, json=lambda: {"error": {"code": 100, "message": "Invalid metric"}})
+            vals = (
+                {
+                    "blue_reels_play_count": 1000,
+                    "fb_reels_replay_count": 150,
+                    "fb_reels_total_plays": 1150,
+                    "post_video_avg_time_watched": 5400,
+                    "post_video_view_time": 125000,
+                    "total_video_views": 420,
+                }
+                if url.endswith("/fb_v1/video_insights")
+                else {
+                    "blue_reels_play_count": 200,
+                    "fb_reels_replay_count": 20,
+                    "fb_reels_total_plays": 220,
+                    "post_video_avg_time_watched": 850,
+                    "post_video_view_time": 17000,
+                    "total_video_views": 100,
+                }
+            )
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "data": [{"name": k, "values": [{"value": vals[k]}]} for k in requested if k in vals]
+                },
+            )
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(social_publishers.requests, "get", fake_get)
+    res = social_publishers.get_social_analytics(days=28, platforms=["youtube", "facebook"], limit=10)
+
+    yt = res["youtube"]
+    assert yt["period_metrics"]["engaged_views"] == 300
+    assert yt["period_metrics"]["engaged_view_rate_pct"] == 30.0
+    assert yt["videos"][0]["engaged_views"] == 250
+    assert yt["videos"][0]["engaged_view_rate_pct"] == 25.0
+    assert yt["tier1_views_share_pct"] == 80.0
+    assert [(c["country"], c["views_share_pct"]) for c in yt["countries"]] == [
+        ("US", 60.0),
+        ("GB", 20.0),
+        ("VN", 20.0),
+    ]
+    assert [(d["device_type"], d["views_share_pct"]) for d in yt["devices"]] == [
+        ("MOBILE", 70.0),
+        ("TV", 30.0),
+    ]
+    assert yt["analytics_lag_pending"] is False
+
+    fb = res["facebook"]
+    assert len(fb_v2_calls) == 1
+    assert "post_total_media_view_unique" not in fb_v2_calls[0]
+    fb_by_id = {v["video_id"]: v for v in fb["videos"]}
+    assert fb_by_id["fb_v1"]["avg_watch_time_sec"] == 5.4
+    assert fb_by_id["fb_v1"]["total_watch_time_sec"] == 125.0
+    assert fb_by_id["fb_v1"]["views_3s"] == 420
+    assert fb_by_id["fb_v1"]["hold_3s_pct"] == 42.0
+    assert fb_by_id["fb_v1"]["replay_rate_pct"] == 15.0
+    assert fb_by_id["fb_v2"]["avg_watch_time_sec"] == 0.85
+    assert fb_by_id["fb_v2"]["hold_3s_pct"] == 50.0
+    assert fb["summary_totals"]["avg_watch_time_sec"] == 4.64
+    assert fb["summary_totals"]["views_3s"] == 520
+
+    # When engagedViews returns 400 and Analytics API has no rows yet while live views exist -> lag flag true.
+    mode["yt_lag"] = True
+    social_publishers.clear_analytics_cache()
+    res_lag = social_publishers.get_social_analytics(days=28, platforms=["youtube"], limit=10)
+    assert res_lag["youtube"]["analytics_warning"] == ""
+    assert res_lag["youtube"]["analytics_lag_pending"] is True

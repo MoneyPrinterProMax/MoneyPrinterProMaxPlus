@@ -94,10 +94,16 @@ function normalizeYoutubeVideo(v: YoutubeAnalyticsVideo): UnifiedAnalyticsRow {
   const publishedAtIso = String(v.published_at || "");
   const primaryViews = v.views_period ?? v.views_total ?? 0;
   const avgPct = v.average_view_percentage;
+  const engagedRate = v.engaged_view_rate_pct ?? 0;
   const watchMin = v.estimated_minutes_watched;
   let secondaryMetricText = "-";
   if (avgPct !== undefined && avgPct > 0) {
-    secondaryMetricText = `${Math.round(avgPct * 10) / 10}%`;
+    secondaryMetricText =
+      engagedRate > 0
+        ? `${formatFloat(avgPct, "%")} · giữ ${formatFloat(engagedRate, "%")}`
+        : formatFloat(avgPct, "%");
+  } else if (engagedRate > 0) {
+    secondaryMetricText = `Giữ ${formatFloat(engagedRate, "%")}`;
   } else if (watchMin !== undefined && watchMin > 0) {
     secondaryMetricText = `${formatFloat(watchMin)}p`;
   }
@@ -134,11 +140,21 @@ function normalizeFacebookVideo(v: FacebookAnalyticsVideo): UnifiedAnalyticsRow 
   const publishedAtIso = String(v.created_time || "");
   const plays = m.blue_reels_play_count ?? m.fb_reels_total_plays ?? v.views_count ?? 0;
   const replays = m.fb_reels_replay_count ?? 0;
-  const avgWatchMs = m.post_video_avg_time_watched ?? 0;
+  const avgWatchSec =
+    (v.avg_watch_time_sec ?? 0) > 0
+      ? (v.avg_watch_time_sec ?? 0)
+      : (m.post_video_avg_time_watched ?? 0) > 0
+        ? (m.post_video_avg_time_watched ?? 0) / 1000
+        : 0;
   let secondaryMetricText = "-";
-  if (avgWatchMs > 0) {
-    const avgSec = avgWatchMs > 1000 ? avgWatchMs / 1000 : avgWatchMs;
-    secondaryMetricText = `${Math.round(avgSec)}s TB`;
+  if (avgWatchSec > 0) {
+    const parts = [formatFloat(avgWatchSec, "s TB")];
+    if ((v.hold_3s_pct ?? 0) > 0) {
+      parts.push(`3s ${formatFloat(v.hold_3s_pct, "%")}`);
+    } else if (replays > 0) {
+      parts.push(`${formatInt(replays)} phát lại`);
+    }
+    secondaryMetricText = parts.join(" · ");
   } else if (replays > 0) {
     secondaryMetricText = `${formatInt(replays)} phát lại`;
   }
@@ -375,6 +391,17 @@ export function SocialAnalyticsPanel({
                           ? `Thích ${formatInt(ytPeriod?.likes)} · Bình luận ${formatInt(ytPeriod?.comments)} · Chia sẻ ${formatInt(ytPeriod?.shares)}`
                           : `Tổng video: ${formatInt(ytTotals?.videos)}`}
                       </span>
+                      {(yt?.countries?.length ?? 0) > 0 && (
+                        <span className="truncate tabular-nums">
+                          {(yt?.countries ?? [])
+                            .slice(0, 3)
+                            .map((c) => `${c.country} ${formatFloat(c.views_share_pct, "%")}`)
+                            .join(" · ")}
+                          {(yt?.tier1_views_share_pct ?? 0) > 0
+                            ? ` · Tier-1 ${formatFloat(yt?.tier1_views_share_pct, "%")}`
+                            : ""}
+                        </span>
+                      )}
                       {(yt?.traffic_sources?.length ?? 0) > 0 && (
                         <span className="truncate">
                           {(yt?.traffic_sources ?? [])
@@ -432,8 +459,12 @@ export function SocialAnalyticsPanel({
                       </div>
                       <div className="text-meta text-muted-foreground">
                         {ytHasPeriod
-                          ? `${Math.round(ytPeriod?.average_view_duration_sec ?? 0)}s`
-                          : "-"}
+                          ? (ytPeriod?.engaged_view_rate_pct ?? 0) > 0
+                            ? `${Math.round(ytPeriod?.average_view_duration_sec ?? 0)}s · giữ ${formatFloat(ytPeriod?.engaged_view_rate_pct, "%")}`
+                            : `${Math.round(ytPeriod?.average_view_duration_sec ?? 0)}s`
+                          : yt?.analytics_lag_pending
+                            ? "Chờ 24-48h"
+                            : "-"}
                       </div>
                     </div>
                   </div>
@@ -493,13 +524,41 @@ export function SocialAnalyticsPanel({
                       </div>
                     </div>
                     <div className="rounded-ctrl-sm border border-border bg-muted/40 px-2.5 py-2">
-                      <div className="text-meta text-muted-foreground">Tiếp cận</div>
-                      <div className="mt-0.5 text-section font-semibold text-foreground">
-                        {formatInt(fbSum?.reach)}
-                      </div>
-                      <div className="text-meta text-muted-foreground">
-                        {formatInt(fb?.videos?.length ?? 0)} bài
-                      </div>
+                      {(fbSum?.reach ?? 0) > 0 ? (
+                        <>
+                          <div className="text-meta text-muted-foreground">Tiếp cận</div>
+                          <div className="mt-0.5 text-section font-semibold text-foreground">
+                            {formatInt(fbSum?.reach)}
+                          </div>
+                          <div className="text-meta text-muted-foreground">
+                            {(fbSum?.avg_watch_time_sec ?? 0) > 0
+                              ? `Xem TB ${formatFloat(fbSum?.avg_watch_time_sec, "s")}`
+                              : `${formatInt(fb?.videos?.length ?? 0)} bài`}
+                          </div>
+                        </>
+                      ) : (fbSum?.avg_watch_time_sec ?? 0) > 0 ? (
+                        <>
+                          <div className="text-meta text-muted-foreground">Xem TB</div>
+                          <div className="mt-0.5 text-section font-semibold text-foreground">
+                            {formatFloat(fbSum?.avg_watch_time_sec, "s")}
+                          </div>
+                          <div className="text-meta text-muted-foreground">
+                            {(fbSum?.views_3s ?? 0) > 0
+                              ? `3s: ${formatInt(fbSum?.views_3s)}`
+                              : `${formatInt(fb?.videos?.length ?? 0)} bài`}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="text-meta text-muted-foreground">Tiếp cận</div>
+                          <div className="mt-0.5 text-section font-semibold text-foreground">
+                            {formatInt(fbSum?.reach)}
+                          </div>
+                          <div className="text-meta text-muted-foreground">
+                            {formatInt(fb?.videos?.length ?? 0)} bài
+                          </div>
+                        </>
+                      )}
                     </div>
                     <div className="rounded-ctrl-sm border border-border bg-muted/40 px-2.5 py-2">
                       <div className="text-meta text-muted-foreground">Tương tác</div>

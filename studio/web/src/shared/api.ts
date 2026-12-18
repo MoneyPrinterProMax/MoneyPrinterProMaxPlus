@@ -622,6 +622,8 @@ export interface YoutubeAnalyticsChannelTotals {
 
 export interface YoutubeAnalyticsPeriodMetrics {
   views?: number;
+  engaged_views?: number;
+  engaged_view_rate_pct?: number;
   estimated_minutes_watched?: number;
   average_view_duration_sec?: number;
   average_view_percentage?: number;
@@ -638,6 +640,22 @@ export interface YoutubeTrafficSourceItem {
   estimated_minutes_watched: number;
 }
 
+export interface YoutubeCountryItem {
+  country: string;
+  views: number;
+  estimated_minutes_watched: number;
+  average_view_duration_sec: number;
+  average_view_percentage: number;
+  views_share_pct: number;
+}
+
+export interface YoutubeDeviceItem {
+  device_type: string;
+  views: number;
+  estimated_minutes_watched: number;
+  views_share_pct: number;
+}
+
 export interface YoutubeAnalyticsVideo {
   video_id: string;
   url: string;
@@ -652,6 +670,8 @@ export interface YoutubeAnalyticsVideo {
   likes_total?: number;
   comments_total?: number;
   views_period?: number;
+  engaged_views?: number;
+  engaged_view_rate_pct?: number;
   estimated_minutes_watched?: number;
   average_view_duration_sec?: number;
   average_view_percentage?: number;
@@ -670,6 +690,10 @@ export interface YoutubeAnalyticsSection {
   channel_totals?: YoutubeAnalyticsChannelTotals;
   period_metrics?: YoutubeAnalyticsPeriodMetrics;
   traffic_sources?: YoutubeTrafficSourceItem[];
+  countries?: YoutubeCountryItem[];
+  devices?: YoutubeDeviceItem[];
+  tier1_views_share_pct?: number;
+  analytics_lag_pending?: boolean;
   videos?: YoutubeAnalyticsVideo[];
   analytics_warning?: string;
 }
@@ -683,6 +707,8 @@ export interface FacebookSummaryTotals {
   plays?: number;
   replays?: number;
   reach?: number;
+  avg_watch_time_sec?: number;
+  views_3s?: number;
   likes?: number;
   comments?: number;
   published_count?: number;
@@ -702,6 +728,12 @@ export interface FacebookAnalyticsVideo {
   views_count?: number;
   likes_count?: number;
   comments_count?: number;
+  avg_watch_time_sec?: number;
+  total_watch_time_sec?: number;
+  views_3s?: number;
+  hold_3s_pct?: number;
+  replay_rate_pct?: number;
+  reach?: number;
   metrics?: Record<string, number>;
   task_id?: string;
   timeline_id?: string;
