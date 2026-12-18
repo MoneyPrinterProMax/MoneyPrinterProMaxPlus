@@ -754,32 +754,6 @@ def test_per_ip_login_lockout_and_rightmost_xff(audit_env):
     auth_router._clear_user_throttle_entries(_ADMIN_USER)
 
 
-def test_thumbnail_video_frame_extract_signature(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from studio.backend import continuity
-
-    fake_video = tmp_path / "scene.mp4"
-    fake_video.write_bytes(b"fake")
-    captured: list[dict[str, Any]] = []
-
-    monkeypatch.setattr(continuity, "probe_media_file", lambda _p: {"duration": 5.0})
-
-    def _fake_extract(_src: Path, dest: Path, **kwargs: Any) -> bool:
-        captured.append(kwargs)
-        buf = io.BytesIO()
-        Image.new("RGB", (16, 16), (10, 20, 30)).save(buf, format="JPEG")
-        dest.write_bytes(buf.getvalue())
-        return True
-
-    monkeypatch.setattr(continuity, "extract_video_frame", _fake_extract)
-
-    raw_first, mime_first = export_bundle._path_to_image_bytes(fake_video, frame="first")
-    raw_last, mime_last = export_bundle._path_to_image_bytes(fake_video, frame="last")
-    assert mime_first == "image/jpeg" and raw_first
-    assert mime_last == "image/jpeg" and raw_last
-    assert captured[0]["seek_sec"] == 0.0 and captured[0]["try_sseof"] is False
-    assert abs(captured[1]["seek_sec"] - 4.88) < 1e-6 and captured[1]["try_sseof"] is True
-
-
 def test_mcp_thumbnail_upload_and_session_owner_isolation(audit_env, tmp_path: Path):
     import asyncio
 

@@ -11,6 +11,7 @@ import {
   Plus,
   Search,
   Trash2,
+  Upload,
   User,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -39,6 +40,7 @@ import {
 import { toast } from "../../shared/toastStore";
 import { ingredientDownloadFilename, ingredientDownloadUrl } from "../canvas/flowInstructions";
 import { IngredientDialog } from "./IngredientDialog";
+import { MaterialUploadDialog } from "./MaterialUploadDialog";
 
 interface IngredientsPageProps {
   activeProject: StudioProject | null;
@@ -69,6 +71,7 @@ export function IngredientsPage({
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
   const [searchText, setSearchText] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
   const [editing, setEditing] = useState<StudioIngredient | null>(null);
   const [previewState, setPreviewState] = useState<{
     ingredient: StudioIngredient;
@@ -207,17 +210,27 @@ export function IngredientsPage({
         <h1 className="m-0 text-page font-semibold tracking-[-0.015em] text-foreground">
           {VI.tabIngredients}
         </h1>
-        <AppButton
-          variant="primary"
-          size="sm"
-          iconLeft={<Plus className="size-3.5" />}
-          onClick={() => {
-            setEditing(null);
-            setDialogOpen(true);
-          }}
-        >
-          {VI.addIngredientBtn}
-        </AppButton>
+        <div className="flex items-center gap-1.5">
+          <AppButton
+            variant="outline"
+            size="sm"
+            iconLeft={<Upload className="size-3.5" />}
+            onClick={() => setUploadOpen(true)}
+          >
+            Tải tư liệu
+          </AppButton>
+          <AppButton
+            variant="primary"
+            size="sm"
+            iconLeft={<Plus className="size-3.5" />}
+            onClick={() => {
+              setEditing(null);
+              setDialogOpen(true);
+            }}
+          >
+            {VI.addIngredientBtn}
+          </AppButton>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -503,6 +516,18 @@ export function IngredientsPage({
         catalogs={catalogs}
         onClose={() => setDialogOpen(false)}
         onSaved={refreshStore}
+      />
+
+      <MaterialUploadDialog
+        open={uploadOpen}
+        activeProjectId={activeProject?.id ?? "default"}
+        onClose={() => setUploadOpen(false)}
+        onUploaded={(kind) => {
+          void queryClient.invalidateQueries({ queryKey: ["local-materials-ing-dialog"] });
+          if (kind === "bgm") {
+            void queryClient.invalidateQueries({ queryKey: ["studio-catalogs"] });
+          }
+        }}
       />
     </div>
   );

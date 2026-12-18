@@ -1,18 +1,18 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookmarkPlus, Upload } from "lucide-react";
 import { useState } from "react";
-import { AppButton } from "../../../components/ui/AppButton";
-import { AppDialog } from "../../../components/ui/AppDialog";
-import { AppTabs } from "../../../components/ui/AppTabs";
+import { AppButton } from "../../components/ui/AppButton";
+import { AppDialog } from "../../components/ui/AppDialog";
+import { AppTabs } from "../../components/ui/AppTabs";
 import {
   fetchCatalogs,
   fetchLocalMaterials,
   promoteMaterialToIngredient,
   uploadBgmFile,
   uploadMaterialFile,
-} from "../../../shared/api";
-import { VI } from "../../../shared/i18n";
-import { toast } from "../../../shared/toastStore";
+} from "../../shared/api";
+import { VI } from "../../shared/i18n";
+import { toast } from "../../shared/toastStore";
 
 interface MaterialUploadDialogProps {
   open: boolean;

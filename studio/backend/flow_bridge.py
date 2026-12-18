@@ -949,6 +949,7 @@ def generate_flow_storyboard(
     auto_synthesize_tts: bool = True,
 ) -> dict[str, Any]:
     """Compile an idea or agent-authored scenes into Google Flow slots + measured Vietnamese TTS beats."""
+    started_mono = time.monotonic()
     with timeline_store._timeline_lock(timeline_id):
         tl = timeline_store._read_timeline_locked(timeline_id)
 
@@ -1158,12 +1159,24 @@ def generate_flow_storyboard(
         timeline_store._write_timeline_locked(timeline_id, tl)
         write_flow_shotlist_markdown(tl, inbox_dir)
 
-    return sync_flow_inbox(
+    synced = sync_flow_inbox(
         timeline_id,
         pace_mode="smart_fit",
         auto_harmonize=True,
         auto_synthesize_tts=can_synth,
     )
+    if (time.monotonic() - started_mono) >= 3.0:
+        from studio.backend import web_push
+
+        done_tl = synced.get("timeline") or tl
+        web_push.notify_action_event_async(
+            "flow_storyboard_tts",
+            title="Đã xong phân cảnh & TTS",
+            body=f"{done_tl.get('name') or 'video'} ({len(built_slots)} cảnh)",
+            url=f"/?tab=projects&project={done_tl.get('project_id') or 'default'}&video={timeline_id}",
+            tag=f"storyboard-{timeline_id}",
+        )
+    return synced
 
 
 def _pick_preferred_take(candidates: list[Path], selected_name: str = "") -> Path:
@@ -1723,224 +1736,3 @@ def swap_flow_slot_take(
         auto_harmonize=True,
         auto_synthesize_tts=auto_synthesize_tts,
     )
-
-
-def chat_flow_director(
-    timeline_id: str,
-    *,
-    message: str,
-    auto_spawn: bool = False,
-    auto_synthesize_tts: bool = True,
-) -> dict[str, Any]:
-    """Discuss/refine video idea with AI director using Project DNA and return proposed Scene Nodes."""
-    clean_msg = str(message or "").strip()
-    if not clean_msg:
-        raise StudioHttpError(400, "Vui lòng nhập nội dung trao đổi", "EMPTY_CHAT_MESSAGE")
-
-    with timeline_store._timeline_lock(timeline_id):
-        tl = timeline_store._read_timeline_locked(timeline_id)
-
-    proj_payload = project_store.list_projects_payload()
-    proj = next((p for p in proj_payload["projects"] if p["id"] == tl["project_id"]), None)
-    if proj is None:
-        proj = proj_payload["projects"][0]
-
-    target_dur = int(tl.get("target_duration_sec") or proj.get("target_duration_sec") or 60)
-    resolved_ing_ids = _resolve_flow_ingredient_ids(tl, proj)
-    compiled = project_store.compile_project_plan(
-        proj["id"],
-        video_subject=clean_msg,
-        video_script=clean_msg,
-        ingredient_ids=resolved_ing_ids,
-        amount=6,
-    )
-    silent_mode = _is_silent_voice_project(proj, compiled, str(tl.get("flow_voice_name") or ""))
-
-    is_shopee_kol = not silent_mode and str(proj.get("template_id") or "") == "shopee_ai_kol"
-    count_match = _SCENE_COUNT_RE.search(fold_vi_ascii(clean_msg))
-    if count_match:
-        scene_count = max(2, min(16, int(count_match.group(1))))
-    elif len(tl.get("flow_slots") or []) >= 2:
-        scene_count = len(tl["flow_slots"])
-    elif silent_mode and target_dur >= 22:
-        scene_count = 8
-    elif is_shopee_kol:
-        scene_count = 4
-    else:
-        scene_count = max(2, min(14, round(target_dur / 6.5)))
-
-    if scene_count != 6:
-        compiled = project_store.compile_project_plan(
-            proj["id"],
-            video_subject=clean_msg,
-            video_script=clean_msg,
-            ingredient_ids=resolved_ing_ids,
-            amount=scene_count,
-        )
-
-    anchor_summary = "\n".join(
-        f"- @{ing['tag']} ({ing['name']}, {ing['kind']}): {ing.get('anchor_prompt') or '; '.join(ing.get('facts') or [])}"
-        for ing in compiled.get("ingredients") or []
-    )
-    history_lines = "\n".join(
-        f"{'User' if m['role'] == 'user' else 'Director'}: {m['content'][:400]}"
-        for m in (tl.get("flow_chat_messages") or [])[-6:]
-    )
-    current_scenes = "\n".join(
-        f"- S{int(s['slot_index']):02d} ({s['title_vi']}): VO={s.get('voiceover_vi', '')}"
-        for s in (tl.get("flow_slots") or [])
-    )
-
-    existing_episodes = _list_existing_project_episodes(proj["id"], exclude_timeline_id=timeline_id)
-    ep_section = (
-        f"Existing Episodes in Project (MUST rotate setting, cleaning order, and target clean outcome):\n{existing_episodes}\n"
-        if existing_episodes
-        else ""
-    )
-    scene_schema_rule = (
-        f"- scenes: JSON array of {scene_count} objects with keys: slot_index (1..N), title_vi, voiceover_vi (MUST ALWAYS BE \"\" empty string - NO human speech/talking/narration), flow_mode ('ingredients'|'frame_relay'|'scene_break'), camera_motion ('static locked tripod' | 'macro close-up first stroke' | 'ultra-slow macro close-up glide' | 'static locked tripod hyper-timelapse'), target_speed, target_playback_sec, recommended_flow_seconds, veo_prompt_en (reference @<tag> directly; end with 'no text, no subtitles, no watermarks'). "
-        f"{_SILENT_TIMELAPSE_BOOKEND_RULE} "
-        f"Rotate 3 axes across every episode so each video has a FRESH location setting, SHUFFLED cleaning order, and DIFFERENT clean goal from Existing Episodes.\n"
-        if silent_mode
-        else (
-            f"- scenes: JSON array of {scene_count} objects with keys: slot_index (1..N), title_vi, voiceover_vi, flow_mode ('ingredients'|'frame_relay'|'scene_break'), camera_motion, target_speed, target_playback_sec, recommended_flow_seconds, veo_prompt_en (reference active @<tag> tokens directly, max 3 per scene, end with 'no text, no subtitles, no watermarks'). {_SHOPEE_AI_KOL_RULE}\n"
-            if is_shopee_kol
-            else f"- scenes: JSON array of {scene_count} objects with keys: slot_index (1..N), title_vi, voiceover_vi (10-18 natural spoken Vietnamese words), flow_mode ('ingredients'|'frame_relay'|'scene_break'), camera_motion, target_speed, recommended_flow_seconds, veo_prompt_en (Assume Google Flow Project Instructions already lock global visual style and each @tag identity, and Google Flow Ingredients are named identically to each tag (max 3 @tag refs per scene). Reference active ingredients directly by exact @<tag> token (e.g. @nha_hoang), focus veo_prompt_en concisely on shot framing, subject action, camera motion, lighting, and end with 'no text, no subtitles, no watermarks').\n"
-        )
-    )
-
-    llm_result: dict[str, Any] | None = None
-    if _has_configured_llm():
-        director_prompt = (
-            "You are a concise, practical Vietnamese Creative Video Director inside a Google Flow node canvas.\n"
-            f"Project DNA: name='{proj.get('name', '')}', theme='{proj.get('description', '')}', "
-            f"aspect='{tl.get('aspect', '9:16')}', resolution='{tl.get('resolution', '1080p')}', "
-            f"target_duration=~{target_dur}s.\n"
-            f"Visual Style: {proj.get('visual_style_prompt') or 'Photorealistic natural lighting'}\n"
-            f"Project Instructions: {proj.get('flow_instructions') or 'Use Visual Style & Locked Ingredients'}\n"
-            f"{ep_section}"
-            f"Locked Cast/Props:\n{anchor_summary or '- None specified'}\n"
-            f"Current Scenes:\n{current_scenes or '- None yet'}\n"
-            f"Recent Chat:\n{history_lines or '- New session'}\n"
-            f"Latest User Message: {clean_msg}\n\n"
-            "Output ONLY valid JSON with keys:\n"
-            "- reply_vi: friendly direct Vietnamese response (2-4 short sentences reviewing/refining scenes and suggesting 1 follow-up option if helpful).\n"
-            "- idea_summary: concise 1-line Vietnamese episode premise.\n"
-            f"{scene_schema_rule}"
-        )
-        try:
-            raw = llm_service._generate_response(
-                prompt=director_prompt, request_timeout=45.0, max_retries=1
-            )
-            parsed_obj = _extract_json_object(raw)
-            if isinstance(parsed_obj, dict) and isinstance(parsed_obj.get("scenes"), list) and parsed_obj["scenes"]:
-                llm_result = parsed_obj
-        except Exception:
-            llm_result = None
-
-    visual_ing = next(
-        (
-            ing
-            for ing in (compiled.get("ingredients") or [])
-            if ing.get("kind") in {"character", "location", "product"}
-        ),
-        None,
-    )
-    default_anchor_id = str(visual_ing["id"]) if visual_ing else ""
-    default_tags = [str(ing["tag"]) for ing in (compiled.get("ingredients") or []) if ing.get("tag")]
-
-    if llm_result:
-        reply_vi = str(llm_result.get("reply_vi") or "").strip()
-        idea_summary = str(llm_result.get("idea_summary") or clean_msg).strip()[:1000]
-        raw_scenes = [row for row in llm_result["scenes"] if isinstance(row, dict)]
-    else:
-        raw_scenes = _deterministic_flow_slots(
-            idea=clean_msg,
-            scene_count=scene_count,
-            aspect=tl["aspect"],
-            project=proj,
-            compiled_plan=compiled,
-            silent_mode=silent_mode,
-        )
-        idea_summary = clean_msg[:1000]
-        scene_preview = "\n".join(
-            f"- S{idx + 1:02d}: {row['title_vi']} ({row['target_speed']:.1f}x · không thoại)"
-            if silent_mode and row.get("target_speed") is not None
-            else (f"- S{idx + 1:02d}: {row['title_vi']}" + (f" - {row['voiceover_vi']}" if row.get("voiceover_vi") else ""))
-            for idx, row in enumerate(raw_scenes[:6])
-        )
-        extra_note = f"\n(+{len(raw_scenes) - 6} cảnh)" if len(raw_scenes) > 6 else ""
-        reply_vi = (
-            f"Đã phác thảo {len(raw_scenes)} cảnh (~{target_dur}s · {tl['aspect']}):\n"
-            f"{scene_preview}{extra_note}"
-        )
-
-    proposed_slots = [
-        timeline_store._normalize_flow_slot(
-            {
-                "slot_index": row.get("slot_index") or (idx + 1),
-                "title_vi": row.get("title_vi") or f"Cảnh {idx + 1}",
-                "slug_filename": slugify_vi_filename(idx + 1, str(row.get("title_vi") or f"canh_{idx + 1}")),
-                "voiceover_vi": "" if silent_mode else (row.get("voiceover_vi") or ""),
-                "veo_prompt_en": row.get("veo_prompt_en") or "",
-                "flow_mode": row.get("flow_mode") or ("ingredients" if idx == 0 else "frame_relay"),
-                "camera_motion": row.get("camera_motion") or _CAMERA_MOTIONS[idx % len(_CAMERA_MOTIONS)],
-                "anchor_ingredient_id": row.get("anchor_ingredient_id") or default_anchor_id,
-                "start_asset_id": row.get("start_asset_id") or "",
-                "end_asset_id": row.get("end_asset_id") or "",
-                "ingredient_tags": row.get("ingredient_tags") or default_tags,
-                "target_speed": row.get("target_speed"),
-                "target_playback_sec": row.get("target_playback_sec"),
-                "recommended_flow_seconds": row.get("recommended_flow_seconds") or 5,
-            },
-            idx,
-        )
-        for idx, row in enumerate(raw_scenes)
-    ]
-
-    now = time.time()
-    user_msg = timeline_store._normalize_chat_message(
-        {"role": "user", "content": clean_msg, "created_at": now}, 0
-    )
-    assistant_msg = timeline_store._normalize_chat_message(
-        {
-            "role": "assistant",
-            "content": reply_vi or f"Đã lên xong {len(proposed_slots)} cảnh đề xuất.",
-            "idea_summary": idea_summary,
-            "proposed_slots": proposed_slots,
-            "created_at": now + 0.01,
-        },
-        1,
-    )
-
-    with timeline_store._timeline_lock(timeline_id):
-        tl = timeline_store._read_timeline_locked(timeline_id)
-        msgs = list(tl.get("flow_chat_messages") or [])
-        msgs.extend([user_msg, assistant_msg])
-        tl["flow_chat_messages"] = msgs[-40:]
-        if not tl.get("flow_idea"):
-            tl["flow_idea"] = idea_summary
-        tl["updated_at"] = time.time()
-        timeline_store._write_timeline_locked(timeline_id, tl)
-
-    if auto_spawn:
-        spawned = generate_flow_storyboard(
-            timeline_id,
-            idea=idea_summary,
-            scene_count=len(proposed_slots),
-            slots_override=proposed_slots,
-            auto_synthesize_tts=auto_synthesize_tts,
-        )
-        return {
-            "timeline": spawned["timeline"],
-            "reply_message": assistant_msg,
-            "proposed_slots": proposed_slots,
-            "spawned": True,
-        }
-
-    return {
-        "timeline": timeline_store.get_timeline(timeline_id, run_audit=True),
-        "reply_message": assistant_msg,
-        "proposed_slots": proposed_slots,
-        "spawned": False,
-    }

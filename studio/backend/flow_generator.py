@@ -953,6 +953,33 @@ def start_flow_generation(
             with _JOBS_LOCK:
                 if _ACTIVE_JOBS.get(timeline_id) is cancel_event:
                     _ACTIVE_JOBS.pop(timeline_id, None)
+            if not cancel_event.is_set():
+                try:
+                    from studio.backend import web_push
+
+                    done_tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+                    target_lookup = set(target_indices)
+                    done_slots = [
+                        s
+                        for s in (done_tl.get("flow_slots") or [])
+                        if int(s.get("slot_index") or 0) in target_lookup
+                    ]
+                    matched = sum(
+                        1 for s in done_slots if s.get("status") in {"matched", "duration_short"}
+                    )
+                    failed = sum(1 for s in done_slots if s.get("status") == "error")
+                    tl_name = str(done_tl.get("name") or "video")
+                    proj_id = str(done_tl.get("project_id") or "default")
+                    web_push.notify_action_event_async(
+                        "flow_scene_generate",
+                        title="Đã xong sinh cảnh AI" if failed == 0 else "Sinh cảnh AI hoàn tất một phần",
+                        body=f"{tl_name}: {matched}/{len(target_indices)} cảnh"
+                        + (f" ({failed} lỗi)" if failed else ""),
+                        url=f"/?tab=projects&project={proj_id}&video={timeline_id}",
+                        tag=f"flow-gen-{timeline_id}",
+                    )
+                except Exception:
+                    pass
 
     if wait:
         _run_job()

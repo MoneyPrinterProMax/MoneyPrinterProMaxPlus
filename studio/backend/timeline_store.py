@@ -1186,6 +1186,21 @@ def synthesize_timeline_beats(
     return get_timeline(timeline_id, run_audit=True)
 
 
+def set_timeline_last_task(timeline_id: str, task_id: str) -> None:
+    """Persist the currently running or latest final render task_id so reloads re-attach."""
+    clean_tid = str(task_id or "").strip()[:128]
+    if not clean_tid:
+        return
+    with _timeline_lock(timeline_id):
+        try:
+            tl = _read_timeline_locked(timeline_id)
+        except StudioHttpError:
+            return
+        tl["last_task_id"] = clean_tid
+        tl["updated_at"] = time.time()
+        _write_timeline_locked(timeline_id, tl)
+
+
 def record_timeline_render_result(
     timeline_id: str,
     *,

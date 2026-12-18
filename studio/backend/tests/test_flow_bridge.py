@@ -386,25 +386,20 @@ def test_project_dna_chat_per_slot_upload_and_chained_vs_parallel_generation(
     assert empty_err.status_code == 400
     assert empty_err.json()["code"] == "EMPTY_FLOW_SLOTS"
 
-    # 3. Chat back-and-forth with AI Director -> draft 3 scenes -> spawn nodes.
-    chat1 = client.post(
+    # 3. Verify removed flow/chat route returns 404/405, then spawn 2 scenes via /flow/storyboard.
+    removed_chat = client.post(
         f"/api/studio/timelines/{tid}/flow/chat",
         headers=HEADERS,
-        json={"message": "Lên 3 cảnh dọn cổng biệt thự Đà Lạt", "auto_spawn": False, "auto_synthesize_tts": False},
+        json={"message": "Lên 3 cảnh dọn cổng biệt thự Đà Lạt"},
     )
-    assert chat1.status_code == 200
-    c1_data = chat1.json()
-    assert len(c1_data["proposed_slots"]) == 3
-    assert len(c1_data["timeline"]["flow_chat_messages"]) == 2
-    assert c1_data["spawned"] is False
+    assert removed_chat.status_code in (404, 405)
 
     chat2 = client.post(
-        f"/api/studio/timelines/{tid}/flow/chat",
+        f"/api/studio/timelines/{tid}/flow/storyboard",
         headers=HEADERS,
-        json={"message": "Chốt 2 cảnh thôi và spawn luôn", "auto_spawn": True, "auto_synthesize_tts": False},
+        json={"idea": "Dọn cổng biệt thự Đà Lạt", "scene_count": 2, "auto_synthesize_tts": False},
     )
     assert chat2.status_code == 200
-    assert chat2.json()["spawned"] is True
     assert len(chat2.json()["timeline"]["flow_slots"]) == 2
 
     manual_err = client.post(
@@ -515,13 +510,13 @@ def test_project_dna_chat_per_slot_upload_and_chained_vs_parallel_generation(
     assert patch_ing.status_code == 200
     assert patch_ing.json()["timeline"]["flow_ingredient_ids"] == [ing_id]
 
-    chat_with_ing = client.post(
-        f"/api/studio/timelines/{tid}/flow/chat",
+    sb_with_ing = client.post(
+        f"/api/studio/timelines/{tid}/flow/storyboard",
         headers=HEADERS,
-        json={"message": "Lên 2 cảnh quay mặt tiền", "auto_spawn": True, "auto_synthesize_tts": False},
+        json={"idea": "Quay mặt tiền", "scene_count": 2, "auto_synthesize_tts": False},
     )
-    assert chat_with_ing.status_code == 200
-    slots_with_ing = chat_with_ing.json()["timeline"]["flow_slots"]
+    assert sb_with_ing.status_code == 200
+    slots_with_ing = sb_with_ing.json()["timeline"]["flow_slots"]
     assert "bietthu" in slots_with_ing[0]["ingredient_tags"]
 
     patch_empty = client.patch(
@@ -685,12 +680,11 @@ def test_silent_timelapse_8_scene_slow_macro_bookends(
         json={"project_id": proj["id"], "name": "Tập 3 - Hiên Gỗ", "aspect": "9:16"},
     ).json()["timeline"]
 
-    # Deterministic 8-scene generation via AI Director chat (when no LLM key is set)
-    # should default to 8 scenes and create slow wide + slow macro close-up bookends.
+    # Deterministic 8-scene generation via storyboard endpoint (when no LLM key is set).
     chat_res = client.post(
-        f"/api/studio/timelines/{tl['id']}/flow/chat",
+        f"/api/studio/timelines/{tl['id']}/flow/storyboard",
         headers=HEADERS,
-        json={"message": "Lên kịch bản dọn hiên gỗ rừng thông", "auto_spawn": True, "auto_synthesize_tts": False},
+        json={"idea": "Dọn hiên gỗ rừng thông", "scene_count": 8, "auto_synthesize_tts": False},
     )
     assert chat_res.status_code == 200
     slots = chat_res.json()["timeline"]["flow_slots"]
@@ -996,9 +990,9 @@ def test_viral_8_scene_template_auto_flash_hook_and_trimmed_timings(
     assert tl["flash_hook_sec"] == 0.0
 
     chat_res = client.post(
-        f"/api/studio/timelines/{tid}/flow/chat",
+        f"/api/studio/timelines/{tid}/flow/storyboard",
         headers=HEADERS,
-        json={"message": "Lên kịch bản dọn sân gạch cổ bỏ hoang", "auto_spawn": True, "auto_synthesize_tts": False},
+        json={"idea": "Dọn sân gạch cổ bỏ hoang", "scene_count": 8, "auto_synthesize_tts": False},
     )
     assert chat_res.status_code == 200
     slots = chat_res.json()["timeline"]["flow_slots"]
@@ -1104,11 +1098,11 @@ def test_shopee_ai_kol_template_4_scene_hybrid_and_safe_subtitle_y(
     assert tl["subtitle_style"]["font_size"] == 56
 
     chat_res = client.post(
-        f"/api/studio/timelines/{tid}/flow/chat",
+        f"/api/studio/timelines/{tid}/flow/storyboard",
         headers=HEADERS,
         json={
-            "message": "Set blazer cộc tay phối chân váy chữ A che bụng dưới đi làm",
-            "auto_spawn": True,
+            "idea": "Set blazer cộc tay phối chân váy chữ A che bụng dưới đi làm",
+            "scene_count": 4,
             "auto_synthesize_tts": False,
         },
     )

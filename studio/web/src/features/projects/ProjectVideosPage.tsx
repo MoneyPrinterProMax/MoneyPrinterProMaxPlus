@@ -12,7 +12,6 @@ import {
   Plus,
   Settings,
   Share2,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -55,7 +54,6 @@ interface ProjectVideosPageProps {
   onBackToProjects: () => void;
   onOpenTimeline: (timelineId: string) => void;
   onEditProject: () => void;
-  onOpenQuickStudio?: () => void;
   onOpenSocialSettings: () => void;
 }
 
@@ -219,7 +217,6 @@ export function ProjectVideosPage({
   onBackToProjects,
   onOpenTimeline,
   onEditProject,
-  onOpenQuickStudio,
   onOpenSocialSettings,
 }: ProjectVideosPageProps) {
   const queryClient = useQueryClient();
@@ -488,18 +485,6 @@ export function ProjectVideosPage({
               { key: "published", label: "Đã đăng" },
             ]}
           />
-
-          {onOpenQuickStudio && (
-            <AppButton
-              size="sm"
-              variant="outline"
-              iconLeft={<Sparkles className="size-3.5" />}
-              onClick={onOpenQuickStudio}
-            >
-              <span className="hidden sm:inline">Stock · Phụ đề</span>
-              <span className="sm:hidden">Stock</span>
-            </AppButton>
-          )}
         </div>
 
         <div className="order-2 flex shrink-0 items-center gap-1.5 lg:order-3">

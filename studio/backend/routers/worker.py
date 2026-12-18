@@ -116,14 +116,21 @@ def enqueue_worker_job(
         state=4,
         progress=5,
         params={"video_subject": subject, "video_aspect": aspect},
+        timeline_id=timeline_id,
         generation_activity={"timeline_id": timeline_id, "job_id": job_id, "target": "windows_worker"},
     )
     if project_id:
         project_store.link_task_to_project(
             task_id=task_id,
             project_id=project_id,
-            params_snapshot={"video_subject": subject, "video_aspect": aspect},
+            params_snapshot={
+                "video_subject": subject,
+                "video_aspect": aspect,
+                "timeline_id": timeline_id,
+            },
         )
+    if timeline_id and str(job_payload.get("quality") or "final").strip().lower() == "final":
+        timeline_store.set_timeline_last_task(timeline_id, task_id)
     with db.connect_db(write=True) as conn:
         conn.execute(
             """

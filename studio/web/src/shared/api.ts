@@ -425,40 +425,6 @@ export const disconnectOAuth = (provider: string) =>
     { method: "POST" },
   );
 
-export const generateVideoScript = (payload: {
-  video_subject: string;
-  video_language: string;
-  paragraph_number: number;
-  video_script_prompt: string;
-  custom_system_prompt: string;
-}) =>
-  apiV1Data<{ video_script: string }>("/api/v1/scripts", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-
-export const generateVideoTerms = (payload: {
-  video_subject: string;
-  video_script: string;
-  amount: number;
-  match_materials_to_script: boolean;
-}) =>
-  apiV1Data<{ video_terms: string[] }>("/api/v1/terms", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-
-export const generateSocialMetadata = (payload: {
-  video_subject: string;
-  video_script: string;
-  language: string;
-  platform: string;
-}) =>
-  apiV1Data<{ title: string; caption: string; hashtags: string[] }>("/api/v1/social-metadata", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-
 export const submitVideoTask = (payload: TaskVideoPayload) =>
   apiV1Data<{ task_id: string }>("/api/v1/videos", {
     method: "POST",
@@ -1114,22 +1080,6 @@ export const deleteProject = (projectId: string) =>
     { method: "DELETE" },
   );
 
-export const compileProjectPlan = (
-  projectId: string,
-  payload: {
-    video_subject?: string;
-    video_script?: string;
-    ingredient_ids?: string[];
-    amount?: number;
-    custom_system_prompt?: string;
-    video_script_prompt?: string;
-  },
-) =>
-  apiRequest<CompilePlanResponse>(`/api/studio/projects/${encodeURIComponent(projectId)}/compile`, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-
 export const fetchIngredients = (params?: {
   project_id?: string;
   include_global?: boolean;
@@ -1221,36 +1171,6 @@ export const uploadIngredientAsset = (
     },
   );
 };
-
-export const generateIngredientPreview = (payload: {
-  prompt: string;
-  aspect_ratio?: TimelineAspect;
-}) =>
-  apiRequest<{ mime_type: string; filename: string; image_base64: string }>(
-    "/api/studio/ingredients/generate-preview",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-
-export const generateIngredientAsset = (
-  ingredientId: string,
-  payload: {
-    prompt?: string;
-    aspect_ratio?: TimelineAspect;
-    stage_label?: string;
-    reference_asset_id?: string;
-    make_primary?: boolean;
-  },
-) =>
-  apiRequest<{ ingredient: StudioIngredient; asset: IngredientAsset }>(
-    `/api/studio/ingredients/${encodeURIComponent(ingredientId)}/assets/generate`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
 
 export const patchIngredientAsset = (
   ingredientId: string,
@@ -1384,15 +1304,17 @@ export interface TimelineFlowChatMessage {
 }
 
 export interface FlowSyncResponse {
-  timeline: TimelineSequence;
-  inbox_dir: string;
-  shotlist_path: string;
-  matched_count: number;
-  total_slots: number;
-  missing_slots: number[];
-  duration_short_slots: number[];
-  unmatched_files: string[];
+  timeline?: TimelineSequence;
+  timeline_id?: string;
+  inbox_dir?: string;
+  shotlist_path?: string;
+  matched_count?: number;
+  total_slots?: number;
+  missing_slots?: number[];
+  duration_short_slots?: number[];
+  unmatched_files?: string[];
   uploaded_files?: string[];
+  sync_job?: ActionJob;
 }
 
 export interface TimelineColorAdjust {
@@ -1683,26 +1605,6 @@ export const patchTimeline = (
     },
   );
 
-export const generateFlowStoryboard = (
-  timelineId: string,
-  payload: {
-    idea: string;
-    scene_count?: number;
-    voice_name?: string;
-    voice_rate?: number;
-    ingredient_ids?: string[];
-    slots?: Partial<TimelineFlowSlot>[];
-    auto_synthesize_tts?: boolean;
-  },
-) =>
-  apiRequest<FlowSyncResponse>(
-    `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/storyboard`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-
 export const fetchFlowGenerators = () =>
   apiRequest<{ generators: FlowGeneratorInfo[] }>("/api/studio/timelines/flow/generators");
 
@@ -1782,6 +1684,7 @@ export const commitStorageUpload = <T = FlowSyncResponse>(payload: {
   slot_index?: number;
   auto_sync?: boolean;
   auto_synthesize_tts?: boolean;
+  async_sync?: boolean;
   stage_label?: string;
   make_primary?: boolean;
 }) =>
@@ -1837,6 +1740,7 @@ export const uploadFlowInboxFiles = async (
   autoSync = true,
   slotIndex?: number,
   onProgress?: (percent: number) => void,
+  asyncSync = false,
 ): Promise<FlowSyncResponse> => {
   const firstFile = files[0];
   if (firstFile) {
@@ -1884,6 +1788,7 @@ export const uploadFlowInboxFiles = async (
           content_type: signed.content_type,
           slot_index: files.length === 1 ? slotIndex : undefined,
           auto_sync: isLast ? autoSync : false,
+          async_sync: isLast ? asyncSync : false,
         });
       }
       onProgress?.(100);
@@ -1898,7 +1803,8 @@ export const uploadFlowInboxFiles = async (
     form.append("files", file);
   }
   const slotParam = slotIndex ? `&slot_index=${slotIndex}` : "";
-  const path = `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/inbox/upload?auto_sync=${autoSync ? "true" : "false"}${slotParam}`;
+  const asyncParam = asyncSync ? "&async_sync=true" : "";
+  const path = `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/inbox/upload?auto_sync=${autoSync ? "true" : "false"}${slotParam}${asyncParam}`;
   if (!onProgress || typeof XMLHttpRequest === "undefined") {
     return apiRequest<FlowSyncResponse>(path, {
       method: "POST",
@@ -2283,7 +2189,7 @@ export const revokeApiToken = (tokenId: string) =>
 
 // --- Custom API Providers ---
 
-export type CustomProviderCategory = "llm" | "video" | "image" | "tts";
+export type CustomProviderCategory = "llm" | "video" | "tts";
 
 export interface CustomProviderRecord {
   id: string;
@@ -2367,3 +2273,106 @@ export interface WorkerStatusResponse {
 
 export const fetchWorkerStatus = () =>
   apiRequest<WorkerStatusResponse>("/api/studio/worker/status");
+
+// --- Detached Backend Action Jobs ---
+
+export type ActionJobStatus = "queued" | "running" | "completed" | "failed";
+
+export interface ActionJob {
+  job_id: string;
+  action_type: string;
+  scope_type: string;
+  scope_id: string;
+  status: ActionJobStatus;
+  progress: number;
+  label: string;
+  payload: Record<string, unknown>;
+  result: Record<string, unknown>;
+  error: string;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+  deduped?: boolean;
+}
+
+export const startActionJob = (payload: {
+  action_type: string;
+  scope_type?: string;
+  scope_id?: string;
+  payload?: Record<string, unknown>;
+}) =>
+  apiRequest<{ job: ActionJob }>("/api/studio/jobs", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const fetchActionJobs = (params?: {
+  scope_type?: string;
+  scope_id?: string;
+  action_type?: string;
+  active_only?: boolean;
+  limit?: number;
+}) => {
+  const query = new URLSearchParams();
+  if (params?.scope_type) query.set("scope_type", params.scope_type);
+  if (params?.scope_id) query.set("scope_id", params.scope_id);
+  if (params?.action_type) query.set("action_type", params.action_type);
+  if (params?.active_only === false) query.set("active_only", "false");
+  if (params?.limit) query.set("limit", String(params.limit));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return apiRequest<{ jobs: ActionJob[] }>(`/api/studio/jobs${suffix}`);
+};
+
+export const fetchActionJob = (jobId: string) =>
+  apiRequest<{ job: ActionJob }>(`/api/studio/jobs/${encodeURIComponent(jobId)}`);
+
+// --- Web Push Notifications ---
+
+export interface NotificationCategory {
+  id: string;
+  label: string;
+}
+
+export interface NotificationsConfigResponse {
+  vapid_public_key: string;
+  preferences: Record<string, boolean>;
+  categories: NotificationCategory[];
+  subscription_count: number;
+}
+
+export const fetchNotificationsConfig = () =>
+  apiRequest<NotificationsConfigResponse>("/api/studio/notifications/config");
+
+export const subscribeWebPush = (payload: {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  user_agent?: string;
+}) =>
+  apiRequest<{ subscription: { id: string; endpoint: string }; subscription_count: number }>(
+    "/api/studio/notifications/subscribe",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const unsubscribeWebPush = (endpoint: string) =>
+  apiRequest<{ deleted: boolean; subscription_count: number }>(
+    "/api/studio/notifications/unsubscribe",
+    {
+      method: "POST",
+      body: JSON.stringify({ endpoint }),
+    },
+  );
+
+export const patchNotificationPreferences = (preferences: Record<string, boolean>) =>
+  apiRequest<{ preferences: Record<string, boolean> }>("/api/studio/notifications/preferences", {
+    method: "PATCH",
+    body: JSON.stringify({ preferences }),
+  });
+
+export const sendTestWebPush = (endpoint = "") =>
+  apiRequest<{ sent: number; failed: number; pruned: number }>("/api/studio/notifications/test", {
+    method: "POST",
+    body: JSON.stringify({ endpoint }),
+  });

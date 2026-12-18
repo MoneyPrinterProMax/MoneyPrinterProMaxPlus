@@ -25,6 +25,7 @@ import {
   type FlowExecutionMode,
   type FlowGeneratorId,
   type FlowGeneratorInfo,
+  fetchActionJobs,
   fetchTaskLinks,
   fetchTaskLive,
   fetchTimeline,
@@ -33,8 +34,8 @@ import {
   renderTimeline,
   type StudioIngredient,
   type StudioProject,
+  startActionJob,
   startFlowGeneration,
-  swapFlowSlotTake,
   syncFlowInbox,
   type TimelineAspect,
   type TimelineFlowSlot,
@@ -120,6 +121,8 @@ export function CanvasEditorPage({
 
   const videoNameInputRef = useRef<HTMLInputElement | null>(null);
   const lastRemoteUpdatedAtRef = useRef<number>(0);
+  const prevExportStateRef = useRef<{ taskId: string; state: number } | null>(null);
+  const prevActiveJobIdsRef = useRef<string[]>([]);
   const draftRef = useRef<TimelineSequence | null>(null);
   draftRef.current = draft;
 
@@ -367,41 +370,51 @@ export function CanvasEditorPage({
     }
   }
 
+  const timelineJobsQuery = useQuery({
+    queryKey: ["studio-timeline-jobs", serverId, activeTimelineId],
+    queryFn: () =>
+      fetchActionJobs({
+        scope_type: "timeline",
+        scope_id: activeTimelineId,
+        active_only: true,
+      }),
+    enabled: Boolean(activeTimelineId),
+    refetchInterval: (query) => ((query.state.data?.jobs?.length ?? 0) > 0 ? 1_500 : false),
+  });
+
+  const activeTimelineJobSig = (timelineJobsQuery.data?.jobs ?? []).map((j) => j.job_id).join(",");
+  const isTimelineJobRunning = activeTimelineJobSig.length > 0;
+
+  useEffect(() => {
+    const activeIds = activeTimelineJobSig ? activeTimelineJobSig.split(",") : [];
+    const prev = prevActiveJobIdsRef.current;
+    prevActiveJobIdsRef.current = activeIds;
+    if (prev.length > 0 && activeIds.length < prev.length && activeTimelineId) {
+      void timelineQuery.refetch();
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
+    }
+  }, [activeTimelineJobSig, activeTimelineId, queryClient, timelineQuery]);
+
   async function handleRender() {
     if (!draft) return;
     setRendering(true);
     try {
-      let renderTarget = draftRef.current ?? draft;
-      if (renderTarget.v1_clips.length === 0 && (renderTarget.flow_slots?.length ?? 0) > 0) {
-        const synced = await syncFlowInbox(renderTarget.id, {
-          pace_mode: "smart_fit",
-          auto_harmonize: true,
-        });
-        renderTarget = synced.timeline;
-        lastRemoteUpdatedAtRef.current = synced.timeline.updated_at;
-        setDraft(synced.timeline);
-      }
+      const renderTarget = draftRef.current ?? draft;
       const res = await renderTimeline(renderTarget.id, {
         quality: "final",
         render_target: "auto",
-        wait: true,
+        wait: false,
       });
-      const refreshed = await fetchTimeline(renderTarget.id, true);
-      lastRemoteUpdatedAtRef.current = refreshed.timeline.updated_at;
-      setDraft(refreshed.timeline);
       setLastRenderedTaskId(res.task_id);
+      prevExportStateRef.current = { taskId: res.task_id, state: res.state ?? 4 };
+      void queryClient.invalidateQueries({ queryKey: ["canvas-export-task"] });
       void queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
       void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
       void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
       void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
       void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
-      toast.success("Đã xuất video hoàn chỉnh");
-      if (backendInfo) {
-        const mediaPath =
-          refreshed.timeline.exported_video_url ||
-          `/tasks/${encodeURIComponent(res.task_id)}/final-1.mp4`;
-        setPreviewVideoUrl(resolveMediaSrc(mediaPath, backendInfo));
-      }
+      toast.info("Đã bắt đầu xuất video ở máy chủ");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Xuất video thất bại");
     } finally {
@@ -481,13 +494,19 @@ export function CanvasEditorPage({
       });
       const patched = await patchTimeline(draft.id, { flow_slots: nextSlots });
       if (needsSync) {
+        applyRemoteTimeline(patched.timeline);
         const hasAnyVo = nextSlots.some((s) => s.voiceover_vi.trim().length > 0);
-        const synced = await syncFlowInbox(draft.id, {
-          pace_mode: "smart_fit",
-          auto_harmonize: true,
-          auto_synthesize_tts: hasAnyVo,
+        await startActionJob({
+          action_type: "flow_sync",
+          scope_type: "timeline",
+          scope_id: draft.id,
+          payload: {
+            pace_mode: "smart_fit",
+            auto_harmonize: true,
+            auto_synthesize_tts: hasAnyVo,
+          },
         });
-        applyRemoteTimeline(synced.timeline);
+        void timelineJobsQuery.refetch();
       } else {
         applyRemoteTimeline(patched.timeline);
       }
@@ -501,11 +520,21 @@ export function CanvasEditorPage({
     setSlotUploadProgress((prev) => ({ ...prev, [slotIndex]: 0 }));
     toast.info(`Đang tải ${file.name} lên S${String(slotIndex).padStart(2, "0")}…`);
     try {
-      const res = await uploadFlowInboxFiles(draft.id, [file], true, slotIndex, (pct) => {
-        setSlotUploadProgress((prev) => ({ ...prev, [slotIndex]: pct }));
-      });
+      const res = await uploadFlowInboxFiles(
+        draft.id,
+        [file],
+        true,
+        slotIndex,
+        (pct) => {
+          setSlotUploadProgress((prev) => ({ ...prev, [slotIndex]: pct }));
+        },
+        true,
+      );
       if (res.timeline) {
         applyRemoteTimeline(res.timeline);
+      }
+      if (res.sync_job) {
+        void timelineJobsQuery.refetch();
       }
       toast.success(`Đã nạp clip vào Scene S${String(slotIndex).padStart(2, "0")}`);
     } catch (err) {
@@ -544,10 +573,14 @@ export function CanvasEditorPage({
             (pct) => {
               setSlotUploadProgress((prev) => ({ ...prev, [pair.slotIndex]: pct }));
             },
+            isLast,
           );
           uploadedCount += 1;
           if (res.timeline) {
             latestTimeline = res.timeline;
+          }
+          if (res.sync_job) {
+            void timelineJobsQuery.refetch();
           }
         } finally {
           setSlotUploadProgress((prev) => {
@@ -576,7 +609,9 @@ export function CanvasEditorPage({
             pace_mode: "smart_fit",
             auto_harmonize: true,
           });
-          applyRemoteTimeline(synced.timeline);
+          if (synced.timeline) {
+            applyRemoteTimeline(synced.timeline);
+          }
         } catch {
           // Ignore fallback sync error so original upload error surfaces cleanly.
         }
@@ -627,8 +662,13 @@ export function CanvasEditorPage({
   async function handleSwapTake(slotIndex: number, filename: string) {
     if (!draft) return;
     try {
-      const res = await swapFlowSlotTake(draft.id, { slot_index: slotIndex, filename });
-      applyRemoteTimeline(res.timeline);
+      await startActionJob({
+        action_type: "flow_swap_take",
+        scope_type: "timeline",
+        scope_id: draft.id,
+        payload: { slot_index: slotIndex, filename },
+      });
+      void timelineJobsQuery.refetch();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể đổi Take");
     }
@@ -639,11 +679,54 @@ export function CanvasEditorPage({
     queryKey: ["canvas-export-task", serverId, activeExportTaskId],
     queryFn: () => fetchTaskLive(activeExportTaskId, 0),
     enabled: Boolean(activeExportTaskId),
+    refetchInterval: (query) => {
+      const st = query.state.data?.task?.state;
+      return st !== undefined && st !== 1 && st !== -1 ? 2_000 : false;
+    },
   });
   const activeTaskLink = activeExportTaskId
     ? (taskLinksQuery.data?.links?.[activeExportTaskId] ?? null)
     : null;
   const exportTask = exportTaskLiveQuery.data?.task ?? null;
+  const isExportTaskRunning = Boolean(
+    activeExportTaskId && exportTask && exportTask.state !== 1 && exportTask.state !== -1,
+  );
+
+  useEffect(() => {
+    if (!activeExportTaskId || !exportTask) return;
+    const prev = prevExportStateRef.current;
+    prevExportStateRef.current = { taskId: activeExportTaskId, state: exportTask.state };
+    if (
+      prev &&
+      prev.taskId === activeExportTaskId &&
+      prev.state !== 1 &&
+      prev.state !== -1 &&
+      exportTask.state === 1
+    ) {
+      if (activeTimelineId) {
+        void fetchTimeline(activeTimelineId, true)
+          .then((refreshed) => {
+            lastRemoteUpdatedAtRef.current = refreshed.timeline.updated_at;
+            setDraft(refreshed.timeline);
+          })
+          .catch(() => undefined);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+      toast.success("Đã xuất video hoàn chỉnh");
+    } else if (
+      prev &&
+      prev.taskId === activeExportTaskId &&
+      prev.state !== 1 &&
+      prev.state !== -1 &&
+      exportTask.state === -1
+    ) {
+      toast.error(exportTask.error || "Xuất video thất bại");
+    }
+  }, [activeExportTaskId, exportTask, activeTimelineId, queryClient]);
   const exportDraft =
     exportTaskLiveQuery.data?.publish_draft ?? activeTaskLink?.publish_draft ?? null;
   const exportSuccessCount = (exportTask?.cross_post_results ?? []).filter(
@@ -933,7 +1016,7 @@ export function CanvasEditorPage({
           <AppButton
             size="sm"
             variant="primary"
-            loading={rendering}
+            loading={rendering || isExportTaskRunning || isTimelineJobRunning}
             disabled={
               draft.v1_clips.length === 0 &&
               !flowSlots.some((s) => Boolean(s.selected_file) || (s.matched_files?.length ?? 0) > 0)
@@ -941,7 +1024,7 @@ export function CanvasEditorPage({
             iconLeft={<Film className="size-3.5" />}
             onClick={() => void handleRender()}
           >
-            Xuất MP4
+            {isExportTaskRunning ? "Đang xuất" : isTimelineJobRunning ? "Đang đồng bộ" : "Xuất MP4"}
           </AppButton>
 
           {activeExportTaskId && backendInfo && (
@@ -1001,7 +1084,7 @@ export function CanvasEditorPage({
           className={[
             "min-h-0 shrink-0 flex-col border-r border-border bg-card",
             mobileSettingsOpen
-              ? "fixed inset-y-0 left-0 z-[46] flex w-[288px] max-w-[88vw] pb-[env(safe-area-inset-bottom)] shadow-xl md:static md:z-auto md:pb-0 md:shadow-none"
+              ? "fixed inset-y-0 left-0 z-[46] flex w-full max-w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-xl md:static md:z-auto md:pt-0 md:pb-0 md:shadow-none"
               : "hidden",
             settingsDockOpen ? "md:flex md:w-[272px]" : "md:hidden",
           ].join(" ")}

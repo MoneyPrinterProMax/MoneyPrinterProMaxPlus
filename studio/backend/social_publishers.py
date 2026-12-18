@@ -2978,6 +2978,15 @@ def schedule_task_publish(
                         from studio.backend import project_store
 
                         project_store.finalize_scheduled_draft_state(task_id, success=False)
+                    from studio.backend import web_push
+
+                    web_push.notify_action_event_async(
+                        "social_publish",
+                        title="Đăng kênh thất bại",
+                        body=f"{title}: {'; '.join(errors)}"[:180],
+                        url="/?tab=tasks",
+                        tag=f"publish-{task_id}",
+                    )
                 else:
                     done_fields: dict[str, Any] = {
                         "cross_post_state": "complete",
@@ -2998,6 +3007,16 @@ def schedule_task_publish(
                         project_store.mark_draft_scheduled_from_direct_publish(
                             task_id, scheduled_at_utc=publish_at_iso, actor="web-session"
                         )
+                    from studio.backend import web_push
+
+                    plat_names = ", ".join(p.upper() for p in selected)
+                    web_push.notify_action_event_async(
+                        "social_publish",
+                        title="Đã hẹn giờ đăng kênh" if publish_at_iso else "Đã đăng video lên kênh",
+                        body=f"{title} ({plat_names})"[:180],
+                        url="/?tab=tasks",
+                        tag=f"publish-{task_id}",
+                    )
             finally:
                 with _publish_lock:
                     if _active_publishes.get(task_id) is future:

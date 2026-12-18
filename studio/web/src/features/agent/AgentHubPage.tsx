@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  Bell,
   CheckCircle2,
   Cloud,
   ExternalLink,
@@ -38,7 +39,7 @@ interface AgentHubPageProps {
   bootstrap?: BootstrapInfo;
   onOpenTimelineDeck: (timeline: TimelineSummary) => void;
   onOpenPublishTask: (task: TaskStatusRecord, link?: TaskProjectLink) => void;
-  onOpenSettingsSection: (section: "mcp" | "providers" | "security") => void;
+  onOpenSettingsSection: (section: "mcp" | "providers" | "security" | "notifications") => void;
 }
 
 function formatTime(epochSec: number): string {
@@ -195,6 +196,14 @@ export function AgentHubPage({
               label={`Máy trạm ${workerOnline}${workerQueued > 0 ? ` (${workerQueued})` : ""}`}
             />
           )}
+          <AppButton
+            size="sm"
+            variant="ghost"
+            iconLeft={<Bell className="size-3.5" />}
+            onClick={() => onOpenSettingsSection("notifications")}
+          >
+            Thông báo
+          </AppButton>
           <AppButton
             size="sm"
             variant="ghost"

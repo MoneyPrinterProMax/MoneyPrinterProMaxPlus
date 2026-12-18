@@ -337,130 +337,16 @@ def test_resolve_clip_source_path_downloads_flow_inbox_from_r2(
     assert requested_keys == ["timelines/tl-r2-clip/inbox/S01_clip.mp4"]
 
 
-def test_generate_timeline_ai_thumbnail_multi_ref_normalizes_1080x1920_and_refreshes_task_cache(
-    export_env: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import types as py_types
-
-    import google.genai as genai_pkg
-
+def test_thumbnail_generate_route_removed(export_env: Path) -> None:
+    _ = export_env
     db.ensure_schema()
-    monkeypatch.setitem(config.app, "gemini_api_key", "test-gemini-thumb-key")
-    monkeypatch.setattr(r2_storage, "is_r2_enabled", lambda: True)
-    uploaded: dict[str, bytes] = {}
-
-    def _fake_upload(local_path: Path, r2_key: str, **_kw):
-        uploaded[r2_key] = local_path.read_bytes()
-        return {"r2_key": r2_key, "storage_backend": "r2", "size_bytes": len(uploaded[r2_key])}
-
-    def _fake_download(r2_key: str, dest: Path) -> Path:
-        if r2_key in uploaded:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(uploaded[r2_key])
-            return dest
-        from studio.backend.errors import StudioHttpError
-
-        raise StudioHttpError(404, "missing", "MEDIA_NOT_FOUND")
-
-    monkeypatch.setattr(r2_storage, "upload_file", _fake_upload)
-    monkeypatch.setattr(r2_storage, "download_to_path", _fake_download)
-
-    ing = project_store.create_ingredient({"name": "Pond", "tag": "ho_ca", "kind": "location"})
-    iid = ing["id"]
-    k1_bytes = _make_sample_jpeg(export_env / "k1.jpg", (50, 70, 55)).read_bytes()
-    k5_bytes = _make_sample_jpeg(export_env / "k5.jpg", (230, 190, 80)).read_bytes()
-    project_store.add_ingredient_reference_asset(iid, "k1.jpg", k1_bytes, stage_label="K1 dirty", make_primary=True)
-    project_store.add_ingredient_reference_asset(iid, "k5.jpg", k5_bytes, stage_label="K5 clean", make_primary=False)
-
-    tl = timeline_store.create_timeline({"name": "Pond Episode 2", "aspect": "9:16"})
-    tid = tl["id"]
-    task_id = "task-refresh-thumb"
-    task_dir = Path(utils.task_dir(task_id))
-    task_dir.mkdir(parents=True, exist_ok=True)
-    video_path = task_dir / "final-1.mp4"
-    video_path.write_bytes(b"mp4-bytes")
-    # Seed stale 720x1280 thumbnail on disk and R2.
-    stale_buf = io.BytesIO()
-    Image.new("RGB", (720, 1280), (10, 10, 10)).save(stale_buf, format="JPEG", quality=80)
-    (task_dir / "thumbnail-1.jpg").write_bytes(stale_buf.getvalue())
-    uploaded[f"tasks/{task_id}/thumbnail-1.jpg"] = stale_buf.getvalue()
-
-    timeline_store.record_timeline_render_result(
-        tid,
-        task_id=task_id,
-        quality="final",
-        video_filename="final-1.mp4",
-        thumbnail_filename="thumbnail-1.jpg",
-    )
-    sm.state.update_task(
-        task_id,
-        state=1,
-        progress=100,
-        params={"video_subject": "Pond Episode 2", "video_aspect": "9:16"},
-        videos=[str(video_path)],
-        combined_videos=[str(video_path)],
-        timeline_id=tid,
-    )
-
-    # Mock Gemini Image returning 756x1344 orange-gold split cover.
-    gen_buf = io.BytesIO()
-    Image.new("RGB", (756, 1344), (245, 168, 20)).save(gen_buf, format="PNG")
-    gen_png = gen_buf.getvalue()
-    seen_contents: list[object] = []
-
-    class _FakeModels:
-        def generate_content(self, *, model, contents, config):
-            _ = (model, config)
-            seen_contents.extend(contents)
-            part = py_types.SimpleNamespace(
-                inline_data=py_types.SimpleNamespace(data=gen_png, mime_type="image/png")
-            )
-            return py_types.SimpleNamespace(
-                candidates=[py_types.SimpleNamespace(content=py_types.SimpleNamespace(parts=[part]))]
-            )
-
-    monkeypatch.setattr(genai_pkg, "Client", lambda **_kw: py_types.SimpleNamespace(models=_FakeModels()))
-
+    tl = timeline_store.create_timeline({"name": "No AI Cover", "aspect": "9:16"})
     client = TestClient(create_studio_app(session_token=""))
     resp = client.post(
-        f"/api/studio/timelines/{tid}/thumbnail/generate",
-        json={
-            "prompt": "Split 50/50 before and after pond with 0% -> 100%",
-            "allow_text": True,
-            "references": [
-                {"source_type": "ingredient", "ingredient_id": iid, "stage_label": "K1"},
-                {"source_type": "ingredient", "ingredient_id": iid, "stage_label": "K5"},
-            ],
-        },
+        f"/api/studio/timelines/{tl['id']}/thumbnail/generate",
+        json={"prompt": "Split cover"},
     )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["width"] == 1080 and body["height"] == 1920
-    assert 0 < body["size_bytes"] < 1_800_000
-    assert body["timeline"]["custom_thumbnail_filename"] == "thumbnail-custom.jpg"
-    assert "/api/studio/timelines/media/" in body["thumbnail_url"]
-
-    # Verify 2 reference image parts were sent and text overlay was allowed.
-    text_parts = [p for p in seen_contents if isinstance(p, str)]
-    img_parts = [p for p in seen_contents if not isinstance(p, str)]
-    assert len(img_parts) == 2
-    assert len(text_parts) == 1 and "no text overlay" not in text_parts[0].lower()
-
-    # Verify both timeline media and exported task thumbnail were updated on disk & R2.
-    assert f"timelines/{tid}/media/thumbnail-custom.jpg" in uploaded
-    assert f"tasks/{task_id}/thumbnail-1.jpg" in uploaded
-    with Image.open(io.BytesIO(uploaded[f"tasks/{task_id}/thumbnail-1.jpg"])) as im:
-        assert im.size == (1080, 1920)
-        assert im.info.get("progression") == 1
-        r, g, b = im.convert("RGB").getpixel((540, 960))
-        assert r > 200 and g > 130 and b < 60
-
-    zip_resp = client.get(f"/api/studio/tasks/{task_id}/export-zip")
-    assert zip_resp.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(zip_resp.content), "r") as zf:
-        with Image.open(io.BytesIO(zf.read("thumbnail-1.jpg"))) as zim:
-            assert zim.size == (1080, 1920)
+    assert resp.status_code in (404, 405)
 
 
 def test_upload_timeline_thumbnail_does_not_touch_flow_slots(export_env: Path) -> None:

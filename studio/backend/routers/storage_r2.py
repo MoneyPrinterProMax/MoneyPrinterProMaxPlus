@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from studio.backend import db, flow_bridge, project_store, r2_storage, timeline_store
+from studio.backend import db, flow_bridge, job_runner, project_store, r2_storage, timeline_store
 from studio.backend.errors import StudioHttpError
 
 router = APIRouter()
@@ -33,6 +33,7 @@ class CommitUploadRequest(BaseModel):
     slot_index: int | None = Field(default=None, ge=1, le=99)
     auto_sync: bool = True
     auto_synthesize_tts: bool = True
+    async_sync: bool = False
     stage_label: str = Field(default="", max_length=60)
     make_primary: bool = False
 
@@ -133,6 +134,29 @@ def commit_r2_upload(body: CommitUploadRequest) -> dict[str, Any]:
                         break
                 timeline_store._write_timeline_locked(tl_id, cur_tl)
         if body.auto_sync:
+            if body.async_sync:
+                tl = timeline_store.get_timeline(tl_id, run_audit=False)
+                sync_job = job_runner.submit_or_attach_job(
+                    action_type="flow_sync",
+                    scope_type="timeline",
+                    scope_id=tl_id,
+                    label=f"Đồng bộ {tl.get('name') or 'video'}",
+                    payload={"timeline_id": tl_id, "auto_synthesize_tts": body.auto_synthesize_tts},
+                    fn=lambda: flow_bridge.sync_flow_inbox(
+                        tl_id,
+                        pace_mode="smart_fit",
+                        auto_harmonize=True,
+                        auto_synthesize_tts=body.auto_synthesize_tts,
+                    ),
+                    notify_category="flow_storyboard_tts",
+                    notify_url=f"/?tab=projects&project={tl.get('project_id') or 'default'}&video={tl_id}",
+                )
+                return {
+                    "timeline_id": tl_id,
+                    "r2_key": clean_key,
+                    "size_bytes": verified_size,
+                    "sync_job": sync_job,
+                }
             synced = flow_bridge.sync_flow_inbox(
                 tl_id,
                 pace_mode="smart_fit",

@@ -1357,7 +1357,7 @@ export function FlowNodeCanvas({
           />
           <aside
             aria-label={`Chi tiết cảnh S${String(selectedSlot.slot_index).padStart(2, "0")}`}
-            className="fixed inset-y-0 right-0 z-50 flex w-full max-w-full flex-col border-l border-border bg-card pb-[env(safe-area-inset-bottom)] shadow-lg sm:w-96 md:absolute md:w-80 md:pb-0 xl:static xl:z-auto xl:shadow-none"
+            className="fixed inset-y-0 right-0 z-50 flex w-full max-w-full flex-col border-l border-border bg-card pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-lg md:absolute md:w-80 md:pt-0 md:pb-0 xl:static xl:z-auto xl:shadow-none"
           >
             <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-3 md:h-10">
               <span className="text-xs font-semibold text-foreground">

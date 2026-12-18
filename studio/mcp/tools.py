@@ -605,10 +605,9 @@ _BASE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_generate_thumbnail",
         "description": (
-            "Upload an agent-drawn cover thumbnail (via image_base64 over HTTP/stdio MCP) OR generate "
-            "one via Studio AI (via prompt + up to 4 Studio references). Normalizes to 1080x1920 (9:16), "
-            "1920x1080 (16:9), or 1080x1080 (1:1) progressive JPEG < 1.8 MB and refreshes the timeline "
-            "and target exported task thumbnail-1.jpg automatically."
+            "Upload an agent-drawn cover thumbnail (via image_base64 over HTTP/stdio MCP). "
+            "Normalizes to 1080x1920 (9:16), 1920x1080 (16:9), or 1080x1080 (1:1) progressive "
+            "JPEG < 1.8 MB and refreshes the timeline and target exported task thumbnail-1.jpg."
         ),
         "inputSchema": {
             "type": "object",
@@ -616,51 +615,23 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "timeline_id": {"type": "string", "minLength": 1},
                 "image_base64": {
                     "type": "string",
-                    "default": "",
-                    "description": (
-                        "Optional raw base64 or data:image/...;base64,... of an agent-drawn cover image. "
-                        "When provided, uploads and normalizes this image directly without calling Studio's Gemini key."
-                    ),
+                    "minLength": 1,
+                    "description": "Raw base64 or data:image/...;base64,... of an agent-drawn cover image.",
                 },
                 "task_id": {
                     "type": "string",
                     "default": "",
                     "description": "Optional completed task_id belonging to timeline_id whose thumbnail-1.jpg should also be refreshed.",
                 },
-                "prompt": {"type": "string", "default": ""},
-                "aspect_ratio": {"type": "string", "enum": ["", "9:16", "16:9", "1:1"], "default": ""},
-                "allow_text": {"type": "boolean", "default": True},
-                "references": {
-                    "type": "array",
-                    "maxItems": 4,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "source_type": {
-                                "type": "string",
-                                "enum": ["ingredient", "local_material", "flow_slot", "timeline_clip"],
-                            },
-                            "ingredient_id": {"type": "string", "default": ""},
-                            "asset_id": {"type": "string", "default": ""},
-                            "stage_label": {"type": "string", "default": ""},
-                            "filename": {"type": "string", "default": ""},
-                            "slot_index": {"type": "integer", "minimum": 1, "maximum": 99},
-                            "clip_id": {"type": "string", "default": ""},
-                            "frame": {"type": "string", "enum": ["first", "last"], "default": "first"},
-                        },
-                        "required": ["source_type"],
-                        "additionalProperties": False,
-                    },
-                },
             },
-            "required": ["timeline_id"],
+            "required": ["timeline_id", "image_base64"],
             "additionalProperties": False,
         },
         "annotations": {
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": False,
-            "openWorldHint": True,
+            "openWorldHint": False,
         },
     },
     {
@@ -2436,52 +2407,34 @@ async def _handle_generate_thumbnail(
     task_id = _validate_task_id(raw_task_id) if raw_task_id else ""
 
     raw_b64 = str(args.get("image_base64") or "").strip()
-    if raw_b64:
-        if len(raw_b64) > _MAX_THUMB_B64_CHARS:
-            raise McpToolError("image_base64 exceeds 24 MiB decoded limit")
-        mime = "image/jpeg"
-        ext = "jpg"
-        match = _DATA_URL_IMAGE_RE.match(raw_b64)
-        if match:
-            mime = match.group(1).lower()
-            if "png" in mime:
-                ext = "png"
-            elif "webp" in mime:
-                ext = "webp"
-            raw_b64 = raw_b64[match.end() :]
-        clean_b64 = "".join(raw_b64.split())
-        try:
-            raw_bytes = base64.b64decode(clean_b64, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise McpToolError(f"Invalid image_base64 payload: {exc}") from exc
-        if not raw_bytes:
-            raise McpToolError("Decoded image_base64 payload is empty")
-        if len(raw_bytes) > _MAX_THUMB_DECODED_BYTES:
-            raise McpToolError(f"Decoded image exceeds 24 MiB limit ({len(raw_bytes)} bytes)")
-        return await requester.request_json(
-            "POST",
-            f"/api/studio/timelines/{quote(tid, safe='')}/thumbnail/upload",
-            query={"task_id": task_id} if task_id else None,
-            multipart_file=("file", f"thumbnail-custom.{ext}", raw_bytes, mime),
-        )
-
-    prompt = str(args.get("prompt") or "").strip()
-    if not prompt:
-        raise McpToolError(
-            "Provide either image_base64 (agent-drawn cover) or prompt (Studio AI generation)"
-        )
-    body: dict[str, Any] = {
-        "prompt": prompt,
-        "aspect_ratio": str(args.get("aspect_ratio") or "").strip(),
-        "allow_text": bool(args.get("allow_text", True)),
-        "references": args.get("references") if isinstance(args.get("references"), list) else [],
-    }
-    if task_id:
-        body["task_id"] = task_id
+    if not raw_b64:
+        raise McpToolError("image_base64 (agent-drawn cover image) is required")
+    if len(raw_b64) > _MAX_THUMB_B64_CHARS:
+        raise McpToolError("image_base64 exceeds 24 MiB decoded limit")
+    mime = "image/jpeg"
+    ext = "jpg"
+    match = _DATA_URL_IMAGE_RE.match(raw_b64)
+    if match:
+        mime = match.group(1).lower()
+        if "png" in mime:
+            ext = "png"
+        elif "webp" in mime:
+            ext = "webp"
+        raw_b64 = raw_b64[match.end() :]
+    clean_b64 = "".join(raw_b64.split())
+    try:
+        raw_bytes = base64.b64decode(clean_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise McpToolError(f"Invalid image_base64 payload: {exc}") from exc
+    if not raw_bytes:
+        raise McpToolError("Decoded image_base64 payload is empty")
+    if len(raw_bytes) > _MAX_THUMB_DECODED_BYTES:
+        raise McpToolError(f"Decoded image exceeds 24 MiB limit ({len(raw_bytes)} bytes)")
     return await requester.request_json(
         "POST",
-        f"/api/studio/timelines/{quote(tid, safe='')}/thumbnail/generate",
-        json_body=body,
+        f"/api/studio/timelines/{quote(tid, safe='')}/thumbnail/upload",
+        query={"task_id": task_id} if task_id else None,
+        multipart_file=("file", f"thumbnail-custom.{ext}", raw_bytes, mime),
     )
 
 

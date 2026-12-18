@@ -1,4 +1,4 @@
-"""Routes for managing custom LLM, Video, Image, and TTS API providers."""
+"""Routes for managing custom LLM, Video, and TTS API providers."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ router = APIRouter()
 
 
 class CustomProviderCreateRequest(BaseModel):
-    category: str = Field(min_length=2, max_length=16)  # llm | video | image | tts
+    category: str = Field(min_length=2, max_length=16)  # llm | video | tts
     label: str = Field(min_length=1, max_length=80)
     adapter: str = Field(default="", max_length=40)
     config: dict[str, Any] = Field(default_factory=dict)
@@ -39,7 +39,7 @@ def list_providers(category: str = Query(default="")) -> dict[str, Any]:
 
 @router.post("/providers")
 def create_provider(body: CustomProviderCreateRequest) -> dict[str, Any]:
-    """Create a new custom LLM, Video, Image, or TTS provider."""
+    """Create a new custom LLM, Video, or TTS provider."""
     created = provider_registry.create_custom_provider(
         category=body.category,
         label=body.label,

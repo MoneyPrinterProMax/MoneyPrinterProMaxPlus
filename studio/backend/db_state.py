@@ -13,6 +13,41 @@ from app.services.state import BaseState, TaskOwnershipLostError
 from studio.backend import db
 
 
+def _maybe_notify_task_terminal(
+    task_id: str, prev_state: int | None, next_state: int, merged: dict[str, Any]
+) -> None:
+    if prev_state in (const.TASK_STATE_COMPLETE, const.TASK_STATE_FAILED):
+        return
+    if next_state not in (const.TASK_STATE_COMPLETE, const.TASK_STATE_FAILED):
+        return
+    try:
+        from studio.backend import project_store, web_push
+
+        act = merged.get("generation_activity") or {}
+        tl_id = str(merged.get("timeline_id") or (act.get("timeline_id") if isinstance(act, dict) else "") or "").strip()
+        category = "timeline_render" if tl_id else "mcp_video_task"
+        subject = str((merged.get("params") or {}).get("video_subject") or "Video").strip()
+        ok = next_state == const.TASK_STATE_COMPLETE
+        title = "Đã xuất video hoàn chỉnh" if ok and tl_id else ("Đã xong tác vụ dựng" if ok else "Xuất video thất bại")
+        err = str(merged.get("error") or "").strip()
+        body = subject if ok else (f"{subject}: {err}" if err else subject)
+        url = "/?tab=tasks"
+        if tl_id:
+            link = project_store.get_task_link(task_id) or {}
+            pid = str(link.get("project_id") or "").strip()
+            if pid:
+                url = f"/?tab=projects&project={pid}&video={tl_id}"
+        web_push.notify_action_event_async(
+            category,
+            title=title,
+            body=body[:180],
+            url=url,
+            tag=f"task-{task_id}",
+        )
+    except Exception:
+        pass
+
+
 class SqliteTaskState(BaseState):
     """Durable SQLite WAL task state compatible with app.services.state.BaseState."""
 
@@ -81,6 +116,7 @@ class SqliteTaskState(BaseState):
                     raise TaskOwnershipLostError(f"Task {task_id} ownership lost")
 
             base: dict[str, Any] = {}
+            prev_state: int | None = None
             created_at = now
             if existing_row is not None:
                 created_at = float(existing_row["created_at"] or now)
@@ -88,6 +124,8 @@ class SqliteTaskState(BaseState):
                     decoded = json.loads(existing_row["payload_json"])
                     if isinstance(decoded, dict):
                         base = decoded
+                        if "state" in decoded:
+                            prev_state = int(decoded["state"])
                 except ValueError:
                     base = {}
 
@@ -117,6 +155,7 @@ class SqliteTaskState(BaseState):
                 """,
                 (task_id, int(state), clamped_progress, payload_json, o_key, o_tok, created_at, now),
             )
+        _maybe_notify_task_terminal(task_id, prev_state, int(state), merged)
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         with db.connect_db(write=False) as conn:
@@ -157,6 +196,7 @@ class SqliteTaskState(BaseState):
                 task = {"task_id": task_id}
             if not isinstance(task, dict):
                 return False
+            prev_state = int(task["state"]) if "state" in task else None
             task.update(copy.deepcopy(kwargs))
             next_state = int(task.get("state", const.TASK_STATE_PROCESSING))
             next_prog = int(task.get("progress", 0))
@@ -165,7 +205,8 @@ class SqliteTaskState(BaseState):
                 "UPDATE tasks SET state = ?, progress = ?, payload_json = ?, updated_at = ? WHERE task_id = ?",
                 (next_state, next_prog, payload_json, now, task_id),
             )
-            return True
+        _maybe_notify_task_terminal(task_id, prev_state, next_state, task)
+        return True
 
     def delete_task(self, task_id: str) -> None:
         with db.connect_db(write=True) as conn:

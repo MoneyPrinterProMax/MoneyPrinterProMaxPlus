@@ -9,8 +9,8 @@ Mọi đợt thiết kế hoặc audit UI phải kiểm tra đầy đủ 3 nhán
 1. **AI Storyboard / Flow song ngữ (`CanvasEditorPage` - Sơ đồ Node):**
    - Hỗ trợ cả chế độ chạy `Đồng loạt` (`parallel`, KOC Review / Kiến thức) và `Nối khung` (`chained`, Timelapse ASMR 3 hồi `Slow + Macro -> Hyper-Timelapse -> Slow + Macro`).
    - Hiển thị sơ đồ 2D Node trên desktop (`>=768px`) và danh sách Node dọc trên mobile (`<768px`), đi kèm `FlowSettingsSidebar` (bên trái desktop, drawer trên mobile) hỗ trợ xem ảnh `Khung đầu / Khung cuối`, copy prompt 1 chạm, nạp clip từng cảnh / `Nạp loạt clip` (tự xếp tiền tố `S01..SN` và cũ -> mới `lastModified`, mở modal xem thumbnail + sắp xếp nhanh + kéo thả cảm ứng đổi vị trí trước khi tải) và `Xuất MP4`.
-2. **Dựng nhanh Stock / TTS / Phụ đề Video có sẵn (`StudioPage`):**
-   - Có lối vào trực tiếp từ danh sách Video của Dự án (`Stock · Phụ đề`) và từ Lịch sử (`Tạo bản mới từ đây`) cho nhu cầu ghép kho Pexels/Pixabay hoặc tải video có sẵn lên chèn phụ đề, dịch, lồng tiếng.
+2. **Quản lý tư liệu thủ công Google Flow (`IngredientsPage`):**
+   - Hỗ trợ tải clip/ảnh/nhạc nền (`Tải tư liệu` / `Tải nhạc mới`), gắn nhãn trạng thái, sao chép prompt khóa hình ảnh và chuyển đổi tư liệu thành Nguyên liệu dùng cho luồng Flow.
 3. **Nhất quán Tỷ lệ khung hình:**
    - Bộ chọn tỷ lệ (`9:16`, `16:9`, `1:1`) và chế độ chạy luôn chỉnh được trên điện thoại.
    - Khung xem thử (`FlowFullPreviewDialog`) co giãn đúng tỷ lệ thực, đặt phụ đề nằm trong khung video (không trôi vào dải đen letterbox).
@@ -18,7 +18,7 @@ Mọi đợt thiết kế hoặc audit UI phải kiểm tra đầy đủ 3 nhán
 ## 3. Tiêu chí Đăng tải Đa nền tảng
 1. **Đa kênh mở rộng (API trực tiếp + Chia sẻ nhanh di động):**
    - Kênh API chính thức: **YouTube Data API v3** (Shorts & Long-form) và **Facebook Graph API v26.0** (tự động phân luồng **Reels** cho video dọc `9:16` `3-90s` hoặc **Video Fanpage**).
-   - Kênh di động bổ trợ: Khối **Chia sẻ nhanh TikTok · IG Reels** sinh caption đúng chuẩn từng nền tảng, sao chép 1 chạm, tải MP4 hoặc gửi qua `navigator.share` trên điện thoại.
+   - Kênh di động bổ trợ: Khối **Chia sẻ nhanh TikTok · IG Reels** lấy nội dung từ nháp MCP hoặc tiêu đề/mô tả hiện có, sao chép 1 chạm, tải MP4 hoặc gửi qua `navigator.share` trên điện thoại.
    - Không khóa cứng nhãn nền tảng bằng biểu thức 2 nhánh `YT/FB`; luôn tra cứu qua bảng định danh nền tảng mở rộng.
 2. **Toàn vẹn Bản nháp MCP & Metadata theo từng kênh:**
    - Khi mở bản nháp do MCP chuẩn bị (`publish_draft`), tuyệt đối giữ nguyên danh sách kênh, quyền hiển thị và định dạng của bản nháp.

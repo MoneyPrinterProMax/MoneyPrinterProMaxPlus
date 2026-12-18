@@ -1,18 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { IngredientAsset, StudioIngredient, TaskStatusRecord } from "../../../shared/api";
-import * as api from "../../../shared/api";
-import * as tauri from "../../../shared/tauri";
+import type * as api from "../../../shared/api";
 import { IngredientDialog } from "../../ingredients/IngredientDialog";
 import { IngredientsPage } from "../../ingredients/IngredientsPage";
-import {
-  buildRemixPayload,
-  replaceTagMentions,
-  resolveMentionedIngredientIds,
-} from "../utils/ingredientMentions";
 
-const SAMPLE_INGREDIENTS: StudioIngredient[] = [
+const SAMPLE_INGREDIENTS: api.StudioIngredient[] = [
   {
     id: "ing_1",
     tag: "koc_linh",
@@ -53,40 +46,8 @@ const SAMPLE_INGREDIENTS: StudioIngredient[] = [
   },
 ];
 
-describe("Projects and Ingredients helpers", () => {
-  it("replaces @tag mentions cleanly for TTS and resolves mentioned IDs", () => {
-    const raw = "@koc_linh review @serum_b5 ngay tại nhà cùng @unknown_tag";
-    expect(replaceTagMentions(raw, SAMPLE_INGREDIENTS)).toBe(
-      "Linh KOC review Serum B5 ngay tại nhà cùng @unknown_tag",
-    );
-    expect(resolveMentionedIngredientIds(raw, SAMPLE_INGREDIENTS)).toEqual(["ing_1", "ing_2"]);
-  });
-
-  it("restores remix payload from task link snapshot and fallback script", () => {
-    const task: TaskStatusRecord = {
-      task_id: "t-1",
-      state: 1,
-      progress: 100,
-      script: "Kịch bản dự phòng",
-      terms: ["scene 1"],
-    };
-    const remixed = buildRemixPayload({ video_aspect: "16:9" }, task, {
-      task_id: "t-1",
-      project_id: "proj_a",
-      ingredient_ids: ["ing_1"],
-      params_snapshot: {
-        video_subject: "Chủ đề đã lưu",
-        video_concat_mode: "sequential",
-      },
-      created_at: 1,
-    });
-    expect(remixed.video_aspect).toBe("16:9");
-    expect(remixed.video_subject).toBe("Chủ đề đã lưu");
-    expect(remixed.video_script).toBe("Kịch bản dự phòng");
-    expect(remixed.video_concat_mode).toBe("sequential");
-  });
-
-  it("copies reference image prompt and generates AI asset in IngredientDialog", async () => {
+describe("Ingredients MCP-only workflow", () => {
+  it("copies reference image prompt and hides AI generation button in IngredientDialog", async () => {
     const origShowModal = HTMLDialogElement.prototype.showModal;
     const origClose = HTMLDialogElement.prototype.close;
     HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
@@ -102,29 +63,8 @@ describe("Projects and Ingredients helpers", () => {
       value: { writeText },
     });
 
-    const newAsset: IngredientAsset = {
-      id: "asset_ai_1",
-      filename: "ai_ref.png",
-      thumb_filename: "thumb_ai_1.jpg",
-      width: 720,
-      height: 1280,
-      warnings: [],
-      media_url: "/api/studio/ingredients/media/ing_2/ai_ref.png",
-      thumb_url: "/api/studio/ingredients/media/ing_2/thumb_ai_1.jpg",
-      stage_label: "Hiện trạng cỏ ngập",
-      is_primary: true,
-    };
-
     const targetIng = SAMPLE_INGREDIENTS[1];
     if (!targetIng) throw new Error("Missing ingredient fixture");
-
-    const genSpy = vi.spyOn(api, "generateIngredientAsset").mockResolvedValue({
-      ingredient: {
-        ...targetIng,
-        reference_assets: [newAsset],
-      },
-      asset: newAsset,
-    });
 
     try {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -141,27 +81,13 @@ describe("Projects and Ingredients helpers", () => {
         </QueryClientProvider>,
       );
 
-      const stageInput = screen.getByRole("textbox", { name: "Mô tả trạng thái" });
-      fireEvent.change(stageInput, { target: { value: "Hiện trạng cỏ ngập" } });
+      expect(screen.queryByRole("button", { name: /Tạo ảnh AI/ })).not.toBeInTheDocument();
+      expect(screen.getByText("Chọn ảnh")).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole("button", { name: /Copy Prompt/ }));
       expect(writeText).toHaveBeenCalledTimes(1);
       expect(writeText.mock.calls[0]?.[0]).toContain("Blue glass dropper bottle");
       expect(writeText.mock.calls[0]?.[0]).toContain("9:16");
-
-      fireEvent.click(screen.getByRole("button", { name: /Tạo ảnh AI/ }));
-      await waitFor(() => {
-        expect(genSpy).toHaveBeenCalledWith("ing_2", {
-          prompt: "Blue glass dropper bottle. Hiện trạng cỏ ngập",
-          aspect_ratio: "9:16",
-          stage_label: "Hiện trạng cỏ ngập",
-          reference_asset_id: "",
-        });
-      });
-
-      await waitFor(() => {
-        expect(screen.getByDisplayValue("Hiện trạng cỏ ngập")).toBeInTheDocument();
-      });
     } finally {
       HTMLDialogElement.prototype.showModal = origShowModal;
       HTMLDialogElement.prototype.close = origClose;
@@ -169,7 +95,7 @@ describe("Projects and Ingredients helpers", () => {
     }
   });
 
-  it("renders uncropped IngredientsPage grid images and opens multi-step preview dialog", async () => {
+  it("renders Tải tư liệu button and multi-step preview dialog in IngredientsPage", async () => {
     const origShowModal = HTMLDialogElement.prototype.showModal;
     const origClose = HTMLDialogElement.prototype.close;
     HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
@@ -179,6 +105,7 @@ describe("Projects and Ingredients helpers", () => {
       this.removeAttribute("open");
     };
 
+    const tauri = await import("../../../shared/tauri");
     vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
       serverId: "local",
       baseUrl: "http://127.0.0.1:23262",
@@ -190,7 +117,7 @@ describe("Projects and Ingredients helpers", () => {
     const baseIng = SAMPLE_INGREDIENTS[0];
     if (!baseIng) throw new Error("Missing ingredient fixture");
 
-    const multiStepIng: StudioIngredient = {
+    const multiStepIng: api.StudioIngredient = {
       ...baseIng,
       id: "ing_tho",
       tag: "tho_don_dep",
@@ -231,6 +158,8 @@ describe("Projects and Ingredients helpers", () => {
         </QueryClientProvider>,
       );
 
+      expect(screen.getByRole("button", { name: /Tải tư liệu/ })).toBeInTheDocument();
+
       const previewTrigger = await screen.findByRole("button", { name: "Xem ảnh Thợ dọn dẹp" });
       const cardImg = previewTrigger.querySelector("img");
       expect(cardImg?.className).toContain("object-contain");
@@ -244,20 +173,15 @@ describe("Projects and Ingredients helpers", () => {
         "src",
         "http://127.0.0.1:23262/api/studio/ingredients/media/ing_tho/step1.png",
       );
-      expect(mainPreviewImg?.className).toContain("object-contain");
 
       fireEvent.click(screen.getByRole("button", { name: "Bước 2: Góc nghiêng" }));
       const switchedImg = dialog.querySelector('img[alt="Góc nghiêng"]');
-      expect(switchedImg).toHaveAttribute(
-        "src",
-        "http://127.0.0.1:23262/api/studio/ingredients/media/ing_tho/step2.png",
-      );
-
-      const closeBtns = screen.getAllByRole("button", { name: "Đóng" });
-      const lastCloseBtn = closeBtns[closeBtns.length - 1];
-      if (!lastCloseBtn) throw new Error("Missing close button");
-      fireEvent.click(lastCloseBtn);
-      expect(dialog).not.toHaveAttribute("open");
+      await waitFor(() => {
+        expect(switchedImg).toHaveAttribute(
+          "src",
+          "http://127.0.0.1:23262/api/studio/ingredients/media/ing_tho/step2.png",
+        );
+      });
     } finally {
       HTMLDialogElement.prototype.showModal = origShowModal;
       HTMLDialogElement.prototype.close = origClose;

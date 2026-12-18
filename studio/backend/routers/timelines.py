@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from app import desktop_storage
 from app.services import bgm as bgm_service
 from app.utils import utils
-from studio.backend import cloud_concat, continuity, export_bundle, flow_bridge, flow_generator, project_store, r2_storage, timeline_renderer, timeline_store
+from studio.backend import cloud_concat, continuity, export_bundle, flow_bridge, flow_generator, job_runner, project_store, r2_storage, timeline_renderer, timeline_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.routers import worker as worker_router
 
@@ -91,12 +91,6 @@ class TimelinePatchRequest(BaseModel):
     flow_chat_messages: list[dict[str, Any]] | None = None
     flow_slots: list[dict[str, Any]] | None = None
     ops: list[dict[str, Any]] | None = None
-
-
-class FlowChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=4000)
-    auto_spawn: bool = False
-    auto_synthesize_tts: bool = True
 
 
 class FlowGenerateRequest(BaseModel):
@@ -376,9 +370,10 @@ async def upload_flow_inbox_files_route(
     slot_index: int | None = Query(default=None, ge=1, le=99),
     auto_sync: bool = Query(default=True),
     auto_synthesize_tts: bool = Query(default=True),
+    async_sync: bool = Query(default=False),
 ) -> dict[str, Any]:
     """Batch-upload Google Flow MP4/image/audio clips into timelines/<id>/inbox/ keeping or auto-assigning numbered names."""
-    timeline_store.get_timeline(timeline_id, run_audit=False)
+    tl = timeline_store.get_timeline(timeline_id, run_audit=False)
     inbox_dir = flow_bridge.flow_inbox_dir(timeline_id, create=True)
     uploaded_names: list[str] = []
 
@@ -433,6 +428,27 @@ async def upload_flow_inbox_files_route(
             await upload.close()
 
     if auto_sync:
+        if async_sync:
+            sync_job = job_runner.submit_or_attach_job(
+                action_type="flow_sync",
+                scope_type="timeline",
+                scope_id=timeline_id,
+                label=f"Đồng bộ {tl.get('name') or 'video'}",
+                payload={"timeline_id": timeline_id, "auto_synthesize_tts": auto_synthesize_tts},
+                fn=lambda: flow_bridge.sync_flow_inbox(
+                    timeline_id,
+                    pace_mode="smart_fit",
+                    auto_harmonize=True,
+                    auto_synthesize_tts=auto_synthesize_tts,
+                ),
+                notify_category="flow_storyboard_tts",
+                notify_url=f"/?tab=projects&project={tl.get('project_id') or 'default'}&video={timeline_id}",
+            )
+            return {
+                "timeline_id": timeline_id,
+                "uploaded_files": uploaded_names,
+                "sync_job": sync_job,
+            }
         synced = await anyio.to_thread.run_sync(
             lambda: flow_bridge.sync_flow_inbox(
                 timeline_id,
@@ -443,19 +459,6 @@ async def upload_flow_inbox_files_route(
         )
         return {**synced, "uploaded_files": uploaded_names}
     return {"timeline_id": timeline_id, "uploaded_files": uploaded_names, "inbox_dir": str(inbox_dir)}
-
-
-@router.post("/timelines/{timeline_id}/flow/chat")
-async def chat_flow_director_route(timeline_id: str, body: FlowChatRequest) -> dict[str, Any]:
-    """Chat back-and-forth with AI director to brainstorm or refine scenes before spawning nodes."""
-    return await anyio.to_thread.run_sync(
-        lambda: flow_bridge.chat_flow_director(
-            timeline_id,
-            message=body.message,
-            auto_spawn=body.auto_spawn,
-            auto_synthesize_tts=body.auto_synthesize_tts,
-        )
-    )
 
 
 @router.post("/timelines/{timeline_id}/flow/generate")
@@ -732,45 +735,7 @@ def manage_local_media(body: MediaManageRequest) -> dict[str, Any]:
     raise StudioHttpError(400, f"Thao tác không hỗ trợ: {action}", "INVALID_MEDIA_ACTION")
 
 
-class ThumbnailReferenceItem(BaseModel):
-    source_type: str = Field(min_length=1, max_length=32)
-    ingredient_id: str = Field(default="", max_length=64)
-    asset_id: str = Field(default="", max_length=64)
-    stage_label: str = Field(default="", max_length=80)
-    filename: str = Field(default="", max_length=256)
-    slot_index: int | None = Field(default=None, ge=1, le=99)
-    clip_id: str = Field(default="", max_length=64)
-    frame: str = Field(default="first", max_length=16)
-
-
-class TimelineThumbnailGenerateRequest(BaseModel):
-    prompt: str = Field(min_length=1, max_length=2000)
-    aspect_ratio: str = Field(default="", max_length=16)
-    allow_text: bool = True
-    references: list[ThumbnailReferenceItem] = Field(default_factory=list, max_length=4)
-    task_id: str = Field(default="", max_length=128)
-
-
 _MAX_THUMBNAIL_UPLOAD_BYTES = 32 * 1024 * 1024
-
-
-@router.post("/timelines/{timeline_id}/thumbnail/generate")
-async def generate_timeline_thumbnail_route(
-    timeline_id: str,
-    body: TimelineThumbnailGenerateRequest,
-) -> dict[str, Any]:
-    """Generate a normalized cover thumbnail via AI from Studio ingredients, materials, or frames."""
-    refs = [item.model_dump() for item in body.references]
-    return await anyio.to_thread.run_sync(
-        lambda: export_bundle.generate_timeline_ai_thumbnail(
-            timeline_id,
-            prompt=body.prompt,
-            aspect_ratio=body.aspect_ratio,
-            allow_text=body.allow_text,
-            references=refs,
-            task_id=body.task_id,
-        )
-    )
 
 
 @router.post("/timelines/{timeline_id}/thumbnail/upload")

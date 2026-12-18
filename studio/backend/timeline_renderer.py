@@ -636,6 +636,8 @@ def start_timeline_render(
             "timeline_id": timeline_id,
         },
     )
+    if norm_quality == "final":
+        timeline_store.set_timeline_last_task(timeline_id, task_id)
 
     if wait:
         try:

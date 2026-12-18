@@ -8,7 +8,6 @@ import {
   RefreshCw,
   Save,
   Share2,
-  Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppBadge } from "../../../components/ui/AppBadge";
@@ -21,15 +20,15 @@ import { AppTextarea } from "../../../components/ui/AppTextarea";
 import { AppToggle } from "../../../components/ui/AppToggle";
 import {
   approveTaskPublishDraft,
+  fetchActionJobs,
   fetchSocialAccounts,
   fetchTaskLive,
-  generateSocialMetadata,
   type ProjectSocialDefaults,
   type PublishDraft,
   publishTaskVideo,
   revokeTaskPublishApproval,
   saveTaskPublishDraft,
-  syncSocialPublishStatus,
+  startActionJob,
   type TaskStatusRecord,
   type TaskVideoPayload,
 } from "../../../shared/api";
@@ -44,7 +43,6 @@ import {
 } from "../../../shared/tauri";
 import { toast } from "../../../shared/toastStore";
 import {
-  type AiCopyPlatform,
   type DirectPublishPlatform,
   evaluatePublishPreflight,
   formatPlatformFullLabel,
@@ -85,13 +83,6 @@ const FACEBOOK_MODE_OPTIONS = [
   { label: "Video Fanpage", value: "video" },
 ];
 
-const AI_COPY_PLATFORM_OPTIONS: Array<{ label: string; value: AiCopyPlatform }> = [
-  { label: "YouTube Shorts", value: "youtube_shorts" },
-  { label: "Facebook Reels", value: "facebook_reels" },
-  { label: "TikTok", value: "tiktok" },
-  { label: "Instagram Reels", value: "instagram_reels" },
-];
-
 function extractFileName(raw: string): string {
   const withoutQuery = raw.split("?")[0] ?? raw;
   const parts = withoutQuery.split(/[/\\]/);
@@ -114,14 +105,13 @@ export function PublishVideoDialog({
   const [backendInfo, setBackendInfo] = useState<BackendInfo | null>(null);
   const [submittedPoll, setSubmittedPoll] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [aiBusy, setAiBusy] = useState(false);
-  const [quickBusy, setQuickBusy] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [approvingDraft, setApprovingDraft] = useState(false);
   const [scheduledLocal, setScheduledLocal] = useState("");
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [copiedQuick, setCopiedQuick] = useState(false);
   const [syncingStatus, setSyncingStatus] = useState(false);
+  const wasSyncJobRunningRef = useRef(false);
 
   const [useYoutube, setUseYoutube] = useState(false);
   const [useFacebook, setUseFacebook] = useState(false);
@@ -132,7 +122,6 @@ export function PublishVideoDialog({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [tagsText, setTagsText] = useState("");
-  const [aiPlatform, setAiPlatform] = useState<AiCopyPlatform>("youtube_shorts");
   const [useCustomFbCopy, setUseCustomFbCopy] = useState(false);
   const [fbDescriptionOverride, setFbDescriptionOverride] = useState("");
   const [quickPlatform, setQuickPlatform] = useState<QuickSharePlatform>("tiktok");
@@ -187,24 +176,47 @@ export function PublishVideoDialog({
   const activeSchedIso = isTaskStillScheduled(activeTask, activeDraft);
   const hasSyncableResult = crossResults.some((item) => item.success && Boolean(item.video_id));
 
-  async function handleSyncRemoteStatus() {
-    if (!taskId || syncingStatus) return;
-    setSyncingStatus(true);
-    try {
-      const res = await syncSocialPublishStatus({ task_ids: [taskId], force: true });
-      await Promise.all([
+  const syncJobQuery = useQuery({
+    queryKey: ["publish-sync-job", serverId, taskId ?? ""],
+    queryFn: () =>
+      fetchActionJobs({
+        action_type: "social_sync_status",
+        scope_type: "global",
+        scope_id: taskId ?? "",
+        active_only: true,
+      }),
+    enabled: open && Boolean(taskId),
+    refetchInterval: (query) => ((query.state.data?.jobs?.length ?? 0) > 0 ? 1_500 : false),
+  });
+  const isSyncJobRunning = (syncJobQuery.data?.jobs?.length ?? 0) > 0;
+
+  useEffect(() => {
+    if (wasSyncJobRunningRef.current && !isSyncJobRunning) {
+      void Promise.all([
         queryClient.invalidateQueries({ queryKey: ["studio-task-live"] }),
         queryClient.invalidateQueries({ queryKey: ["tasks-list"] }),
         queryClient.invalidateQueries({ queryKey: ["studio-task-links"] }),
         queryClient.invalidateQueries({ queryKey: ["studio-social-analytics"] }),
+        liveQuery.refetch(),
       ]);
-      if (res.warnings?.length) {
-        toast.info(res.warnings[0] ?? "Không thể kiểm tra trạng thái kênh");
-      } else if (res.updated_count > 0) {
-        toast.success("Đã cập nhật trạng thái từ kênh");
-      } else {
-        toast.success("Trạng thái kênh không đổi");
-      }
+      toast.success("Đã kiểm tra trạng thái kênh");
+    }
+    wasSyncJobRunningRef.current = isSyncJobRunning;
+  }, [isSyncJobRunning, queryClient, liveQuery]);
+
+  async function handleSyncRemoteStatus() {
+    if (!taskId || syncingStatus || isSyncJobRunning) return;
+    setSyncingStatus(true);
+    try {
+      await startActionJob({
+        action_type: "social_sync_status",
+        scope_type: "global",
+        scope_id: taskId,
+        payload: { task_ids: [taskId], force: true },
+      });
+      wasSyncJobRunningRef.current = true;
+      await syncJobQuery.refetch();
+      toast.info("Đang kiểm tra trạng thái kênh ở máy chủ");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Kiểm tra trạng thái thất bại");
     } finally {
@@ -261,7 +273,6 @@ export function PublishVideoDialog({
         setFbMode(activeDraft.facebook_mode ?? "auto");
         setVideoFile(activeDraft.video_file || videoOptions[0]?.value || "");
         setScheduledLocal(isoToDatetimeLocalValue(effectiveSchedIso));
-        setAiPlatform(hasFb && !hasYt ? "facebook_reels" : "youtube_shorts");
         if (fbCopyDesc && fbCopyDesc !== (activeDraft.description || "").trim()) {
           setUseCustomFbCopy(true);
           setFbDescriptionOverride(fbCopyDesc);
@@ -311,7 +322,6 @@ export function PublishVideoDialog({
     setYtPrivacy(projectSocialDefaults?.youtube_privacy ?? yt.default_privacy);
     setFbPageId((prev) => prev || projectSocialDefaults?.facebook_page_id || fb.default_page_id);
     setFbMode(projectSocialDefaults?.facebook_mode ?? fb.default_mode);
-    setAiPlatform(fb.connected && !yt.connected ? "facebook_reels" : "youtube_shorts");
   }, [open, taskId, serverId, socialQuery.data, projectSocialDefaults, activeDraft, activeTask]);
 
   useEffect(() => {
@@ -372,70 +382,6 @@ export function PublishVideoDialog({
       fbDescriptionOverride,
     ],
   );
-
-  function readSubjectAndScript() {
-    const subject =
-      String(activeTask?.params?.video_subject ?? paramsSnapshot?.video_subject ?? title).trim() ||
-      "Video ngắn";
-    const script = String(
-      activeTask?.params?.video_script ?? paramsSnapshot?.video_script ?? activeTask?.script ?? "",
-    ).trim();
-    const language =
-      String(activeTask?.params?.video_language ?? paramsSnapshot?.video_language ?? "").trim() ||
-      "auto";
-    return { subject, script, language };
-  }
-
-  async function handleGenerateAiCopy(targetOverride?: "facebook_only") {
-    const { subject, script, language } = readSubjectAndScript();
-    const targetPlatform: AiCopyPlatform =
-      targetOverride === "facebook_only" ? "facebook_reels" : aiPlatform;
-
-    setAiBusy(true);
-    try {
-      const meta = await generateSocialMetadata({
-        video_subject: subject,
-        video_script: script,
-        language,
-        platform: targetPlatform,
-      });
-      const combined = [meta.caption.trim(), meta.hashtags.join(" ").trim()]
-        .filter(Boolean)
-        .join("\n\n");
-      if (targetOverride === "facebook_only") {
-        setFbDescriptionOverride(combined);
-      } else {
-        setTitle(meta.title.slice(0, 100));
-        setTagsText(formatTagsInput(meta.hashtags));
-        setDescription(combined);
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Không thể tạo mô tả AI");
-    } finally {
-      setAiBusy(false);
-    }
-  }
-
-  async function handleGenerateQuickShareCopy(target: QuickSharePlatform = quickPlatform) {
-    const { subject, script, language } = readSubjectAndScript();
-    setQuickBusy(true);
-    try {
-      const meta = await generateSocialMetadata({
-        video_subject: subject,
-        video_script: script,
-        language,
-        platform: target,
-      });
-      const combined = [meta.title.trim(), meta.caption.trim(), meta.hashtags.join(" ").trim()]
-        .filter(Boolean)
-        .join("\n\n");
-      setQuickCaption(combined);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Không thể tạo caption");
-    } finally {
-      setQuickBusy(false);
-    }
-  }
 
   async function handleCopyQuickShare() {
     const fallbackText = [
@@ -958,51 +904,25 @@ export function PublishVideoDialog({
             )}
 
             <div className="flex flex-col gap-3">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-                <div className="min-w-0 flex-1">
-                  <AppInput
-                    label={VI.publishTitleLabel}
-                    labelAction={
-                      <span
-                        className={[
-                          "tabular-nums text-meta",
-                          title.length > 100
-                            ? "font-semibold text-destructive"
-                            : "text-muted-foreground",
-                        ].join(" ")}
-                      >
-                        {title.length}/100
-                      </span>
-                    }
-                    placeholder="Nhập tiêu đề video..."
-                    disabled={busyPublish}
-                    value={title}
-                    onChange={(val) => setTitle(val.slice(0, 100))}
-                  />
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <AppDropdown<AiCopyPlatform>
-                    aria-label="Chuẩn gợi ý AI"
-                    fullWidth={false}
-                    searchable={false}
-                    disabled={busyPublish || aiBusy}
-                    options={AI_COPY_PLATFORM_OPTIONS}
-                    value={aiPlatform}
-                    onChange={(next) => {
-                      if (next) setAiPlatform(next);
-                    }}
-                  />
-                  <AppButton
-                    variant="outline"
-                    loading={aiBusy}
-                    disabled={busyPublish}
-                    iconLeft={<Sparkles className="size-3.5 text-accent-fg" />}
-                    onClick={() => void handleGenerateAiCopy()}
+              <AppInput
+                label={VI.publishTitleLabel}
+                labelAction={
+                  <span
+                    className={[
+                      "tabular-nums text-meta",
+                      title.length > 100
+                        ? "font-semibold text-destructive"
+                        : "text-muted-foreground",
+                    ].join(" ")}
                   >
-                    {VI.publishAiMetaBtn}
-                  </AppButton>
-                </div>
-              </div>
+                    {title.length}/100
+                  </span>
+                }
+                placeholder="Nhập tiêu đề video..."
+                disabled={busyPublish}
+                value={title}
+                onChange={(val) => setTitle(val.slice(0, 100))}
+              />
 
               <AppTextarea
                 id="mppm-publish-desc"
@@ -1068,18 +988,6 @@ export function PublishVideoDialog({
                     <AppTextarea
                       id="mppm-publish-fb-desc"
                       label="Nội dung đăng Facebook Reels / Fanpage"
-                      labelAction={
-                        <AppButton
-                          size="sm"
-                          variant="ghost"
-                          loading={aiBusy}
-                          disabled={busyPublish}
-                          iconLeft={<Sparkles className="size-3 text-accent-fg" />}
-                          onClick={() => void handleGenerateAiCopy("facebook_only")}
-                        >
-                          Gợi ý FB
-                        </AppButton>
-                      }
                       rows={3}
                       disabled={busyPublish}
                       placeholder="Caption ngắn riêng cho Facebook Reels..."
@@ -1123,15 +1031,6 @@ export function PublishVideoDialog({
           <div className="flex flex-wrap items-center gap-1.5">
             <AppButton
               size="sm"
-              variant="outline"
-              loading={quickBusy}
-              iconLeft={<Sparkles className="size-3.5 text-accent-fg" />}
-              onClick={() => void handleGenerateQuickShareCopy(quickPlatform)}
-            >
-              Tạo caption
-            </AppButton>
-            <AppButton
-              size="sm"
               variant="secondary"
               iconLeft={
                 copiedQuick ? <Check className="size-3.5" /> : <Copy className="size-3.5" />
@@ -1173,7 +1072,7 @@ export function PublishVideoDialog({
                   <AppButton
                     size="sm"
                     variant="ghost"
-                    loading={syncingStatus}
+                    loading={syncingStatus || isSyncJobRunning}
                     iconLeft={<RefreshCw className="size-3" />}
                     onClick={() => void handleSyncRemoteStatus()}
                   >

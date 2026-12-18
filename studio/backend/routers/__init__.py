@@ -8,6 +8,8 @@ from studio.backend.routers import (
     auth,
     bootstrap,
     catalogs,
+    jobs,
+    notifications,
     projects,
     providers,
     settings,
@@ -22,6 +24,8 @@ studio_router = APIRouter(prefix="/api/studio", tags=["Studio"])
 studio_router.include_router(auth.router)
 studio_router.include_router(bootstrap.router)
 studio_router.include_router(catalogs.router)
+studio_router.include_router(jobs.router)
+studio_router.include_router(notifications.router)
 studio_router.include_router(projects.router)
 studio_router.include_router(providers.router)
 studio_router.include_router(settings.router)

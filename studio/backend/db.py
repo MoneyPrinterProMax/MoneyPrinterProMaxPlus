@@ -177,6 +177,34 @@ CREATE TABLE IF NOT EXISTS worker_jobs (
     completed_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_worker_jobs_status ON worker_jobs(status, created_at);
+
+CREATE TABLE IF NOT EXISTS action_jobs (
+    job_id TEXT PRIMARY KEY,
+    action_type TEXT NOT NULL,
+    scope_type TEXT NOT NULL DEFAULT 'global',
+    scope_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running',
+    progress INTEGER NOT NULL DEFAULT 0,
+    label TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    result_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    completed_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_action_jobs_active ON action_jobs(status, scope_type, scope_id);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT 'local',
+    endpoint TEXT UNIQUE NOT NULL,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
 """
 
 _DB_LOCK = threading.RLock()

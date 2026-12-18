@@ -18,7 +18,6 @@ import { AppLogo } from "../ui/AppLogo";
 export type StudioTab =
   | "agent"
   | "projects"
-  | "studio"
   | "canvas"
   | "ingredients"
   | "tasks"
@@ -113,8 +112,7 @@ export function StudioShell({
           >
             {navItems.map((item) => {
               const active =
-                activeTab === item.key ||
-                (item.key === "projects" && (activeTab === "studio" || activeTab === "canvas"));
+                activeTab === item.key || (item.key === "projects" && activeTab === "canvas");
               return (
                 <button
                   key={item.key}
@@ -227,8 +225,7 @@ export function StudioShell({
       >
         {navItems.map((item) => {
           const active =
-            activeTab === item.key ||
-            (item.key === "projects" && (activeTab === "studio" || activeTab === "canvas"));
+            activeTab === item.key || (item.key === "projects" && activeTab === "canvas");
           return (
             <button
               key={item.key}

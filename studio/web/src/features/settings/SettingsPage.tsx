@@ -1,5 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
-import { Bot, Cpu, Globe, HardDrive, Mic, Moon, Share2, ShieldCheck, Sun } from "lucide-react";
+import {
+  Bell,
+  Bot,
+  Cpu,
+  Globe,
+  HardDrive,
+  Mic,
+  Moon,
+  Share2,
+  ShieldCheck,
+  Sun,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppTabs } from "../../components/ui/AppTabs";
@@ -18,6 +29,7 @@ import { SecurityMfaForm } from "../auth/SecurityMfaForm";
 import { CustomProvidersForm } from "./CustomProvidersForm";
 import { LlmProviderForm } from "./LlmProviderForm";
 import { McpAgentCard } from "./McpAgentCard";
+import { PushNotificationsForm } from "./PushNotificationsForm";
 import { SocialAccountsForm } from "./SocialAccountsForm";
 import { StorageSystemForm } from "./StorageSystemForm";
 import { TtsProviderForm } from "./TtsProviderForm";
@@ -27,6 +39,7 @@ export type SettingsSection =
   | "tts"
   | "providers"
   | "social"
+  | "notifications"
   | "mcp"
   | "security"
   | "system";
@@ -207,6 +220,13 @@ export function SettingsPage({
       dot: ytConnected || fbConnected,
     },
     {
+      key: "notifications",
+      label: "Thông báo",
+      icon: <Bell className="size-3.5 shrink-0" />,
+      badge: "Push",
+      badgeVariant: "neutral",
+    },
+    {
       key: "mcp",
       label: VI.mcpTab,
       icon: <Bot className="size-3.5 shrink-0" />,
@@ -373,6 +393,7 @@ export function SettingsPage({
             onOpenAnalytics={onOpenAnalytics}
           />
         )}
+        {section === "notifications" && <PushNotificationsForm serverKey={serverId} />}
         {section === "mcp" && <McpAgentCard bootstrap={bootstrap} backendInfo={backendInfo} />}
         {section === "security" && (
           <div className="flex-1 overflow-y-auto p-3.5 sm:p-4">

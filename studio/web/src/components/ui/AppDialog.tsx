@@ -86,8 +86,8 @@ export function AppDialog({
         .filter(Boolean)
         .join(" ")}
     >
-      <div className={fullscreen ? "flex h-full flex-col md:h-auto" : "flex flex-col"}>
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-[var(--sp-dialog)] py-3 text-card-foreground">
+      <div className="flex h-full max-h-dvh flex-col overflow-hidden md:h-auto md:max-h-[88dvh]">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-[var(--sp-dialog)] py-3 pt-[max(0.75rem,env(safe-area-inset-top))] text-card-foreground md:pt-3">
           <div className="min-w-0">
             <h2 id={titleId} className="m-0 truncate text-page font-semibold tracking-[-0.01em]">
               {title}
@@ -107,12 +107,7 @@ export function AppDialog({
             </button>
           )}
         </header>
-        <div
-          className={[
-            "overflow-y-auto overscroll-contain p-[var(--sp-dialog)]",
-            fullscreen ? "min-h-0 flex-1 md:max-h-[75vh]" : "max-h-[78dvh] md:max-h-[75vh]",
-          ].join(" ")}
-        >
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-[var(--sp-dialog)]">
           {children}
         </div>
         {footer && (

@@ -11,6 +11,24 @@ const apiMocks = vi.hoisted(() => ({
   fetchTaskLinks: vi.fn(),
   fetchSocialAnalytics: vi.fn(),
   syncSocialPublishStatus: vi.fn(),
+  fetchActionJobs: vi.fn().mockResolvedValue({ jobs: [] }),
+  startActionJob: vi.fn().mockResolvedValue({
+    job: {
+      job_id: "ajob_mock",
+      action_type: "social_analytics_refresh",
+      scope_type: "global",
+      scope_id: "analytics_7",
+      status: "running",
+      progress: 10,
+      label: "Làm mới số liệu 7 ngày",
+      payload: {},
+      result: {},
+      error: "",
+      created_at: 1,
+      updated_at: 1,
+      completed_at: null,
+    },
+  }),
   deleteTask: vi.fn(),
 }));
 
@@ -215,10 +233,11 @@ describe("TasksPage publication timestamps", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Làm mới" }));
     await waitFor(() => {
-      expect(apiMocks.fetchSocialAnalytics).toHaveBeenCalledWith({
-        days: 7,
-        limit: 30,
-        refresh: true,
+      expect(apiMocks.startActionJob).toHaveBeenCalledWith({
+        action_type: "social_analytics_refresh",
+        scope_type: "global",
+        scope_id: "analytics_7",
+        payload: { days: 7, limit: 30 },
       });
     });
   });

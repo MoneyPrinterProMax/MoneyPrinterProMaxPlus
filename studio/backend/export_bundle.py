@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import mimetypes
 import os
 import re
 import subprocess
@@ -378,106 +377,6 @@ def save_timeline_custom_thumbnail(
         "height": target_size[1],
         "size_bytes": media_dest.stat().st_size,
     }
-
-
-def _path_to_image_bytes(file_path: Path, frame: str = "first") -> tuple[bytes, str]:
-    if file_path.suffix.lower() in continuity.IMAGE_EXTENSIONS:
-        mime = mimetypes.guess_type(file_path.name)[0] or "image/jpeg"
-        return file_path.read_bytes(), mime
-    fd, tmp_name = tempfile.mkstemp(prefix="mppm-tref-", suffix=".jpg")
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-    try:
-        is_last = str(frame).strip().lower() == "last"
-        dur = float(continuity.probe_media_file(file_path).get("duration") or 0.0) if is_last else 0.0
-        ok = continuity.extract_video_frame(
-            file_path,
-            tmp_path,
-            seek_sec=max(0.0, dur - 0.12) if is_last else 0.0,
-            try_sseof=is_last,
-            scale_max_width=1440,
-        )
-        if not ok or not tmp_path.is_file() or tmp_path.stat().st_size <= 0:
-            raise StudioHttpError(400, f"Không trích được khung hình từ '{file_path.name}'", "FRAME_EXTRACT_FAILED")
-        return tmp_path.read_bytes(), "image/jpeg"
-    finally:
-        tmp_path.unlink(missing_ok=True)
-
-
-def generate_timeline_ai_thumbnail(
-    timeline_id: str,
-    *,
-    prompt: str,
-    aspect_ratio: str = "",
-    allow_text: bool = True,
-    references: list[dict[str, Any]] | None = None,
-    task_id: str = "",
-) -> dict[str, Any]:
-    """Generate a cover thumbnail via Gemini/custom Image API from up to 4 Studio references."""
-    tl = timeline_store.get_timeline(timeline_id, run_audit=False)
-    clean_aspect = str(aspect_ratio or tl.get("aspect") or "9:16").strip()
-    resolved_refs: list[tuple[bytes, str]] = []
-
-    for ref in (references or [])[:4]:
-        if not isinstance(ref, dict):
-            continue
-        stype = str(ref.get("source_type") or "").strip().lower()
-        frame = str(ref.get("frame") or "first").strip().lower()
-        if stype == "ingredient":
-            iid = str(ref.get("ingredient_id") or "").strip()
-            aid = str(ref.get("asset_id") or "").strip()
-            stage_lbl = str(ref.get("stage_label") or "").strip().lower()
-            if not iid:
-                raise StudioHttpError(400, "Thiếu ingredient_id trong references", "INVALID_THUMBNAIL_REF")
-            if not aid and stage_lbl:
-                ing = project_store.get_ingredient(iid)
-                for asset in ing.get("reference_assets") or []:
-                    lbl = str(asset.get("stage_label") or "").lower()
-                    fn = str(asset.get("filename") or "").lower()
-                    if stage_lbl in lbl or stage_lbl in fn:
-                        aid = str(asset.get("id") or "")
-                        break
-            _, _, fpath = project_store.resolve_ingredient_asset_file(iid, aid)
-            mime = mimetypes.guess_type(fpath.name)[0] or "image/jpeg"
-            resolved_refs.append((fpath.read_bytes(), mime))
-        elif stype == "local_material":
-            fname = str(ref.get("filename") or "").strip()
-            if not fname:
-                raise StudioHttpError(400, "Thiếu filename trong references", "INVALID_THUMBNAIL_REF")
-            fpath, _ = continuity.resolve_clip_source_path(
-                {"source_type": "local_material", "filename": fname}, timeline_id=timeline_id
-            )
-            resolved_refs.append(_path_to_image_bytes(fpath, frame))
-        elif stype == "flow_slot":
-            sidx = int(ref.get("slot_index") or 0)
-            slot = next((s for s in (tl.get("flow_slots") or []) if int(s.get("slot_index") or 0) == sidx), None)
-            if slot is None:
-                raise StudioHttpError(404, f"Không tìm thấy cảnh S{sidx:02d}", "SLOT_NOT_FOUND")
-            fname = str(slot.get("selected_file") or ((slot.get("matched_files") or [""])[0])).strip()
-            if not fname:
-                raise StudioHttpError(404, f"Cảnh S{sidx:02d} chưa có clip", "MEDIA_NOT_FOUND")
-            fpath = continuity.resolve_timeline_media_file(timeline_id, "inbox", fname)
-            resolved_refs.append(_path_to_image_bytes(fpath, frame))
-        elif stype == "timeline_clip":
-            cid = str(ref.get("clip_id") or "").strip()
-            clip = next(
-                (c for c in [*(tl.get("v1_clips") or []), *(tl.get("v2_clips") or [])] if c.get("id") == cid),
-                None,
-            )
-            if clip is None:
-                raise StudioHttpError(404, f"Không tìm thấy clip '{cid}'", "CLIP_NOT_FOUND")
-            fpath, _ = continuity.resolve_clip_source_path(clip, timeline_id=timeline_id)
-            resolved_refs.append(_path_to_image_bytes(fpath, frame))
-        else:
-            raise StudioHttpError(400, f"Nguồn tham chiếu không hợp lệ: {stype}", "INVALID_THUMBNAIL_REF")
-
-    raw_bytes, _, _ = project_store.generate_gemini_reference_image(
-        prompt=prompt,
-        aspect_ratio=clean_aspect,
-        reference_images=resolved_refs,
-        allow_text=allow_text,
-    )
-    return save_timeline_custom_thumbnail(timeline_id, raw_bytes, task_id=task_id)
 
 
 def _strip_short_hashtags_from_title(raw: str) -> str:

@@ -442,6 +442,7 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     from studio.backend import (
         db_state,
         hw_codec,
+        job_runner,
         mfa_client,
         provider_registry,
         r2_storage,
@@ -473,6 +474,7 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     installed_state = db_state.install_sqlite_state()
     if isinstance(installed_state, db_state.SqliteTaskState):
         db_state.reconcile_interrupted_tasks()
+    job_runner.reconcile_interrupted_jobs()
     auth_router.ensure_seed_admin()
     log_buffer.install()
     hw_codec.install()

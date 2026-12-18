@@ -1,4 +1,4 @@
-"""Unified provider registry supporting built-in providers and custom LLM, Video, Image, and TTS APIs."""
+"""Unified provider registry supporting built-in providers and custom LLM, Video, and TTS APIs."""
 
 from __future__ import annotations
 
@@ -29,11 +29,10 @@ from studio.backend.errors import StudioHttpError
 from studio.backend.routers.catalogs import clear_catalog_cache
 
 MASK_SENTINEL = "__MASKED__"
-VALID_PROVIDER_CATEGORIES = frozenset({"llm", "video", "image", "tts"})
+VALID_PROVIDER_CATEGORIES = frozenset({"llm", "video", "tts"})
 VALID_PROVIDER_ADAPTERS: dict[str, frozenset[str]] = {
     "llm": frozenset({"openai_compatible"}),
     "video": frozenset({"async_rest_poll", "sync_json"}),
-    "image": frozenset({"openai_images", "rest_json"}),
     "tts": frozenset({"openai_speech"}),
 }
 
@@ -51,7 +50,6 @@ def _slugify_id(category: str, raw_label: str) -> str:
 
 
 _MAX_MEDIA_DOWNLOAD_BYTES = 512 * 1024 * 1024
-_MAX_IMAGE_DOWNLOAD_BYTES = 32 * 1024 * 1024
 
 
 def _is_forbidden_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address, *, untrusted_hop: bool) -> bool:
@@ -246,7 +244,7 @@ def list_provider_profiles(category: str = "", *, include_raw_secrets: bool = Fa
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM provider_profiles ORDER BY category ASC, is_default DESC, updated_at DESC"
+                "SELECT * FROM provider_profiles WHERE category IN ('llm', 'video', 'tts') ORDER BY category ASC, is_default DESC, updated_at DESC"
             ).fetchall()
     return [_decrypt_profile_row(r, include_raw_secrets=include_raw_secrets) for r in rows]
 
@@ -268,7 +266,7 @@ def is_custom_provider_ready(provider_id: str) -> bool:
     if prof["adapter"] not in VALID_PROVIDER_ADAPTERS.get(cat, frozenset()):
         return False
     cfg = prof["config"]
-    if cat in {"llm", "video", "image", "tts"}:
+    if cat in {"llm", "video", "tts"}:
         return bool(cfg.get("base_url") or cfg.get("submit_url"))
     return False
 
@@ -329,20 +327,6 @@ def _sanitize_provider_config(category: str, adapter: str, raw: dict[str, Any]) 
             "timeout_sec": max(15, min(900, int(cfg.get("timeout_sec") or 360))),
         }
 
-    if category == "image":
-        base_url = _validate_http_url(str(cfg.get("base_url") or cfg.get("submit_url") or ""), "Image Base URL")
-        if not base_url:
-            raise StudioHttpError(400, "Custom Image API bắt buộc có Base URL", "MISSING_BASE_URL")
-        extra_headers = cfg.get("extra_headers") if isinstance(cfg.get("extra_headers"), dict) else {}
-        return {
-            "base_url": base_url,
-            "model": str(cfg.get("model") or "gpt-image-1").strip()[:160],
-            "extra_headers": {str(k)[:64]: str(v)[:512] for k, v in extra_headers.items() if str(k).strip()},
-            "image_url_expr": str(cfg.get("image_url_expr") or "data[0].url").strip()[:160],
-            "image_b64_expr": str(cfg.get("image_b64_expr") or "data[0].b64_json").strip()[:160],
-            "timeout_sec": max(10, min(300, int(cfg.get("timeout_sec") or 120))),
-        }
-
     # tts
     base_url = _validate_http_url(str(cfg.get("base_url") or ""), "TTS Base URL")
     if not base_url:
@@ -379,7 +363,6 @@ def create_custom_provider(
     default_adapter = {
         "llm": "openai_compatible",
         "video": "async_rest_poll",
-        "image": "openai_images",
         "tts": "openai_speech",
     }[cat]
     clean_adapter = str(adapter or default_adapter).strip().lower()
@@ -723,54 +706,6 @@ def run_custom_video_provider(
     finally:
         if tmp_r2_key:
             r2_storage.delete_object(tmp_r2_key)
-
-
-def run_custom_image_provider(
-    provider_id: str,
-    *,
-    prompt: str,
-    aspect_ratio: str = "9:16",
-) -> tuple[bytes, str, str]:
-    """Generate reference PNG/JPEG bytes via OpenAI-compatible /images/generations or custom REST JSON."""
-    prof = get_provider_profile(provider_id, include_raw_secrets=True)
-    if prof is None or not prof["enabled"] or prof["category"] != "image":
-        raise StudioHttpError(400, f"Custom Image provider '{provider_id}' không hợp lệ", "INVALID_IMAGE_PROVIDER")
-    cfg = prof["config"]
-    secrets = prof.get("_raw_secrets") or {}
-    headers = _build_custom_auth_headers(cfg, secrets)
-    size = "1024x1792" if aspect_ratio == "9:16" else ("1792x1024" if aspect_ratio == "16:9" else "1024x1024")
-    endpoint = str(cfg["base_url"]).rstrip("/")
-    if not endpoint.endswith("/images/generations"):
-        endpoint = f"{endpoint}/images/generations"
-    resp = _safe_post_response(
-        endpoint,
-        json_body={"model": str(cfg.get("model") or "gpt-image-1"), "prompt": prompt, "size": size, "n": 1},
-        headers=headers,
-        timeout=float(cfg.get("timeout_sec") or 120),
-    )
-    payload = resp.json()
-    b64_val = jmespath.search(str(cfg.get("image_b64_expr") or "data[0].b64_json"), payload)
-    if isinstance(b64_val, str) and b64_val.strip():
-        return base64.b64decode(b64_val.strip()), "image/png", ".png"
-    url_val = jmespath.search(str(cfg.get("image_url_expr") or "data[0].url"), payload)
-    if isinstance(url_val, str) and url_val.strip():
-        img_resp = _safe_get_response(url_val.strip(), stream=True, timeout=30, untrusted_hop=True)
-        try:
-            chunks: list[bytes] = []
-            total = 0
-            for chunk in img_resp.iter_content(chunk_size=65536):
-                if chunk:
-                    total += len(chunk)
-                    if total > _MAX_IMAGE_DOWNLOAD_BYTES:
-                        raise StudioHttpError(502, "Ảnh tải về vượt quá giới hạn 32 MB", "DOWNLOAD_TOO_LARGE")
-                    chunks.append(chunk)
-            ctype = img_resp.headers.get("content-type", "image/png").split(";", 1)[0].strip().lower()
-            ext = ".jpg" if "jpeg" in ctype or "jpg" in ctype else ".png"
-            return b"".join(chunks), ctype, ext
-        finally:
-            if hasattr(img_resp, "close"):
-                img_resp.close()
-    raise StudioHttpError(502, f"'{prof['label']}' không trả về dữ liệu ảnh", "CUSTOM_IMAGE_EMPTY")
 
 
 def run_custom_tts(

@@ -31,14 +31,12 @@ const CATEGORY_TABS: ReadonlyArray<{ key: "all" | CustomProviderCategory; label:
   { key: "all", label: "Tất cả" },
   { key: "llm", label: "LLM" },
   { key: "video", label: "Video API" },
-  { key: "image", label: "Ảnh AI" },
   { key: "tts", label: "Giọng đọc" },
 ];
 
 const CATEGORY_OPTIONS: ReadonlyArray<DropdownOption<CustomProviderCategory>> = [
   { value: "llm", label: "Mô hình ngôn ngữ (LLM)" },
   { value: "video", label: "Sinh video (Video API)" },
-  { value: "image", label: "Sinh ảnh (Image AI)" },
   { value: "tts", label: "Giọng đọc (TTS)" },
 ];
 
@@ -47,10 +45,6 @@ const ADAPTER_OPTIONS: Record<CustomProviderCategory, ReadonlyArray<DropdownOpti
   video: [
     { value: "async_rest_poll", label: "REST bất đồng bộ" },
     { value: "sync_json", label: "REST đồng bộ JSON" },
-  ],
-  image: [
-    { value: "openai_images", label: "Ảnh chuẩn OpenAI" },
-    { value: "rest_json", label: "Ảnh JSON REST" },
   ],
   tts: [{ value: "openai_speech", label: "Giọng chuẩn OpenAI" }],
 };
@@ -75,8 +69,6 @@ export function CustomProvidersForm({
   const [jobIdExpr, setJobIdExpr] = useState("id || task_id || data.id");
   const [statusExpr, setStatusExpr] = useState("status || data.status");
   const [videoUrlExpr, setVideoUrlExpr] = useState("output.video_url || video_url || data.url");
-  const [imageB64Expr, setImageB64Expr] = useState("data[0].b64_json");
-  const [imageUrlExpr, setImageUrlExpr] = useState("data[0].url");
   const [doneValues, setDoneValues] = useState("completed, succeeded, done, success");
   const [errorValues, setErrorValues] = useState("failed, error, canceled");
   const [apiKey, setApiKey] = useState("");
@@ -107,8 +99,6 @@ export function CustomProvidersForm({
     setJobIdExpr("id || task_id || data.id");
     setStatusExpr("status || data.status");
     setVideoUrlExpr("output.video_url || video_url || data.url");
-    setImageB64Expr("data[0].b64_json");
-    setImageUrlExpr("data[0].url");
     setDoneValues("completed, succeeded, done, success");
     setErrorValues("failed, error, canceled");
     setApiKey("");
@@ -138,8 +128,6 @@ export function CustomProvidersForm({
     setJobIdExpr(String(cfg.job_id_expr ?? "id || task_id"));
     setStatusExpr(String(cfg.status_expr ?? "status"));
     setVideoUrlExpr(String(cfg.video_url_expr ?? "output.video_url"));
-    setImageB64Expr(String(cfg.image_b64_expr ?? "data[0].b64_json"));
-    setImageUrlExpr(String(cfg.image_url_expr ?? "data[0].url"));
     const dv = Array.isArray(cfg.success_statuses) ? cfg.success_statuses.join(", ") : "";
     const ev = Array.isArray(cfg.failure_statuses) ? cfg.failure_statuses.join(", ") : "";
     setDoneValues(dv || "completed, succeeded, done, success");
@@ -180,14 +168,6 @@ export function CustomProvidersForm({
         base_url: baseUrl.trim(),
         model: modelName.trim() || "tts-1",
         voices: voices.length ? voices : ["alloy"],
-      };
-    }
-    if (category === "image") {
-      return {
-        base_url: baseUrl.trim() || submitUrl.trim(),
-        model: modelName.trim() || "gpt-image-1",
-        image_b64_expr: imageB64Expr.trim(),
-        image_url_expr: imageUrlExpr.trim(),
       };
     }
     return {
@@ -350,9 +330,7 @@ export function CustomProvidersForm({
                 />
               </div>
 
-              {category === "llm" ||
-              category === "tts" ||
-              (category === "image" && adapter === "openai_images") ? (
+              {category === "llm" || category === "tts" ? (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <AppInput
                     type="url"
@@ -377,38 +355,6 @@ export function CustomProvidersForm({
                       placeholder="alloy, nova"
                     />
                   ) : null}
-                </div>
-              ) : category === "image" ? (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <AppInput
-                    type="url"
-                    label="Địa chỉ gốc"
-                    required
-                    value={baseUrl || submitUrl}
-                    onChange={(next) => {
-                      setBaseUrl(next);
-                      setSubmitUrl(next);
-                    }}
-                    placeholder="https://api.example.com/v1"
-                  />
-                  <AppInput
-                    label="Tên mô hình"
-                    value={modelName}
-                    onChange={setModelName}
-                    placeholder="gpt-image-1"
-                  />
-                  <AppInput
-                    label="Đường dẫn ảnh Base64"
-                    value={imageB64Expr}
-                    onChange={setImageB64Expr}
-                    placeholder="data[0].b64_json"
-                  />
-                  <AppInput
-                    label="Đường dẫn tệp ảnh"
-                    value={imageUrlExpr}
-                    onChange={setImageUrlExpr}
-                    placeholder="data[0].url"
-                  />
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
