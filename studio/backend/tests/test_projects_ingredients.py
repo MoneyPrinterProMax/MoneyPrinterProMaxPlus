@@ -80,6 +80,44 @@ def test_projects_crud_templates_and_last_project_guard(studio_env: tuple[TestCl
     assert proj["social_defaults"]["youtube_privacy"] == "public"
     assert proj["social_defaults"]["default_hashtags"] == ["donnhahoang", "timelapse"]
 
+    inherited_res = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={"name": "ASMR Shorts Mặc định", "template_id": "timelapse_makeover"},
+    )
+    assert inherited_res.status_code == 200
+    inherited = inherited_res.json()["project"]
+    assert "Pure raw cleaning ASMR" in inherited["social_defaults"]["default_description"]
+    assert inherited["social_defaults"]["default_hashtags"] == [
+        "asmr",
+        "satisfying",
+        "oddlysatisfying",
+        "deepcleaning",
+        "cleaningasmr",
+        "shorts",
+    ]
+    assert "timelapse" not in inherited["social_defaults"]["default_hashtags"]
+
+    patched_social = client.patch(
+        f"/api/studio/projects/{inherited['id']}",
+        headers=HEADERS,
+        json={"social_defaults": {"default_description": "Custom ASMR footer"}},
+    )
+    assert patched_social.status_code == 200
+    assert (
+        patched_social.json()["project"]["social_defaults"]["default_description"]
+        == "Custom ASMR footer"
+    )
+    assert patched_social.json()["project"]["social_defaults"]["default_hashtags"] == [
+        "asmr",
+        "satisfying",
+        "oddlysatisfying",
+        "deepcleaning",
+        "cleaningasmr",
+        "shorts",
+    ]
+    client.delete(f"/api/studio/projects/{inherited['id']}", headers=HEADERS)
+
     patched_proj = client.patch(
         f"/api/studio/projects/{pid}",
         headers=HEADERS,

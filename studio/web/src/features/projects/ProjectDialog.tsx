@@ -102,6 +102,7 @@ export function ProjectDialog({
   const [ytPrivacy, setYtPrivacy] = useState<ProjectSocialDefaults["youtube_privacy"]>("private");
   const [fbPageId, setFbPageId] = useState("");
   const [fbMode, setFbMode] = useState<ProjectSocialDefaults["facebook_mode"]>("auto");
+  const [defaultDescription, setDefaultDescription] = useState("");
   const [hashtagsText, setHashtagsText] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -125,6 +126,7 @@ export function ProjectDialog({
     ytPrivacy,
     fbPageId,
     fbMode,
+    defaultDescription,
     hashtagsText,
   });
   const isDirty =
@@ -173,6 +175,7 @@ export function ProjectDialog({
       const nextYt = project.social_defaults?.youtube_privacy ?? "private";
       const nextFbPage = project.social_defaults?.facebook_page_id ?? "";
       const nextFbMode = project.social_defaults?.facebook_mode ?? "auto";
+      const nextDefaultDesc = project.social_defaults?.default_description ?? "";
       const nextTags = (project.social_defaults?.default_hashtags ?? []).join(", ");
       setName(nextName);
       setTemplateId(nextTplId);
@@ -190,6 +193,7 @@ export function ProjectDialog({
       setYtPrivacy(nextYt);
       setFbPageId(nextFbPage);
       setFbMode(nextFbMode);
+      setDefaultDescription(nextDefaultDesc);
       setHashtagsText(nextTags);
       initialSnapshotRef.current = JSON.stringify({
         name: nextName,
@@ -208,6 +212,7 @@ export function ProjectDialog({
         ytPrivacy: nextYt,
         fbPageId: nextFbPage,
         fbMode: nextFbMode,
+        defaultDescription: nextDefaultDesc,
         hashtagsText: nextTags,
       });
     } else {
@@ -220,6 +225,8 @@ export function ProjectDialog({
       const nextDur = String(tpl?.target_duration_sec ?? 60);
       const nextFbMode = (tpl?.social_defaults?.facebook_mode ??
         "auto") as ProjectSocialDefaults["facebook_mode"];
+      const nextDefaultDesc = tpl?.social_defaults?.default_description ?? "";
+      const nextTags = (tpl?.social_defaults?.default_hashtags ?? []).join(", ");
       const nextExec = CHAINED_TEMPLATES.has(nextTplId) ? "chained" : "parallel";
       setName("");
       setTemplateId(nextTplId);
@@ -237,7 +244,8 @@ export function ProjectDialog({
       setYtPrivacy("private");
       setFbPageId("");
       setFbMode(nextFbMode);
-      setHashtagsText("");
+      setDefaultDescription(nextDefaultDesc);
+      setHashtagsText(nextTags);
       initialSnapshotRef.current = JSON.stringify({
         name: "",
         templateId: nextTplId,
@@ -255,7 +263,8 @@ export function ProjectDialog({
         ytPrivacy: "private",
         fbPageId: "",
         fbMode: nextFbMode,
-        hashtagsText: "",
+        defaultDescription: nextDefaultDesc,
+        hashtagsText: nextTags,
       });
     }
   }, [open, mode, project, templates, isDirty]);
@@ -281,6 +290,8 @@ export function ProjectDialog({
       setFbMode(
         (tpl.social_defaults?.facebook_mode ?? "auto") as ProjectSocialDefaults["facebook_mode"],
       );
+      setDefaultDescription(tpl.social_defaults?.default_description ?? "");
+      setHashtagsText((tpl.social_defaults?.default_hashtags ?? []).join(", "));
     }
     const tplAspect = tpl.default_params?.video_aspect;
     if (tplAspect === "9:16" || tplAspect === "16:9" || tplAspect === "1:1") {
@@ -340,6 +351,7 @@ export function ProjectDialog({
             youtube_privacy: ytPrivacy,
             facebook_page_id: fbPageId,
             facebook_mode: fbMode,
+            default_description: defaultDescription.trim(),
             default_hashtags: parsedTags,
           },
           set_active: true,
@@ -368,6 +380,7 @@ export function ProjectDialog({
             youtube_privacy: ytPrivacy,
             facebook_page_id: fbPageId,
             facebook_mode: fbMode,
+            default_description: defaultDescription.trim(),
             default_hashtags: parsedTags,
           },
         });
@@ -718,6 +731,18 @@ export function ProjectDialog({
               }
             />
           </div>
+
+          <AppTextarea
+            id="mppm-proj-default-desc"
+            name="project-default-description"
+            label="Mô tả mặc định"
+            rows={2}
+            value={defaultDescription}
+            onChange={(next) => {
+              setConfirmDiscard(false);
+              setDefaultDescription(next);
+            }}
+          />
 
           <AppInput
             label="Hashtag mặc định"

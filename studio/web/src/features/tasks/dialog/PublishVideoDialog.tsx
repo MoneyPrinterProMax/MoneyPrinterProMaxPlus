@@ -236,7 +236,8 @@ export function PublishVideoDialog({
     }
     const effectiveSchedIso =
       activeDraft?.scheduled_at || activeTask?.cross_post_scheduled_at || "";
-    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${effectiveSchedIso}` : `base:${effectiveSchedIso}`}`;
+    const draftStamp = activeDraft?.staged_at ?? "";
+    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${effectiveSchedIso}:${draftStamp}` : `base:${effectiveSchedIso}`}`;
     if (defaultsSeededRef.current !== seedKey) {
       defaultsSeededRef.current = seedKey;
       const initialSubject = String(
@@ -251,7 +252,7 @@ export function PublishVideoDialog({
         const hasFb = activeDraft.platforms.includes("facebook");
         const fbCopyDesc = activeDraft.platform_copy?.facebook?.description?.trim() ?? "";
         setTitle((activeDraft.title || initialSubject).slice(0, 100));
-        setDescription(activeDraft.description || "");
+        setDescription(activeDraft.description || projectSocialDefaults?.default_description || "");
         setTagsText(formatTagsInput(draftTags));
         setUseYoutube(hasYt);
         setUseFacebook(hasFb);
@@ -268,7 +269,7 @@ export function PublishVideoDialog({
       } else {
         const defaultTags = projectSocialDefaults?.default_hashtags ?? [];
         setTitle(initialSubject.slice(0, 100));
-        setDescription("");
+        setDescription(projectSocialDefaults?.default_description ?? "");
         setTagsText(formatTagsInput(defaultTags));
         setVideoFile(videoOptions[0]?.value ?? "");
         setScheduledLocal(isoToDatetimeLocalValue(effectiveSchedIso));
@@ -292,7 +293,8 @@ export function PublishVideoDialog({
     const fb = socialQuery.data.facebook;
     const effectiveSchedIso =
       activeDraft?.scheduled_at || activeTask?.cross_post_scheduled_at || "";
-    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${effectiveSchedIso}` : `base:${effectiveSchedIso}`}`;
+    const draftStamp = activeDraft?.staged_at ?? "";
+    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${effectiveSchedIso}:${draftStamp}` : `base:${effectiveSchedIso}`}`;
     if (socialSeededRef.current === seedKey) return;
     socialSeededRef.current = seedKey;
 

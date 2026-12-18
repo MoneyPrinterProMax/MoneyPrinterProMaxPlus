@@ -640,4 +640,130 @@ describe("PublishVideoDialog multi-platform & MCP draft integrity", () => {
       );
     });
   });
+
+  it("seeds project default_description and re-seeds when publishDraft.staged_at changes", async () => {
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: true,
+        client_id: "cid",
+        has_client_secret: true,
+        channel_id: "ch1",
+        channel_title: "Dr. Cleaner ASMR",
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: true,
+        app_id: "app1",
+        has_app_secret: false,
+        default_page_id: "pg1",
+        default_mode: "reels",
+        pages: [{ id: "pg1", name: "Dr. Cleaner ASMR" }],
+      },
+    });
+    vi.spyOn(api, "fetchTaskLive").mockResolvedValue({
+      task_id: "task_seed_1",
+      task: {
+        task_id: "task_seed_1",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_seed_1/final-1.mp4"],
+      },
+      task_dir: "/tasks/task_seed_1",
+      local_files: ["final-1.mp4"],
+      next_seq: 0,
+      lines: [],
+    });
+
+    const schedIso = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <PublishVideoDialog
+          open
+          serverId="local"
+          taskId="task_seed_1"
+          publishDraft={null}
+          projectSocialDefaults={{
+            youtube_privacy: "private",
+            facebook_page_id: "pg1",
+            facebook_mode: "reels",
+            default_description: "Pure raw cleaning ASMR - no talking.",
+            default_hashtags: ["asmr", "satisfying"],
+          }}
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+
+    const descBox = (await screen.findByLabelText(/Mô tả/i)) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(descBox.value).toBe("Pure raw cleaning ASMR - no talking.");
+    });
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <PublishVideoDialog
+          open
+          serverId="local"
+          taskId="task_seed_1"
+          publishDraft={{
+            platforms: ["youtube", "facebook"],
+            title: "Fireplace Clean #shorts",
+            description: "First draft desc",
+            tags: ["asmr"],
+            youtube_privacy: "public",
+            youtube_made_for_kids: false,
+            facebook_page_id: "pg1",
+            facebook_mode: "reels",
+            video_file: "",
+            staged_by: "mcp",
+            staged_at: 100,
+            scheduled_at: schedIso,
+          }}
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(descBox.value).toBe("First draft desc");
+    });
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <PublishVideoDialog
+          open
+          serverId="local"
+          taskId="task_seed_1"
+          publishDraft={{
+            platforms: ["youtube", "facebook"],
+            title: "Fireplace Clean #shorts",
+            description: "Updated draft desc",
+            tags: ["asmr"],
+            youtube_privacy: "public",
+            youtube_made_for_kids: false,
+            facebook_page_id: "pg1",
+            facebook_mode: "reels",
+            video_file: "",
+            staged_by: "mcp",
+            staged_at: 200,
+            scheduled_at: schedIso,
+          }}
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(descBox.value).toBe("Updated draft desc");
+    });
+  });
 });

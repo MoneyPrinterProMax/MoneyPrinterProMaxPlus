@@ -540,6 +540,7 @@ def _collect_fallback_description(
     publish_draft: dict[str, Any] | None,
     timeline: dict[str, Any] | None,
     task: dict[str, Any],
+    social_defaults: dict[str, Any] | None = None,
 ) -> str:
     if publish_draft and str(publish_draft.get("description") or "").strip():
         return str(publish_draft["description"]).strip()
@@ -561,7 +562,10 @@ def _collect_fallback_description(
         ]
         if vo_lines:
             return " ".join(vo_lines)
-    return str(task.get("script") or "").strip()
+    script = str(task.get("script") or "").strip()
+    if script:
+        return script
+    return str((social_defaults or {}).get("default_description") or "").strip()
 
 
 def resolve_platform_metadata(
@@ -588,7 +592,7 @@ def resolve_platform_metadata(
         or str(task_params.get("video_subject") or "").strip()
         or "Video"
     )
-    base_desc = _collect_fallback_description(publish_draft, timeline, task)
+    base_desc = _collect_fallback_description(publish_draft, timeline, task, social_defaults)
     base_tags = list((publish_draft or {}).get("tags") or []) or list(
         social_defaults.get("default_hashtags") or []
     )

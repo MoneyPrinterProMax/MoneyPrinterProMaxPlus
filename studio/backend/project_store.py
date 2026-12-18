@@ -170,6 +170,18 @@ PROJECT_TEMPLATES: dict[str, dict[str, Any]] = {
         "social_defaults": {
             "youtube_privacy": "private",
             "facebook_mode": "reels",
+            "default_description": (
+                "Pure raw cleaning ASMR - no talking, no music (listen to the sound).\n\n"
+                "#asmr #satisfying #oddlysatisfying #deepcleaning #shorts"
+            ),
+            "default_hashtags": [
+                "asmr",
+                "satisfying",
+                "oddlysatisfying",
+                "deepcleaning",
+                "cleaningasmr",
+                "shorts",
+            ],
         },
         "visual_style_prompt": (
             "Photorealistic architectural restoration, medium-wide 3-4m tripod framing with the hero surface filling 70-75% of the vertical 9:16 frame, "
@@ -360,6 +372,7 @@ def _default_social_defaults() -> dict[str, Any]:
         "youtube_privacy": "private",
         "facebook_page_id": "",
         "facebook_mode": "auto",
+        "default_description": "",
         "default_hashtags": [],
     }
 
@@ -373,6 +386,9 @@ def _sanitize_social_defaults(raw: Any) -> dict[str, Any]:
     base["facebook_page_id"] = str(raw.get("facebook_page_id") or "").strip()[:128]
     fb_mode = str(raw.get("facebook_mode") or "auto").strip().lower()
     base["facebook_mode"] = fb_mode if fb_mode in VALID_FACEBOOK_MODES else "auto"
+    base["default_description"] = (
+        str(raw.get("default_description") or "").replace("\r\n", "\n").strip()[:2000]
+    )
     tags: list[str] = []
     seen: set[str] = set()
     for item in raw.get("default_hashtags") or []:

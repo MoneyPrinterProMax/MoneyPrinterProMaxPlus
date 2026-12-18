@@ -902,6 +902,7 @@ export interface ProjectSocialDefaults {
   youtube_privacy: "private" | "unlisted" | "public";
   facebook_page_id: string;
   facebook_mode: "auto" | "reels" | "video";
+  default_description?: string;
   default_hashtags: string[];
 }
 
