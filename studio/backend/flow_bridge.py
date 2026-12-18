@@ -362,15 +362,14 @@ def _list_existing_project_episodes(project_id: str, exclude_timeline_id: str = 
 
 
 _SILENT_TIMELAPSE_BOOKEND_RULE = (
-    "Enforce Action-First 8-Scene ASMR structure (~24s, flash_hook_sec 0.0, zero muted intro): "
-    "Act 1 Action-First Cold Open (0.0-2.9s): "
-    "when scene_count >= 6, Scene 1 (flow_mode 'ingredients', camera_motion 'macro close-up first stroke', target_speed 1.0, recommended_flow_seconds 5, target_playback_sec 1.8) MUST start in-media-res at frame 0.0s with the tool already touching the dirty/mossy surface (zero introductory pause, zero dissolve), showing 2-3 small weathered items and peeling/spraying the first bright clean stripe with sharp close-mic ASMR audio (volume 1.0), "
-    "and Scene 2 (flow_mode 'scene_break', camera_motion 'static locked tripod', target_speed 1.0, recommended_flow_seconds 5, target_playback_sec 1.1) cuts immediately to a crisp Visual Shock wide shot (worst overgrown untouched state, wind/ambient SFX) to establish scale; "
-    "Act 2 Hyper-Timelapse (middle scenes, target_playback_sec null so full 0%->100% plays uncut, recommended_flow_seconds 8): "
-    "locked static tripod moving continuously 0%->100% with physical tool/water SFX only, varying speed across stages (clear 2.0x, scrape & pressure wash ASMR emphasis 1.7x, restore surfaces & polish Scene 1 items 1.9x, decor & golden light 1.8x); "
-    "Act 3 Symmetrical Macro Payoff & Seamless Loop: "
-    "when scene_count >= 6, Scene N-1 (flow_mode 'scene_break', camera_motion 'ultra-slow macro close-up glide', target_speed 0.95, recommended_flow_seconds 5, target_playback_sec 2.0) slowly inspects the exact same small items from Scene 1 now spotless and gleaming, "
-    "and Final Scene N (flow_mode 'scene_break', camera_motion 'static locked tripod', target_speed 1.0, recommended_flow_seconds 5, target_playback_sec 2.8) returns to exact Scene 2 wide framing at warm golden hour, hard cut for seamless looping. "
+    "Enforce Action-First v3 8-Scene ASMR structure (~26s, flash_hook_sec 0.0, zero muted intro, zero static wide freeze): "
+    "when scene_count >= 8, Scene 1 (flow_mode 'ingredients', camera_motion 'macro close-up first stroke', target_speed 1.0, recommended_flow_seconds 5, target_playback_sec 1.8) MUST start in-media-res at frame 0.0s with the tool already touching the dirty/mossy surface (zero pause, zero dissolve), peeling/spraying the first bright clean stripe with sharp close-mic ASMR audio (volume 1.0); "
+    "Scenes 2-3 (medium-wide 3-4m locked static tripod filling 70-75% of vertical frame, target_playback_sec null, recommended_flow_seconds 8) begin active clearing immediately at frame 1 (Scene 2 flow_mode 'scene_break', 1.9x, 0->25%) and foaming/pressure-washing a bold clean line (Scene 3 flow_mode 'frame_relay', 1.7x, 25->50%); "
+    "Scene 4 (flow_mode 'scene_break', camera_motion 'macro close-up first stroke', target_speed 1.0, recommended_flow_seconds 5, target_playback_sec 2.5) is a mid-video Macro ASMR Pattern Interrupt washing/rinsing Scene 1 hero items (M1->M2) at real-time speed to prevent visual fatigue; "
+    "Scenes 5-6 (return to exact Scene 2 medium-wide locked static tripod, target_playback_sec null, recommended_flow_seconds 8) restore surfaces (Scene 5 flow_mode 'scene_break', 2.0x, 50->75%) and finish decor plus warm golden lighting (Scene 6 flow_mode 'frame_relay', 1.85x, 75->100%); "
+    "Scene 7 (flow_mode 'scene_break', camera_motion 'ultra-slow macro close-up glide', target_speed 0.95, recommended_flow_seconds 5, target_playback_sec 2.0) slowly inspects the exact spotless Scene 1 items; "
+    "and Final Scene 8 (flow_mode 'scene_break', camera_motion 'static locked tripod', target_speed 1.0, recommended_flow_seconds 5, target_playback_sec 3.1) returns to exact Scene 2 framing at golden hour, hard cut for seamless looping. "
+    "If 6 <= scene_count < 8, keep Scene 1 (1.8s @ 1.0x macro hook), middle scenes uncut 8s hyper-timelapse, Scene N-1 (2.0s @ 0.95x macro payoff), and Final Scene N (3.1s @ 1.0x wide loop). "
     "If scene_count < 6, keep target_playback_sec null and blend slow untouched wide + small-item hook in Scene 1 (1.0x), continuous 0%->100% timelapse in middle scenes (1.6x, 8s), and restored macro + wide reveal in Final Scene (1.0x)."
 )
 
@@ -512,14 +511,14 @@ def _deterministic_flow_slots(
     aspect_desc = "vertical 9:16" if aspect == "9:16" else ("square 1:1" if aspect == "1:1" else "horizontal 16:9")
 
     timelapse_beats = [
-        ("Hồi 1A: Macro nhát dọn đầu tiên (Action Hook 0s)", "Vào thẳng giữa động tác (in media res) ngay 0.0s trên 2-3 vật dụng nhỏ gỉ sét, bám rêu: dụng cụ đang chạm bề mặt, cạo/cắt hoặc xịt tia nước bóc vệt sáng sạch kèm ASMR cận mic."),
-        ("Hồi 1B: Toàn cảnh hoang tàn nhất (Scale Shock)", "Cắt nhanh sang góc rộng khóa chân máy ở trạng thái rậm rạp, xuống cấp nặng nhất kèm tiếng gió mạnh và lá khô để chốt quy mô."),
-        ("Hồi 2.1: Phát quang & dọn thô 0-100%", "Tua nhanh liên tục khóa chân máy thu gom đồ thừa, giật dây leo và quét rác thô để lộ kết cấu gốc."),
-        ("Hồi 2.2: Cạo mảng bám & xịt rửa áp lực", "Tua nhanh nhấn âm thanh ASMR cạo bùn rêu và quét tia nước áp lực cao tẩy sáng mặt sàn, tường và bậc đá."),
-        ("Hồi 2.3: Phục chế bề mặt & đồ nhỏ", "Tua nhanh chà mịn, sơn hoặc phủ dầu dưỡng bề mặt và đánh bóng lại đúng các vật dụng nhỏ ở cảnh 1."),
-        ("Hồi 2.4: Bày trí hoàn thiện & ánh sáng vàng", "Tua nhanh sắp đặt lại đồ vật nhỏ, cây xanh và bật hệ đèn ấm hoàn tất 100% không gian."),
-        ("Hồi 3A: Macro soi chi tiết nhỏ sạch bóng", "Quay chậm cận cảnh macro đối xứng cảnh 1, soi lại từng vật dụng nhỏ và bề mặt nay đã sạch bóng sắc nét."),
-        ("Hồi 3B: Toàn cảnh hoàng hôn & vòng lặp", "Trở lại đúng góc rộng khóa chân máy khớp góc rộng cảnh 2 dưới nắng hoàng hôn ấm, cắt gọn không fade đen để lặp mượt."),
+        ("Hồi 1: Macro nhát dọn đầu tiên (Action Hook 0s)", "Vào thẳng giữa động tác (in media res) ngay 0.0s trên vật điểm nhấn bẩn/bám rêu: dụng cụ đang chạm bề mặt, cạo hoặc xịt tia nước bóc vệt sáng sạch kèm ASMR cận mic."),
+        ("Hồi 2.1: Góc rộng vào dọn thô ngay 0-25%", "Cắt thẳng sang góc rộng vừa (3-4m) khóa chân máy nhưng thợ đã vào dọn thô ngay từ frame đầu (không đứng tĩnh), kéo bỏ cỏ rác/dây leo lộ bề mặt gốc."),
+        ("Hồi 2.2: Xịt bọt & cao áp mở vệt sạch 25-50%", "Tua nhanh khóa chân máy phủ bọt và xịt áp lực cao cắt đường ranh sạch rõ rệt ngang bề mặt chính kèm ASMR tia nước."),
+        ("Hồi 2.3: Cận cảnh xịt rửa chi tiết 1.0x (ASMR Interrupt)", "Đổi góc cận cảnh tốc độ thực 1.0x xịt bọt và xả nước cuốn sạch đúng món đồ điểm nhấn ở cảnh 1 để cắt mỏi mắt giữa video."),
+        ("Hồi 2.4: Góc rộng phục chế bề mặt 50-75%", "Quay lại đúng góc rộng chân máy khóa để hoàn tất làm sạch, chà sáng và phục chế toàn bộ bề mặt."),
+        ("Hồi 2.5: Hoàn thiện bày trí & lên đèn ấm 75-100%", "Tua nhanh sắp đặt lại không gian hoàn thiện và thắp sáng hệ đèn vàng ấm đạt 100%."),
+        ("Hồi 3A: Macro soi chi tiết nhỏ sạch bóng", "Quay chậm cận cảnh macro đối xứng cảnh 1, soi lại từng món đồ nhỏ và bề mặt nay đã sạch bóng sắc nét."),
+        ("Hồi 3B: Toàn cảnh ánh đèn ấm & vòng lặp", "Trở lại đúng góc rộng khóa chân máy khớp cảnh 2 dưới ánh đèn vàng ấm lúc chạng vạng, cắt gọn không fade đen để lặp mượt."),
     ]
     compact_timelapse_beats = [
         ("Hiện trạng ban đầu", "Khung cảnh lúc đầu còn ngổn ngang và cần được cải tạo lại toàn bộ."),
@@ -569,12 +568,16 @@ def _deterministic_flow_slots(
     anchor_id = str(visual_ing["id"]) if visual_ing else ""
     tags = [str(ing["tag"]) for ing in ingredients if ing.get("tag")]
     use_split_macro = silent_mode and scene_count >= 6
+    wide_speeds = (1.9, 1.7, 2.0, 1.85)
+    wide_stage_idx = 0
 
     rows: list[dict[str, Any]] = []
     for i in range(scene_count):
+        is_mid_macro = False
         if use_split_macro:
             is_open_macro = i == 0
-            is_open_wide = i == 1
+            is_open_wide = False
+            is_mid_macro = scene_count >= 8 and i == 3
             is_close_macro = i == scene_count - 2
             is_close_wide = i == scene_count - 1
         else:
@@ -582,7 +585,7 @@ def _deterministic_flow_slots(
             is_open_macro = False
             is_close_macro = False
             is_close_wide = silent_mode and i == scene_count - 1 and scene_count >= 2
-        is_bookend = is_open_wide or is_open_macro or is_close_macro or is_close_wide
+        is_bookend = is_open_wide or is_open_macro or is_mid_macro or is_close_macro or is_close_wide
 
         if len(lines) >= scene_count:
             action_text = lines[i]
@@ -626,10 +629,10 @@ def _deterministic_flow_slots(
                 target_speed: float | None = 1.0
                 rec_sec: int | None = 5
                 target_playback_sec = 1.8
-            elif is_open_wide:
+            elif is_mid_macro:
                 target_speed = 1.0
                 rec_sec = 5
-                target_playback_sec = 1.1
+                target_playback_sec = 2.5
             elif is_close_macro:
                 target_speed = 0.95
                 rec_sec = 5
@@ -637,10 +640,12 @@ def _deterministic_flow_slots(
             elif is_close_wide:
                 target_speed = 1.0
                 rec_sec = 5
-                target_playback_sec = 2.8
+                target_playback_sec = 3.1
             else:
-                middle_speeds = (2.0, 1.7, 1.9, 1.8)
-                target_speed = middle_speeds[i - 2] if (i - 2) < len(middle_speeds) else 1.8
+                target_speed = (
+                    wide_speeds[wide_stage_idx] if wide_stage_idx < len(wide_speeds) else 1.85
+                )
+                wide_stage_idx += 1
                 rec_sec = 8
         elif silent_mode:
             target_speed = 1.0 if is_bookend else 1.6
@@ -655,16 +660,22 @@ def _deterministic_flow_slots(
 
         if i == 0:
             flow_mode = "ingredients"
-        elif use_split_macro and i in (1, 2, scene_count - 2, scene_count - 1):
+        elif use_split_macro and (
+            i == 1
+            or is_mid_macro
+            or (scene_count >= 8 and i == 4)
+            or is_close_macro
+            or is_close_wide
+        ):
             flow_mode = "scene_break"
         elif is_shopee_kol and scene_count >= 4 and i == 2:
             flow_mode = "scene_break"
         else:
             flow_mode = "frame_relay"
 
-        if is_open_macro and use_split_macro:
-            motion = "macro close-up first stroke"
-        elif is_open_macro or is_close_macro:
+        if is_open_macro or is_mid_macro:
+            motion = "macro close-up first stroke" if use_split_macro else "ultra-slow macro close-up glide"
+        elif is_close_macro:
             motion = "ultra-slow macro close-up glide"
         elif is_bookend:
             motion = "static locked tripod"
@@ -684,13 +695,15 @@ def _deterministic_flow_slots(
         if silent_mode:
             if is_open_macro:
                 continuity_clause = (
-                    "Act 1A Action-First Cold Open at 1.0x speed starting in-media-res at frame 0.0s with the tool already touching the dirty/mossy surface (zero introductory pause, zero dissolve), shallow depth of field inspecting 2-3 small weathered, rusty, or mossy objects while peeling or pressure-washing a clean bright stripe, amplified close-mic ASMR SFX at full volume from 0.0s, zero talking."
+                    "Act 1 Action-First Cold Open at 1.0x speed starting in-media-res at frame 0.0s with the tool already touching the dirty/mossy surface (zero introductory pause, zero dissolve), shallow depth of field inspecting 2-3 small weathered, rusty, or mossy objects while peeling or pressure-washing a clean bright stripe, amplified close-mic ASMR SFX at full volume from 0.0s, zero talking."
+                )
+            elif is_mid_macro:
+                continuity_clause = (
+                    "Act 2 Mid-Video Macro ASMR Pattern Interrupt at 1.0x real-time speed focusing tightly on the Scene 1 small items being scrubbed with thick white active foam and rinsed sparkling clean by crisp water spray, amplified close-mic foam and rushing water SFX only, zero talking."
                 )
             elif is_open_wide:
                 continuity_clause = (
-                    "Act 1B Visual Shock on locked static tripod at 1.0x real-time speed showing the worst overgrown abandoned state to establish scale right after the action hook, sharp wind and rustling leaf SFX only, zero talking."
-                    if use_split_macro
-                    else "Act 1 Slow Opening on locked static tripod with unhurried close-up inspection of small weathered items at 1.0x speed, untouched scene, pure ambient nature audio, zero talking."
+                    "Act 1 Slow Opening on locked static tripod with unhurried close-up inspection of small weathered items at 1.0x speed, untouched scene, pure ambient nature audio, zero talking."
                 )
             elif is_close_macro:
                 continuity_clause = (

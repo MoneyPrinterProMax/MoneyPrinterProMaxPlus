@@ -697,10 +697,11 @@ def test_silent_timelapse_8_scene_slow_macro_bookends(
     assert len(slots) == 8
     assert all(s["voiceover_vi"] == "" for s in slots)
     assert slots[0]["target_speed"] <= 1.0 and "macro" in slots[0]["camera_motion"]
-    assert slots[1]["target_speed"] <= 1.0 and slots[1]["camera_motion"] == "static locked tripod"
-    assert all(s["target_speed"] >= 1.5 and s["recommended_flow_seconds"] == 8 for s in slots[2:6])
-    assert slots[6]["target_speed"] <= 1.0 and "macro" in slots[6]["camera_motion"]
-    assert slots[7]["target_speed"] <= 1.0
+    assert all(s["target_speed"] >= 1.5 and s["recommended_flow_seconds"] == 8 for s in slots[1:3])
+    assert slots[3]["target_speed"] == 1.0 and slots[3]["target_playback_sec"] == 2.5 and "macro" in slots[3]["camera_motion"]
+    assert all(s["target_speed"] >= 1.5 and s["recommended_flow_seconds"] == 8 for s in slots[4:6])
+    assert slots[6]["target_speed"] == 0.95 and "macro" in slots[6]["camera_motion"]
+    assert slots[7]["target_speed"] == 1.0
 
 
 def test_slot_ingredient_isolation_prevents_cross_episode_image_leakage(
@@ -982,7 +983,7 @@ def test_viral_8_scene_template_auto_flash_hook_and_trimmed_timings(
             "template_id": "timelapse_makeover",
         },
     ).json()["project"]
-    assert proj["target_duration_sec"] == 24
+    assert proj["target_duration_sec"] == 26
     assert proj["default_params"]["voice_name"] == ""
     assert proj["default_params"]["flash_hook_sec"] == 0.0
 
@@ -1003,17 +1004,22 @@ def test_viral_8_scene_template_auto_flash_hook_and_trimmed_timings(
     slots = chat_res.json()["timeline"]["flow_slots"]
     assert len(slots) == 8
     assert all(s["voiceover_vi"] == "" for s in slots)
-    assert slots[0]["target_playback_sec"] == 1.8
+    assert [s["target_playback_sec"] for s in slots] == [1.8, None, None, 2.5, None, None, 2.0, 3.1]
+    assert [s["target_speed"] for s in slots] == [1.0, 1.9, 1.7, 1.0, 2.0, 1.85, 0.95, 1.0]
+    assert [s["flow_mode"] for s in slots] == [
+        "ingredients",
+        "scene_break",
+        "frame_relay",
+        "scene_break",
+        "scene_break",
+        "frame_relay",
+        "scene_break",
+        "scene_break",
+    ]
     assert "first stroke" in slots[0]["camera_motion"] or "macro" in slots[0]["camera_motion"]
-    assert slots[1]["target_playback_sec"] == 1.1
-    assert slots[1]["camera_motion"] == "static locked tripod"
-    assert [s["target_playback_sec"] for s in slots[2:6]] == [None, None, None, None]
-    assert [s["target_speed"] for s in slots[2:6]] == [2.0, 1.7, 1.9, 1.8]
-    assert slots[6]["target_playback_sec"] == 2.0 and slots[6]["target_speed"] == 0.95
-    assert slots[7]["target_playback_sec"] == 2.8 and slots[7]["target_speed"] == 1.0
 
     clip_dir = tmp_path / "viral_8_clips"
-    durations = (5.0, 5.0, 8.0, 8.0, 8.0, 8.0, 5.0, 5.0)
+    durations = (5.0, 8.0, 8.0, 5.0, 8.0, 8.0, 5.0, 5.0)
     files_to_up = []
     for idx, dur in enumerate(durations, start=1):
         fpath = clip_dir / f"S{idx:02d}_clip.mp4"
@@ -1032,16 +1038,19 @@ def test_viral_8_scene_template_auto_flash_hook_and_trimmed_timings(
     assert all(c["volume"] == 1.0 for c in v1)
     assert v1[0]["trim_end"] == 1.8
     assert v1[0]["transition_in"] == "none"
-    assert v1[1]["trim_end"] == 1.1
+    assert v1[1]["trim_start"] == 0.0 and v1[1]["trim_end"] == 8.0
     assert v1[1]["intentional_scene_break"] is True
-    for mid in v1[2:6]:
-        assert mid["trim_start"] == 0.0
-        assert mid["trim_end"] == 8.0
+    assert v1[2]["trim_start"] == 0.0 and v1[2]["trim_end"] == 8.0
+    assert v1[3]["trim_end"] == 2.5 and v1[3]["speed"] == 1.0
+    assert v1[3]["intentional_scene_break"] is True
+    assert v1[4]["intentional_scene_break"] is True
+    assert v1[4]["trim_start"] == 0.0 and v1[4]["trim_end"] == 8.0
+    assert v1[5]["trim_start"] == 0.0 and v1[5]["trim_end"] == 8.0
     assert abs(v1[6]["trim_end"] - 1.9) < 0.02
     assert v1[6]["speed"] == 0.95
-    assert v1[7]["trim_end"] == 2.8
+    assert v1[7]["trim_end"] == 3.1
     assert v1[7]["speed"] == 1.0
-    assert 22.5 <= synced["total_duration"] <= 25.0
+    assert 24.5 <= synced["total_duration"] <= 27.0
     assert synced["continuity"]["strict_gate_passed"] is True
     assert synced["a1_clips"] == []
     assert synced["t1_items"] == []

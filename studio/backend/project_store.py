@@ -165,30 +165,30 @@ PROJECT_TEMPLATES: dict[str, dict[str, Any]] = {
     "timelapse_makeover": {
         "template_id": "timelapse_makeover",
         "name": "Timelapse Cải tạo 9:16",
-        "description": "Chuẩn Action-First 8 cảnh ASMR không thoại (~24s): Macro nhát dọn đầu 1.8s đầy âm thanh ở 0.0s -> Wide Shock 1.1s -> Hyper-Timelapse 0-100% -> Macro thành quả + Loop.",
-        "target_duration_sec": 24,
+        "description": "Chuẩn Action-First v3 8 cảnh ASMR không thoại (~26s): Macro nhát dọn đầu 1.8s ở 0.0s -> Wide Active 0-50% -> Macro xịt/rửa 1.0x 2.5s (chặn mỏi mắt giữa video) -> Wide Finish 50-100% -> Macro thành quả + Loop.",
+        "target_duration_sec": 26,
         "social_defaults": {
             "youtube_privacy": "private",
             "facebook_mode": "reels",
         },
         "visual_style_prompt": (
-            "Photorealistic architectural makeover, immediate in-media-res close-up first cleaning stroke at 0.0s "
-            "and slow macro payoff of weathered-to-restored small items bookending locked-tripod hyper-timelapse stages, "
-            "consistent geometry, overcast daylight to warm golden dusk, vertical 9:16, zero text, zero watermarks"
+            "Photorealistic architectural restoration, medium-wide 3-4m tripod framing with the hero surface filling 70-75% of the vertical 9:16 frame, "
+            "immediate in-media-res close-up first cleaning stroke at 0.0s, mid-video 1.0x close-up active foam and water wash interrupt, "
+            "and symmetrical macro + golden-hour wide loop, consistent geometry, overcast daylight to warm golden dusk, vertical 9:16, zero text, zero watermarks"
         ),
         "flow_instructions": (
             "- AUDIO RULE (NO SPEECH): Strictly zero human talking, zero narration, zero voiceover. "
             "Keep sharp real physical ASMR SFX on V1 (volume 1.0) starting immediately at 0.0s: close-mic scrape/spray in S01, "
-            "wind/leaves in S02, fast tool/pressure-washer/scrubbing SFX in S03-S06, delicate gleaming water/light ambience in S07-S08.\n"
-            "- ACTION-FIRST 8-SCENE STRUCTURE (~24s, flash_hook_sec 0.0, cross-post YT Shorts + FB Reels): "
+            "active clearing/pressure-wash SFX in S02-S03, real-time close-mic foam/rinse ASMR in S04, surface restore/lighting ambience in S05-S08.\n"
+            "- ACTION-FIRST v3 8-SCENE STRUCTURE (~26s, flash_hook_sec 0.0, cross-post YT Shorts + FB Reels): "
             "S01 (1.8s, 1.0x, ingredients, macro close-up first stroke, volume 1.0, in-media-res action from frame 0.0s with zero fade/dissolve) -> "
-            "S02 (1.1s, 1.0x, scene_break, static locked tripod, Visual Shock worst overgrown untouched state) -> "
-            "S03 (8s @ 2.0x, scene_break, locked tripod clear & strip 0->100%) -> "
-            "S04 (8s @ 1.7x, frame_relay, scrape & pressure wash ASMR emphasis 0->100%) -> "
-            "S05 (8s @ 1.9x, frame_relay, restore surfaces & polish S01 small items 0->100%) -> "
-            "S06 (8s @ 1.8x, frame_relay, decor & warm golden lighting 0->100%) -> "
-            "S07 (2.0s @ 0.95x, scene_break, slow macro payoff on exact S01 items gleaming spotless) -> "
-            "S08 (2.8s @ 1.0x, scene_break, static locked tripod matching S02 framing at golden hour, hard cut seamless loop).\n"
+            "S02 (8s @ 1.9x, scene_break, medium-wide 3-4m locked tripod active clearing 0->25% starting motion immediately at frame 1, NO static freeze) -> "
+            "S03 (8s @ 1.7x, frame_relay, medium-wide locked tripod foaming & high-pressure washing Clean Line 25->50%) -> "
+            "S04 (2.5s @ 1.0x, scene_break, mid-video macro ASMR pattern interrupt washing/rinsing S01 hero items M1->M2 at real-time speed) -> "
+            "S05 (8s @ 2.0x, scene_break, return to medium-wide locked tripod restoring surfaces 50->75%) -> "
+            "S06 (8s @ 1.85x, frame_relay, medium-wide locked tripod final staging & warm golden lighting 75->100%) -> "
+            "S07 (2.0s @ 0.95x, scene_break, slow macro payoff on spotless S01 hero items) -> "
+            "S08 (3.1s @ 1.0x, scene_break, static medium-wide locked tripod matching S02 framing at golden hour, hard cut seamless loop).\n"
             "- EPISODE DIVERSITY (SWAP TEST): Keep this fixed pacing formula across episodes while rotating "
             "setting, shuffled logical cleaning order, clean outcome goal, and small macro item pair."
         ),
@@ -217,17 +217,20 @@ PROJECT_TEMPLATES: dict[str, dict[str, Any]] = {
             "font_size": 56,
             "paragraph_number": 1,
             "video_script_prompt": (
-                "Viết kịch bản 8 cảnh ASMR không thoại (~24 giây, dọc 9:16, không H0 mute) theo khung Action-First: "
+                "Viết kịch bản 8 cảnh ASMR không thoại theo chuẩn Action-First v3 (~26 giây, dọc 9:16, không H0 mute): "
                 "(S01) 1.8s cận macro vào thẳng nhát cạo/xịt đầu tiên ngay giây 0.0s đầy âm thanh ASMR, "
-                "(S02) 1.1s góc rộng hiện trạng tệ nhất để khóa quy mô, "
-                "(S03-S06) 4 đoạn Hyper-Timelapse khóa chân máy 0-100% ở tốc độ 2.0x/1.7x/1.9x/1.8x ưu tiên nhấn xịt áp lực ở S04, "
+                "(S02) 8s @ 1.9x góc rộng vừa (3-4m) vào dọn thô ngay frame đầu 0->25% không đứng tĩnh, "
+                "(S03) 8s @ 1.7x xịt bọt & cao áp mở vệt sạch rõ 25->50%, "
+                "(S04) 2.5s @ 1.0x cận macro ASMR Interrupt xịt bọt xả sạch đúng vật điểm nhấn M1->M2 chặn mỏi mắt giữa video, "
+                "(S05) 8s @ 2.0x quay lại góc rộng phục chế bề mặt 50->75%, "
+                "(S06) 8s @ 1.85x hoàn thiện bày trí & lên đèn vàng ấm 75->100%, "
                 "(S07) 2.0s cận macro chậm 0.95x soi lại đúng các món ở S01 sạch bóng, "
-                "(S08) 2.8s góc rộng hoàng hôn khớp góc S02 cắt gọn để loop mượt."
+                "(S08) 3.1s góc rộng khớp góc S02 lúc chạng vạng đèn ấm cắt gọn để loop mượt."
             ),
             "custom_system_prompt": (
-                "Bạn là đạo diễn video AI Timelapse ASMR Action-First không thoại (~24 giây, dọc 9:16). "
-                "Giữ cố định nhịp 8 cảnh: Macro nhát dọn đầu ngay 0.0s -> Wide Shock -> 4 cảnh Hyper-Timelapse khóa chân máy 0-100% "
-                "(nhấn xịt áp lực S04) -> Macro đối xứng sạch bóng + Toàn cảnh vòng lặp không màn đen. "
+                "Bạn là đạo diễn video AI Timelapse ASMR Action-First v3 không thoại (~26 giây, dọc 9:16). "
+                "Giữ cố định nhịp 8 cảnh: Macro nhát dọn đầu ngay 0.0s -> Wide Active 0-50% (không mở rộng tĩnh) -> "
+                "Macro xịt/rửa 1.0x giữa video (S04) -> Wide Finish 50-100% -> Macro đối xứng sạch bóng + Toàn cảnh vòng lặp không màn đen. "
                 "Không lời chào, không thoại, không phụ đề."
             ),
         },
