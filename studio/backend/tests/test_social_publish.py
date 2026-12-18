@@ -2183,15 +2183,18 @@ def test_social_analytics_fb_metric_isolation_and_yt_engaged_geo_devices(
             requested = [m for m in str((params or {}).get("metric") or "").split(",") if m]
             if url.endswith("/fb_v2/video_insights"):
                 fb_v2_calls.append(",".join(requested))
-            if "post_total_media_view_unique" in requested:
-                return SimpleNamespace(status_code=400, json=lambda: {"error": {"code": 100, "message": "Invalid metric"}})
+            # Simulate live Meta behavior: batch mixing empty/legacy metrics returns 200 {"data": []}.
+            if len(requested) > 1 and (
+                "post_video_avg_time_watched" in requested or "post_video_view_time" in requested
+            ):
+                return SimpleNamespace(status_code=200, json=lambda: {"data": []})
             vals = (
                 {
                     "blue_reels_play_count": 1000,
                     "fb_reels_replay_count": 150,
                     "fb_reels_total_plays": 1150,
-                    "post_video_avg_time_watched": 5400,
-                    "post_video_view_time": 125000,
+                    "total_video_avg_time_watched": 5400,
+                    "total_video_view_total_time": 125000,
                     "total_video_views": 420,
                 }
                 if url.endswith("/fb_v1/video_insights")
@@ -2199,8 +2202,8 @@ def test_social_analytics_fb_metric_isolation_and_yt_engaged_geo_devices(
                     "blue_reels_play_count": 200,
                     "fb_reels_replay_count": 20,
                     "fb_reels_total_plays": 220,
-                    "post_video_avg_time_watched": 850,
-                    "post_video_view_time": 17000,
+                    "total_video_avg_time_watched": 850,
+                    "total_video_view_total_time": 17000,
                     "total_video_views": 100,
                 }
             )
@@ -2234,7 +2237,10 @@ def test_social_analytics_fb_metric_isolation_and_yt_engaged_geo_devices(
 
     fb = res["facebook"]
     assert len(fb_v2_calls) == 1
-    assert "post_total_media_view_unique" not in fb_v2_calls[0]
+    assert "post_video_avg_time_watched" not in fb_v2_calls[0]
+    assert "post_video_view_time" not in fb_v2_calls[0]
+    assert "total_video_avg_time_watched" in fb_v2_calls[0]
+    assert "total_video_view_total_time" in fb_v2_calls[0]
     fb_by_id = {v["video_id"]: v for v in fb["videos"]}
     assert fb_by_id["fb_v1"]["avg_watch_time_sec"] == 5.4
     assert fb_by_id["fb_v1"]["total_watch_time_sec"] == 125.0

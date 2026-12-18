@@ -54,9 +54,10 @@ _FB_REEL_CORE_METRICS = (
 )
 _FB_REEL_EXTENDED_METRICS = (
     "post_video_avg_time_watched",
+    "total_video_avg_time_watched",
     "post_video_view_time",
+    "total_video_view_total_time",
     "total_video_views",
-    "post_total_media_view_unique",
 )
 VALID_REMOTE_STATUSES = ("scheduled", "published", "private", "removed")
 _SAFE_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -1999,38 +2000,38 @@ def _fetch_facebook_analytics(
     def _discover_and_fetch_first_insight(
         vid: str,
     ) -> tuple[int, dict[str, int | float], list[str]]:
-        # Meta rejects the whole batch on one unsupported metric; probe once on video 1 if 400.
+        # Meta rejects or empties batches on unsupported metrics; probe once on video 1.
         all_candidates = (*_FB_REEL_CORE_METRICS, *_FB_REEL_EXTENDED_METRICS)
         st, metrics = _request_video_insights(vid, ",".join(all_candidates))
-        if st == 200:
-            return 200, metrics, list(all_candidates)
-        if st != 400:
+        if st in (401, 403) or st == 0:
             return st, {}, []
+        if st == 200 and metrics:
+            return 200, metrics, [m for m in all_candidates if m in metrics]
 
         active: list[str] = []
         merged: dict[str, int | float] = {}
         core_st, core_m = _request_video_insights(vid, ",".join(_FB_REEL_CORE_METRICS))
-        if core_st == 200:
-            active.extend(_FB_REEL_CORE_METRICS)
+        if core_st in (401, 403) or core_st == 0:
+            return core_st, merged, active
+        if core_st == 200 and core_m:
+            active.extend(m for m in _FB_REEL_CORE_METRICS if m in core_m)
             merged.update(core_m)
-        elif core_st == 400:
+        else:
             for metric in _FB_REEL_CORE_METRICS:
                 m_st, m_vals = _request_video_insights(vid, metric)
-                if m_st == 200:
+                if m_st in (401, 403) or m_st == 0:
+                    return m_st, merged, active
+                if m_st == 200 and m_vals:
                     active.append(metric)
                     merged.update(m_vals)
-                elif m_st in (401, 403) or m_st == 0:
-                    return m_st, merged, active
-        else:
-            return core_st, merged, active
 
         for metric in _FB_REEL_EXTENDED_METRICS:
             m_st, m_vals = _request_video_insights(vid, metric)
-            if m_st == 200:
+            if m_st in (401, 403) or m_st == 0:
+                return m_st, merged, active
+            if m_st == 200 and m_vals:
                 active.append(metric)
                 merged.update(m_vals)
-            elif m_st in (401, 403) or m_st == 0:
-                return m_st, merged, active
         return 200, merged, active
 
     entries_by_vid: dict[str, dict[str, Any]] = {}
@@ -2112,7 +2113,12 @@ def _fetch_facebook_analytics(
 
             def _fetch_remaining_insight(vid: str) -> tuple[int, dict[str, int | float]]:
                 st_code, metrics = _request_video_insights(vid, active_csv)
-                if st_code == 400 and core_fallback_csv and core_fallback_csv != active_csv:
+                if (
+                    (st_code != 200 or not metrics)
+                    and st_code not in (401, 403, 0)
+                    and core_fallback_csv
+                    and core_fallback_csv != active_csv
+                ):
                     return _request_video_insights(vid, core_fallback_csv)
                 return st_code, metrics
 
@@ -2146,8 +2152,14 @@ def _fetch_facebook_analytics(
             or 0
         )
         replays = _parse_int(m.get("fb_reels_replay_count") or 0)
-        avg_watch_ms = _parse_float(m.get("post_video_avg_time_watched") or 0)
-        total_watch_ms = _parse_float(m.get("post_video_view_time") or 0)
+        avg_watch_ms = _parse_float(
+            m.get("post_video_avg_time_watched") or m.get("total_video_avg_time_watched") or 0
+        )
+        total_watch_ms = _parse_float(
+            m.get("post_video_view_time") or m.get("total_video_view_total_time") or 0
+        )
+        if avg_watch_ms <= 0 and total_watch_ms > 0 and plays > 0:
+            avg_watch_ms = total_watch_ms / plays
         views_3s = _parse_int(m.get("total_video_views") or 0)
         reach = _parse_int(
             m.get("post_total_media_view_unique") or m.get("post_impressions_unique") or 0
