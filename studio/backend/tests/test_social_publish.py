@@ -2347,10 +2347,18 @@ def test_legacy_single_youtube_auto_migrates_and_multi_channel_endpoints(
         assert del_yt.json()["youtube"]["channels"] == [{"id": "UC_B", "title": "Kênh B"}]
         assert del_yt.json()["youtube"]["connected"] is True
 
+        blank_yt = client.delete("/api/studio/social/youtube/channels/%20", headers=headers)
+        assert blank_yt.status_code == 200
+        assert blank_yt.json()["youtube"]["channels"] == [{"id": "UC_B", "title": "Kênh B"}]
+
         del_fb = client.delete("/api/studio/social/facebook/pages/pg_1", headers=headers)
         assert del_fb.status_code == 200
         assert del_fb.json()["facebook"]["pages"] == [{"id": "pg_2", "name": "Fanpage 2"}]
         assert del_fb.json()["facebook"]["connected"] is True
+
+        blank_fb = client.delete("/api/studio/social/facebook/pages/%20", headers=headers)
+        assert blank_fb.status_code == 200
+        assert blank_fb.json()["facebook"]["pages"] == [{"id": "pg_2", "name": "Fanpage 2"}]
 
 
 def test_project_bound_channels_and_multi_channel_unbound_errors(
@@ -2487,3 +2495,108 @@ def test_project_bound_channels_and_multi_channel_unbound_errors(
     assert captured["youtube"]["privacy_status"] == "unlisted"
     assert captured["facebook"]["page_id"] == "pg_b"
     assert captured["facebook"]["mode"] == "reels"
+
+
+def test_scoped_analytics_and_sync_status_never_cross_channels(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from studio.backend import project_store
+
+    social_store.update_youtube_config(
+        client_id="cid-x", client_secret="csec-x", default_privacy="private", made_for_kids=False
+    )
+    social_store.save_youtube_tokens(
+        access_token="tok-a",
+        refresh_token="ref-a",
+        expires_at=9999999999.0,
+        channel_id="ch_a",
+        channel_title="Kênh A",
+    )
+    social_store.save_youtube_tokens(
+        access_token="tok-b",
+        refresh_token="ref-b",
+        expires_at=9999999999.0,
+        channel_id="ch_b",
+        channel_title="Kênh B",
+    )
+    social_store.save_facebook_connection(
+        app_id="fb-x",
+        app_secret="",
+        pages=[
+            {"id": "pg_a", "name": "Page A", "access_token": "pt_a"},
+            {"id": "pg_b", "name": "Page B", "access_token": "pt_b"},
+        ],
+        merge_pages=False,
+    )
+
+    unbound_proj = project_store.create_project(
+        name="Unbound Scoped",
+        template_id="koc_review",
+        social_defaults={
+            "youtube_channel_id": "",
+            "facebook_page_id": "",
+            "youtube_privacy": "private",
+            "facebook_mode": "auto",
+            "default_hashtags": [],
+        },
+    )["id"]
+
+    analytics = social_publishers.get_social_analytics(
+        days=28, platforms=["youtube", "facebook"], limit=5, project_id=unbound_proj, force_refresh=True
+    )
+    assert analytics["youtube"]["connected"] is False
+    assert "chưa gán" in analytics["youtube"]["analytics_warning"].lower()
+    assert analytics["facebook"]["connected"] is False
+    assert "chưa gán" in analytics["facebook"]["analytics_warning"].lower()
+
+    # Scheduled task previously published to ch_b + pg_b.
+    task_id = "task-removed-ch-1"
+    task_dir = Path(utils.task_dir(task_id))
+    task_dir.mkdir(parents=True, exist_ok=True)
+    out_file = task_dir / "final-1.mp4"
+    out_file.write_bytes(b"mp4bytes")
+    sm.state.update_task(
+        task_id,
+        state=1,
+        progress=100,
+        videos=[str(out_file)],
+        cross_post_state="complete",
+        cross_post_scheduled_at="2027-01-10T10:00:00Z",
+        cross_post_results=[
+            {
+                "platform": "youtube",
+                "channel_id": "ch_b",
+                "success": True,
+                "video_id": "yt_on_b",
+                "remote_status": "scheduled",
+                "scheduled_at": "2027-01-10T10:00:00Z",
+            },
+            {
+                "platform": "facebook",
+                "page_id": "pg_b",
+                "success": True,
+                "video_id": "fb_on_b",
+                "remote_status": "scheduled",
+                "scheduled_at": "2027-01-10T10:00:00Z",
+            },
+        ],
+    )
+    social_store.remove_youtube_channel("ch_b")
+    social_store.remove_facebook_page("pg_b")
+
+    called_urls: list[str] = []
+    monkeypatch.setattr(
+        social_publishers.requests,
+        "get",
+        lambda url, **_kwargs: called_urls.append(url),
+    )
+
+    sync_res = social_publishers.sync_social_publish_status(task_ids=[task_id], force=True)
+    assert called_urls == []
+    assert sync_res["updated_count"] == 0
+    assert len(sync_res["warnings"]) >= 2
+
+    task_after = sm.state.get_task(task_id)
+    assert task_after is not None
+    assert task_after["cross_post_scheduled_at"] == "2027-01-10T10:00:00Z"
+    assert [e["remote_status"] for e in task_after["cross_post_results"]] == ["scheduled", "scheduled"]

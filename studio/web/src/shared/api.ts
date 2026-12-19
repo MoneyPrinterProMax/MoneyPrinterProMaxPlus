@@ -795,15 +795,6 @@ export const connectFacebookSocial = (payload: {
     body: JSON.stringify(payload),
   });
 
-export const patchFacebookSocialDefaults = (payload: {
-  default_page_id: string;
-  default_mode: string;
-}) =>
-  apiRequest<SocialAccountsSummary>("/api/studio/social/facebook/defaults", {
-    method: "PATCH",
-    body: JSON.stringify(payload),
-  });
-
 export const disconnectFacebookSocial = () =>
   apiRequest<SocialAccountsSummary>("/api/studio/social/facebook/disconnect", {
     method: "POST",

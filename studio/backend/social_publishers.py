@@ -1517,12 +1517,27 @@ def _fetch_youtube_analytics(
     limit: int,
     lookup: dict[tuple[str, str], dict[str, str]],
     channel_id: str = "",
+    strict_target: bool = False,
 ) -> dict[str, Any]:
     yt = store["youtube"]
-    ch = _resolve_youtube_channel(store, channel_id)
-    if ch is None:
-        channels = [c for c in (yt.get("channels") or []) if isinstance(c, dict) and c.get("id")]
-        ch = channels[0] if channels else None
+    channels = [c for c in (yt.get("channels") or []) if isinstance(c, dict) and c.get("id")]
+    wanted = channel_id.strip()
+    if wanted:
+        ch = _resolve_youtube_channel(store, wanted)
+        if ch is None:
+            return {
+                "connected": False,
+                "analytics_warning": "Kênh YouTube của dự án chưa được kết nối",
+            }
+    elif strict_target:
+        ch = _resolve_youtube_channel(store, "")
+        if ch is None:
+            return {
+                "connected": False,
+                "analytics_warning": "Dự án chưa gán kênh YouTube" if channels else "",
+            }
+    else:
+        ch = _resolve_youtube_channel(store, "") or (channels[0] if channels else None)
     if ch is None:
         return {"connected": False}
     target_cid = str(ch.get("id") or "")
@@ -1918,11 +1933,30 @@ def _fetch_facebook_analytics(
     limit: int,
     lookup: dict[tuple[str, str], dict[str, str]],
     page_id: str = "",
+    strict_target: bool = False,
 ) -> dict[str, Any]:
     fb = store["facebook"]
     pages = fb.get("pages") or []
-    wanted_id = page_id.strip() or str(fb.get("default_page_id") or "")
-    page = next((p for p in pages if p["id"] == wanted_id), None) or (pages[0] if pages else None)
+    wanted = page_id.strip()
+    if wanted:
+        page = next((p for p in pages if p["id"] == wanted), None)
+        if page is None:
+            return {
+                "connected": False,
+                "analytics_warning": "Fanpage của dự án chưa được kết nối",
+            }
+    elif strict_target:
+        page = pages[0] if len(pages) == 1 else None
+        if page is None:
+            return {
+                "connected": False,
+                "analytics_warning": "Dự án chưa gán Fanpage" if pages else "",
+            }
+    else:
+        default_id = str(fb.get("default_page_id") or "")
+        page = next((p for p in pages if p["id"] == default_id), None) or (
+            pages[0] if pages else None
+        )
     if page is None:
         return {"connected": False}
 
@@ -2303,9 +2337,10 @@ def get_social_analytics(
     store = social_store.load_store()
     lookup = _build_studio_video_lookup()
     projects_social, _task_to_proj, active_pid = _resolve_projects_social_map()
-    target_social = projects_social.get(clean_pid or active_pid, {})
+    target_social = projects_social.get(clean_pid, {}) if clean_pid else projects_social.get(active_pid, {})
     target_yt_cid = str(target_social.get("youtube_channel_id") or "").strip()
     target_fb_pid = str(target_social.get("facebook_page_id") or "").strip()
+    strict_target = bool(clean_pid)
 
     result: dict[str, Any] = {
         "window_days": clamped_days,
@@ -2315,11 +2350,20 @@ def get_social_analytics(
     }
     if "youtube" in wanted:
         result["youtube"] = _fetch_youtube_analytics(
-            store, days=clamped_days, limit=clamped_limit, lookup=lookup, channel_id=target_yt_cid
+            store,
+            days=clamped_days,
+            limit=clamped_limit,
+            lookup=lookup,
+            channel_id=target_yt_cid,
+            strict_target=strict_target,
         )
     if "facebook" in wanted:
         result["facebook"] = _fetch_facebook_analytics(
-            store, limit=clamped_limit, lookup=lookup, page_id=target_fb_pid
+            store,
+            limit=clamped_limit,
+            lookup=lookup,
+            page_id=target_fb_pid,
+            strict_target=strict_target,
         )
 
     # Zero-extra-quota piggyback: reconcile Studio task publish status from already-fetched items.
@@ -2648,7 +2692,21 @@ def sync_social_publish_status(
             default_cid = str(yt_channels[0]["id"])
             known_cids = {str(c["id"]) for c in yt_channels}
             for vid, req_cid in yt_targets:
-                resolved_cid = req_cid if req_cid in known_cids else default_cid
+                if req_cid:
+                    if req_cid in known_cids:
+                        resolved_cid = req_cid
+                    else:
+                        warn = "Kênh YouTube của video chưa được kết nối để đối soát trạng thái"
+                        if warn not in warnings:
+                            warnings.append(warn)
+                        continue
+                elif len(yt_channels) == 1:
+                    resolved_cid = default_cid
+                else:
+                    warn = "Chưa xác định kênh YouTube của video để đối soát trạng thái"
+                    if warn not in warnings:
+                        warnings.append(warn)
+                    continue
                 by_cid.setdefault(resolved_cid, []).append(vid)
 
             for cid, vids_for_ch in by_cid.items():
@@ -2703,7 +2761,6 @@ def sync_social_publish_status(
             for p in (fb.get("pages") or [])
             if isinstance(p, dict) and p.get("id") and p.get("access_token")
         }
-        default_pid = str(fb.get("default_page_id") or "")
         app_secret = str(fb.get("app_secret") or "")
         if pages_by_id:
 
@@ -2713,13 +2770,18 @@ def sync_social_publish_status(
                 vid, req_page_id = target
                 if not _VIDEO_ID_RE.fullmatch(vid):
                     return (vid, None, "")
-                page = (
-                    pages_by_id.get(req_page_id)
-                    or pages_by_id.get(default_pid)
-                    or next(iter(pages_by_id.values()), None)
-                )
-                if page is None:
-                    return (vid, None, "Không tìm thấy Fanpage đã ủy quyền")
+                if req_page_id:
+                    page = pages_by_id.get(req_page_id)
+                    if page is None:
+                        return (
+                            vid,
+                            None,
+                            "Fanpage của bài đăng không còn kết nối để đối soát trạng thái",
+                        )
+                elif len(pages_by_id) == 1:
+                    page = next(iter(pages_by_id.values()))
+                else:
+                    return (vid, None, "Chưa xác định Fanpage của bài đăng để đối soát trạng thái")
                 page_tok = str(page["access_token"])
                 try:
                     resp = requests.get(

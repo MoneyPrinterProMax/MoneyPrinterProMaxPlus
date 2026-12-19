@@ -353,16 +353,15 @@ def save_youtube_tokens(
 
 
 def remove_youtube_channel(channel_id: str) -> dict[str, Any]:
-    """Remove a single YouTube channel by ID (or all channels if empty), preserving GCP config."""
+    """Remove a single YouTube channel by ID while preserving other channels and GCP config."""
     path = _vault_path()
     target = channel_id.strip()
     with _vault_lock(path):
         store = _read_locked(path)
-        yt = store["youtube"]
         if not target:
-            yt["channels"] = []
-        else:
-            yt["channels"] = [ch for ch in (yt.get("channels") or []) if ch.get("id") != target]
+            return copy.deepcopy(store)
+        yt = store["youtube"]
+        yt["channels"] = [ch for ch in (yt.get("channels") or []) if ch.get("id") != target]
         _sync_youtube_legacy_scalars(yt)
         _write_locked(path, store)
         return copy.deepcopy(store)
@@ -370,7 +369,14 @@ def remove_youtube_channel(channel_id: str) -> dict[str, Any]:
 
 def disconnect_youtube() -> dict[str, Any]:
     """Revoke all local YouTube channel tokens while keeping saved GCP client credentials."""
-    return remove_youtube_channel("")
+    path = _vault_path()
+    with _vault_lock(path):
+        store = _read_locked(path)
+        yt = store["youtube"]
+        yt["channels"] = []
+        _sync_youtube_legacy_scalars(yt)
+        _write_locked(path, store)
+        return copy.deepcopy(store)
 
 
 def save_facebook_connection(
@@ -430,6 +436,8 @@ def remove_facebook_page(page_id: str) -> dict[str, Any]:
     target = page_id.strip()
     with _vault_lock(path):
         store = _read_locked(path)
+        if not target:
+            return copy.deepcopy(store)
         fb = store["facebook"]
         fb["pages"] = [p for p in (fb.get("pages") or []) if p.get("id") != target]
         if fb.get("default_page_id") == target or not any(
