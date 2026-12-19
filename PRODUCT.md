@@ -16,12 +16,16 @@ Mọi đợt thiết kế hoặc audit UI phải kiểm tra đầy đủ 3 nhán
    - Khung xem thử (`FlowFullPreviewDialog`) co giãn đúng tỷ lệ thực, đặt phụ đề nằm trong khung video (không trôi vào dải đen letterbox).
 
 ## 3. Tiêu chí Đăng tải Đa nền tảng
-1. **Đa kênh mở rộng (API trực tiếp + Chia sẻ nhanh di động):**
+1. **Phân cấp 3 tầng kênh đăng (Hệ thống -> Dự án -> Video):**
+   - **Cài đặt hệ thống (`Cài đặt -> Đăng tải`):** Chỉ thêm/gỡ danh sách kênh YouTube (`youtube.channels[]` qua OAuth `select_account`) và Fanpage Facebook (`facebook.pages[]`) kèm khóa GCP/App; bỏ hoàn toàn chọn kênh mặc định hay quyền hiển thị/định dạng dùng chung.
+   - **Cấp Dự án (`Thiết lập dự án`):** Gán `youtube_channel_id`, `facebook_page_id`, `youtube_privacy`, `facebook_mode`, `default_description` và `default_hashtags` trên `social_defaults` của từng dự án (tự suy diễn khi hệ thống chỉ có 1 kênh hoặc 1 Fanpage).
+   - **Cấp Video (`PublishVideoDialog`):** Hiển thị thẻ kênh YouTube và Fanpage dạng chỉ đọc theo dự án (kèm nút `Gán kênh` / `Mở cài đặt` nếu chưa gán khi có nhiều kênh), không cho đổi kênh/Fanpage/quyền/định dạng ở từng video.
+2. **Đa kênh mở rộng (API trực tiếp + Chia sẻ nhanh di động):**
    - Kênh API chính thức: **YouTube Data API v3** (Shorts & Long-form) và **Facebook Graph API v26.0** (tự động phân luồng **Reels** cho video dọc `9:16` `3-90s` hoặc **Video Fanpage**).
    - Kênh di động bổ trợ: Khối **Chia sẻ nhanh TikTok · IG Reels** lấy nội dung từ nháp MCP hoặc tiêu đề/mô tả hiện có, sao chép 1 chạm, tải MP4 hoặc gửi qua `navigator.share` trên điện thoại.
    - Không khóa cứng nhãn nền tảng bằng biểu thức 2 nhánh `YT/FB`; luôn tra cứu qua bảng định danh nền tảng mở rộng.
-2. **Toàn vẹn Bản nháp MCP & Metadata theo từng kênh:**
-   - Khi mở bản nháp do MCP chuẩn bị (`publish_draft`), tuyệt đối giữ nguyên danh sách kênh, quyền hiển thị và định dạng của bản nháp.
+3. **Toàn vẹn Bản nháp MCP & Metadata theo từng kênh:**
+   - Khi mở bản nháp do MCP chuẩn bị (`publish_draft`), giữ nguyên danh sách kênh và metadata copy riêng từng kênh từ bản nháp, trong khi kênh YouTube/Fanpage thực tế giải quyết theo `social_defaults` của dự án.
    - Hiển thị đầy đủ tiêu đề (kèm bộ đếm `<=100` ký tự), mô tả, thẻ tag YouTube và tùy chọn ghi đè caption riêng cho Facebook (`platform_overrides`).
    - Có thẻ **Preflight** kiểm tra tỷ lệ/thời lượng trước khi bấm đăng và nút **Thử lại** riêng cho từng kênh bị lỗi mà không đăng trùng lên kênh đã thành công.
 

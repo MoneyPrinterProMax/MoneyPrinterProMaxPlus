@@ -128,6 +128,7 @@ export const VI = {
   publishAiMetaBtn: "Tạo mô tả AI",
   publishFileLabel: "Phiên bản video",
   publishPostLink: "Mở bài đăng",
+  youtubeChannelLabel: "Kênh YouTube",
   youtubePrivacyLabel: "Quyền hiển thị",
   facebookPageLabel: "Fanpage nhận bài",
   facebookModeLabel: "Định dạng",

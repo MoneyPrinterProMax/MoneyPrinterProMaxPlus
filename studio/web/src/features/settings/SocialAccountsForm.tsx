@@ -3,26 +3,26 @@ import {
   BarChart3,
   Check,
   Copy,
-  ExternalLink,
   KeyRound,
+  Plus,
   RefreshCw,
   Save,
+  Trash2,
   Unplug,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
-import { AppDropdown } from "../../components/ui/AppDropdown";
 import { AppInput } from "../../components/ui/AppInput";
-import { AppToggle } from "../../components/ui/AppToggle";
 import {
   connectFacebookSocial,
   disconnectFacebookSocial,
   disconnectYoutubeSocial,
   exchangeYoutubeSocialCallback,
   fetchSocialAccounts,
-  patchFacebookSocialDefaults,
+  removeFacebookSocialPage,
+  removeYoutubeSocialChannel,
   saveYoutubeSocialConfig,
   startYoutubeSocialOAuth,
 } from "../../shared/api";
@@ -37,18 +37,6 @@ interface SocialAccountsFormProps {
   onOpenAnalytics?: () => void;
 }
 
-const PRIVACY_OPTIONS = [
-  { label: "Riêng tư", value: "private" },
-  { label: "Không công khai", value: "unlisted" },
-  { label: "Công khai", value: "public" },
-];
-
-const FACEBOOK_MODE_OPTIONS = [
-  { label: "Tự động (Reels / Video)", value: "auto" },
-  { label: "Facebook Reels (9:16)", value: "reels" },
-  { label: "Video Fanpage", value: "video" },
-];
-
 export function SocialAccountsForm({
   serverId,
   backendInfo,
@@ -56,6 +44,7 @@ export function SocialAccountsForm({
 }: SocialAccountsFormProps) {
   const queryClient = useQueryClient();
   const [ytPending, setYtPending] = useState(false);
+  const ytCountAtStartRef = useRef(0);
 
   const accountsQuery = useQuery({
     queryKey: ["social-accounts", serverId],
@@ -67,8 +56,6 @@ export function SocialAccountsForm({
 
   const [ytClientId, setYtClientId] = useState("");
   const [ytClientSecret, setYtClientSecret] = useState("");
-  const [ytPrivacy, setYtPrivacy] = useState("private");
-  const [ytMadeForKids, setYtMadeForKids] = useState(false);
   const [ytCallbackUrl, setYtCallbackUrl] = useState("");
   const [ytBusy, setYtBusy] = useState(false);
   const [copiedRedirect, setCopiedRedirect] = useState(false);
@@ -76,23 +63,32 @@ export function SocialAccountsForm({
   const [fbToken, setFbToken] = useState("");
   const [fbAppId, setFbAppId] = useState("");
   const [fbAppSecret, setFbAppSecret] = useState("");
-  const [fbPageId, setFbPageId] = useState("");
-  const [fbMode, setFbMode] = useState("auto");
   const [fbBusy, setFbBusy] = useState(false);
+
+  const ytChannels =
+    data?.youtube.channels && data.youtube.channels.length > 0
+      ? data.youtube.channels
+      : data?.youtube.connected && data.youtube.channel_id
+        ? [
+            {
+              id: data.youtube.channel_id,
+              title: data.youtube.channel_title || data.youtube.channel_id,
+            },
+          ]
+        : [];
+  const fbPages = data?.facebook.pages ?? [];
 
   useEffect(() => {
     if (!data) return;
     setYtClientId(data.youtube.client_id);
-    setYtPrivacy(data.youtube.default_privacy);
-    setYtMadeForKids(data.youtube.made_for_kids);
-    if (data.youtube.connected) {
+    const currentCount =
+      data.youtube.channels?.length ?? (data.youtube.connected && data.youtube.channel_id ? 1 : 0);
+    if (ytPending && currentCount > ytCountAtStartRef.current) {
       setYtPending(false);
       setYtCallbackUrl("");
     }
     setFbAppId(data.facebook.app_id);
-    setFbPageId(data.facebook.default_page_id);
-    setFbMode(data.facebook.default_mode);
-  }, [data]);
+  }, [data, ytPending]);
 
   const baseOrigin =
     (backendInfo?.baseUrl ? backendInfo.baseUrl.replace(/\/+$/, "") : "") ||
@@ -100,7 +96,10 @@ export function SocialAccountsForm({
   const youtubeRedirectUri = `${baseOrigin}/api/studio/social/youtube/oauth/callback`;
 
   async function refreshAccounts() {
-    await queryClient.invalidateQueries({ queryKey: ["social-accounts", serverId] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["social-accounts"] }),
+      queryClient.invalidateQueries({ queryKey: ["social-accounts-project-dialog"] }),
+    ]);
   }
 
   async function saveYoutubeConfigInternal(): Promise<boolean> {
@@ -119,8 +118,8 @@ export function SocialAccountsForm({
         : data?.youtube.has_client_secret
           ? MASK_SENTINEL
           : "",
-      default_privacy: ytPrivacy,
-      made_for_kids: ytMadeForKids,
+      default_privacy: data?.youtube.default_privacy ?? "private",
+      made_for_kids: data?.youtube.made_for_kids ?? false,
     });
     setYtClientSecret("");
     await refreshAccounts();
@@ -144,10 +143,11 @@ export function SocialAccountsForm({
     try {
       const ok = await saveYoutubeConfigInternal();
       if (!ok) return;
+      ytCountAtStartRef.current = ytChannels.length;
       const started = await startYoutubeSocialOAuth(youtubeRedirectUri);
       setYtPending(true);
       await openExternalUrl(started.authorize_url);
-      toast.info("Hoàn tất cấp quyền trên trình duyệt để nối kênh YouTube");
+      toast.info("Hoàn tất cấp quyền trên trình duyệt để thêm kênh YouTube");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể mở đăng nhập YouTube");
     } finally {
@@ -163,9 +163,22 @@ export function SocialAccountsForm({
       setYtPending(false);
       setYtCallbackUrl("");
       await refreshAccounts();
-      toast.success("Đã kết nối kênh YouTube");
+      toast.success("Đã thêm kênh YouTube");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Mã callback không hợp lệ");
+    } finally {
+      setYtBusy(false);
+    }
+  }
+
+  async function handleRemoveYoutubeChannel(channelId: string) {
+    setYtBusy(true);
+    try {
+      await removeYoutubeSocialChannel(channelId);
+      await refreshAccounts();
+      toast.success("Đã gỡ kênh YouTube");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Gỡ kênh thất bại");
     } finally {
       setYtBusy(false);
     }
@@ -200,13 +213,13 @@ export function SocialAccountsForm({
           : data?.facebook.has_app_secret
             ? MASK_SENTINEL
             : "",
-        default_page_id: fbPageId,
-        default_mode: fbMode,
+        default_page_id: data?.facebook.default_page_id ?? "",
+        default_mode: data?.facebook.default_mode ?? "auto",
       });
       setFbToken("");
       setFbAppSecret("");
       await refreshAccounts();
-      toast.success("Đã kết nối Fanpage Facebook");
+      toast.success("Đã thêm Fanpage Facebook");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Kết nối Facebook thất bại");
     } finally {
@@ -214,17 +227,14 @@ export function SocialAccountsForm({
     }
   }
 
-  async function handleSaveFacebookDefaults(nextPageId: string, nextMode: string) {
+  async function handleRemoveFacebookPage(pageId: string) {
     setFbBusy(true);
     try {
-      await patchFacebookSocialDefaults({
-        default_page_id: nextPageId,
-        default_mode: nextMode,
-      });
+      await removeFacebookSocialPage(pageId);
       await refreshAccounts();
-      toast.success("Đã cập nhật tùy chọn Fanpage");
+      toast.success("Đã gỡ Fanpage");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Lưu tùy chọn Facebook thất bại");
+      toast.error(err instanceof Error ? err.message : "Gỡ Fanpage thất bại");
     } finally {
       setFbBusy(false);
     }
@@ -243,12 +253,8 @@ export function SocialAccountsForm({
     }
   }
 
-  const ytConnected = Boolean(data?.youtube.connected);
-  const fbConnected = Boolean(data?.facebook.connected);
-  const fbPageOptions = (data?.facebook.pages ?? []).map((page) => ({
-    label: page.name,
-    value: page.id,
-  }));
+  const ytConnected = Boolean(data?.youtube.connected) || ytChannels.length > 0;
+  const fbConnected = Boolean(data?.facebook.connected) || fbPages.length > 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -260,20 +266,12 @@ export function SocialAccountsForm({
           <AppBadge
             size="sm"
             variant={ytConnected ? "success" : "neutral"}
-            label={
-              ytConnected
-                ? `YouTube: ${data?.youtube.channel_title || "Đã nối"}`
-                : "YouTube: Chưa nối"
-            }
+            label={ytConnected ? `YouTube: ${ytChannels.length} kênh` : "YouTube: Chưa nối"}
           />
           <AppBadge
             size="sm"
             variant={fbConnected ? "success" : "neutral"}
-            label={
-              fbConnected
-                ? `Facebook: ${data?.facebook.pages.length ?? 0} Trang`
-                : "Facebook: Chưa nối"
-            }
+            label={fbConnected ? `Facebook: ${fbPages.length} Trang` : "Facebook: Chưa nối"}
           />
         </div>
         <div className="flex items-center gap-1.5">
@@ -308,11 +306,7 @@ export function SocialAccountsForm({
             title="YouTube Data API v3"
             actions={
               ytConnected ? (
-                <AppBadge
-                  size="sm"
-                  variant="success"
-                  label={data?.youtube.channel_title || "Đã kết nối"}
-                />
+                <AppBadge size="sm" variant="success" label={`${ytChannels.length} kênh`} />
               ) : (
                 <AppBadge size="sm" variant="neutral" label="Chưa kết nối" />
               )
@@ -360,23 +354,38 @@ export function SocialAccountsForm({
                 </AppButton>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
-                <AppDropdown
-                  label={VI.youtubePrivacyLabel}
-                  searchable={false}
-                  options={PRIVACY_OPTIONS}
-                  value={ytPrivacy}
-                  onChange={(next) => setYtPrivacy(next ?? "private")}
-                />
-                <div className="flex h-9 items-center justify-between rounded-[8px] border border-input bg-input-bg px-3">
-                  <span className="text-[13px] font-medium text-foreground">Nội dung trẻ em</span>
-                  <AppToggle
-                    aria-label="Nội dung trẻ em"
-                    checked={ytMadeForKids}
-                    onChange={setYtMadeForKids}
-                  />
+              {ytChannels.length > 0 && (
+                <div className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-muted/30 p-2.5">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    Kênh YouTube đã nối
+                  </span>
+                  <div className="flex flex-col gap-1.5">
+                    {ytChannels.map((ch) => (
+                      <div
+                        key={ch.id}
+                        className="flex items-center justify-between gap-2 rounded-[6px] border border-border bg-card px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-[13px] font-medium text-foreground">
+                            {ch.title || ch.id}
+                          </div>
+                          <div className="truncate text-xs text-muted-foreground">{ch.id}</div>
+                        </div>
+                        <AppButton
+                          size="sm"
+                          variant="ghost"
+                          disabled={ytBusy}
+                          aria-label={`Gỡ ${ch.title || ch.id}`}
+                          iconLeft={<Trash2 className="size-3.5 text-destructive" />}
+                          onClick={() => void handleRemoveYoutubeChannel(ch.id)}
+                        >
+                          Gỡ
+                        </AppButton>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-2">
                 <AppButton
@@ -390,10 +399,10 @@ export function SocialAccountsForm({
                 <AppButton
                   variant="primary"
                   loading={ytBusy}
-                  iconLeft={<ExternalLink className="size-3.5" />}
+                  iconLeft={<Plus className="size-3.5" />}
                   onClick={() => void handleStartYoutubeOAuth()}
                 >
-                  {ytConnected ? "Kết nối lại YouTube" : "Kết nối YouTube"}
+                  Thêm kênh YouTube
                 </AppButton>
                 {ytConnected && (
                   <AppButton
@@ -478,30 +487,34 @@ export function SocialAccountsForm({
                 />
               </div>
 
-              {fbConnected && (
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <AppDropdown
-                    label={VI.facebookPageLabel}
-                    searchable={false}
-                    options={fbPageOptions}
-                    value={fbPageId}
-                    onChange={(next) => {
-                      const chosen = next ?? "";
-                      setFbPageId(chosen);
-                      if (chosen) void handleSaveFacebookDefaults(chosen, fbMode);
-                    }}
-                  />
-                  <AppDropdown
-                    label={VI.facebookModeLabel}
-                    searchable={false}
-                    options={FACEBOOK_MODE_OPTIONS}
-                    value={fbMode}
-                    onChange={(next) => {
-                      const chosen = next ?? "auto";
-                      setFbMode(chosen);
-                      void handleSaveFacebookDefaults(fbPageId, chosen);
-                    }}
-                  />
+              {fbPages.length > 0 && (
+                <div className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-muted/30 p-2.5">
+                  <span className="text-xs font-medium text-muted-foreground">Fanpage đã nối</span>
+                  <div className="flex flex-col gap-1.5">
+                    {fbPages.map((page) => (
+                      <div
+                        key={page.id}
+                        className="flex items-center justify-between gap-2 rounded-[6px] border border-border bg-card px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-[13px] font-medium text-foreground">
+                            {page.name || page.id}
+                          </div>
+                          <div className="truncate text-xs text-muted-foreground">{page.id}</div>
+                        </div>
+                        <AppButton
+                          size="sm"
+                          variant="ghost"
+                          disabled={fbBusy}
+                          aria-label={`Gỡ ${page.name || page.id}`}
+                          iconLeft={<Trash2 className="size-3.5 text-destructive" />}
+                          onClick={() => void handleRemoveFacebookPage(page.id)}
+                        >
+                          Gỡ
+                        </AppButton>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -512,7 +525,7 @@ export function SocialAccountsForm({
                   iconLeft={<KeyRound className="size-3.5" />}
                   onClick={() => void handleConnectFacebook()}
                 >
-                  Lưu và lấy Fanpage
+                  Thêm Fanpage
                 </AppButton>
                 {fbConnected && (
                   <AppButton

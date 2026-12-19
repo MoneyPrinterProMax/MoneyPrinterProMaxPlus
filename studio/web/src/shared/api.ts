@@ -529,6 +529,7 @@ export interface SocialAccountsSummary {
     has_client_secret: boolean;
     channel_id: string;
     channel_title: string;
+    channels?: Array<{ id: string; title: string }>;
     default_privacy: "private" | "unlisted" | "public";
     made_for_kids: boolean;
   };
@@ -553,6 +554,7 @@ export interface PublishTaskPayload {
   title: string;
   description: string;
   tags?: string[];
+  youtube_channel_id?: string;
   youtube_privacy?: string;
   youtube_made_for_kids?: boolean;
   facebook_page_id?: string;
@@ -730,12 +732,14 @@ export const fetchSocialAnalytics = (params?: {
   platforms?: string;
   limit?: number;
   refresh?: boolean;
+  project_id?: string;
 }) => {
   const qs = new URLSearchParams();
   if (params?.days !== undefined) qs.set("days", String(params.days));
   if (params?.platforms) qs.set("platforms", params.platforms);
   if (params?.limit !== undefined) qs.set("limit", String(params.limit));
   if (params?.refresh) qs.set("refresh", "true");
+  if (params?.project_id) qs.set("project_id", params.project_id);
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return apiRequest<SocialAnalyticsResponse>(`/api/studio/social/analytics${suffix}`);
 };
@@ -771,6 +775,14 @@ export const disconnectYoutubeSocial = () =>
     method: "POST",
   });
 
+export const removeYoutubeSocialChannel = (channelId: string) =>
+  apiRequest<SocialAccountsSummary>(
+    `/api/studio/social/youtube/channels/${encodeURIComponent(channelId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+
 export const connectFacebookSocial = (payload: {
   access_token: string;
   app_id: string;
@@ -796,6 +808,14 @@ export const disconnectFacebookSocial = () =>
   apiRequest<SocialAccountsSummary>("/api/studio/social/facebook/disconnect", {
     method: "POST",
   });
+
+export const removeFacebookSocialPage = (pageId: string) =>
+  apiRequest<SocialAccountsSummary>(
+    `/api/studio/social/facebook/pages/${encodeURIComponent(pageId)}`,
+    {
+      method: "DELETE",
+    },
+  );
 
 export interface McpSessionRecord {
   session_id: string;
@@ -865,6 +885,7 @@ export type IngredientKind = "character" | "location" | "product" | "footage" | 
 export type IngredientScope = "project" | "global";
 
 export interface ProjectSocialDefaults {
+  youtube_channel_id?: string;
   youtube_privacy: "private" | "unlisted" | "public";
   facebook_page_id: string;
   facebook_mode: "auto" | "reels" | "video";

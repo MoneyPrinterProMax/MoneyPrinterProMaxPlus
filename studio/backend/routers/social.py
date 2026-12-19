@@ -55,6 +55,7 @@ class PublishTaskRequest(BaseModel):
     title: str = Field(default="", max_length=255)
     description: str = Field(default="", max_length=5000)
     tags: list[str] = Field(default_factory=list, max_length=30)
+    youtube_channel_id: str = Field(default="", max_length=128)
     youtube_privacy: str = Field(default="", max_length=32)
     youtube_made_for_kids: bool | None = None
     facebook_page_id: str = Field(default="", max_length=128)
@@ -139,11 +140,16 @@ def get_social_analytics(
     platforms: str = Query(default="youtube,facebook", max_length=64),
     limit: int = Query(default=20, ge=1, le=50),
     refresh: bool = Query(default=False),
+    project_id: str = Query(default="", max_length=64),
 ) -> dict[str, Any]:
     """Read numeric-only YouTube & Facebook analytics mapped back to Studio tasks."""
     wanted = [p.strip().lower() for p in platforms.split(",") if p.strip()]
     return social_publishers.get_social_analytics(
-        days=days, platforms=wanted, limit=limit, force_refresh=refresh
+        days=days,
+        platforms=wanted,
+        limit=limit,
+        force_refresh=refresh,
+        project_id=project_id,
     )
 
 
@@ -226,6 +232,15 @@ def disconnect_youtube(request: Request) -> dict[str, Any]:
     return social_store.get_public_summary(store)
 
 
+@router.delete("/social/youtube/channels/{channel_id}")
+def remove_youtube_channel(channel_id: str, request: Request) -> dict[str, Any]:
+    """Remove one connected YouTube channel while keeping remaining connected channels."""
+    auth_router.require_human_approval_session(request)
+    store = social_store.remove_youtube_channel(channel_id)
+    social_publishers.clear_analytics_cache()
+    return social_store.get_public_summary(store)
+
+
 @router.post("/social/facebook/connect")
 def connect_facebook(body: FacebookConnectRequest, request: Request) -> dict[str, Any]:
     """Validate Facebook access token (exchanging long-lived when possible) and save Page tokens."""
@@ -260,6 +275,15 @@ def disconnect_facebook(request: Request) -> dict[str, Any]:
     return social_store.get_public_summary(store)
 
 
+@router.delete("/social/facebook/pages/{page_id}")
+def remove_facebook_page(page_id: str, request: Request) -> dict[str, Any]:
+    """Remove one connected Facebook Fanpage while keeping remaining pages."""
+    auth_router.require_human_approval_session(request)
+    store = social_store.remove_facebook_page(page_id)
+    social_publishers.clear_analytics_cache()
+    return social_store.get_public_summary(store)
+
+
 @router.post("/tasks/{task_id}/publish")
 def publish_task(task_id: str, body: PublishTaskRequest, request: Request) -> dict[str, Any]:
     """Queue a background upload or native schedule of a completed task video (Web session only)."""
@@ -270,6 +294,7 @@ def publish_task(task_id: str, body: PublishTaskRequest, request: Request) -> di
         title=body.title,
         description=body.description,
         tags=body.tags,
+        youtube_channel_id=body.youtube_channel_id,
         youtube_privacy=body.youtube_privacy,
         youtube_made_for_kids=body.youtube_made_for_kids,
         facebook_page_id=body.facebook_page_id,
@@ -319,6 +344,7 @@ def publish_task_scheduled_approved(
             title=str(draft.get("title") or ""),
             description=str(draft.get("description") or ""),
             tags=list(draft.get("tags") or []),
+            youtube_channel_id=str(draft.get("youtube_channel_id") or ""),
             youtube_privacy=str(draft.get("youtube_privacy") or "private"),
             youtube_made_for_kids=draft.get("youtube_made_for_kids"),
             facebook_page_id=str(draft.get("facebook_page_id") or ""),

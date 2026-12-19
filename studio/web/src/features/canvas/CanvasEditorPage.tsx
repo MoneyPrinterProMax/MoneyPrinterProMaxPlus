@@ -1257,6 +1257,14 @@ export function CanvasEditorPage({
         publishDraft={exportDraft}
         projectSocialDefaults={activeProject?.social_defaults}
         onClose={() => setPublishOpen(false)}
+        onOpenProjectSettings={
+          onEditProject
+            ? () => {
+                setPublishOpen(false);
+                onEditProject();
+              }
+            : undefined
+        }
         onOpenSocialSettings={onOpenSocialSettings}
         onPublished={() => {
           void taskLinksQuery.refetch();

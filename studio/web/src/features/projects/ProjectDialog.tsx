@@ -99,6 +99,7 @@ export function ProjectDialog({
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
   const [systemPrompt, setSystemPrompt] = useState("");
   const [scriptPrompt, setScriptPrompt] = useState("");
+  const [ytChannelId, setYtChannelId] = useState("");
   const [ytPrivacy, setYtPrivacy] = useState<ProjectSocialDefaults["youtube_privacy"]>("private");
   const [fbPageId, setFbPageId] = useState("");
   const [fbMode, setFbMode] = useState<ProjectSocialDefaults["facebook_mode"]>("auto");
@@ -123,6 +124,7 @@ export function ProjectDialog({
     pinnedIds,
     systemPrompt,
     scriptPrompt,
+    ytChannelId,
     ytPrivacy,
     fbPageId,
     fbMode,
@@ -172,6 +174,7 @@ export function ProjectDialog({
       const nextPins = project.pinned_ingredient_ids ?? [];
       const nextSys = String(project.default_params?.custom_system_prompt ?? "");
       const nextScr = String(project.default_params?.video_script_prompt ?? "");
+      const nextYtChannel = project.social_defaults?.youtube_channel_id ?? "";
       const nextYt = project.social_defaults?.youtube_privacy ?? "private";
       const nextFbPage = project.social_defaults?.facebook_page_id ?? "";
       const nextFbMode = project.social_defaults?.facebook_mode ?? "auto";
@@ -190,6 +193,7 @@ export function ProjectDialog({
       setPinnedIds(nextPins);
       setSystemPrompt(nextSys);
       setScriptPrompt(nextScr);
+      setYtChannelId(nextYtChannel);
       setYtPrivacy(nextYt);
       setFbPageId(nextFbPage);
       setFbMode(nextFbMode);
@@ -209,6 +213,7 @@ export function ProjectDialog({
         pinnedIds: nextPins,
         systemPrompt: nextSys,
         scriptPrompt: nextScr,
+        ytChannelId: nextYtChannel,
         ytPrivacy: nextYt,
         fbPageId: nextFbPage,
         fbMode: nextFbMode,
@@ -241,6 +246,7 @@ export function ProjectDialog({
       setPinnedIds([]);
       setSystemPrompt("");
       setScriptPrompt("");
+      setYtChannelId("");
       setYtPrivacy("private");
       setFbPageId("");
       setFbMode(nextFbMode);
@@ -260,6 +266,7 @@ export function ProjectDialog({
         pinnedIds: [],
         systemPrompt: "",
         scriptPrompt: "",
+        ytChannelId: "",
         ytPrivacy: "private",
         fbPageId: "",
         fbMode: nextFbMode,
@@ -306,12 +313,47 @@ export function ProjectDialog({
     );
   }
 
+  const ytChannels =
+    socialQuery.data?.youtube.channels && socialQuery.data.youtube.channels.length > 0
+      ? socialQuery.data.youtube.channels
+      : socialQuery.data?.youtube.connected && socialQuery.data.youtube.channel_id
+        ? [
+            {
+              id: socialQuery.data.youtube.channel_id,
+              title: socialQuery.data.youtube.channel_title || socialQuery.data.youtube.channel_id,
+            },
+          ]
+        : [];
+  const fbPages = socialQuery.data?.facebook.pages ?? [];
+
+  const singleYt = ytChannels.length === 1 ? ytChannels[0] : undefined;
+  const ytChannelOptions = [
+    {
+      label: singleYt ? `Tự động (${singleYt.title || singleYt.id})` : "Chưa gán kênh",
+      value: "",
+    },
+    ...ytChannels.map((ch) => ({
+      label: ch.title || ch.id,
+      value: ch.id,
+    })),
+    ...(ytChannelId && !ytChannels.some((ch) => ch.id === ytChannelId)
+      ? [{ label: `${ytChannelId} (đã gỡ)`, value: ytChannelId }]
+      : []),
+  ];
+
+  const singleFb = fbPages.length === 1 ? fbPages[0] : undefined;
   const fbPageOptions = [
-    { label: "Theo cài đặt chung", value: "" },
-    ...(socialQuery.data?.facebook.pages ?? []).map((p) => ({
+    {
+      label: singleFb ? `Tự động (${singleFb.name || singleFb.id})` : "Chưa gán Fanpage",
+      value: "",
+    },
+    ...fbPages.map((p) => ({
       label: p.name,
       value: p.id,
     })),
+    ...(fbPageId && !fbPages.some((p) => p.id === fbPageId)
+      ? [{ label: `${fbPageId} (đã gỡ)`, value: fbPageId }]
+      : []),
   ];
 
   const generatorOptions =
@@ -348,6 +390,7 @@ export function ProjectDialog({
           pinned_ingredient_ids: pinnedIds,
           default_params: { video_aspect: aspect },
           social_defaults: {
+            youtube_channel_id: ytChannelId,
             youtube_privacy: ytPrivacy,
             facebook_page_id: fbPageId,
             facebook_mode: fbMode,
@@ -377,6 +420,7 @@ export function ProjectDialog({
             video_script_prompt: scriptPrompt.trim(),
           },
           social_defaults: {
+            youtube_channel_id: ytChannelId,
             youtube_privacy: ytPrivacy,
             facebook_page_id: fbPageId,
             facebook_mode: fbMode,
@@ -703,8 +747,15 @@ export function ProjectDialog({
         )}
 
         <div className="flex flex-col gap-3 border-t border-border pt-3">
-          <span className="text-section font-semibold text-foreground">Kênh đăng mặc định</span>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <span className="text-section font-semibold text-foreground">Kênh đăng của dự án</span>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <AppDropdown
+              label={VI.youtubeChannelLabel}
+              searchable={false}
+              options={ytChannelOptions}
+              value={ytChannelId}
+              onChange={(next) => setYtChannelId(next ?? "")}
+            />
             <AppDropdown
               label={VI.youtubePrivacyLabel}
               searchable={false}

@@ -766,4 +766,139 @@ describe("PublishVideoDialog multi-platform & MCP draft integrity", () => {
       expect(descBox.value).toBe("Updated draft desc");
     });
   });
+
+  it("shows read-only project targets, hides video-level dropdowns, and prompts when unbound", async () => {
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: true,
+        client_id: "cid",
+        has_client_secret: true,
+        channel_id: "ch1",
+        channel_title: "Kênh A",
+        channels: [
+          { id: "ch1", title: "Kênh A" },
+          { id: "ch2", title: "Kênh B" },
+        ],
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: true,
+        app_id: "app1",
+        has_app_secret: false,
+        default_page_id: "",
+        default_mode: "auto",
+        pages: [
+          { id: "pg1", name: "Page A" },
+          { id: "pg2", name: "Page B" },
+        ],
+      },
+    });
+    vi.spyOn(api, "fetchTaskLive").mockResolvedValue({
+      task_id: "task_ro_1",
+      task: {
+        task_id: "task_ro_1",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_ro_1/final-1.mp4"],
+      },
+      task_dir: "/tasks/task_ro_1",
+      local_files: ["final-1.mp4"],
+      next_seq: 0,
+      lines: [],
+    });
+    vi.spyOn(api, "saveTaskPublishDraft").mockResolvedValue({
+      link: {
+        task_id: "task_ro_1",
+        project_id: "p1",
+        ingredient_ids: [],
+        params_snapshot: {},
+        created_at: 1,
+      },
+      publish_draft: null,
+    });
+    const publishSpy = vi.spyOn(api, "publishTaskVideo").mockResolvedValue({
+      task_id: "task_ro_1",
+      platforms: ["youtube", "facebook"],
+      video_file: "final-1.mp4",
+      cross_post_state: "pending",
+    });
+    const onOpenProject = vi.fn();
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <PublishVideoDialog
+          open
+          serverId="local"
+          taskId="task_ro_1"
+          projectSocialDefaults={{
+            youtube_channel_id: "",
+            facebook_page_id: "",
+            youtube_privacy: "public",
+            facebook_mode: "reels",
+            default_hashtags: [],
+          }}
+          onOpenProjectSettings={onOpenProject}
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Chưa gán kênh ở Dự án")).toBeInTheDocument();
+    expect(screen.getByText("Chưa gán Fanpage ở Dự án")).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Quyền hiển thị" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Fanpage nhận bài" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Định dạng" })).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "YouTube" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "Facebook Fanpage" })).toBeDisabled();
+
+    const bindButtons = screen.getAllByRole("button", { name: "Gán kênh" });
+    fireEvent.click(bindButtons[0] as HTMLElement);
+    expect(onOpenProject).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <PublishVideoDialog
+          open
+          serverId="local"
+          taskId="task_ro_1"
+          projectSocialDefaults={{
+            youtube_channel_id: "ch2",
+            facebook_page_id: "pg2",
+            youtube_privacy: "public",
+            facebook_mode: "reels",
+            default_hashtags: [],
+          }}
+          onOpenProjectSettings={onOpenProject}
+          onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Kênh B")).toBeInTheDocument();
+    expect(screen.getByText("Page B")).toBeInTheDocument();
+    expect(screen.getByText("Công khai")).toBeInTheDocument();
+    expect(screen.getByText("Facebook Reels (9:16)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Đăng ngay/ }));
+    await waitFor(() => {
+      expect(publishSpy).toHaveBeenCalledWith(
+        "task_ro_1",
+        expect.objectContaining({
+          youtube_channel_id: "ch2",
+          facebook_page_id: "pg2",
+          youtube_privacy: "public",
+          facebook_mode: "reels",
+        }),
+      );
+    });
+  });
 });

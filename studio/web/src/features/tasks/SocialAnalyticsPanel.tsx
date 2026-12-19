@@ -194,10 +194,17 @@ export function SocialAnalyticsPanel({
   const [projectScope, setProjectScope] = useState<"all" | "current">("all");
   const [refreshing, setRefreshing] = useState(false);
 
-  const queryKey = ["studio-social-analytics", serverId, days] as const;
+  const scopedProjectId =
+    projectScope === "current" && activeProject ? activeProject.id : undefined;
+  const queryKey = ["studio-social-analytics", serverId, days, scopedProjectId ?? "all"] as const;
   const analyticsQuery = useQuery({
     queryKey,
-    queryFn: () => fetchSocialAnalytics({ days, limit: 30 }),
+    queryFn: () =>
+      fetchSocialAnalytics({
+        days,
+        limit: 30,
+        ...(scopedProjectId ? { project_id: scopedProjectId } : {}),
+      }),
     staleTime: 60_000,
   });
 
@@ -234,7 +241,12 @@ export function SocialAnalyticsPanel({
     if (refreshing) return;
     setRefreshing(true);
     try {
-      const fresh = await fetchSocialAnalytics({ days, limit: 30, refresh: true });
+      const fresh = await fetchSocialAnalytics({
+        days,
+        limit: 30,
+        refresh: true,
+        ...(scopedProjectId ? { project_id: scopedProjectId } : {}),
+      });
       queryClient.setQueryData(queryKey, fresh);
       toast.success("Đã làm mới số liệu kênh");
     } catch (err) {

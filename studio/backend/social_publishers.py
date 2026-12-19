@@ -211,6 +211,37 @@ def parse_and_validate_scheduled_at(raw_value: str) -> tuple[str, int]:
     return utc_iso, int(dt_whole.timestamp())
 
 
+def _resolve_youtube_channel(
+    store: dict[str, Any], channel_id: str = ""
+) -> dict[str, Any] | None:
+    """Resolve a specific YouTube channel from vault or fallback when exactly 1 channel exists."""
+    yt = store.get("youtube") or {}
+    channels = [c for c in (yt.get("channels") or []) if isinstance(c, dict) and c.get("id")]
+    wanted = channel_id.strip()
+    if wanted:
+        return next((c for c in channels if c.get("id") == wanted), None)
+    if len(channels) == 1:
+        return channels[0]
+    return None
+
+
+def _resolve_projects_social_map() -> tuple[dict[str, dict[str, Any]], dict[str, str], str]:
+    from studio.backend import project_store
+
+    payload = project_store.list_projects_payload()
+    projects_social: dict[str, dict[str, Any]] = {}
+    for proj in payload.get("projects") or []:
+        if isinstance(proj, dict) and proj.get("id"):
+            social = proj.get("social_defaults")
+            projects_social[str(proj["id"])] = dict(social) if isinstance(social, dict) else {}
+    links = project_store.list_task_links()
+    task_to_proj: dict[str, str] = {
+        tid: str((entry or {}).get("project_id") or "")
+        for tid, entry in links.items()
+    }
+    return projects_social, task_to_proj, str(payload.get("active_project_id") or "")
+
+
 def wait_for_publish(task_id: str, timeout: float = 10.0) -> None:
     """Wait for an active background publish job on task_id to complete."""
     with _publish_lock:
@@ -296,7 +327,7 @@ def start_youtube_oauth(redirect_uri: str, *, extra_origin: str = "") -> dict[st
             "response_type": "code",
             "scope": YOUTUBE_SCOPES,
             "access_type": "offline",
-            "prompt": "consent",
+            "prompt": "consent select_account",
             "include_granted_scopes": "true",
             "state": state,
             "code_challenge": challenge,
@@ -441,17 +472,31 @@ def exchange_youtube_callback_url(callback_url: str) -> dict[str, Any]:
     return complete_youtube_oauth(code=code, state=state)
 
 
-def ensure_youtube_access_token(*, force_refresh: bool = False) -> str:
-    """Return a valid YouTube access_token, refreshing via stored refresh_token if needed."""
+def ensure_youtube_access_token(
+    *, channel_id: str = "", force_refresh: bool = False
+) -> str:
+    """Return a valid YouTube access_token for channel_id, refreshing via refresh_token if needed."""
     with _yt_token_lock:
         store = social_store.load_store()
         yt = store["youtube"]
-        access_token = str(yt.get("access_token") or "").strip()
-        expires_at = float(yt.get("expires_at") or 0.0)
+        channels = [
+            c for c in (yt.get("channels") or []) if isinstance(c, dict) and c.get("id")
+        ]
+        wanted_id = channel_id.strip()
+        ch = _resolve_youtube_channel(store, wanted_id)
+        if ch is None:
+            if not channels:
+                raise RuntimeError("Chưa kết nối tài khoản YouTube hợp lệ")
+            if wanted_id:
+                raise RuntimeError("Kênh YouTube của dự án chưa được kết nối trong Cài đặt")
+            raise RuntimeError("Dự án chưa gán kênh YouTube (vào Thiết lập dự án để chọn kênh)")
+
+        access_token = str(ch.get("access_token") or "").strip()
+        expires_at = float(ch.get("expires_at") or 0.0)
         if not force_refresh and access_token and (expires_at - time.time()) > 600.0:
             return access_token
 
-        refresh_token = str(yt.get("refresh_token") or "").strip()
+        refresh_token = str(ch.get("refresh_token") or "").strip()
         client_id = str(yt.get("client_id") or "").strip()
         client_secret = str(yt.get("client_secret") or "").strip()
         if not refresh_token or not client_id or not client_secret:
@@ -481,8 +526,8 @@ def ensure_youtube_access_token(*, force_refresh: bool = False) -> str:
             access_token=new_token,
             refresh_token=str(payload.get("refresh_token") or ""),
             expires_at=time.time() + max(60.0, expires_in),
-            channel_id=str(yt.get("channel_id") or ""),
-            channel_title=str(yt.get("channel_title") or ""),
+            channel_id=str(ch.get("id") or ""),
+            channel_title=str(ch.get("title") or ""),
         )
         return new_token
 
@@ -522,7 +567,9 @@ _YT_THUMB_RETRY_DELAYS_SEC: tuple[float, ...] = (2.0, 4.0)
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
-def _wait_for_youtube_processing(video_id: str, token: str) -> tuple[str, bool]:
+def _wait_for_youtube_processing(
+    video_id: str, token: str, *, channel_id: str = ""
+) -> tuple[str, bool]:
     """Poll YouTube videos.list until Shorts transcoding & auto-thumbnails finish so thumbnails.set is not overwritten."""
     started = time.monotonic()
     refreshed = False
@@ -540,7 +587,7 @@ def _wait_for_youtube_processing(video_id: str, token: str) -> tuple[str, bool]:
         if resp.status_code == 401 and not refreshed:
             refreshed = True
             try:
-                token = ensure_youtube_access_token(force_refresh=True)
+                token = ensure_youtube_access_token(channel_id=channel_id, force_refresh=True)
             except Exception:
                 return token, False
             continue
@@ -571,7 +618,11 @@ def _wait_for_youtube_processing(video_id: str, token: str) -> tuple[str, bool]:
 
 
 def set_youtube_video_thumbnail(
-    video_id: str, thumb_path: Path, *, wait_for_processing: bool = True
+    video_id: str,
+    thumb_path: Path,
+    *,
+    wait_for_processing: bool = True,
+    channel_id: str = "",
 ) -> bool:
     """Best-effort YouTube thumbnails.set call after Shorts processing finishes."""
     clean_vid = str(video_id or "").strip()
@@ -584,9 +635,9 @@ def set_youtube_video_thumbnail(
     if not thumb_bytes:
         return False
     try:
-        token = ensure_youtube_access_token()
+        token = ensure_youtube_access_token(channel_id=channel_id)
         if wait_for_processing:
-            token, _ = _wait_for_youtube_processing(clean_vid, token)
+            token, _ = _wait_for_youtube_processing(clean_vid, token, channel_id=channel_id)
         mime = "image/png" if thumb_path.suffix.lower() == ".png" else "image/jpeg"
         refreshed = False
         max_attempts = len(_YT_THUMB_RETRY_DELAYS_SEC) + 1
@@ -610,7 +661,7 @@ def set_youtube_video_thumbnail(
                 continue
             if resp.status_code == 401 and not refreshed:
                 refreshed = True
-                token = ensure_youtube_access_token(force_refresh=True)
+                token = ensure_youtube_access_token(channel_id=channel_id, force_refresh=True)
                 continue
             if 200 <= resp.status_code < 300:
                 return True
@@ -632,10 +683,14 @@ def upload_to_youtube(
     privacy_status: str,
     made_for_kids: bool,
     publish_at_iso: str = "",
+    channel_id: str = "",
     on_progress: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Upload a local MP4 file to YouTube using resumable chunked uploads."""
-    token = ensure_youtube_access_token()
+    resolved_ch = _resolve_youtube_channel(social_store.load_store(), channel_id)
+    target_channel_id = str((resolved_ch or {}).get("id") or channel_id or "")
+    target_channel_title = str((resolved_ch or {}).get("title") or "")
+    token = ensure_youtube_access_token(channel_id=target_channel_id)
     file_size = file_path.stat().st_size
     if file_size <= 0:
         raise RuntimeError("Tệp video rỗng")
@@ -680,7 +735,7 @@ def upload_to_youtube(
             allow_redirects=False,
         )
         if init_resp.status_code == 401 and attempt == 0:
-            token = ensure_youtube_access_token(force_refresh=True)
+            token = ensure_youtube_access_token(channel_id=target_channel_id, force_refresh=True)
             continue
         break
     assert init_resp is not None
@@ -708,6 +763,8 @@ def upload_to_youtube(
             on_progress(100)
         result_item: dict[str, Any] = {
             "platform": "youtube",
+            "channel_id": target_channel_id,
+            "channel_title": target_channel_title,
             "success": True,
             "video_id": video_id,
             "url": f"https://youtu.be/{video_id}",
@@ -764,7 +821,7 @@ def upload_to_youtube(
 
             if put_resp.status_code == 401 and not token_refreshed:
                 token_refreshed = True
-                token = ensure_youtube_access_token(force_refresh=True)
+                token = ensure_youtube_access_token(channel_id=target_channel_id, force_refresh=True)
                 continue
 
             if put_resp.status_code == 308:
@@ -1459,16 +1516,22 @@ def _fetch_youtube_analytics(
     days: int,
     limit: int,
     lookup: dict[tuple[str, str], dict[str, str]],
+    channel_id: str = "",
 ) -> dict[str, Any]:
     yt = store["youtube"]
-    if not yt.get("refresh_token") and not yt.get("access_token"):
+    ch = _resolve_youtube_channel(store, channel_id)
+    if ch is None:
+        channels = [c for c in (yt.get("channels") or []) if isinstance(c, dict) and c.get("id")]
+        ch = channels[0] if channels else None
+    if ch is None:
         return {"connected": False}
-    token = ensure_youtube_access_token()
+    target_cid = str(ch.get("id") or "")
+    token = ensure_youtube_access_token(channel_id=target_cid)
     headers = {"Authorization": f"Bearer {token}"}
     out: dict[str, Any] = {
         "connected": True,
-        "channel_id": str(yt.get("channel_id") or ""),
-        "channel_title": _sanitize_untrusted_label(yt.get("channel_title") or ""),
+        "channel_id": target_cid,
+        "channel_title": _sanitize_untrusted_label(ch.get("title") or target_cid),
         "channel_totals": {},
         "period_metrics": {},
         "traffic_sources": [],
@@ -1484,7 +1547,7 @@ def _fetch_youtube_analytics(
         nonlocal token, headers
         resp = requests.get(url, params=params, headers=headers, timeout=timeout, allow_redirects=False)
         if resp.status_code == 401:
-            token = ensure_youtube_access_token(force_refresh=True)
+            token = ensure_youtube_access_token(channel_id=target_cid, force_refresh=True)
             headers = {"Authorization": f"Bearer {token}"}
             resp = requests.get(url, params=params, headers=headers, timeout=timeout, allow_redirects=False)
         return resp
@@ -1854,10 +1917,11 @@ def _fetch_facebook_analytics(
     *,
     limit: int,
     lookup: dict[tuple[str, str], dict[str, str]],
+    page_id: str = "",
 ) -> dict[str, Any]:
     fb = store["facebook"]
     pages = fb.get("pages") or []
-    wanted_id = str(fb.get("default_page_id") or "")
+    wanted_id = page_id.strip() or str(fb.get("default_page_id") or "")
     page = next((p for p in pages if p["id"] == wanted_id), None) or (pages[0] if pages else None)
     if page is None:
         return {"connected": False}
@@ -2211,11 +2275,13 @@ def get_social_analytics(
     days: int = 28,
     platforms: list[str] | None = None,
     limit: int = 20,
+    project_id: str = "",
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Read numeric-only YouTube & Facebook analytics with 120s cache and injection stripping."""
     clamped_days = max(1, min(90, int(days)))
     clamped_limit = max(1, min(50, int(limit)))
+    clean_pid = str(project_id or "").strip()
     wanted: list[str] = []
     for raw in platforms or ["youtube", "facebook"]:
         norm = str(raw).strip().lower()
@@ -2224,7 +2290,7 @@ def get_social_analytics(
     if not wanted:
         wanted = ["youtube", "facebook"]
 
-    cache_key = (",".join(sorted(wanted)), clamped_days, clamped_limit)
+    cache_key = (",".join(sorted(wanted)), clamped_days, clamped_limit, clean_pid)
     now = time.time()
     with _analytics_lock:
         cached_entry = _analytics_cache.get(cache_key)
@@ -2236,6 +2302,11 @@ def get_social_analytics(
 
     store = social_store.load_store()
     lookup = _build_studio_video_lookup()
+    projects_social, _task_to_proj, active_pid = _resolve_projects_social_map()
+    target_social = projects_social.get(clean_pid or active_pid, {})
+    target_yt_cid = str(target_social.get("youtube_channel_id") or "").strip()
+    target_fb_pid = str(target_social.get("facebook_page_id") or "").strip()
+
     result: dict[str, Any] = {
         "window_days": clamped_days,
         "generated_at": datetime.now(tz=timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
@@ -2244,11 +2315,11 @@ def get_social_analytics(
     }
     if "youtube" in wanted:
         result["youtube"] = _fetch_youtube_analytics(
-            store, days=clamped_days, limit=clamped_limit, lookup=lookup
+            store, days=clamped_days, limit=clamped_limit, lookup=lookup, channel_id=target_yt_cid
         )
     if "facebook" in wanted:
         result["facebook"] = _fetch_facebook_analytics(
-            store, limit=clamped_limit, lookup=lookup
+            store, limit=clamped_limit, lookup=lookup, page_id=target_fb_pid
         )
 
     # Zero-extra-quota piggyback: reconcile Studio task publish status from already-fetched items.
@@ -2539,10 +2610,16 @@ def sync_social_publish_status(
                 continue
             eligible_tasks.append(task)
 
-    yt_vids: list[str] = []
+    yt_targets: list[tuple[str, str]] = []
+    yt_seen: set[str] = set()
     fb_targets: list[tuple[str, str]] = []
     fb_seen: set[str] = set()
+    projects_social, task_to_proj, active_pid = _resolve_projects_social_map()
     for task in eligible_tasks:
+        tid = str(task.get("task_id") or "").strip()
+        proj_social = projects_social.get(task_to_proj.get(tid) or active_pid, {})
+        proj_yt_cid = str(proj_social.get("youtube_channel_id") or "").strip()
+        proj_fb_pid = str(proj_social.get("facebook_page_id") or "").strip()
         for e in task.get("cross_post_results") or []:
             if not isinstance(e, dict) or e.get("success") is not True:
                 continue
@@ -2550,31 +2627,34 @@ def sync_social_publish_status(
             vid = str(e.get("video_id") or "").strip()
             if not _VIDEO_ID_RE.fullmatch(vid):
                 continue
-            if plat == "youtube" and vid not in yt_vids:
-                yt_vids.append(vid)
+            if plat == "youtube" and vid not in yt_seen:
+                yt_seen.add(vid)
+                yt_targets.append((vid, str(e.get("channel_id") or "").strip() or proj_yt_cid))
             elif plat == "facebook" and vid not in fb_seen:
                 fb_seen.add(vid)
-                fb_targets.append((vid, str(e.get("page_id") or "").strip()))
+                fb_targets.append((vid, str(e.get("page_id") or "").strip() or proj_fb_pid))
 
     store = social_store.load_store()
     observations: dict[tuple[str, str], dict[str, str]] = {}
     warnings: list[str] = []
 
-    if yt_vids:
+    if yt_targets:
         yt = store["youtube"]
-        if yt.get("refresh_token") or yt.get("access_token"):
-            batch_vids = yt_vids[:50]
-            try:
-                token = ensure_youtube_access_token()
-                resp = requests.get(
-                    YOUTUBE_VIDEOS_URL,
-                    params={"part": "status", "id": ",".join(batch_vids)},
-                    headers={"Authorization": f"Bearer {token}"},
-                    timeout=15,
-                    allow_redirects=False,
-                )
-                if resp.status_code == 401:
-                    token = ensure_youtube_access_token(force_refresh=True)
+        yt_channels = [
+            c for c in (yt.get("channels") or []) if isinstance(c, dict) and c.get("id")
+        ]
+        if yt_channels:
+            by_cid: dict[str, list[str]] = {}
+            default_cid = str(yt_channels[0]["id"])
+            known_cids = {str(c["id"]) for c in yt_channels}
+            for vid, req_cid in yt_targets:
+                resolved_cid = req_cid if req_cid in known_cids else default_cid
+                by_cid.setdefault(resolved_cid, []).append(vid)
+
+            for cid, vids_for_ch in by_cid.items():
+                batch_vids = vids_for_ch[:50]
+                try:
+                    token = ensure_youtube_access_token(channel_id=cid)
                     resp = requests.get(
                         YOUTUBE_VIDEOS_URL,
                         params={"part": "status", "id": ",".join(batch_vids)},
@@ -2582,28 +2662,37 @@ def sync_social_publish_status(
                         timeout=15,
                         allow_redirects=False,
                     )
-                if resp.status_code == 200:
-                    found_items = {
-                        str(it.get("id") or "").strip(): (it.get("status") or {})
-                        for it in ((resp.json() or {}).get("items") or [])
-                        if isinstance(it, dict)
-                    }
-                    for vid in batch_vids:
-                        if vid in found_items:
-                            r_st, p_st, s_iso = _classify_youtube_remote_status(found_items[vid])
-                        else:
-                            r_st, p_st, s_iso = ("removed", "", "")
-                        observations[("youtube", vid)] = {
-                            "remote_status": r_st,
-                            "privacy_status": p_st,
-                            "scheduled_at": s_iso,
+                    if resp.status_code == 401:
+                        token = ensure_youtube_access_token(channel_id=cid, force_refresh=True)
+                        resp = requests.get(
+                            YOUTUBE_VIDEOS_URL,
+                            params={"part": "status", "id": ",".join(batch_vids)},
+                            headers={"Authorization": f"Bearer {token}"},
+                            timeout=15,
+                            allow_redirects=False,
+                        )
+                    if resp.status_code == 200:
+                        found_items = {
+                            str(it.get("id") or "").strip(): (it.get("status") or {})
+                            for it in ((resp.json() or {}).get("items") or [])
+                            if isinstance(it, dict)
                         }
-                else:
-                    warnings.append(
-                        f"YouTube ({resp.status_code}): {_sanitize_untrusted_label(_extract_error_message(resp), 160)}"
-                    )
-            except Exception as exc:
-                warnings.append(f"YouTube: {_sanitize_untrusted_label(str(exc), 160)}")
+                        for vid in batch_vids:
+                            if vid in found_items:
+                                r_st, p_st, s_iso = _classify_youtube_remote_status(found_items[vid])
+                            else:
+                                r_st, p_st, s_iso = ("removed", "", "")
+                            observations[("youtube", vid)] = {
+                                "remote_status": r_st,
+                                "privacy_status": p_st,
+                                "scheduled_at": s_iso,
+                            }
+                    else:
+                        warnings.append(
+                            f"YouTube ({resp.status_code}): {_sanitize_untrusted_label(_extract_error_message(resp), 160)}"
+                        )
+                except Exception as exc:
+                    warnings.append(f"YouTube: {_sanitize_untrusted_label(str(exc), 160)}")
         else:
             warnings.append("Chưa kết nối kênh YouTube để đối soát trạng thái")
 
@@ -2720,6 +2809,7 @@ def schedule_task_publish(
     title: str,
     description: str,
     tags: list[str] | None = None,
+    youtube_channel_id: str = "",
     youtube_privacy: str = "",
     youtube_made_for_kids: bool | None = None,
     facebook_page_id: str = "",
@@ -2730,7 +2820,7 @@ def schedule_task_publish(
     finalize_draft_approval: bool = False,
     force_republish: bool = False,
 ) -> dict[str, Any]:
-    """Validate target platforms, schedule window & video path and start publish job."""
+    """Validate target platforms, project channel bindings, schedule window & video path."""
     publish_at_iso = ""
     scheduled_ts: int | None = None
     if str(scheduled_at or "").strip():
@@ -2754,28 +2844,60 @@ def schedule_task_publish(
 
     target_file = _resolve_task_video_file(task_id, task, video_file)
     store = social_store.load_store()
+    projects_social, task_to_proj, active_pid = _resolve_projects_social_map()
+    proj_social = projects_social.get(task_to_proj.get(task_id) or active_pid, {})
 
+    chosen_yt_channel: dict[str, Any] | None = None
     if "youtube" in selected:
-        yt = store["youtube"]
-        if not yt.get("refresh_token") and not yt.get("access_token"):
+        yt_channels = [
+            c for c in (store["youtube"].get("channels") or []) if isinstance(c, dict) and c.get("id")
+        ]
+        if not yt_channels:
+            raise StudioHttpError(400, "Chưa kết nối kênh YouTube", "YOUTUBE_NOT_CONNECTED")
+        wanted_yt_id = str(proj_social.get("youtube_channel_id") or "").strip() or youtube_channel_id.strip()
+        if wanted_yt_id:
+            chosen_yt_channel = next((c for c in yt_channels if c.get("id") == wanted_yt_id), None)
+            if chosen_yt_channel is None:
+                raise StudioHttpError(
+                    400, "Kênh YouTube gán cho dự án không còn kết nối", "YOUTUBE_CHANNEL_NOT_FOUND"
+                )
+        elif len(yt_channels) == 1:
+            chosen_yt_channel = yt_channels[0]
+        else:
             raise StudioHttpError(
-                400, "Chưa kết nối kênh YouTube", "YOUTUBE_NOT_CONNECTED"
+                400,
+                "Dự án chưa gán kênh YouTube. Vui lòng chọn kênh trong Thiết lập dự án.",
+                "PROJECT_YOUTUBE_CHANNEL_REQUIRED",
             )
 
     chosen_fb_page: dict[str, str] | None = None
     fb_app_secret = str(store["facebook"].get("app_secret") or "")
     if "facebook" in selected:
         fb = store["facebook"]
-        pages = fb.get("pages") or []
-        wanted_id = facebook_page_id.strip() or str(fb.get("default_page_id") or "")
-        chosen_fb_page = next((p for p in pages if p["id"] == wanted_id), None)
-        if chosen_fb_page is None:
+        pages = [p for p in (fb.get("pages") or []) if isinstance(p, dict) and p.get("id")]
+        if not pages:
             raise StudioHttpError(
                 400, "Chưa kết nối Fanpage Facebook hợp lệ", "FACEBOOK_NOT_CONNECTED"
+            )
+        wanted_fb_id = str(proj_social.get("facebook_page_id") or "").strip() or facebook_page_id.strip()
+        if wanted_fb_id:
+            chosen_fb_page = next((p for p in pages if p["id"] == wanted_fb_id), None)
+            if chosen_fb_page is None:
+                raise StudioHttpError(
+                    400, "Fanpage gán cho dự án không còn kết nối", "FACEBOOK_PAGE_NOT_FOUND"
+                )
+        elif len(pages) == 1:
+            chosen_fb_page = pages[0]
+        else:
+            raise StudioHttpError(
+                400,
+                "Dự án chưa gán Fanpage Facebook. Vui lòng chọn Fanpage trong Thiết lập dự án.",
+                "PROJECT_FACEBOOK_PAGE_REQUIRED",
             )
 
     yt_privacy = (
         youtube_privacy.strip().lower()
+        or str(proj_social.get("youtube_privacy") or "")
         or str(store["youtube"].get("default_privacy") or "private")
     )
     yt_kids = (
@@ -2785,6 +2907,7 @@ def schedule_task_publish(
     )
     fb_mode = (
         facebook_mode.strip().lower()
+        or str(proj_social.get("facebook_mode") or "")
         or str(store["facebook"].get("default_mode") or "auto")
     )
 
@@ -2864,12 +2987,14 @@ def schedule_task_publish(
 
                     try:
                         if plat == "youtube":
+                            assert chosen_yt_channel is not None
                             yt_kwargs: dict[str, Any] = {
                                 "title": plat_title,
                                 "description": plat_desc,
                                 "tags": plat_tags,
                                 "privacy_status": yt_privacy,
                                 "made_for_kids": yt_kids,
+                                "channel_id": str(chosen_yt_channel["id"]),
                                 "on_progress": _log_pct,
                             }
                             if publish_at_iso:
@@ -2921,13 +3046,16 @@ def schedule_task_publish(
                                         pass
                                 if thumb_file.is_file():
                                     if plat == "youtube":
+                                        assert chosen_yt_channel is not None
                                         log_buffer.append(
                                             task_id,
                                             "INFO",
                                             "[Publish] Chờ YouTube xử lý xong Shorts trước khi gắn ảnh bìa...",
                                         )
                                         thumb_ok = set_youtube_video_thumbnail(
-                                            str(res["video_id"]), thumb_file
+                                            str(res["video_id"]),
+                                            thumb_file,
+                                            channel_id=str(chosen_yt_channel["id"]),
                                         )
                                         plat_label = "YouTube"
                                     else:

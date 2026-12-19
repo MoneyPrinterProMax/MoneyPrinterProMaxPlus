@@ -30,6 +30,7 @@ def _default_store() -> dict[str, Any]:
         "youtube": {
             "client_id": "",
             "client_secret": "",
+            "channels": [],
             "access_token": "",
             "refresh_token": "",
             "expires_at": 0.0,
@@ -102,6 +103,26 @@ def _protect_bytes(data: bytes, decrypt: bool = False) -> bytes:
             kernel32.LocalFree(target.pbData)
 
 
+def _sync_youtube_legacy_scalars(yt: dict[str, Any]) -> None:
+    channels = yt.get("channels") or []
+    if channels:
+        first = channels[0]
+        yt["channel_id"] = str(first.get("id") or "")
+        yt["channel_title"] = str(first.get("title") or first.get("id") or "")
+        yt["access_token"] = str(first.get("access_token") or "")
+        yt["refresh_token"] = str(first.get("refresh_token") or "")
+        try:
+            yt["expires_at"] = float(first.get("expires_at") or 0.0)
+        except (TypeError, ValueError):
+            yt["expires_at"] = 0.0
+    else:
+        yt["channel_id"] = ""
+        yt["channel_title"] = ""
+        yt["access_token"] = ""
+        yt["refresh_token"] = ""
+        yt["expires_at"] = 0.0
+
+
 def _merge_defaults(raw: Any) -> dict[str, Any]:
     merged = _default_store()
     if not isinstance(raw, dict):
@@ -110,24 +131,61 @@ def _merge_defaults(raw: Any) -> dict[str, Any]:
     raw_yt = raw.get("youtube")
     if isinstance(raw_yt, dict):
         yt = merged["youtube"]
-        for key in (
-            "client_id",
-            "client_secret",
-            "access_token",
-            "refresh_token",
-            "channel_id",
-            "channel_title",
-        ):
-            yt[key] = str(raw_yt.get(key) or "")
+        yt["client_id"] = str(raw_yt.get("client_id") or "")
+        yt["client_secret"] = str(raw_yt.get("client_secret") or "")
         privacy = str(raw_yt.get("default_privacy") or "private").strip().lower()
         yt["default_privacy"] = (
             privacy if privacy in VALID_YOUTUBE_PRIVACY else "private"
         )
         yt["made_for_kids"] = bool(raw_yt.get("made_for_kids", False))
-        try:
-            yt["expires_at"] = float(raw_yt.get("expires_at") or 0.0)
-        except (TypeError, ValueError):
-            yt["expires_at"] = 0.0
+
+        channels: list[dict[str, Any]] = []
+        seen_ch: set[str] = set()
+        for entry in raw_yt.get("channels") or []:
+            if not isinstance(entry, dict):
+                continue
+            cid = str(entry.get("id") or "").strip()
+            ctitle = str(entry.get("title") or "").strip() or cid
+            acc = str(entry.get("access_token") or "").strip()
+            ref = str(entry.get("refresh_token") or "").strip()
+            try:
+                exp = float(entry.get("expires_at") or 0.0)
+            except (TypeError, ValueError):
+                exp = 0.0
+            if cid and (ref or acc) and cid not in seen_ch:
+                seen_ch.add(cid)
+                channels.append(
+                    {
+                        "id": cid,
+                        "title": ctitle,
+                        "access_token": acc,
+                        "refresh_token": ref,
+                        "expires_at": exp,
+                    }
+                )
+
+        # Auto-migrate legacy single-channel YouTube vault data seamlessly.
+        if not channels:
+            legacy_cid = str(raw_yt.get("channel_id") or "").strip()
+            legacy_acc = str(raw_yt.get("access_token") or "").strip()
+            legacy_ref = str(raw_yt.get("refresh_token") or "").strip()
+            if legacy_cid and (legacy_ref or legacy_acc):
+                try:
+                    legacy_exp = float(raw_yt.get("expires_at") or 0.0)
+                except (TypeError, ValueError):
+                    legacy_exp = 0.0
+                channels.append(
+                    {
+                        "id": legacy_cid,
+                        "title": str(raw_yt.get("channel_title") or "").strip() or legacy_cid,
+                        "access_token": legacy_acc,
+                        "refresh_token": legacy_ref,
+                        "expires_at": legacy_exp,
+                    }
+                )
+
+        yt["channels"] = channels
+        _sync_youtube_legacy_scalars(yt)
 
     raw_fb = raw.get("facebook")
     if isinstance(raw_fb, dict):
@@ -238,11 +296,8 @@ def update_youtube_config(
         yt = store["youtube"]
         next_id = client_id.strip()
         if yt["client_id"] and next_id != yt["client_id"]:
-            yt["access_token"] = ""
-            yt["refresh_token"] = ""
-            yt["expires_at"] = 0.0
-            yt["channel_id"] = ""
-            yt["channel_title"] = ""
+            yt["channels"] = []
+            _sync_youtube_legacy_scalars(yt)
         yt["client_id"] = next_id
         if client_secret != MASK_SENTINEL:
             yt["client_secret"] = client_secret.strip()
@@ -260,34 +315,62 @@ def save_youtube_tokens(
     channel_id: str,
     channel_title: str,
 ) -> dict[str, Any]:
-    """Persist refreshed or newly granted YouTube OAuth tokens and channel metadata."""
+    """Upsert YouTube OAuth tokens for channel_id without overwriting other connected channels."""
     path = _vault_path()
+    cid = channel_id.strip()
+    ctitle = channel_title.strip() or cid
+    acc = access_token.strip()
+    ref = refresh_token.strip()
+    exp = float(expires_at)
+
     with _vault_lock(path):
         store = _read_locked(path)
         yt = store["youtube"]
-        yt["access_token"] = access_token.strip()
-        if refresh_token.strip():
-            yt["refresh_token"] = refresh_token.strip()
-        yt["expires_at"] = float(expires_at)
-        yt["channel_id"] = channel_id.strip()
-        yt["channel_title"] = channel_title.strip()
+        channels: list[dict[str, Any]] = list(yt.get("channels") or [])
+        existing_idx = next((i for i, ch in enumerate(channels) if ch.get("id") == cid), None)
+        if existing_idx is not None:
+            existing_ch = dict(channels[existing_idx])
+            existing_ch["title"] = ctitle
+            existing_ch["access_token"] = acc
+            if ref:
+                existing_ch["refresh_token"] = ref
+            existing_ch["expires_at"] = exp
+            channels[existing_idx] = existing_ch
+        elif cid:
+            channels.append(
+                {
+                    "id": cid,
+                    "title": ctitle,
+                    "access_token": acc,
+                    "refresh_token": ref,
+                    "expires_at": exp,
+                }
+            )
+        yt["channels"] = channels
+        _sync_youtube_legacy_scalars(yt)
+        _write_locked(path, store)
+        return copy.deepcopy(store)
+
+
+def remove_youtube_channel(channel_id: str) -> dict[str, Any]:
+    """Remove a single YouTube channel by ID (or all channels if empty), preserving GCP config."""
+    path = _vault_path()
+    target = channel_id.strip()
+    with _vault_lock(path):
+        store = _read_locked(path)
+        yt = store["youtube"]
+        if not target:
+            yt["channels"] = []
+        else:
+            yt["channels"] = [ch for ch in (yt.get("channels") or []) if ch.get("id") != target]
+        _sync_youtube_legacy_scalars(yt)
         _write_locked(path, store)
         return copy.deepcopy(store)
 
 
 def disconnect_youtube() -> dict[str, Any]:
-    """Revoke local YouTube tokens while keeping saved GCP client credentials."""
-    path = _vault_path()
-    with _vault_lock(path):
-        store = _read_locked(path)
-        yt = store["youtube"]
-        yt["access_token"] = ""
-        yt["refresh_token"] = ""
-        yt["expires_at"] = 0.0
-        yt["channel_id"] = ""
-        yt["channel_title"] = ""
-        _write_locked(path, store)
-        return copy.deepcopy(store)
+    """Revoke all local YouTube channel tokens while keeping saved GCP client credentials."""
+    return remove_youtube_channel("")
 
 
 def save_facebook_connection(
@@ -297,8 +380,9 @@ def save_facebook_connection(
     pages: list[dict[str, str]],
     default_page_id: str = "",
     default_mode: str = "auto",
+    merge_pages: bool = True,
 ) -> dict[str, Any]:
-    """Persist Facebook App metadata and encrypted Fanpage tokens."""
+    """Persist Facebook App metadata and encrypted Fanpage tokens (merging by page ID)."""
     path = _vault_path()
     mode = (default_mode or "auto").strip().lower()
     if mode not in VALID_FACEBOOK_MODES:
@@ -310,7 +394,7 @@ def save_facebook_connection(
         fb["app_id"] = app_id.strip()
         if app_secret != MASK_SENTINEL:
             fb["app_secret"] = app_secret.strip()
-        fb["pages"] = [
+        incoming_pages = [
             {
                 "id": str(item["id"]).strip(),
                 "name": str(item.get("name") or item["id"]).strip(),
@@ -319,12 +403,39 @@ def save_facebook_connection(
             for item in pages
             if item.get("id") and item.get("access_token")
         ]
+        if merge_pages:
+            by_id: dict[str, dict[str, str]] = {
+                str(p["id"]): dict(p)
+                for p in (fb.get("pages") or [])
+                if isinstance(p, dict) and p.get("id") and p.get("access_token")
+            }
+            for p in incoming_pages:
+                by_id[p["id"]] = p
+            fb["pages"] = list(by_id.values())
+        else:
+            fb["pages"] = incoming_pages
         chosen_page = default_page_id.strip() or fb["default_page_id"]
         if chosen_page and any(p["id"] == chosen_page for p in fb["pages"]):
             fb["default_page_id"] = chosen_page
         else:
             fb["default_page_id"] = fb["pages"][0]["id"] if fb["pages"] else ""
         fb["default_mode"] = mode
+        _write_locked(path, store)
+        return copy.deepcopy(store)
+
+
+def remove_facebook_page(page_id: str) -> dict[str, Any]:
+    """Remove a single connected Facebook Fanpage by ID, keeping remaining Fanpages."""
+    path = _vault_path()
+    target = page_id.strip()
+    with _vault_lock(path):
+        store = _read_locked(path)
+        fb = store["facebook"]
+        fb["pages"] = [p for p in (fb.get("pages") or []) if p.get("id") != target]
+        if fb.get("default_page_id") == target or not any(
+            p.get("id") == fb.get("default_page_id") for p in fb["pages"]
+        ):
+            fb["default_page_id"] = fb["pages"][0]["id"] if fb["pages"] else ""
         _write_locked(path, store)
         return copy.deepcopy(store)
 
@@ -365,21 +476,36 @@ def disconnect_facebook() -> dict[str, Any]:
         return copy.deepcopy(store)
 
 
+def _youtube_channel_is_valid(ch: dict[str, Any], now: float) -> bool:
+    return bool(
+        ch.get("id")
+        and (
+            ch.get("refresh_token")
+            or (ch.get("access_token") and float(ch.get("expires_at") or 0.0) > now)
+        )
+    )
+
+
 def get_public_summary(store: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return UI-safe social connection state without exposing raw secrets or tokens."""
     data = store if store is not None else load_store()
     yt = data["youtube"]
     fb = data["facebook"]
+    now = time.time()
+    yt_channels = [
+        ch for ch in (yt.get("channels") or []) if isinstance(ch, dict) and _youtube_channel_is_valid(ch, now)
+    ]
     return {
         "youtube": {
-            "connected": bool(
-                yt.get("refresh_token")
-                or (yt.get("access_token") and float(yt.get("expires_at") or 0.0) > time.time())
-            ),
+            "connected": bool(yt_channels),
             "client_id": yt.get("client_id", ""),
             "has_client_secret": bool(yt.get("client_secret")),
-            "channel_id": yt.get("channel_id", ""),
-            "channel_title": yt.get("channel_title", ""),
+            "channel_id": yt_channels[0]["id"] if yt_channels else "",
+            "channel_title": yt_channels[0]["title"] if yt_channels else "",
+            "channels": [
+                {"id": ch["id"], "title": ch["title"]}
+                for ch in yt_channels
+            ],
             "default_privacy": yt.get("default_privacy", "private"),
             "made_for_kids": bool(yt.get("made_for_kids", False)),
         },

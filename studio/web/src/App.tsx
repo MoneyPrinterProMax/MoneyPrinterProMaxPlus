@@ -687,6 +687,10 @@ export function App() {
             setSettingsSection("social");
             setActiveTab("settings");
           }}
+          onOpenProjectSettings={(pid) => {
+            setEditingProjectId(pid);
+            setProjectDialogMode("edit");
+          }}
         />
       )}
       {activeTab === "analytics" && (
@@ -739,6 +743,14 @@ export function App() {
           null
         }
         onClose={() => setPublishDialogTarget(null)}
+        onOpenProjectSettings={() => {
+          const pid = publishDialogTarget?.link?.project_id ?? activeProject?.id ?? null;
+          setPublishDialogTarget(null);
+          if (pid) {
+            setEditingProjectId(pid);
+            setProjectDialogMode("edit");
+          }
+        }}
         onOpenSocialSettings={() => {
           setPublishDialogTarget(null);
           setSettingsSection("social");

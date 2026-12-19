@@ -66,21 +66,22 @@ interface PublishVideoDialogProps {
   publishDraft?: PublishDraft | null;
   projectSocialDefaults?: ProjectSocialDefaults | null;
   onClose: () => void;
+  onOpenProjectSettings?: () => void;
   onOpenSocialSettings?: () => void;
   onPublished?: () => void;
 }
 
-const PRIVACY_OPTIONS = [
-  { label: "Riêng tư", value: "private" },
-  { label: "Không công khai", value: "unlisted" },
-  { label: "Công khai", value: "public" },
-];
+const YT_PRIVACY_VI: Record<string, string> = {
+  private: "Riêng tư",
+  unlisted: "Không công khai",
+  public: "Công khai",
+};
 
-const FACEBOOK_MODE_OPTIONS = [
-  { label: "Tự động (Reels / Video)", value: "auto" },
-  { label: "Facebook Reels (9:16)", value: "reels" },
-  { label: "Video Fanpage", value: "video" },
-];
+const FB_MODE_VI: Record<string, string> = {
+  auto: "Tự động (Reels / Video)",
+  reels: "Facebook Reels (9:16)",
+  video: "Video Fanpage",
+};
 
 function extractFileName(raw: string): string {
   const withoutQuery = raw.split("?")[0] ?? raw;
@@ -97,6 +98,7 @@ export function PublishVideoDialog({
   publishDraft = null,
   projectSocialDefaults,
   onClose,
+  onOpenProjectSettings,
   onOpenSocialSettings,
   onPublished,
 }: PublishVideoDialogProps) {
@@ -113,9 +115,6 @@ export function PublishVideoDialog({
 
   const [useYoutube, setUseYoutube] = useState(false);
   const [useFacebook, setUseFacebook] = useState(false);
-  const [ytPrivacy, setYtPrivacy] = useState("private");
-  const [fbPageId, setFbPageId] = useState("");
-  const [fbMode, setFbMode] = useState("auto");
   const [videoFile, setVideoFile] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -242,9 +241,6 @@ export function PublishVideoDialog({
         setTagsText(formatTagsInput(draftTags));
         setUseYoutube(hasYt);
         setUseFacebook(hasFb);
-        setYtPrivacy(activeDraft.youtube_privacy ?? "private");
-        setFbPageId(activeDraft.facebook_page_id ?? "");
-        setFbMode(activeDraft.facebook_mode ?? "auto");
         setVideoFile(activeDraft.video_file || videoOptions[0]?.value || "");
         setScheduledLocal(isoToDatetimeLocalValue(effectiveSchedIso));
         if (fbCopyDesc && fbCopyDesc !== (activeDraft.description || "").trim()) {
@@ -272,31 +268,80 @@ export function PublishVideoDialog({
     videoOptions,
   ]);
 
+  const ytChannels = useMemo(() => {
+    const list = socialQuery.data?.youtube.channels;
+    if (list && list.length > 0) return list;
+    const yt = socialQuery.data?.youtube;
+    if (yt?.connected && yt.channel_id) {
+      return [{ id: yt.channel_id, title: yt.channel_title || yt.channel_id }];
+    }
+    return [];
+  }, [socialQuery.data]);
+  const fbPages = useMemo(() => socialQuery.data?.facebook.pages ?? [], [socialQuery.data]);
+
+  const ytConnected = Boolean(socialQuery.data?.youtube.connected) || ytChannels.length > 0;
+  const fbConnected = Boolean(socialQuery.data?.facebook.connected) || fbPages.length > 0;
+
+  const assignedYtChannelId = (projectSocialDefaults?.youtube_channel_id ?? "").trim();
+  const assignedFbPageId = (projectSocialDefaults?.facebook_page_id ?? "").trim();
+
+  const boundYtChannel = useMemo(() => {
+    if (assignedYtChannelId) {
+      return ytChannels.find((c) => c.id === assignedYtChannelId) ?? null;
+    }
+    if (ytChannels.length === 1) return ytChannels[0];
+    if (ytChannels.length === 0 && socialQuery.data?.youtube.connected) {
+      return {
+        id: socialQuery.data.youtube.channel_id || "",
+        title: socialQuery.data.youtube.channel_title || "Đã kết nối",
+      };
+    }
+    return null;
+  }, [assignedYtChannelId, ytChannels, socialQuery.data]);
+
+  const boundFbPage = useMemo(() => {
+    if (assignedFbPageId) {
+      return fbPages.find((p) => p.id === assignedFbPageId) ?? null;
+    }
+    if (fbPages.length === 1) return fbPages[0];
+    if (fbPages.length === 0 && socialQuery.data?.facebook.connected) {
+      return {
+        id: socialQuery.data.facebook.default_page_id || "",
+        name: "Đã kết nối",
+      };
+    }
+    return null;
+  }, [assignedFbPageId, fbPages, socialQuery.data]);
+
+  const ytReady = ytConnected && Boolean(boundYtChannel);
+  const fbReady = fbConnected && Boolean(boundFbPage);
+  const ytChannelId = boundYtChannel?.id ?? "";
+  const fbPageId = boundFbPage?.id ?? "";
+  const ytPrivacy = (activeDraft?.youtube_privacy ||
+    projectSocialDefaults?.youtube_privacy ||
+    socialQuery.data?.youtube.default_privacy ||
+    "private") as "private" | "unlisted" | "public";
+  const fbMode = (activeDraft?.facebook_mode ||
+    projectSocialDefaults?.facebook_mode ||
+    socialQuery.data?.facebook.default_mode ||
+    "auto") as "auto" | "reels" | "video";
+
   useEffect(() => {
     if (!open || !taskId || !socialQuery.data) return;
-    const yt = socialQuery.data.youtube;
-    const fb = socialQuery.data.facebook;
     const effectiveSchedIso =
       activeDraft?.scheduled_at || activeTask?.cross_post_scheduled_at || "";
     const draftStamp = activeDraft?.staged_at ?? "";
-    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${effectiveSchedIso}:${draftStamp}` : `base:${effectiveSchedIso}`}`;
+    const seedKey = `${serverId}:${taskId}:${activeDraft ? `draft:${effectiveSchedIso}:${draftStamp}` : `base:${effectiveSchedIso}`}:${ytReady}:${fbReady}`;
     if (socialSeededRef.current === seedKey) return;
     socialSeededRef.current = seedKey;
 
     if (activeDraft) {
-      // Preserve MCP publish_draft platform choices & privacy; only fill fallback Fanpage ID if blank.
-      if (!activeDraft.facebook_page_id) {
-        setFbPageId(projectSocialDefaults?.facebook_page_id || fb.default_page_id || "");
-      }
       return;
     }
 
-    setUseYoutube(yt.connected);
-    setUseFacebook(fb.connected);
-    setYtPrivacy(projectSocialDefaults?.youtube_privacy ?? yt.default_privacy);
-    setFbPageId((prev) => prev || projectSocialDefaults?.facebook_page_id || fb.default_page_id);
-    setFbMode(projectSocialDefaults?.facebook_mode ?? fb.default_mode);
-  }, [open, taskId, serverId, socialQuery.data, projectSocialDefaults, activeDraft, activeTask]);
+    setUseYoutube(ytReady);
+    setUseFacebook(fbReady);
+  }, [open, taskId, serverId, socialQuery.data, activeDraft, activeTask, ytReady, fbReady]);
 
   useEffect(() => {
     if (!open || !taskId) return;
@@ -311,8 +356,6 @@ export function PublishVideoDialog({
     }
   }, [open, taskId, serverId, crossState, crossError, queryClient, onPublished]);
 
-  const ytConnected = Boolean(socialQuery.data?.youtube.connected);
-  const fbConnected = Boolean(socialQuery.data?.facebook.connected);
   const neitherConnected = Boolean(socialQuery.data && !ytConnected && !fbConnected);
   const busyPublish =
     submitting || submittedPoll || crossState === "pending" || crossState === "processing";
@@ -335,8 +378,8 @@ export function PublishVideoDialog({
       evaluatePublishPreflight({
         aspect: effectiveAspect,
         durationSec: probedDurationSec,
-        useYoutube: useYoutube && ytConnected,
-        useFacebook: useFacebook && fbConnected,
+        useYoutube: useYoutube && ytReady,
+        useFacebook: useFacebook && fbReady,
         facebookMode: fbMode,
         title,
         description:
@@ -346,9 +389,9 @@ export function PublishVideoDialog({
       effectiveAspect,
       probedDurationSec,
       useYoutube,
-      ytConnected,
+      ytReady,
       useFacebook,
-      fbConnected,
+      fbReady,
       fbMode,
       title,
       description,
@@ -522,12 +565,12 @@ export function PublishVideoDialog({
     const platforms: DirectPublishPlatform[] = [];
     if (onlyPlatforms && onlyPlatforms.length > 0) {
       for (const p of onlyPlatforms) {
-        if (p === "youtube" && ytConnected) platforms.push("youtube");
-        if (p === "facebook" && fbConnected) platforms.push("facebook");
+        if (p === "youtube" && ytReady) platforms.push("youtube");
+        if (p === "facebook" && fbReady) platforms.push("facebook");
       }
     } else {
-      if (useYoutube && ytConnected) platforms.push("youtube");
-      if (useFacebook && fbConnected) platforms.push("facebook");
+      if (useYoutube && ytReady) platforms.push("youtube");
+      if (useFacebook && fbReady) platforms.push("facebook");
     }
     if (platforms.length === 0) {
       toast.error("Vui lòng chọn ít nhất một kênh đã kết nối");
@@ -573,6 +616,7 @@ export function PublishVideoDialog({
         title: cleanTitle,
         description: cleanDesc,
         tags: ytTags,
+        youtube_channel_id: ytChannelId || undefined,
         youtube_privacy: ytPrivacy,
         youtube_made_for_kids: socialQuery.data?.youtube.made_for_kids,
         facebook_page_id: fbPageId,
@@ -591,11 +635,6 @@ export function PublishVideoDialog({
       setSubmitting(false);
     }
   }
-
-  const fbPageOptions = (socialQuery.data?.facebook.pages ?? []).map((p) => ({
-    label: p.name,
-    value: p.id,
-  }));
 
   return (
     <AppDialog
@@ -799,68 +838,117 @@ export function PublishVideoDialog({
           <>
             {!neitherConnected && (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-muted p-3">
+                <div className="flex flex-col gap-2 rounded-[10px] border border-border bg-muted p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-section font-semibold text-foreground">
-                      YouTube{" "}
-                      {socialQuery.data?.youtube.channel_title
-                        ? `· ${socialQuery.data.youtube.channel_title}`
-                        : ""}
+                      YouTube
                     </span>
                     <AppToggle
                       aria-label="YouTube"
-                      disabled={!ytConnected || busyPublish}
-                      checked={useYoutube && ytConnected}
+                      disabled={!ytReady || busyPublish}
+                      checked={useYoutube && ytReady}
                       onChange={setUseYoutube}
                     />
                   </div>
-                  {ytConnected ? (
-                    <AppDropdown
-                      label={VI.youtubePrivacyLabel}
-                      searchable={false}
-                      disabled={!useYoutube || busyPublish}
-                      options={PRIVACY_OPTIONS}
-                      value={ytPrivacy}
-                      onChange={(next) => setYtPrivacy(next ?? "private")}
-                    />
+                  {!ytConnected ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-muted-foreground">Chưa kết nối YouTube</span>
+                      {onOpenSocialSettings && (
+                        <AppButton
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            onClose();
+                            onOpenSocialSettings();
+                          }}
+                        >
+                          Mở cài đặt
+                        </AppButton>
+                      )}
+                    </div>
+                  ) : !boundYtChannel ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-muted-foreground">Chưa gán kênh ở Dự án</span>
+                      {onOpenProjectSettings && (
+                        <AppButton
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            onClose();
+                            onOpenProjectSettings();
+                          }}
+                        >
+                          Gán kênh
+                        </AppButton>
+                      )}
+                    </div>
                   ) : (
-                    <span className="text-xs text-muted-foreground">Chưa kết nối YouTube</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="truncate text-[13px] font-medium text-foreground">
+                        {boundYtChannel.title || boundYtChannel.id}
+                      </span>
+                      <AppBadge
+                        size="sm"
+                        variant="neutral"
+                        label={YT_PRIVACY_VI[ytPrivacy] ?? ytPrivacy}
+                      />
+                    </div>
                   )}
                 </div>
 
-                <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-muted p-3">
+                <div className="flex flex-col gap-2 rounded-[10px] border border-border bg-muted p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-section font-semibold text-foreground">
                       Facebook Fanpage
                     </span>
                     <AppToggle
                       aria-label="Facebook Fanpage"
-                      disabled={!fbConnected || busyPublish}
-                      checked={useFacebook && fbConnected}
+                      disabled={!fbReady || busyPublish}
+                      checked={useFacebook && fbReady}
                       onChange={setUseFacebook}
                     />
                   </div>
-                  {fbConnected ? (
-                    <div className="flex flex-col gap-2">
-                      <AppDropdown
-                        label={VI.facebookPageLabel}
-                        searchable={false}
-                        disabled={!useFacebook || busyPublish}
-                        options={fbPageOptions}
-                        value={fbPageId}
-                        onChange={(next) => setFbPageId(next ?? "")}
-                      />
-                      <AppDropdown
-                        label={VI.facebookModeLabel}
-                        searchable={false}
-                        disabled={!useFacebook || busyPublish}
-                        options={FACEBOOK_MODE_OPTIONS}
-                        value={fbMode}
-                        onChange={(next) => setFbMode(next ?? "auto")}
-                      />
+                  {!fbConnected ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-muted-foreground">Chưa kết nối Fanpage</span>
+                      {onOpenSocialSettings && (
+                        <AppButton
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            onClose();
+                            onOpenSocialSettings();
+                          }}
+                        >
+                          Mở cài đặt
+                        </AppButton>
+                      )}
+                    </div>
+                  ) : !boundFbPage ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-muted-foreground">
+                        Chưa gán Fanpage ở Dự án
+                      </span>
+                      {onOpenProjectSettings && (
+                        <AppButton
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            onClose();
+                            onOpenProjectSettings();
+                          }}
+                        >
+                          Gán kênh
+                        </AppButton>
+                      )}
                     </div>
                   ) : (
-                    <span className="text-xs text-muted-foreground">Chưa kết nối Fanpage</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="truncate text-[13px] font-medium text-foreground">
+                        {boundFbPage.name || boundFbPage.id}
+                      </span>
+                      <AppBadge size="sm" variant="neutral" label={FB_MODE_VI[fbMode] ?? fbMode} />
+                    </div>
                   )}
                 </div>
               </div>

@@ -2258,3 +2258,232 @@ def test_social_analytics_fb_metric_isolation_and_yt_engaged_geo_devices(
     res_lag = social_publishers.get_social_analytics(days=28, platforms=["youtube"], limit=10)
     assert res_lag["youtube"]["analytics_warning"] == ""
     assert res_lag["youtube"]["analytics_lag_pending"] is True
+
+
+def test_legacy_single_youtube_auto_migrates_and_multi_channel_endpoints(
+    isolated_social_env: Path,
+):
+    legacy = social_store._merge_defaults(
+        {
+            "youtube": {
+                "connected": True,
+                "client_id": "cid-multi",
+                "client_secret": "csec-multi",
+                "channel_id": "UC_OLD",
+                "channel_title": "Legacy YT",
+                "access_token": "tok-old",
+                "refresh_token": "ref-old",
+                "expires_at": 9999999999.0,
+            }
+        }
+    )
+    assert legacy["youtube"]["channels"] == [
+        {
+            "id": "UC_OLD",
+            "title": "Legacy YT",
+            "access_token": "tok-old",
+            "refresh_token": "ref-old",
+            "expires_at": 9999999999.0,
+        }
+    ]
+    legacy_summary = social_store.get_public_summary(legacy)
+    assert legacy_summary["youtube"]["channels"] == [{"id": "UC_OLD", "title": "Legacy YT"}]
+
+    social_store.update_youtube_config(
+        client_id="cid-multi",
+        client_secret="csec-multi",
+        default_privacy="private",
+        made_for_kids=False,
+    )
+    social_store.save_youtube_tokens(
+        access_token="tok-a",
+        refresh_token="ref-a",
+        expires_at=9999999999.0,
+        channel_id="UC_A",
+        channel_title="Kênh A",
+    )
+    social_store.save_youtube_tokens(
+        access_token="tok-b",
+        refresh_token="ref-b",
+        expires_at=9999999999.0,
+        channel_id="UC_B",
+        channel_title="Kênh B",
+    )
+    # Re-upserting without a fresh refresh_token preserves existing refresh_token.
+    reupserted = social_store.save_youtube_tokens(
+        access_token="tok-a2",
+        refresh_token="",
+        expires_at=9999999999.0,
+        channel_id="UC_A",
+        channel_title="Kênh A Mới",
+    )
+    assert [c["id"] for c in reupserted["youtube"]["channels"]] == ["UC_A", "UC_B"]
+    assert reupserted["youtube"]["channels"][0]["refresh_token"] == "ref-a"
+
+    oauth = social_publishers.start_youtube_oauth(
+        "http://127.0.0.1:23262/api/studio/social/youtube/oauth/callback"
+    )
+    assert "select_account" in oauth["authorize_url"]
+
+    social_store.save_facebook_connection(
+        app_id="fb-app",
+        app_secret="fb-sec",
+        pages=[{"id": "pg_1", "name": "Fanpage 1", "access_token": "tok_p1"}],
+        merge_pages=True,
+    )
+    merged_fb = social_store.save_facebook_connection(
+        app_id="fb-app",
+        app_secret=social_store.MASK_SENTINEL,
+        pages=[{"id": "pg_2", "name": "Fanpage 2", "access_token": "tok_p2"}],
+        merge_pages=True,
+    )
+    assert [p["id"] for p in merged_fb["facebook"]["pages"]] == ["pg_1", "pg_2"]
+
+    app = server.create_studio_app(session_token=TEST_TOKEN)
+    headers = {"x-studio-token": TEST_TOKEN}
+    with TestClient(app) as client:
+        del_yt = client.delete("/api/studio/social/youtube/channels/UC_A", headers=headers)
+        assert del_yt.status_code == 200
+        assert del_yt.json()["youtube"]["channels"] == [{"id": "UC_B", "title": "Kênh B"}]
+        assert del_yt.json()["youtube"]["connected"] is True
+
+        del_fb = client.delete("/api/studio/social/facebook/pages/pg_1", headers=headers)
+        assert del_fb.status_code == 200
+        assert del_fb.json()["facebook"]["pages"] == [{"id": "pg_2", "name": "Fanpage 2"}]
+        assert del_fb.json()["facebook"]["connected"] is True
+
+
+def test_project_bound_channels_and_multi_channel_unbound_errors(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from studio.backend import project_store
+
+    task_id = "task-multi-chan-1"
+    task_dir = Path(utils.task_dir(task_id))
+    task_dir.mkdir(parents=True, exist_ok=True)
+    out_file = task_dir / "final-1.mp4"
+    out_file.write_bytes(b"mp4bytes")
+    sm.state.update_task(task_id, state=1, progress=100, videos=[str(out_file)])
+
+    social_store.update_youtube_config(
+        client_id="cid-m", client_secret="csec-m", default_privacy="private", made_for_kids=False
+    )
+    social_store.save_youtube_tokens(
+        access_token="tok-a",
+        refresh_token="ref-a",
+        expires_at=9999999999.0,
+        channel_id="ch_a",
+        channel_title="Kênh A",
+    )
+    social_store.save_youtube_tokens(
+        access_token="tok-b",
+        refresh_token="ref-b",
+        expires_at=9999999999.0,
+        channel_id="ch_b",
+        channel_title="Kênh B",
+    )
+    social_store.save_facebook_connection(
+        app_id="fb-m",
+        app_secret="",
+        pages=[
+            {"id": "pg_a", "name": "Page A", "access_token": "pt_a"},
+            {"id": "pg_b", "name": "Page B", "access_token": "pt_b"},
+        ],
+        merge_pages=False,
+    )
+
+    app = server.create_studio_app(session_token=TEST_TOKEN)
+    headers = {"x-studio-token": TEST_TOKEN}
+    captured: dict[str, dict] = {}
+
+    def fake_yt(_video_path, **kwargs):
+        captured["youtube"] = kwargs
+        return {
+            "platform": "youtube",
+            "success": True,
+            "video_id": "yt_m_1",
+            "url": "https://youtu.be/yt_m_1",
+        }
+
+    def fake_fb(_video_path, **kwargs):
+        captured["facebook"] = kwargs
+        return {
+            "platform": "facebook",
+            "success": True,
+            "video_id": "fb_m_1",
+            "url": "https://www.facebook.com/reel/fb_m_1",
+        }
+
+    monkeypatch.setattr(social_publishers, "upload_to_youtube", fake_yt)
+    monkeypatch.setattr(social_publishers, "upload_to_facebook", fake_fb)
+
+    with TestClient(app) as client:
+        proj_res = client.post(
+            "/api/studio/projects",
+            headers=headers,
+            json={
+                "name": "Multi Channel Project",
+                "template_id": "koc_review",
+                "social_defaults": {
+                    "youtube_channel_id": "",
+                    "facebook_page_id": "",
+                    "youtube_privacy": "private",
+                    "facebook_mode": "auto",
+                    "default_hashtags": [],
+                },
+            },
+        )
+        assert proj_res.status_code == 200
+        pid = proj_res.json()["project"]["id"]
+        project_store.link_task_to_project(task_id=task_id, project_id=pid)
+
+        err_yt = client.post(
+            f"/api/studio/tasks/{task_id}/publish",
+            headers=headers,
+            json={"platforms": ["youtube"], "title": "Unbound YT", "description": "Desc"},
+        )
+        assert err_yt.status_code == 400
+        assert err_yt.json()["code"] == "PROJECT_YOUTUBE_CHANNEL_REQUIRED"
+
+        err_fb = client.post(
+            f"/api/studio/tasks/{task_id}/publish",
+            headers=headers,
+            json={"platforms": ["facebook"], "title": "Unbound FB", "description": "Desc"},
+        )
+        assert err_fb.status_code == 400
+        assert err_fb.json()["code"] == "PROJECT_FACEBOOK_PAGE_REQUIRED"
+
+        patch_res = client.patch(
+            f"/api/studio/projects/{pid}",
+            headers=headers,
+            json={
+                "social_defaults": {
+                    "youtube_channel_id": "ch_b",
+                    "facebook_page_id": "pg_b",
+                    "youtube_privacy": "unlisted",
+                    "facebook_mode": "reels",
+                    "default_hashtags": [],
+                }
+            },
+        )
+        assert patch_res.status_code == 200
+
+        ok_res = client.post(
+            f"/api/studio/tasks/{task_id}/publish",
+            headers=headers,
+            json={
+                "platforms": ["youtube", "facebook"],
+                "title": "Bound Episode",
+                "description": "Bound Desc",
+                "youtube_channel_id": "ch_a",
+                "facebook_page_id": "pg_a",
+            },
+        )
+        assert ok_res.status_code == 200
+        social_publishers.wait_for_publish(task_id)
+
+    # Project binding overrides stale video-level channel/page IDs.
+    assert captured["youtube"]["channel_id"] == "ch_b"
+    assert captured["youtube"]["privacy_status"] == "unlisted"
+    assert captured["facebook"]["page_id"] == "pg_b"
+    assert captured["facebook"]["mode"] == "reels"

@@ -971,6 +971,76 @@ describe("3-Level Project -> Video List -> Flow Canvas workflow", () => {
     vi.restoreAllMocks();
   });
 
+  it("assigns project-level YouTube channel and Facebook Fanpage in ProjectDialog", async () => {
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: true,
+        client_id: "cid",
+        has_client_secret: true,
+        channel_id: "ch1",
+        channel_title: "Kênh YT 1",
+        channels: [
+          { id: "ch1", title: "Kênh YT 1" },
+          { id: "ch2", title: "Kênh YT 2" },
+        ],
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: true,
+        app_id: "app1",
+        has_app_secret: false,
+        default_page_id: "",
+        default_mode: "auto",
+        pages: [
+          { id: "pg1", name: "Fanpage 1" },
+          { id: "pg2", name: "Fanpage 2" },
+        ],
+      },
+    });
+    const patchSpy = vi.spyOn(api, "patchProject").mockResolvedValue({
+      project: SAMPLE_PROJECT,
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ProjectDialog
+          open={true}
+          mode="edit"
+          project={SAMPLE_PROJECT}
+          templates={[]}
+          canDelete={false}
+          onClose={vi.fn()}
+          onSaved={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const ytCombo = await screen.findByRole("combobox", { name: "Kênh YouTube" });
+    fireEvent.click(ytCombo);
+    fireEvent.click(await screen.findByRole("option", { name: "Kênh YT 2" }));
+
+    const fbCombo = screen.getByRole("combobox", { name: "Fanpage nhận bài" });
+    fireEvent.click(fbCombo);
+    fireEvent.click(await screen.findByRole("option", { name: "Fanpage 2" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Lưu dự án" }));
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith(
+        SAMPLE_PROJECT.id,
+        expect.objectContaining({
+          social_defaults: expect.objectContaining({
+            youtube_channel_id: "ch2",
+            facebook_page_id: "pg2",
+          }),
+        }),
+      );
+    });
+
+    vi.restoreAllMocks();
+  });
+
   it("opens CanvasEditorPage in Node mode by default even for manual flow_generator", async () => {
     const manualSummary: TimelineSummary = {
       id: SAMPLE_TIMELINE.id,

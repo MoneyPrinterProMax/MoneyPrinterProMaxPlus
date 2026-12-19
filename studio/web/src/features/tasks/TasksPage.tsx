@@ -46,6 +46,7 @@ interface TasksPageProps {
   projects?: StudioProject[];
   activeProject?: StudioProject | null;
   onCreateNew?: () => void;
+  onOpenProjectSettings?: (projectId: string) => void;
   onOpenSocialSettings?: () => void;
 }
 
@@ -63,6 +64,7 @@ export function TasksPage({
   projects = [],
   activeProject = null,
   onCreateNew,
+  onOpenProjectSettings,
   onOpenSocialSettings,
 }: TasksPageProps) {
   const queryClient = useQueryClient();
@@ -482,6 +484,17 @@ export function TasksPage({
             : null) ?? activeProject?.social_defaults
         }
         onClose={() => setPublishTask(null)}
+        onOpenProjectSettings={
+          onOpenProjectSettings
+            ? () => {
+                const pid =
+                  (publishTask ? taskLinks[publishTask.task_id]?.project_id : undefined) ||
+                  activeProject?.id;
+                setPublishTask(null);
+                if (pid) onOpenProjectSettings(pid);
+              }
+            : undefined
+        }
         onOpenSocialSettings={onOpenSocialSettings}
         onPublished={() => void tasksQuery.refetch()}
       />

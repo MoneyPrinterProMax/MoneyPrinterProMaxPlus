@@ -409,4 +409,38 @@ describe("TasksPage publication timestamps", () => {
       expect(screen.queryByText("Đã hẹn giờ")).not.toBeInTheDocument();
     });
   });
+
+  it("scopes social analytics API requests by activeProject.id when Dự án này is selected", async () => {
+    apiMocks.fetchSocialAnalytics.mockResolvedValue({
+      window_days: 28,
+      generated_at: "2026-12-19T10:00:00Z",
+      cached: false,
+      youtube: { connected: true, channel_title: "Dr Cleaner", videos: [] },
+      facebook: { connected: true, page_name: "Dr Cleaner FB", videos: [] },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <SocialAnalyticsPanel
+          serverId="local"
+          projects={[{ id: "proj_1", name: "Dr Cleaner" } as never]}
+          activeProject={{ id: "proj_1", name: "Dr Cleaner" } as never}
+        />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(apiMocks.fetchSocialAnalytics).toHaveBeenCalledWith({ days: 28, limit: 30 });
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Dự án này" }));
+    await waitFor(() => {
+      expect(apiMocks.fetchSocialAnalytics).toHaveBeenCalledWith({
+        days: 28,
+        limit: 30,
+        project_id: "proj_1",
+      });
+    });
+  });
 });

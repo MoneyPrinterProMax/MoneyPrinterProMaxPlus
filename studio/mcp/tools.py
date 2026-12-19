@@ -478,9 +478,10 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         "name": "studio_stage_publish_draft",
         "description": (
             "Save human-review social publish metadata (title, description, tags, platforms, "
-            "privacy/page defaults, and optional pre-filled scheduled_at) onto a completed task "
-            "without uploading externally. Pre-filling scheduled_at lets the human approve and "
-            "schedule in 1 click in Studio."
+            "and optional pre-filled scheduled_at) onto a completed task without uploading "
+            "externally. Target YouTube channel, Facebook Fanpage, and privacy/mode defaults "
+            "are resolved from the project's social_defaults. Pre-filling scheduled_at lets "
+            "the human approve and schedule in 1 click in Studio."
         ),
         "inputSchema": {
             "type": "object",
@@ -500,7 +501,6 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "default": "private",
                 },
                 "youtube_made_for_kids": {"type": "boolean"},
-                "facebook_page_id": {"type": "string", "default": ""},
                 "facebook_mode": {
                     "type": "string",
                     "enum": ["auto", "reels", "video"],
@@ -557,6 +557,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "default": ["youtube", "facebook"],
                 },
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                "project_id": {"type": "string", "default": ""},
             },
             "additionalProperties": False,
         },
@@ -683,7 +684,13 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 },
                 "default_execution_mode": {"type": "string", "enum": ["parallel", "chained"]},
                 "pinned_ingredient_ids": {"type": "array", "items": {"type": "string"}},
-                "social_defaults": {"type": "object"},
+                "social_defaults": {
+                    "type": "object",
+                    "description": (
+                        "Project publish targets & defaults: youtube_channel_id, facebook_page_id, "
+                        "youtube_privacy, facebook_mode, default_description, default_hashtags."
+                    ),
+                },
                 "set_active": {"type": "boolean", "default": True},
                 "delete": {"type": "boolean", "default": False},
             },
@@ -1937,7 +1944,6 @@ async def _handle_stage_publish_draft(
         "description": str(args.get("description") or ""),
         "tags": [str(t) for t in (args.get("tags") or [])],
         "youtube_privacy": str(args.get("youtube_privacy") or "private").strip().lower(),
-        "facebook_page_id": str(args.get("facebook_page_id") or ""),
         "facebook_mode": str(args.get("facebook_mode") or "auto").strip().lower(),
         "video_file": str(args.get("video_file") or ""),
         "scheduled_at": str(args.get("scheduled_at") or "").strip(),
@@ -1975,10 +1981,18 @@ async def _handle_get_social_analytics(
         )
     else:
         platforms = "youtube,facebook"
+    project_id = str(args.get("project_id") or "").strip()
+    query: dict[str, Any] = {
+        "days": days,
+        "platforms": platforms or "youtube,facebook",
+        "limit": limit,
+    }
+    if project_id:
+        query["project_id"] = project_id
     return await requester.request_json(
         "GET",
         "/api/studio/social/analytics",
-        query={"days": days, "platforms": platforms or "youtube,facebook", "limit": limit},
+        query=query,
     )
 
 

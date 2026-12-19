@@ -1,7 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { BootstrapInfo, CatalogsResponse, SettingsResponse } from "../../../shared/api";
+import {
+  type BootstrapInfo,
+  type CatalogsResponse,
+  fetchSocialAccounts,
+  removeFacebookSocialPage,
+  removeYoutubeSocialChannel,
+  type SettingsResponse,
+} from "../../../shared/api";
 import { SettingsPage } from "../SettingsPage";
 
 const SAMPLE_SETTINGS: SettingsResponse = {
@@ -134,6 +141,7 @@ vi.mock("../../../shared/api", async () => {
         connected: true,
         channel_id: "ch1",
         channel_title: "Tuấn Channel",
+        channels: [{ id: "ch1", title: "Tuấn Channel" }],
         client_id: "cid-1",
         has_client_secret: true,
         default_privacy: "private",
@@ -146,6 +154,49 @@ vi.mock("../../../shared/api", async () => {
         default_page_id: "",
         default_mode: "auto",
         pages: [],
+      },
+    })),
+    removeYoutubeSocialChannel: vi.fn(async () => ({
+      youtube: {
+        connected: true,
+        channel_id: "ch2",
+        channel_title: "Kênh YT 2",
+        channels: [{ id: "ch2", title: "Kênh YT 2" }],
+        client_id: "cid-1",
+        has_client_secret: true,
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: true,
+        app_id: "app-1",
+        has_app_secret: false,
+        default_page_id: "",
+        default_mode: "auto",
+        pages: [
+          { id: "pg1", name: "Fanpage 1" },
+          { id: "pg2", name: "Fanpage 2" },
+        ],
+      },
+    })),
+    removeFacebookSocialPage: vi.fn(async () => ({
+      youtube: {
+        connected: true,
+        channel_id: "ch2",
+        channel_title: "Kênh YT 2",
+        channels: [{ id: "ch2", title: "Kênh YT 2" }],
+        client_id: "cid-1",
+        has_client_secret: true,
+        default_privacy: "private",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: true,
+        app_id: "app-1",
+        has_app_secret: false,
+        default_page_id: "",
+        default_mode: "auto",
+        pages: [{ id: "pg2", name: "Fanpage 2" }],
       },
     })),
     fetchMcpStatus: vi.fn(async () => ({
@@ -259,5 +310,77 @@ describe("SettingsPage workstation layout", () => {
     expect(screen.getByRole("button", { name: "Sao chép prompt cài" })).toBeInTheDocument();
     expect(screen.getByText("~/.gemini/config/mcp_config.json")).toBeInTheDocument();
     expect(screen.queryByText(/BƯỚC 0 - KIỂM TRA HỆ THỐNG HIỆN TẠI/)).not.toBeInTheDocument();
+  });
+
+  it("shows add-only social channel lists in Settings and supports per-channel removal", async () => {
+    const twoByTwo = {
+      youtube: {
+        connected: true,
+        channel_id: "ch1",
+        channel_title: "Kênh YT 1",
+        channels: [
+          { id: "ch1", title: "Kênh YT 1" },
+          { id: "ch2", title: "Kênh YT 2" },
+        ],
+        client_id: "cid-1",
+        has_client_secret: true,
+        default_privacy: "private" as const,
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: true,
+        app_id: "app-1",
+        has_app_secret: false,
+        default_page_id: "",
+        default_mode: "auto" as const,
+        pages: [
+          { id: "pg1", name: "Fanpage 1" },
+          { id: "pg2", name: "Fanpage 2" },
+        ],
+      },
+    };
+    const afterYtRemove = {
+      ...twoByTwo,
+      youtube: {
+        ...twoByTwo.youtube,
+        channel_id: "ch2",
+        channel_title: "Kênh YT 2",
+        channels: [{ id: "ch2", title: "Kênh YT 2" }],
+      },
+    };
+    const afterFbRemove = {
+      ...afterYtRemove,
+      facebook: {
+        ...afterYtRemove.facebook,
+        pages: [{ id: "pg2", name: "Fanpage 2" }],
+      },
+    };
+    vi.mocked(fetchSocialAccounts)
+      .mockResolvedValueOnce(twoByTwo)
+      .mockResolvedValueOnce(afterYtRemove)
+      .mockResolvedValueOnce(afterFbRemove);
+
+    renderWithQuery("social");
+
+    await waitFor(() => {
+      expect(screen.getByText("Kênh YT 1")).toBeInTheDocument();
+      expect(screen.getByText("Fanpage 2")).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole("button", { name: "Thêm kênh YouTube" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Thêm Fanpage" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Quyền hiển thị" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Fanpage nhận bài" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Định dạng" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Gỡ Kênh YT 1" }));
+    await waitFor(() => {
+      expect(removeYoutubeSocialChannel).toHaveBeenCalledWith("ch1");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Gỡ Fanpage 1" }));
+    await waitFor(() => {
+      expect(removeFacebookSocialPage).toHaveBeenCalledWith("pg1");
+    });
   });
 });

@@ -867,6 +867,10 @@ export function ProjectVideosPage({
         publishDraft={publishTarget?.link?.publish_draft}
         projectSocialDefaults={project.social_defaults}
         onClose={() => setPublishTarget(null)}
+        onOpenProjectSettings={() => {
+          setPublishTarget(null);
+          onEditProject();
+        }}
         onOpenSocialSettings={onOpenSocialSettings}
         onPublished={() => {
           void queryClient.invalidateQueries({ queryKey: ["tasks-list"] });

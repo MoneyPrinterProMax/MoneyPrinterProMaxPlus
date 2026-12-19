@@ -365,6 +365,7 @@ def _sanitize_execution_mode(raw: Any, template_id: str = "blank") -> str:
 
 def _default_social_defaults() -> dict[str, Any]:
     return {
+        "youtube_channel_id": "",
         "youtube_privacy": "private",
         "facebook_page_id": "",
         "facebook_mode": "auto",
@@ -377,6 +378,7 @@ def _sanitize_social_defaults(raw: Any) -> dict[str, Any]:
     base = _default_social_defaults()
     if not isinstance(raw, dict):
         return base
+    base["youtube_channel_id"] = str(raw.get("youtube_channel_id") or "").strip()[:128]
     privacy = str(raw.get("youtube_privacy") or "private").strip().lower()
     base["youtube_privacy"] = privacy if privacy in VALID_YOUTUBE_PRIVACY else "private"
     base["facebook_page_id"] = str(raw.get("facebook_page_id") or "").strip()[:128]
