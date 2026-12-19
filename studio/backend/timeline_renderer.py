@@ -53,6 +53,111 @@ def _format_ass_time(seconds: float) -> str:
     return f"{hrs}:{mins:02d}:{secs:02d}.{cs:02d}"
 
 
+_SPANISH_SHORT_BREAK_WORDS = frozenset(
+    {
+        "y",
+        "e",
+        "o",
+        "u",
+        "a",
+        "de",
+        "del",
+        "al",
+        "en",
+        "el",
+        "la",
+        "lo",
+        "los",
+        "las",
+        "un",
+        "una",
+        "ni",
+        "no",
+        "si",
+        "su",
+        "mi",
+        "tu",
+        "me",
+        "te",
+        "se",
+        "le",
+        "que",
+        "con",
+        "por",
+        "para",
+        "sin",
+    }
+)
+
+
+def _split_subtitle_bursts(text: str, start_sec: float, end_sec: float) -> list[tuple[str, float, float]]:
+    """Split a long dialogue line into timed 2-4 word bursts for readable vertical captions."""
+    clean = " ".join(str(text or "").replace("\r\n", " ").replace("\n", " ").split())
+    if not clean:
+        return []
+    total_dur = max(0.2, float(end_sec) - float(start_sec))
+    words = clean.split()
+    if total_dur < 1.2 or len(words) <= 4:
+        return [(clean, round(float(start_sec), 3), round(float(end_sec), 3))]
+
+    bursts: list[str] = []
+    cur: list[str] = []
+    for w in words:
+        candidate = " ".join([*cur, w])
+        plain_w = w.lower().strip(",;:.!?…¿¡\"'()")
+        should_break_before = bool(cur) and (
+            len(cur) >= 4
+            or len(candidate) > 24
+            or (len(cur) >= 3 and plain_w in _SPANISH_SHORT_BREAK_WORDS and w[-1] not in ".!?…")
+        )
+        if should_break_before:
+            bursts.append(" ".join(cur))
+            cur = [w]
+        else:
+            cur.append(w)
+        if cur and cur[-1][-1] in ".!?…":
+            bursts.append(" ".join(cur))
+            cur = []
+        elif len(cur) >= 2 and cur[-1][-1] in ",;:":
+            bursts.append(" ".join(cur))
+            cur = []
+    if cur:
+        bursts.append(" ".join(cur))
+
+    weights = [
+        max(2, len(b)) + (5 if b[-1] in ".!?…" else (3 if b[-1] in ",;:" else 0))
+        for b in bursts
+    ]
+    total_wt = float(sum(weights) or len(bursts))
+    durs = [total_dur * (wt / total_wt) for wt in weights]
+    min_d = 0.35 if total_dur >= 0.35 * len(bursts) else total_dur / len(bursts)
+    fixed = [False] * len(durs)
+    for _ in range(len(durs)):
+        deficit = 0.0
+        surplus = 0.0
+        for i, d in enumerate(durs):
+            if not fixed[i] and d < min_d:
+                deficit += min_d - d
+                durs[i] = min_d
+                fixed[i] = True
+            elif not fixed[i]:
+                surplus += max(0.0, d - min_d)
+        if deficit <= 1e-6 or surplus <= 1e-6:
+            break
+        scale = max(0.0, (surplus - deficit) / surplus)
+        for i in range(len(durs)):
+            if not fixed[i]:
+                durs[i] = min_d + (durs[i] - min_d) * scale
+
+    out: list[tuple[str, float, float]] = []
+    cur_t = float(start_sec)
+    for idx, (b_txt, d) in enumerate(zip(bursts, durs, strict=True)):
+        nxt_t = round(float(end_sec), 3) if idx == len(bursts) - 1 else round(cur_t + d, 3)
+        out.append((b_txt, round(cur_t, 3), nxt_t))
+        cur_t = nxt_t
+    return out
+
+
 def _prepare_ass_subtitles(
     timeline: dict[str, Any], task_dir: Path, width: int, height: int
 ) -> tuple[bool, str]:
@@ -119,18 +224,35 @@ def _prepare_ass_subtitles(
         ]
     )
 
+    display_mode = str(style.get("display_mode") or "sentence").strip().lower()
+    animation = str(style.get("animation") or "none").strip().lower()
+    anim_tags = (
+        "\\fscx85\\fscy85\\t(0,85,\\fscx106\\fscy106)\\t(85,165,\\fscx100\\fscy100)"
+        if animation == "pop_spring"
+        else ""
+    )
+    override_prefix = f"\\pos({pos_x},{pos_y}){anim_tags}"
+
     events: list[str] = []
     for item in items:
-        text = (
-            str(item["text"])
-            .replace("\r\n", " ")
-            .replace("\n", "\\N")
-            .replace("{", "(")
-            .replace("}", ")")
+        s_sec = float(item["start_sec"])
+        e_sec = float(item["end_sec"])
+        raw_txt = str(item["text"])
+        cues = (
+            _split_subtitle_bursts(raw_txt, s_sec, e_sec)
+            if display_mode == "word_by_word"
+            else [(raw_txt, s_sec, e_sec)]
         )
-        start_str = _format_ass_time(float(item["start_sec"]))
-        end_str = _format_ass_time(float(item["end_sec"]))
-        events.append(f"Dialogue: 0,{start_str},{end_str},Default,,0,0,0,,{{\\pos({pos_x},{pos_y})}}{text}")
+        for cue_txt, cue_start, cue_end in cues:
+            escaped = (
+                cue_txt.replace("\r\n", " ")
+                .replace("\n", "\\N")
+                .replace("{", "(")
+                .replace("}", ")")
+            )
+            start_str = _format_ass_time(cue_start)
+            end_str = _format_ass_time(cue_end)
+            events.append(f"Dialogue: 0,{start_str},{end_str},Default,,0,0,0,,{{{override_prefix}}}{escaped}")
 
     ass_path = task_dir / "captions.ass"
     ass_path.write_text(header + "\n" + "\n".join(events) + "\n", encoding="utf-8")
@@ -171,6 +293,16 @@ def _build_zoompan_filter(motion: str, frames: int, width: int, height: int) -> 
         expr = f"z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{max_f})'"
     elif m == "pan_down":
         expr = f"z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(on/{max_f})'"
+    elif m == "pan_left":
+        expr = f"z='1.12':x='(iw-iw/zoom)*(1-on/{max_f})':y='ih/2-(ih/zoom/2)'"
+    elif m == "pan_right":
+        expr = f"z='1.12':x='(iw-iw/zoom)*(on/{max_f})':y='ih/2-(ih/zoom/2)'"
+    elif m == "shake":
+        expr = (
+            f"z='min(1.10+0.06*on/{max_f},1.16)':"
+            "x='iw/2-(iw/zoom/2)+iw*0.026*max(1-on/12,0)*sin(on*2.5)':"
+            "y='ih/2-(ih/zoom/2)+ih*0.018*max(1-on/12,0)*cos(on*3.1)'"
+        )
     else:
         expr = f"z='min(1.0+0.15*on/{max_f},1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
     return f"zoompan={expr}:d={frames}:fps=30:s={width}x{height}"
@@ -422,7 +554,7 @@ def _execute_timeline_render(
                 chain.append(f"afade=t=out:st={max(0.0, play_dur - fade_out):.2f}:d={fade_out:.2f}")
             chain.append(f"volume={vol:.3f}")
             chain.append(f"adelay={delay_ms}:all=1")
-            if tl.get("auto_duck_bgm", True) and a1_intervals:
+            if tl.get("auto_duck_bgm", True) and bgm.get("duck_under_voice", bool(bgm.get("loop", True))) and a1_intervals:
                 between_expr = "+".join(f"between(t,{s:.2f},{e:.2f})" for s, e in a1_intervals)
                 chain.append(f"volume=volume=0.35:enable='{between_expr}'")
             lbl = f"[a2_{idx}]"

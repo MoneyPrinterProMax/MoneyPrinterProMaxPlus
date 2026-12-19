@@ -1261,7 +1261,15 @@ export const revokeTaskPublishApproval = (taskId: string) =>
 
 export type TimelineAspect = "9:16" | "16:9" | "1:1";
 export type TimelineFitMode = "cover" | "contain";
-export type TimelineMotion = "none" | "zoom_in" | "zoom_out" | "pan_up" | "pan_down";
+export type TimelineMotion =
+  | "none"
+  | "zoom_in"
+  | "zoom_out"
+  | "pan_up"
+  | "pan_down"
+  | "pan_left"
+  | "pan_right"
+  | "shake";
 export type TimelineTransition = "none" | "xfade";
 export type ClipSourceType =
   | "local_material"
@@ -1280,9 +1288,14 @@ export interface TimelineFlowSlot {
   title_vi: string;
   slug_filename: string;
   voiceover_vi: string;
+  voice_name?: string;
+  voice_rate?: number | null;
   veo_prompt_en: string;
   flow_mode: FlowMode;
   camera_motion: string;
+  panel_motion?: string;
+  clip_volume?: number | null;
+  hard_cut_parts?: boolean;
   anchor_ingredient_id: string;
   start_asset_id?: string;
   end_asset_id?: string;
@@ -1421,6 +1434,7 @@ export interface TimelineA2Clip {
   fade_in: number;
   fade_out: number;
   loop: boolean;
+  duck_under_voice?: boolean;
 }
 
 export interface TimelineSubtitleStyle {
@@ -1433,6 +1447,8 @@ export interface TimelineSubtitleStyle {
   x_pct: number;
   y_pct: number;
   max_width_pct: number;
+  display_mode?: "sentence" | "word_by_word";
+  animation?: "none" | "pop_spring";
 }
 
 export interface TimelineV1LayoutSlot {

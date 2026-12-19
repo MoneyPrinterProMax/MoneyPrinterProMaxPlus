@@ -6,6 +6,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import re
 import shutil
 import time
 import uuid
@@ -24,11 +25,14 @@ from studio.backend.routers import tasks_ext
 
 VALID_ASPECTS = frozenset({"9:16", "16:9", "1:1"})
 VALID_FIT_MODES = frozenset({"cover", "contain"})
-VALID_MOTIONS = frozenset({"none", "zoom_in", "zoom_out", "pan_up", "pan_down"})
+VALID_MOTIONS = frozenset(
+    {"none", "zoom_in", "zoom_out", "pan_up", "pan_down", "pan_left", "pan_right", "shake"}
+)
 VALID_TRANSITIONS = frozenset({"none", "xfade"})
 VALID_TRACKS = frozenset({"v1", "v2", "t1", "a1", "a2"})
 VALID_FLOW_MODES = frozenset({"ingredients", "frame_relay", "scene_break"})
 VALID_FLOW_STATUSES = frozenset({"missing", "generating", "matched", "duration_short", "failed"})
+_A1_SLOT_ID_RE = re.compile(r"^a1_s0*(\d+)_")
 
 
 def _timeline_json_path(timeline_id: str) -> Path:
@@ -66,6 +70,8 @@ def _default_subtitle_style(project_defaults: dict[str, Any] | None = None) -> d
     default_y = 82.0 if pos == "bottom" else (50.0 if pos == "center" else 16.0)
     y_pct = round(_clamp_num(defaults.get("subtitle_y_pct"), default_y, 8.0, 92.0), 2)
     max_w = round(_clamp_num(defaults.get("subtitle_max_width_pct"), 86.0, 30.0, 96.0), 2)
+    raw_mode = str(defaults.get("subtitle_display_mode") or "sentence").strip().lower()
+    raw_anim = str(defaults.get("subtitle_animation") or "none").strip().lower()
     return {
         "enabled": bool(defaults.get("subtitle_enabled", True)),
         "font_name": str(defaults.get("font_name") or "BeVietnamPro-Bold.ttf")[:128],
@@ -76,6 +82,8 @@ def _default_subtitle_style(project_defaults: dict[str, Any] | None = None) -> d
         "x_pct": 50.0,
         "y_pct": y_pct,
         "max_width_pct": max_w,
+        "display_mode": "word_by_word" if raw_mode == "word_by_word" else "sentence",
+        "animation": "pop_spring" if raw_anim in {"pop_spring", "spring", "pop"} else "none",
     }
 
 
@@ -83,6 +91,8 @@ def _normalize_subtitle_style(raw: Any, fallback: dict[str, Any] | None = None) 
     base = _default_subtitle_style(fallback)
     if not isinstance(raw, dict):
         return base
+    raw_mode = str(raw.get("display_mode") or raw.get("subtitle_display_mode") or base["display_mode"]).strip().lower()
+    raw_anim = str(raw.get("animation") or raw.get("subtitle_animation") or base["animation"]).strip().lower()
     return {
         "enabled": bool(raw.get("enabled", base["enabled"])),
         "font_name": str(raw.get("font_name") or base["font_name"]).strip()[:128] or "BeVietnamPro-Bold.ttf",
@@ -93,6 +103,8 @@ def _normalize_subtitle_style(raw: Any, fallback: dict[str, Any] | None = None) 
         "x_pct": round(_clamp_num(raw.get("x_pct"), base["x_pct"], 5.0, 95.0), 2),
         "y_pct": round(_clamp_num(raw.get("y_pct"), base["y_pct"], 8.0, 92.0), 2),
         "max_width_pct": round(_clamp_num(raw.get("max_width_pct"), base["max_width_pct"], 30.0, 96.0), 2),
+        "display_mode": "word_by_word" if raw_mode == "word_by_word" else "sentence",
+        "animation": "pop_spring" if raw_anim in {"pop_spring", "spring", "pop"} else "none",
     }
 
 
@@ -204,7 +216,8 @@ def _normalize_a1_clip(raw: dict[str, Any], idx: int) -> dict[str, Any]:
 
 def _normalize_a2_clip(raw: dict[str, Any], idx: int) -> dict[str, Any]:
     start_sec = round(_clamp_num(raw.get("start_sec"), 0.0, 0.0, 36000.0), 3)
-    duration = round(_clamp_num(raw.get("duration"), 30.0, 0.5, 36000.0), 3)
+    duration = round(_clamp_num(raw.get("duration"), 30.0, 0.1, 36000.0), 3)
+    loop_flag = bool(raw.get("loop", True))
     return {
         "id": str(raw.get("id") or f"a2_{uuid.uuid4().hex[:8]}").strip()[:64],
         "label": str(raw.get("label") or f"Nhạc nền {idx + 1}").strip()[:80] or f"Nhạc nền {idx + 1}",
@@ -213,10 +226,11 @@ def _normalize_a2_clip(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         "start_sec": start_sec,
         "duration": duration,
         "trim_start": round(_clamp_num(raw.get("trim_start"), 0.0, 0.0, 36000.0), 3),
-        "volume": round(_clamp_num(raw.get("volume"), 0.18, 0.0, 1.0), 2),
+        "volume": round(_clamp_num(raw.get("volume"), 0.18, 0.0, 2.0), 2),
         "fade_in": round(_clamp_num(raw.get("fade_in"), 0.6, 0.0, 5.0), 2),
         "fade_out": round(_clamp_num(raw.get("fade_out"), 1.2, 0.0, 8.0), 2),
-        "loop": bool(raw.get("loop", True)),
+        "loop": loop_flag,
+        "duck_under_voice": bool(raw.get("duck_under_voice", loop_flag)),
     }
 
 
@@ -317,6 +331,20 @@ def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         if raw_target_pb is not None and str(raw_target_pb).strip() != ""
         else None
     )
+    raw_voice_rate = raw.get("voice_rate")
+    voice_rate = (
+        round(_clamp_num(raw_voice_rate, 1.0, 0.5, 2.0), 2)
+        if raw_voice_rate is not None and str(raw_voice_rate).strip() != ""
+        else None
+    )
+    pm_raw = str(raw.get("panel_motion") or "").strip().lower()[:24]
+    panel_motion = pm_raw if pm_raw in (VALID_MOTIONS | {"auto"}) else ""
+    raw_clip_vol = raw.get("clip_volume")
+    clip_volume = (
+        round(_clamp_num(raw_clip_vol, 1.0, 0.0, 2.0), 2)
+        if raw_clip_vol is not None and str(raw_clip_vol).strip() != ""
+        else None
+    )
     default_tts = 4.2 if str(raw.get("voiceover_vi") or "").strip() else 0.0
 
     return {
@@ -325,9 +353,14 @@ def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         "title_vi": str(raw.get("title_vi") or f"Cảnh {slot_index}").strip()[:100] or f"Cảnh {slot_index}",
         "slug_filename": slug_filename,
         "voiceover_vi": str(raw.get("voiceover_vi") or "").strip()[:1000],
+        "voice_name": str(raw.get("voice_name") or "").strip()[:128],
+        "voice_rate": voice_rate,
         "veo_prompt_en": str(raw.get("veo_prompt_en") or "").strip()[:2000],
         "flow_mode": flow_mode,
         "camera_motion": str(raw.get("camera_motion") or "smooth tracking shot").strip()[:120],
+        "panel_motion": panel_motion,
+        "clip_volume": clip_volume,
+        "hard_cut_parts": bool(raw.get("hard_cut_parts", False)),
         "anchor_ingredient_id": str(raw.get("anchor_ingredient_id") or "").strip()[:64],
         "start_asset_id": str(raw.get("start_asset_id") or "").strip()[:64],
         "end_asset_id": str(raw.get("end_asset_id") or "").strip()[:64],
@@ -405,11 +438,22 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
     )
     now = time.time()
     tl_id = str(raw.get("id") or f"tl_{uuid.uuid4().hex[:8]}").strip()[:64]
-    a1_by_text = {
-        str(c.get("text") or "").strip(): str(c.get("filename") or "").strip()
-        for c in a1
-        if str(c.get("text") or "").strip() and str(c.get("filename") or "").strip()
-    }
+    a1_by_slot_idx: dict[int, str] = {}
+    a1_by_voice_text: dict[tuple[str, str], str] = {}
+    a1_by_text: dict[str, str] = {}
+    for c in a1:
+        fname = str(c.get("filename") or "").strip()
+        if not fname:
+            continue
+        m_slot = _A1_SLOT_ID_RE.match(str(c.get("id") or ""))
+        if m_slot:
+            a1_by_slot_idx.setdefault(int(m_slot.group(1)), fname)
+        t_txt = str(c.get("text") or "").strip()
+        v_name = str(c.get("voice_name") or "").strip()
+        if t_txt:
+            a1_by_text.setdefault(t_txt, fname)
+            if v_name:
+                a1_by_voice_text.setdefault((v_name, t_txt), fname)
     for slot in flow_slots:
         sel = str(slot.get("selected_file") or "").strip()
         if not sel and slot.get("matched_files"):
@@ -421,7 +465,16 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
             else ""
         )
         vo_text = str(slot.get("voiceover_vi") or "").strip()
-        audio_fname = a1_by_text.get(vo_text, "")
+        slot_voice = str(slot.get("voice_name") or "").strip()
+        audio_fname = (
+            (
+                a1_by_slot_idx.get(int(slot["slot_index"]))
+                or a1_by_voice_text.get((slot_voice, vo_text))
+                or a1_by_text.get(vo_text, "")
+            )
+            if vo_text
+            else ""
+        )
         slot["audio_url"] = (
             f"/api/studio/timelines/media/{tl_id}/media/{quote(audio_fname, safe='')}"
             if audio_fname

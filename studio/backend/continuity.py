@@ -396,6 +396,15 @@ def _crop_motion_viewport(img: Image.Image, motion: str, *, end_frame: bool) -> 
         ch = max(16, int(h * 0.88))
         top_edge = 0 if (m == "pan_up" and end_frame) or (m == "pan_down" and not end_frame) else max(0, h - ch)
         return img.crop((0, top_edge, w, top_edge + ch))
+    if m in {"pan_left", "pan_right"}:
+        cw = max(16, int(w * 0.88))
+        left_edge = 0 if (m == "pan_left" and end_frame) or (m == "pan_right" and not end_frame) else max(0, w - cw)
+        return img.crop((left_edge, 0, left_edge + cw, h))
+    if m == "shake":
+        cw, ch = max(16, int(w * 0.88)), max(16, int(h * 0.88))
+        left = (w - cw) // 2
+        top = (h - ch) // 2
+        return img.crop((left, top, left + cw, top + ch))
     return img
 
 

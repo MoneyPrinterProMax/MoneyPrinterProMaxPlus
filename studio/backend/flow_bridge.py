@@ -36,6 +36,82 @@ _FLOW_SYNC_FIELDS = (
     "recommended_flow_seconds",
     "extend_needed",
 )
+_AUTO_25D_MOTIONS = ("zoom_in", "pan_left", "zoom_out", "pan_up", "pan_right", "pan_down")
+
+
+def _index_ingredients(ingredients: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    by_id: dict[str, dict[str, Any]] = {}
+    by_tag: dict[str, dict[str, Any]] = {}
+    for ing in ingredients:
+        if not isinstance(ing, dict):
+            continue
+        iid = str(ing.get("id") or "").strip()
+        if iid:
+            by_id[iid] = ing
+        tag = str(ing.get("tag") or "").strip().lstrip("@").lower()
+        if tag:
+            by_tag[tag] = ing
+    return by_id, by_tag
+
+
+def _resolve_slot_voice(
+    slot_data: dict[str, Any],
+    ings_by_id: dict[str, dict[str, Any]],
+    ings_by_tag: dict[str, dict[str, Any]],
+    *,
+    existing_a1: dict[str, Any] | None = None,
+    fallback_voice: str = "",
+    fallback_rate: float = 1.0,
+) -> tuple[str, float]:
+    """Resolve per-slot voice and rate: slot -> character ingredient -> existing A1 -> fallback."""
+    explicit_voice = str(slot_data.get("voice_name") or "").strip()
+    char_ing: dict[str, Any] | None = None
+    anchor_id = str(slot_data.get("anchor_ingredient_id") or "").strip()
+    if anchor_id and anchor_id in ings_by_id:
+        cand = ings_by_id[anchor_id]
+        if cand.get("kind") == "character" and str(cand.get("voice_name") or "").strip():
+            char_ing = cand
+    if char_ing is None:
+        for raw_tag in slot_data.get("ingredient_tags") or []:
+            t = str(raw_tag or "").strip().lstrip("@").lower()
+            cand = ings_by_tag.get(t)
+            if cand and cand.get("kind") == "character" and str(cand.get("voice_name") or "").strip():
+                char_ing = cand
+                break
+
+    existing_voice = str((existing_a1 or {}).get("voice_name") or "").strip()
+    voice = (
+        explicit_voice
+        or (str(char_ing["voice_name"]).strip() if char_ing else "")
+        or existing_voice
+        or fallback_voice
+    )
+
+    raw_rate = slot_data.get("voice_rate")
+    if raw_rate is not None and str(raw_rate).strip() != "":
+        rate = float(raw_rate)
+    elif not explicit_voice and char_ing and char_ing.get("voice_rate") is not None:
+        rate = float(char_ing["voice_rate"])
+    elif (existing_a1 or {}).get("voice_rate") is not None and (not explicit_voice or existing_voice == voice):
+        rate = float((existing_a1 or {})["voice_rate"])
+    else:
+        rate = float(fallback_rate)
+
+    return voice, round(max(0.5, min(2.0, rate)), 2)
+
+
+def _resolve_part_motion(
+    slot: dict[str, Any], proj_defaults: dict[str, Any], *, sidx: int, p_idx: int, is_image: bool
+) -> str:
+    if not is_image:
+        return "none"
+    pm = str(slot.get("panel_motion") or "").strip().lower()
+    if pm in timeline_store.VALID_MOTIONS:
+        return pm if p_idx == 0 else _AUTO_25D_MOTIONS[(sidx + p_idx) % len(_AUTO_25D_MOTIONS)]
+    proj_motion = str(proj_defaults.get("image_motion") or "").strip().lower()
+    if pm == "auto" or proj_motion == "auto_25d":
+        return _AUTO_25D_MOTIONS[(sidx + p_idx) % len(_AUTO_25D_MOTIONS)]
+    return "zoom_in"
 
 
 def _get_inbox_sync_lock(timeline_id: str) -> threading.RLock:
@@ -1020,6 +1096,8 @@ def generate_flow_storyboard(
     )
     default_anchor_id = str(visual_ing["id"]) if visual_ing else ""
     default_tags = [str(ing["tag"]) for ing in (compiled.get("ingredients") or []) if ing.get("tag")]
+    all_proj_ings = project_store.list_ingredients(project_id=proj["id"], include_global=True)
+    ings_by_id, ings_by_tag = _index_ingredients([*(all_proj_ings or []), *(compiled.get("ingredients") or [])])
 
     media_dir = (continuity.timeline_dir(timeline_id) / "media").resolve()
     media_dir.mkdir(parents=True, exist_ok=True)
@@ -1057,14 +1135,47 @@ def generate_flow_storyboard(
             slug_filename = slug_hint[:64]
 
         if vo:
+            slot_voice, slot_rate = (
+                ("", use_rate)
+                if silent_mode
+                else _resolve_slot_voice(
+                    raw_row,
+                    ings_by_id,
+                    ings_by_tag,
+                    fallback_voice=use_voice or "vi-VN-HoaiMyNeural-Female",
+                    fallback_rate=use_rate,
+                )
+            )
             audio_file, beat_dur, synth_ok = _synthesize_or_estimate_beat(
-                vo, use_voice or "vi-VN-HoaiMyNeural-Female", use_rate, media_dir, allow_synth=can_synth
+                vo,
+                slot_voice or "vi-VN-HoaiMyNeural-Female",
+                slot_rate,
+                media_dir,
+                allow_synth=can_synth,
+                timeline_id=timeline_id,
             )
             if can_synth and not synth_ok:
                 # Trip circuit breaker on first TTS failure so offline environments don't stall on every slot.
                 can_synth = False
         else:
+            slot_voice, slot_rate = "", use_rate
             audio_file, beat_dur = "", 0.0
+
+        slot_anchor_id = str(raw_row.get("anchor_ingredient_id") or "").strip()
+        if not slot_anchor_id and isinstance(raw_row.get("ingredient_tags"), list):
+            for raw_tag in raw_row["ingredient_tags"]:
+                cand = ings_by_tag.get(str(raw_tag or "").strip().lstrip("@").lower())
+                if cand and cand.get("kind") == "character":
+                    slot_anchor_id = str(cand["id"])
+                    break
+            if not slot_anchor_id:
+                for raw_tag in raw_row["ingredient_tags"]:
+                    cand = ings_by_tag.get(str(raw_tag or "").strip().lstrip("@").lower())
+                    if cand and cand.get("kind") != "audio":
+                        slot_anchor_id = str(cand["id"])
+                        break
+        if not slot_anchor_id:
+            slot_anchor_id = default_anchor_id
 
         raw_speed = raw_row.get("target_speed")
         try:
@@ -1092,10 +1203,15 @@ def generate_flow_storyboard(
                 "title_vi": title_vi,
                 "slug_filename": slug_filename,
                 "voiceover_vi": vo,
+                "voice_name": str(raw_row.get("voice_name") or "").strip()[:128],
+                "voice_rate": raw_row.get("voice_rate"),
                 "veo_prompt_en": str(raw_row.get("veo_prompt_en") or "").strip()[:2000],
                 "flow_mode": flow_mode,
                 "camera_motion": str(raw_row.get("camera_motion") or _CAMERA_MOTIONS[idx % len(_CAMERA_MOTIONS)]),
-                "anchor_ingredient_id": str(raw_row.get("anchor_ingredient_id") or default_anchor_id),
+                "panel_motion": raw_row.get("panel_motion"),
+                "clip_volume": raw_row.get("clip_volume"),
+                "hard_cut_parts": bool(raw_row.get("hard_cut_parts", proj_defaults.get("hard_cut_image_parts", False))),
+                "anchor_ingredient_id": slot_anchor_id,
                 "start_asset_id": str(raw_row.get("start_asset_id") or ""),
                 "end_asset_id": str(raw_row.get("end_asset_id") or ""),
                 "ingredient_tags": raw_row.get("ingredient_tags") or default_tags,
@@ -1119,8 +1235,8 @@ def generate_flow_storyboard(
                     "id": a1_id,
                     "label": f"S{slot_index:02d} · {title_vi[:24]}",
                     "text": vo,
-                    "voice_name": use_voice,
-                    "voice_rate": round(use_rate, 2),
+                    "voice_name": slot_voice,
+                    "voice_rate": round(slot_rate, 2),
                     "source_type": "timeline_media",
                     "filename": audio_file,
                     "start_sec": round(cursor, 3),
@@ -1198,6 +1314,7 @@ def _compute_part_durations(
     pace_mode: str,
     target_speed: float | None = None,
     target_playback_sec: float | None = None,
+    use_part_xfade: bool = True,
 ) -> tuple[list[tuple[float, float, float]], bool]:
     """Compute (trim_start, trim_end, speed) for one or more sub-parts inside a slot."""
     total_raw = sum(max(0.4, float(p["duration"])) for p in parts_info)
@@ -1235,7 +1352,7 @@ def _compute_part_durations(
         ]
         return out, False
 
-    overlap_budget = 0.35 * max(0, len(parts_info) - 1)
+    overlap_budget = (0.35 * max(0, len(parts_info) - 1)) if use_part_xfade else 0.0
     effective_target_sum = max(0.5 * len(parts_info), slot_target_eff + overlap_budget)
     any_short = False
     out: list[tuple[float, float, float]] = []
@@ -1327,7 +1444,17 @@ def _sync_flow_inbox_locked(
 
     media_dir = (continuity.timeline_dir(timeline_id) / "media").resolve()
     media_dir.mkdir(parents=True, exist_ok=True)
-    use_voice = str(tl.get("flow_voice_name") or "vi-VN-HoaiMyNeural-Female")
+    proj_payload = project_store.list_projects_payload()
+    proj = next((p for p in proj_payload["projects"] if p["id"] == tl["project_id"]), None) or {}
+    proj_defaults = proj.get("default_params") or {}
+    ings_by_id, ings_by_tag = _index_ingredients(
+        project_store.list_ingredients(project_id=str(tl.get("project_id") or ""), include_global=True)
+    )
+    use_voice = (
+        str(tl.get("flow_voice_name") or proj_defaults.get("voice_name") or "vi-VN-HoaiMyNeural-Female").strip()
+        or "vi-VN-HoaiMyNeural-Female"
+    )
+    use_rate = float(proj_defaults.get("voice_rate") or 1.0)
 
     updated_slots: list[dict[str, Any]] = []
     matched_entries: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
@@ -1408,11 +1535,20 @@ def _sync_flow_inbox_locked(
         prev_end_url = str(slot.get("end_frame_url") or "")
 
     # Resolve/refresh TTS audio and exact duration once per slot up front so Smart Fit stays locked to voiceover edits.
-    existing_a1_by_text = {
-        str(c.get("text") or "").strip(): c
-        for c in (tl.get("a1_clips") or [])
-        if str(c.get("text") or "").strip()
-    }
+    existing_a1_by_slot: dict[int, dict[str, Any]] = {}
+    existing_a1_by_voice_text: dict[tuple[str, str], dict[str, Any]] = {}
+    existing_a1_by_text: dict[str, dict[str, Any]] = {}
+    for c in tl.get("a1_clips") or []:
+        m_slot = timeline_store._A1_SLOT_ID_RE.match(str(c.get("id") or ""))
+        if m_slot:
+            existing_a1_by_slot.setdefault(int(m_slot.group(1)), c)
+        t_txt = str(c.get("text") or "").strip()
+        v_nm = str(c.get("voice_name") or "").strip()
+        if t_txt:
+            existing_a1_by_text.setdefault(t_txt, c)
+            if v_nm:
+                existing_a1_by_voice_text.setdefault((v_nm, t_txt), c)
+
     slot_audio: dict[int, tuple[str, float, dict[str, Any]]] = {}
     can_synth = bool(auto_synthesize_tts)
     for slot in updated_slots:
@@ -1420,14 +1556,38 @@ def _sync_flow_inbox_locked(
         if not vo:
             continue
         sidx = int(slot["slot_index"])
-        existing_a1 = existing_a1_by_text.get(vo) or {}
+        existing_a1 = (
+            existing_a1_by_slot.get(sidx)
+            or existing_a1_by_voice_text.get((str(slot.get("voice_name") or "").strip(), vo))
+            or existing_a1_by_text.get(vo)
+            or {}
+        )
+        slot_voice, slot_rate = _resolve_slot_voice(
+            slot,
+            ings_by_id,
+            ings_by_tag,
+            existing_a1=existing_a1,
+            fallback_voice=use_voice,
+            fallback_rate=use_rate,
+        )
         audio_file = str(existing_a1.get("filename") or "")
         beat_dur = float(existing_a1.get("duration") or slot.get("tts_duration_sec") or 0.0)
-        if not existing_a1 or not audio_file or not (media_dir / audio_file).is_file():
+        prev_text = str(existing_a1.get("text") or "").strip()
+        prev_voice = str(existing_a1.get("voice_name") or "").strip()
+        prev_rate = float(existing_a1.get("voice_rate") or 1.0)
+        can_reuse = (
+            bool(existing_a1)
+            and prev_text == vo
+            and prev_voice == slot_voice
+            and abs(prev_rate - slot_rate) < 0.01
+            and bool(audio_file)
+            and (media_dir / audio_file).is_file()
+        )
+        if not can_reuse:
             audio_file, beat_dur, synth_ok = _synthesize_or_estimate_beat(
                 vo,
-                str(existing_a1.get("voice_name") or use_voice),
-                float(existing_a1.get("voice_rate") or 1.0),
+                slot_voice,
+                slot_rate,
                 media_dir,
                 allow_synth=can_synth,
                 timeline_id=timeline_id,
@@ -1437,7 +1597,15 @@ def _sync_flow_inbox_locked(
         slot["tts_duration_sec"] = round(beat_dur, 2)
         slot["recommended_flow_seconds"] = 5 if beat_dur <= 4.6 else 8
         slot["extend_needed"] = beat_dur > 7.8
-        slot_audio[sidx] = (audio_file, beat_dur, existing_a1)
+        slot_audio[sidx] = (
+            audio_file,
+            beat_dur,
+            {
+                **existing_a1,
+                "voice_name": slot_voice,
+                "voice_rate": round(slot_rate, 2),
+            },
+        )
 
     # Build Track V1 preserving full timelapse completion and native ASMR audio when silent.
     new_v1: list[dict[str, Any]] = []
@@ -1464,12 +1632,19 @@ def _sync_flow_inbox_locked(
         else:
             slot_target = raw_sum
             eff_speed_override = float(slot_speed) if slot_speed is not None else 1.0
+        slot_hard_cut = bool(slot.get("hard_cut_parts") or proj_defaults.get("hard_cut_image_parts", False))
+        slot_clip_vol = (
+            max(0.0, min(2.0, float(slot["clip_volume"])))
+            if slot.get("clip_volume") is not None
+            else clip_vol
+        )
         part_timings, any_short = _compute_part_durations(
             parts_info,
             slot_target,
             clean_pace,
             target_speed=eff_speed_override,
             target_playback_sec=(None if vo else slot.get("target_playback_sec")),
+            use_part_xfade=(not slot_hard_cut),
         )
         if any_short:
             slot["status"] = "duration_short"
@@ -1485,7 +1660,14 @@ def _sync_flow_inbox_locked(
             clip_id = f"v1_s{sidx:02d}_{p_idx + 1}_{uuid.uuid4().hex[:5]}"
             slot_v1_ids[sidx].append(clip_id)
             is_first_overall = len(new_v1) == 0
-            is_break = p_idx == 0 and slot["flow_mode"] == "scene_break"
+            is_break = (p_idx == 0 and slot["flow_mode"] == "scene_break") or (p_idx > 0 and slot_hard_cut)
+            part_motion = _resolve_part_motion(
+                slot,
+                proj_defaults,
+                sidx=sidx,
+                p_idx=p_idx,
+                is_image=bool(part["is_image"]),
+            )
             new_v1.append(
                 {
                     "id": clip_id,
@@ -1505,13 +1687,15 @@ def _sync_flow_inbox_locked(
                     "trim_start": t_start,
                     "trim_end": t_end,
                     "speed": speed,
-                    "volume": 0.0 if part["is_image"] else clip_vol,
+                    "volume": 0.0 if part["is_image"] else slot_clip_vol,
                     "fit_mode": "cover",
-                    "motion": "zoom_in" if part["is_image"] else "none",
+                    "motion": part_motion,
                     "transition_in": "none" if (is_first_overall or is_break) else "xfade",
                     "transition_duration": 0.35,
                     "anchor_ingredient_id": slot.get("anchor_ingredient_id") or "",
-                    "linked_prev_end_frame": (slot["flow_mode"] == "frame_relay" or p_idx > 0),
+                    "linked_prev_end_frame": False
+                    if (p_idx > 0 and slot_hard_cut)
+                    else (slot["flow_mode"] == "frame_relay" or p_idx > 0),
                     "intentional_scene_break": is_break,
                     "auto_color_match": False,
                     "color_adjust": {

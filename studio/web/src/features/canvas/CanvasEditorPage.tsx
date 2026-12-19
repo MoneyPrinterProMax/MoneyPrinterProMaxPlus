@@ -488,6 +488,11 @@ export function CanvasEditorPage({
         const prev = prevByIdx.get(s.slot_index);
         return (
           (prev?.voiceover_vi ?? "") !== s.voiceover_vi ||
+          (prev?.voice_name ?? "") !== (s.voice_name ?? "") ||
+          (prev?.voice_rate ?? null) !== (s.voice_rate ?? null) ||
+          (prev?.panel_motion ?? "") !== (s.panel_motion ?? "") ||
+          (prev?.clip_volume ?? null) !== (s.clip_volume ?? null) ||
+          Boolean(prev?.hard_cut_parts) !== Boolean(s.hard_cut_parts) ||
           (prev?.target_speed ?? null) !== (s.target_speed ?? null) ||
           prev?.flow_mode !== s.flow_mode
         );
