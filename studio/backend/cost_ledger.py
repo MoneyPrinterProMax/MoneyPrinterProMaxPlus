@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import math
+import re
+import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 import jmespath
@@ -24,6 +28,16 @@ _OMNI_FALLBACK_PER_SEC: dict[str, float] = {
 
 _IMG_FLASH_RATES = (0.30, 30.00, 2.50)  # input, output, thought per 1M tokens
 _IMG_PRO_RATES = (2.00, 120.00, 12.00)
+
+_BACKFILL_LOCK = threading.Lock()
+_BACKFILL_MARKER_KEY = "cost_ledger_backfill_v1"
+_SERVER_TAKE_RE = re.compile(
+    r"^S0*([1-9]\d*)_take0*(\d+)_([A-Za-z0-9_-]+)\.(mp4|mov|webm|mkv|png|jpg|jpeg|webp)$",
+    re.IGNORECASE,
+)
+_BACKFILL_PAID_GENERATORS = frozenset(
+    {"gemini_veo", "gemini_image", "wavespeed", "volcengine_seedance", "metaso_minimax"}
+)
 
 
 def _field(obj: Any, name: str, default: Any = None) -> Any:
@@ -677,3 +691,268 @@ def delete_project_costs(project_id: str) -> None:
         return
     with db.connect_db(write=True) as conn:
         conn.execute("DELETE FROM generation_costs WHERE project_id = ?", (clean_pid,))
+
+
+def _probe_video_duration_safe(file_path: Path, continuity_mod: Any) -> float:
+    if not (file_path.is_file() and file_path.stat().st_size > 0):
+        return 0.0
+    try:
+        return max(0.0, float(continuity_mod.probe_media_file(file_path).get("duration") or 0.0))
+    except Exception:
+        return 0.0
+
+
+def _resolve_backfill_duration(
+    *,
+    fname: str,
+    local_path: Path,
+    slot: dict[str, Any],
+    media_obj: dict[str, Any] | None,
+    v1_dur_by_fname: dict[str, float],
+    continuity_mod: Any,
+    r2_mod: Any,
+) -> float:
+    dur = _probe_video_duration_safe(local_path, continuity_mod)
+    if dur > 0:
+        return dur
+    if media_obj and float(media_obj.get("duration_sec") or 0.0) > 0:
+        return float(media_obj["duration_sec"])
+    if v1_dur_by_fname.get(fname, 0.0) > 0:
+        return v1_dur_by_fname[fname]
+    if (
+        str(slot.get("selected_file") or "") == fname
+        and len(slot.get("matched_files") or []) <= 1
+        and float(slot.get("matched_duration_sec") or 0.0) > 0
+    ):
+        return float(slot["matched_duration_sec"])
+    if media_obj and media_obj.get("r2_key") and r2_mod.is_r2_enabled():
+        try:
+            r2_mod.download_to_path(str(media_obj["r2_key"]), local_path)
+            dur = _probe_video_duration_safe(local_path, continuity_mod)
+            if dur > 0:
+                return dur
+        except Exception:
+            pass
+    return max(0.0, float(slot.get("recommended_flow_seconds") or 5.0))
+
+
+def _resolve_backfill_created_at(
+    *,
+    local_path: Path,
+    media_obj: dict[str, Any] | None,
+    tl: dict[str, Any],
+    slot_index: int,
+    take_num: int,
+) -> float:
+    if media_obj and float(media_obj.get("created_at") or 0.0) > 0:
+        base_ts = float(media_obj["created_at"])
+    elif local_path.is_file():
+        base_ts = float(local_path.stat().st_mtime)
+    else:
+        base_ts = float(tl.get("created_at") or time.time()) + slot_index * 1.0
+    # Preserve take01 < take02 ordering when timestamps tie within the same second.
+    return base_ts + take_num * 1e-4
+
+
+def _compute_backfill_cost_meta(
+    *,
+    gen_tag: str,
+    ext: str,
+    duration_sec: float,
+    resolution: str,
+    gemini_video_model: str,
+    gemini_image_model: str,
+    custom_cfg_by_id: dict[str, dict[str, Any]],
+    image_extensions: frozenset[str],
+) -> dict[str, Any] | None:
+    if gen_tag == "gemini_image":
+        if ext not in image_extensions:
+            return None
+        return compute_gemini_image_cost(None, gemini_image_model)
+    if ext in image_extensions:
+        return None
+    if gen_tag == "gemini_veo":
+        if "omni" in gemini_video_model.lower():
+            return compute_gemini_omni_cost(None, gemini_video_model, duration_sec, resolution)
+        return compute_veo_cost(gemini_video_model, duration_sec, resolution)
+    if gen_tag in {"wavespeed", "volcengine_seedance", "metaso_minimax"}:
+        return compute_material_adapter_cost(gen_tag, duration_sec)
+    if gen_tag.startswith("custom_video_"):
+        return compute_custom_provider_cost(custom_cfg_by_id.get(gen_tag, {}), None, duration_sec)
+    return None
+
+
+def backfill_historical_costs(*, force: bool = False) -> dict[str, Any]:
+    """One-time idempotent backfill of pre-ledger server Flow takes into generation_costs."""
+    with _BACKFILL_LOCK:
+        if not force and db.kv_get("system", _BACKFILL_MARKER_KEY) is not None:
+            return {"skipped": True, "inserted_count": 0, "scanned_timelines": 0}
+
+        from app.config import config
+        from studio.backend import continuity, flow_bridge, flow_generator, r2_storage, timeline_store
+
+        timeline_store._import_legacy_timelines_if_needed()
+        raw_timelines = db.kv_list("timelines")
+        if not raw_timelines:
+            # Skip writing the completion marker on empty DBs so later tests or imports still backfill.
+            return {"skipped": True, "inserted_count": 0, "scanned_timelines": 0}
+
+        with db.connect_db(write=False) as conn:
+            existing_pairs = {
+                (str(r["timeline_id"]), str(r["filename"]))
+                for r in conn.execute("SELECT timeline_id, filename FROM generation_costs").fetchall()
+            }
+            media_rows = conn.execute(
+                "SELECT entity_id, filename, duration_sec, size_bytes, created_at, r2_key "
+                "FROM media_objects WHERE category = 'timeline' AND r2_key LIKE 'timelines/%/inbox/%'"
+            ).fetchall()
+            prof_rows = conn.execute(
+                "SELECT id, config_json FROM provider_profiles WHERE category = 'video'"
+            ).fetchall()
+
+        media_by_tl_file: dict[tuple[str, str], dict[str, Any]] = {}
+        media_files_by_tl: dict[str, set[str]] = {}
+        for row in media_rows:
+            tid = str(row["entity_id"] or "").strip()
+            fname = str(row["filename"] or "").strip()
+            if not tid or not fname:
+                continue
+            media_by_tl_file[(tid, fname)] = dict(row)
+            media_files_by_tl.setdefault(tid, set()).add(fname)
+
+        custom_cfg_by_id: dict[str, dict[str, Any]] = {}
+        for row in prof_rows:
+            pid = str(row["id"] or "").strip()
+            if not pid:
+                continue
+            try:
+                cfg = json.loads(row["config_json"] or "{}")
+            except ValueError:
+                cfg = {}
+            if not isinstance(cfg, dict):
+                cfg = {}
+            custom_cfg_by_id[pid.lower()] = cfg
+            # Match reserve_slot_take_path's 28-char sanitized filename tag truncation.
+            trunc_key = re.sub(r"[^A-Za-z0-9_-]+", "_", pid)[:28].strip("._-").lower()
+            if trunc_key:
+                custom_cfg_by_id.setdefault(trunc_key, cfg)
+
+        gemini_video_model = flow_generator._resolve_gemini_video_model()
+        gemini_image_model = (
+            str(config.app.get("gemini_image_model") or "").strip() or "gemini-2.5-flash-image"
+        )
+
+        inserted_count = 0
+        for tid, raw_tl in raw_timelines:
+            try:
+                tl = timeline_store._normalize_timeline(raw_tl)
+            except Exception:
+                continue
+
+            slot_by_idx = {
+                int(s["slot_index"]): s
+                for s in (tl.get("flow_slots") or [])
+                if isinstance(s, dict) and int(s.get("slot_index") or 0) > 0
+            }
+            v1_dur_by_fname = {
+                str(c.get("filename") or ""): float(c.get("natural_duration") or 0.0)
+                for c in (tl.get("v1_clips") or [])
+                if isinstance(c, dict)
+                and not c.get("is_image")
+                and str(c.get("filename") or "").strip()
+                and float(c.get("natural_duration") or 0.0) > 0
+            }
+
+            candidate_names: set[str] = set(media_files_by_tl.get(tid, ()))
+            for slot in slot_by_idx.values():
+                for name in (
+                    slot.get("selected_file"),
+                    *(slot.get("matched_files") or ()),
+                    *(slot.get("alternate_takes") or ()),
+                ):
+                    clean = str(name or "").strip()
+                    if clean:
+                        candidate_names.add(clean)
+
+            inbox_dir = flow_bridge.flow_inbox_dir(tid, create=False)
+            if inbox_dir.is_dir():
+                for entry in inbox_dir.iterdir():
+                    if entry.is_file():
+                        candidate_names.add(entry.name)
+
+            parsed_candidates: list[tuple[int, int, str, str, str]] = []
+            for fname in candidate_names:
+                if (tid, fname) in existing_pairs:
+                    continue
+                match = _SERVER_TAKE_RE.match(fname)
+                if not match:
+                    continue
+                slot_idx = int(match.group(1))
+                take_num = int(match.group(2))
+                gen_tag = match.group(3).lower()
+                ext = f".{match.group(4).lower()}"
+                if gen_tag not in _BACKFILL_PAID_GENERATORS and not gen_tag.startswith("custom_video_"):
+                    continue
+                parsed_candidates.append((slot_idx, take_num, gen_tag, ext, fname))
+
+            parsed_candidates.sort(key=lambda item: (item[0], item[1], item[4]))
+            resolution = str(tl.get("resolution") or "720p")
+
+            for slot_idx, take_num, gen_tag, ext, fname in parsed_candidates:
+                slot = slot_by_idx.get(slot_idx, {})
+                local_path = inbox_dir / fname
+                media_obj = media_by_tl_file.get((tid, fname))
+                created_at = _resolve_backfill_created_at(
+                    local_path=local_path,
+                    media_obj=media_obj,
+                    tl=tl,
+                    slot_index=slot_idx,
+                    take_num=take_num,
+                )
+                duration_sec = (
+                    0.0
+                    if gen_tag == "gemini_image" or ext in continuity.IMAGE_EXTENSIONS
+                    else _resolve_backfill_duration(
+                        fname=fname,
+                        local_path=local_path,
+                        slot=slot,
+                        media_obj=media_obj,
+                        v1_dur_by_fname=v1_dur_by_fname,
+                        continuity_mod=continuity,
+                        r2_mod=r2_storage,
+                    )
+                )
+                cost_meta = _compute_backfill_cost_meta(
+                    gen_tag=gen_tag,
+                    ext=ext,
+                    duration_sec=duration_sec,
+                    resolution=resolution,
+                    gemini_video_model=gemini_video_model,
+                    gemini_image_model=gemini_image_model,
+                    custom_cfg_by_id=custom_cfg_by_id,
+                    image_extensions=continuity.IMAGE_EXTENSIONS,
+                )
+                if not cost_meta:
+                    continue
+                record_generation_cost(
+                    project_id=str(tl.get("project_id") or "default"),
+                    timeline_id=tid,
+                    timeline_name=str(tl.get("name") or ""),
+                    slot_index=slot_idx,
+                    slot_title=str(slot.get("title_vi") or f"Cảnh {slot_idx}"),
+                    filename=fname,
+                    generator_id=gen_tag,
+                    created_at=created_at,
+                    **cost_meta,
+                )
+                existing_pairs.add((tid, fname))
+                inserted_count += 1
+
+        summary = {
+            "skipped": False,
+            "completed_at": time.time(),
+            "inserted_count": inserted_count,
+            "scanned_timelines": len(raw_timelines),
+        }
+        db.kv_set("system", _BACKFILL_MARKER_KEY, summary)
+        return summary

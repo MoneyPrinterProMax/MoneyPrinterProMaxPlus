@@ -462,3 +462,101 @@ def test_gemini_image_generation_hybrid_i2v_and_5level_cost_ledger(
 
     veo_fast = cost_ledger.compute_veo_cost("veo-3.1-fast-generate-preview", 8.0, "1080p")
     assert veo_fast["cost_usd"] == pytest.approx(0.96)
+
+
+def test_historical_cost_backfill_idempotent_and_skips_manual_uploads(
+    flow_cost_env: tuple[TestClient, Path],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client, _ = flow_cost_env
+    monkeypatch.setattr(
+        config,
+        "app",
+        {
+            **config.app,
+            "gemini_model_name": "gemini-omni-1.2-flash",
+            "gemini_image_model": "gemini-2.5-flash-image",
+            "gemini_veo_model": "",
+        },
+    )
+
+    proj = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={"name": "ASMR Backfill", "template_id": "blank", "resolution": "720p"},
+    ).json()["project"]
+    pid = proj["id"]
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": pid, "name": "Tập cũ", "aspect": "9:16", "resolution": "720p"},
+    ).json()["timeline"]
+    tid = tl["id"]
+
+    sb = client.post(
+        f"/api/studio/timelines/{tid}/flow/storyboard",
+        headers=HEADERS,
+        json={
+            "idea": "Dọn hồ cá",
+            "scene_count": 4,
+            "auto_synthesize_tts": False,
+            "slots": [
+                {"slot_index": i, "title_vi": f"Cảnh {i}", "voiceover_vi": "", "flow_mode": "scene_break"}
+                for i in range(1, 5)
+            ],
+        },
+    )
+    assert sb.status_code == 200, sb.text
+
+    inbox_dir = flow_bridge.flow_inbox_dir(tid, create=True)
+    _make_mp4_bytes(inbox_dir / "S01_take01_gemini_veo.mp4", duration=5.0)
+    _make_mp4_bytes(inbox_dir / "S02_take01_gemini_veo.mp4", duration=4.0)
+    _make_mp4_bytes(inbox_dir / "S02_action_hook_final.mp4", duration=2.0)
+    (inbox_dir / "S03a.png").write_bytes(_png_bytes((40, 80, 120)))
+    (inbox_dir / "S04_take01_gemini_image.png").write_bytes(_png_bytes((90, 50, 140)))
+
+    sync_res = client.post(
+        f"/api/studio/timelines/{tid}/flow/sync",
+        headers=HEADERS,
+        json={"auto_synthesize_tts": False},
+    )
+    assert sync_res.status_code == 200, sync_res.text
+    pre_tl = sync_res.json()["timeline"]
+    assert pre_tl["flow_slots"][1]["selected_file"] == "S02_action_hook_final.mp4"
+    assert "S02_take01_gemini_veo.mp4" in pre_tl["flow_slots"][1]["alternate_takes"]
+    assert pre_tl["cost_summary"]["total_cost_usd"] == 0.0
+
+    res1 = cost_ledger.backfill_historical_costs()
+    assert res1["skipped"] is False
+    assert res1["inserted_count"] == 3
+
+    tl_after = client.get(f"/api/studio/timelines/{tid}", headers=HEADERS).json()["timeline"]
+    assert tl_after["cost_summary"]["total_cost_usd"] == pytest.approx(0.669, abs=1e-4)
+    assert tl_after["cost_summary"]["active_cost_usd"] == pytest.approx(0.389, abs=1e-4)
+    assert tl_after["cost_summary"]["regen_cost_usd"] == pytest.approx(0.28, abs=1e-4)
+    assert tl_after["cost_summary"]["run_count"] == 3
+    assert all(e["pricing_source"] == "rate_estimate" for e in tl_after["cost_summary"]["entries"])
+
+    slots_by_idx = {int(s["slot_index"]): s for s in tl_after["flow_slots"]}
+    assert slots_by_idx[1]["cost_usd"] == pytest.approx(0.35, abs=1e-4)
+    assert slots_by_idx[1]["active_take_cost_usd"] == pytest.approx(0.35, abs=1e-4)
+    assert slots_by_idx[2]["cost_usd"] == pytest.approx(0.28, abs=1e-4)
+    assert slots_by_idx[2]["active_take_cost_usd"] == 0.0
+    assert slots_by_idx[2]["regen_cost_usd"] == pytest.approx(0.28, abs=1e-4)
+    assert slots_by_idx[3]["cost_usd"] == 0.0
+    assert slots_by_idx[4]["cost_usd"] == pytest.approx(0.039, abs=1e-4)
+
+    proj_ledger = client.get(f"/api/studio/projects/{pid}/costs", headers=HEADERS).json()
+    assert proj_ledger["cost_summary"]["total_cost_usd"] == pytest.approx(0.669, abs=1e-4)
+
+    # Idempotent via startup completion marker and via (timeline_id, filename) uniqueness when forced.
+    res2 = cost_ledger.backfill_historical_costs()
+    assert res2["skipped"] is True
+    assert res2["inserted_count"] == 0
+
+    res3 = cost_ledger.backfill_historical_costs(force=True)
+    assert res3["skipped"] is False
+    assert res3["inserted_count"] == 0
+
+    proj_after = client.get(f"/api/studio/projects/{pid}/costs", headers=HEADERS).json()
+    assert proj_after["cost_summary"]["total_cost_usd"] == pytest.approx(0.669, abs=1e-4)

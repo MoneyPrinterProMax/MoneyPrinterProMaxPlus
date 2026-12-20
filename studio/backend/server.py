@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import logging
 import os
 import secrets
 import signal
@@ -440,6 +441,7 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     from app.asgi import get_application
     from app.utils import utils
     from studio.backend import (
+        cost_ledger,
         db_state,
         hw_codec,
         job_runner,
@@ -480,6 +482,12 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     hw_codec.install()
     whisper_http.install()
     provider_registry.install_provider_registry()
+    try:
+        cost_ledger.backfill_historical_costs()
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "Historical cost backfill skipped on error: %s", exc
+        )
 
     dist_dir = (REPO_ROOT / "studio" / "web" / "dist").resolve()
     has_web_dist = (dist_dir / "index.html").is_file()

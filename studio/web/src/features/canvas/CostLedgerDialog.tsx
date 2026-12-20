@@ -52,6 +52,9 @@ export function formatCostUsageLabel(entry: CostRunEntry): string {
   } else if (entry.media_kind === "image") {
     parts.push("1 ảnh");
   }
+  if (entry.pricing_source === "rate_estimate") {
+    parts.push("Ước tính");
+  }
   return parts.join(" · ");
 }
 

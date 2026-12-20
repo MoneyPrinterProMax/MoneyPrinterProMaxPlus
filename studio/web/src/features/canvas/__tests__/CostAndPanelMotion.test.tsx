@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../../shared/api";
-import { CostLedgerDialog } from "../CostLedgerDialog";
+import { CostLedgerDialog, formatCostUsageLabel } from "../CostLedgerDialog";
 import { FlowNodeCanvas } from "../FlowNodeCanvas";
 
 function makeBaseTimeline(): api.TimelineSequence {
@@ -293,5 +293,39 @@ describe("FlowNodeCanvas panel_motion and CostLedgerDialog", () => {
       HTMLDialogElement.prototype.showModal = origShowModal;
       HTMLDialogElement.prototype.close = origClose;
     }
+  });
+
+  it("formats rate_estimate entries with Ước tính suffix and omits it for usage_tokens", () => {
+    const baseEntry: api.CostRunEntry = {
+      id: "cost_est",
+      project_id: "proj_1",
+      timeline_id: "tl_1",
+      timeline_name: "Tập 1",
+      slot_index: 1,
+      slot_title: "Hồi 1",
+      filename: "S01_take01_gemini_veo.mp4",
+      media_kind: "video",
+      generator_id: "gemini_veo",
+      model_id: "gemini-omni-1.2-flash",
+      input_tokens: 0,
+      output_tokens: 0,
+      video_tokens: 0,
+      thought_tokens: 0,
+      duration_sec: 8,
+      cost_usd: 0.56,
+      pricing_source: "rate_estimate",
+      created_at: 1_760_000_100,
+      is_active_take: true,
+      slot_deleted: false,
+    };
+
+    expect(formatCostUsageLabel(baseEntry)).toBe("gemini-omni-1.2-flash · 8s · Ước tính");
+    expect(
+      formatCostUsageLabel({
+        ...baseEntry,
+        video_tokens: 28960,
+        pricing_source: "usage_tokens",
+      }),
+    ).toBe("gemini-omni-1.2-flash · 28,960 vid tok");
   });
 });
