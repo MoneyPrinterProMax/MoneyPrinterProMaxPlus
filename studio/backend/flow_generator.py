@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import mimetypes
 import threading
 import time
@@ -11,11 +12,19 @@ from pathlib import Path
 from typing import Any
 
 import requests
+from PIL import Image, UnidentifiedImageError
 
 from app.config import config
 from app.models.schema import VideoAspect
 from app.services import material as material_service
-from studio.backend import flow_bridge, project_store, provider_registry, r2_storage, timeline_store
+from studio.backend import (
+    cost_ledger,
+    flow_bridge,
+    project_store,
+    provider_registry,
+    r2_storage,
+    timeline_store,
+)
 from studio.backend.errors import StudioHttpError
 
 _JOBS_LOCK = threading.Lock()
@@ -29,6 +38,14 @@ FLOW_GENERATOR_SPECS: tuple[dict[str, Any], ...] = (
         "supports_start_frame": True,
         "settings_section": "",
         "hint_vi": "Hiện nút Copy Prompt và Upload file trên từng Node cảnh",
+    },
+    {
+        "id": "gemini_image",
+        "label": "Gemini Image (Khóa nhân vật)",
+        "requires_key": True,
+        "supports_start_frame": True,
+        "settings_section": "llm",
+        "hint_vi": "Sinh đồng loạt ảnh khóa nhân vật từ @Nguyên liệu (Manhwa / Storyboard)",
     },
     {
         "id": "gemini_veo",
@@ -84,7 +101,7 @@ def _is_generator_configured(generator_id: str) -> bool:
     gid = generator_id.strip().lower()
     if gid == "manual":
         return True
-    if gid == "gemini_veo":
+    if gid in {"gemini_veo", "gemini_image"}:
         return bool(str(config.app.get("gemini_api_key") or "").strip())
     if gid == "wavespeed":
         return _has_list_key("wavespeed_api_keys")
@@ -211,6 +228,25 @@ def _find_asset_path_across_ingredients(
     return None
 
 
+def _resolve_chained_prev_end_frame(
+    tl: dict[str, Any], slot: dict[str, Any], inbox_dir: Path, execution_mode: str
+) -> Path | None:
+    sidx = int(slot["slot_index"])
+    if execution_mode == "chained" and sidx > 1 and slot.get("flow_mode") != "scene_break":
+        prev_end = (inbox_dir / "end_frames" / f"S{sidx - 1:02d}_end_frame.png").resolve()
+        if not prev_end.is_file() and r2_storage.is_r2_enabled():
+            try:
+                prev_key = r2_storage.build_r2_key(
+                    "timeline", str(tl.get("id") or ""), prev_end.name, bucket="end_frames"
+                )
+                r2_storage.download_to_path(prev_key, prev_end)
+            except StudioHttpError:
+                pass
+        if prev_end.is_file() and prev_end.stat().st_size > 0:
+            return prev_end
+    return None
+
+
 def _resolve_slot_start_image(
     tl: dict[str, Any],
     slot: dict[str, Any],
@@ -224,17 +260,30 @@ def _resolve_slot_start_image(
     if explicit_start:
         return explicit_start
 
-    sidx = int(slot["slot_index"])
-    if execution_mode == "chained" and sidx > 1 and slot.get("flow_mode") != "scene_break":
-        prev_end = (inbox_dir / "end_frames" / f"S{sidx - 1:02d}_end_frame.png").resolve()
-        if not prev_end.is_file() and r2_storage.is_r2_enabled():
-            try:
-                prev_key = r2_storage.build_r2_key("timeline", str(tl.get("id") or ""), prev_end.name, bucket="end_frames")
-                r2_storage.download_to_path(prev_key, prev_end)
-            except StudioHttpError:
-                pass
-        if prev_end.is_file() and prev_end.stat().st_size > 0:
-            return prev_end
+    # Hybrid Panel -> Video I2V upgrade: use an existing image panel take on this slot as 0% start frame.
+    sel = str(slot.get("selected_file") or "").strip()
+    if (
+        sel
+        and project_store._SAFE_FILENAME_RE.match(sel)
+        and Path(sel).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+    ):
+        inbox_root = inbox_dir.resolve()
+        panel_path = (inbox_root / sel).resolve()
+        if panel_path.is_relative_to(inbox_root):
+            if not panel_path.is_file() and r2_storage.is_r2_enabled():
+                try:
+                    p_key = r2_storage.build_r2_key(
+                        "timeline", str(tl.get("id") or ""), sel, bucket="inbox"
+                    )
+                    r2_storage.download_to_path(p_key, panel_path)
+                except StudioHttpError:
+                    pass
+            if panel_path.is_file() and panel_path.stat().st_size > 0:
+                return panel_path
+
+    prev_end = _resolve_chained_prev_end_frame(tl, slot, inbox_dir, execution_mode)
+    if prev_end:
+        return prev_end
 
     for iid in candidate_ing_ids:
         ing = next((i for i in all_ing if i["id"] == iid), None)
@@ -312,6 +361,9 @@ def _resolve_slot_reference_images(
                 "id": iid,
                 "tag": str(ing.get("tag") or "").strip(),
                 "name": str(ing.get("name") or "").strip(),
+                "kind": str(ing.get("kind") or "").strip(),
+                "facts": [str(f).strip() for f in (ing.get("facts") or []) if str(f).strip()][:4],
+                "anchor_prompt": str(ing.get("anchor_prompt") or "").strip()[:300],
                 "path": asset_path,
             }
         )
@@ -399,12 +451,13 @@ def _run_gemini_omni_interaction(
     prompt: str,
     duration_sec: int,
     aspect: str,
+    resolution: str = "720p",
     start_image: Path | None,
     end_image: Path | None,
     reference_images: list[dict[str, Any]] | None = None,
     dest_path: Path,
     cancel_event: threading.Event,
-) -> None:
+) -> dict[str, Any]:
     has_start = bool(start_image and start_image.is_file())
     has_distinct_end = bool(
         end_image
@@ -537,6 +590,162 @@ def _run_gemini_omni_interaction(
         raise StudioHttpError(502, f"Gemini Omni ({model_id}) không trả về video", "EMPTY_GENERATED_VIDEO")
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     dest_path.write_bytes(video_bytes)
+    return cost_ledger.compute_gemini_omni_cost(interaction, model_id, omni_dur, resolution)
+
+
+def _run_gemini_image(
+    *,
+    tl: dict[str, Any],
+    slot: dict[str, Any],
+    prompt: str,
+    aspect: str,
+    start_image: Path | None,
+    dest_path: Path,
+    cancel_event: threading.Event,
+) -> dict[str, Any]:
+    from google import genai
+    from google.genai import types
+
+    if cancel_event.is_set():
+        raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+
+    api_key = str(config.app.get("gemini_api_key") or "").strip()
+    if not api_key:
+        raise StudioHttpError(400, "Thiếu gemini_api_key để chạy Gemini Image", "GENERATOR_KEY_MISSING")
+
+    clean_aspect = aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16"
+    proj_list = project_store.list_projects_payload().get("projects") or []
+    proj = next((p for p in proj_list if p.get("id") == tl.get("project_id")), {})
+    visual_style = str(proj.get("visual_style_prompt") or "").strip()[:600]
+    flow_inst = str(proj.get("flow_instructions") or "").strip()[:1000]
+
+    has_start = bool(start_image and start_image.is_file())
+    refs = _resolve_slot_reference_images(
+        tl,
+        slot,
+        exclude_paths=[start_image] if has_start and start_image else (),
+        max_refs=4,
+    )
+
+    contents: list[Any] = []
+    prompt_lines: list[str] = []
+    img_idx = 1
+    if has_start and start_image is not None:
+        start_mime = mimetypes.guess_type(str(start_image))[0] or "image/png"
+        contents.append(types.Part.from_bytes(data=start_image.read_bytes(), mime_type=start_mime))
+        prompt_lines.append(
+            f"Image {img_idx} is a scene composition and lighting continuity reference from the previous frame."
+        )
+        img_idx += 1
+
+    if refs:
+        ref_descs: list[str] = []
+        for item in refs:
+            ref_path = item["path"]
+            ref_mime = mimetypes.guess_type(str(ref_path))[0] or "image/png"
+            contents.append(types.Part.from_bytes(data=ref_path.read_bytes(), mime_type=ref_mime))
+            desc = f"Image {img_idx} is @{item['tag']}"
+            if item.get("name") and item["name"] != item["tag"]:
+                desc += f" ({item['name']})"
+            if item.get("facts"):
+                desc += f" [{'; '.join(item['facts'])}]"
+            elif item.get("anchor_prompt"):
+                desc += f" [{item['anchor_prompt'][:120]}]"
+            ref_descs.append(desc)
+            img_idx += 1
+        prompt_lines.append(
+            "Character & location reference sheets: "
+            + ", ".join(ref_descs)
+            + ". Strictly lock the exact facial features, eye color, hairstyle, outfit, and proportions from these @tag sheets, "
+            "and compose ONE brand-new full-bleed single-panel scene instead of copying turnaround grids or white borders."
+        )
+
+    if visual_style:
+        prompt_lines.append(f"Visual style: {visual_style}")
+    if flow_inst:
+        prompt_lines.append(f"Project instructions: {flow_inst}")
+    prompt_lines.append(f"Scene direction ({clean_aspect}): {prompt}")
+    prompt_lines.append(
+        f"Hard rules: full-bleed {clean_aspect} single panel edge-to-edge, zero speech bubbles, zero dialogue boxes, "
+        "no text overlay, no captions, no subtitles, no logos, no watermarks."
+    )
+    contents.append("\n".join(prompt_lines))
+
+    configured_model = str(config.app.get("gemini_image_model") or "").strip()
+    candidates = [
+        m for m in dict.fromkeys((configured_model, "gemini-2.5-flash-image", "gemini-3.1-flash-image")) if m
+    ]
+    client = genai.Client(api_key=api_key)
+    gen_config = types.GenerateContentConfig(
+        response_modalities=["IMAGE"],
+        image_config=types.ImageConfig(aspect_ratio=clean_aspect),
+    )
+
+    response = None
+    used_model = candidates[0]
+    for idx, model_id in enumerate(candidates):
+        if cancel_event.is_set():
+            raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+        used_model = model_id
+        try:
+            response = client.models.generate_content(
+                model=model_id,
+                contents=contents,
+                config=gen_config,
+            )
+            break
+        except Exception as exc:
+            msg_lower = str(exc).lower()
+            if "429" in msg_lower or "resource_exhausted" in msg_lower or "quota" in msg_lower:
+                raise StudioHttpError(
+                    429,
+                    "Hết hạn mức Gemini Image API, vui lòng thử lại sau",
+                    "GEMINI_QUOTA_EXCEEDED",
+                ) from None
+            is_missing = "404" in msg_lower or "not_found" in msg_lower or "not found" in msg_lower
+            if is_missing and idx + 1 < len(candidates):
+                continue
+            raise StudioHttpError(502, "Không thể tạo ảnh từ Gemini API", "GEMINI_IMAGE_FAILED") from None
+
+    if cancel_event.is_set():
+        raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+
+    img_bytes = b""
+    for cand in getattr(response, "candidates", None) or []:
+        content = getattr(cand, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            inline = getattr(part, "inline_data", None)
+            raw_data = getattr(inline, "data", None) if inline else None
+            if not raw_data:
+                continue
+            decoded = base64.b64decode(raw_data) if isinstance(raw_data, str) else bytes(raw_data)
+            if decoded:
+                img_bytes = decoded
+                break
+        if img_bytes:
+            break
+
+    if not img_bytes:
+        raise StudioHttpError(502, "Gemini không trả về ảnh cảnh", "EMPTY_GENERATED_IMAGE")
+    if len(img_bytes) > project_store.MAX_REF_ASSET_BYTES:
+        raise StudioHttpError(502, "Ảnh sinh từ Gemini vượt giới hạn 20 MB", "INVALID_GENERATED_IMAGE")
+
+    try:
+        with Image.open(io.BytesIO(img_bytes)) as verified:
+            verified.verify()
+        with Image.open(io.BytesIO(img_bytes)) as opened:
+            w, h = opened.size
+            if w < 64 or h < 64:
+                raise StudioHttpError(502, "Ảnh sinh từ Gemini không hợp lệ", "INVALID_GENERATED_IMAGE")
+            out_img = opened.convert("RGBA") if "A" in opened.getbands() else opened.convert("RGB")
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            out_img.save(dest_path, format="PNG")
+    except StudioHttpError:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise StudioHttpError(502, "Ảnh sinh từ Gemini bị hỏng", "INVALID_GENERATED_IMAGE") from exc
+
+    return cost_ledger.compute_gemini_image_cost(response, used_model)
 
 
 def _run_gemini_veo(
@@ -551,7 +760,7 @@ def _run_gemini_veo(
     prefer_reference_images: bool = False,
     dest_path: Path,
     cancel_event: threading.Event,
-) -> None:
+) -> dict[str, Any]:
     from google import genai
     from google.genai import types
 
@@ -562,20 +771,20 @@ def _run_gemini_veo(
     client = genai.Client(api_key=api_key)
     model_id = _resolve_gemini_video_model()
     if "veo" not in model_id.lower():
-        _run_gemini_omni_interaction(
+        return _run_gemini_omni_interaction(
             client=client,
             api_key=api_key,
             model_id=model_id,
             prompt=prompt,
             duration_sec=duration_sec,
             aspect=aspect,
+            resolution=resolution,
             start_image=start_image,
             end_image=end_image,
             reference_images=reference_images,
             dest_path=dest_path,
             cancel_event=cancel_event,
         )
-        return
 
     veo_aspect = aspect if aspect in {"16:9", "9:16"} else "16:9"
     has_start = bool(start_image and start_image.is_file())
@@ -663,6 +872,7 @@ def _run_gemini_veo(
         raise StudioHttpError(502, "Tệp video Veo bị rỗng", "EMPTY_GENERATED_VIDEO")
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     dest_path.write_bytes(video_bytes)
+    return cost_ledger.compute_veo_cost(model_id, float(cfg_kwargs["duration_seconds"]), resolution)
 
 
 def _run_material_adapter(
@@ -673,7 +883,7 @@ def _run_material_adapter(
     duration_sec: int,
     aspect: str,
     dest_path: Path,
-) -> None:
+) -> dict[str, Any] | None:
     aspect_enum = _aspect_enum(aspect)
     search_term = prompt if generator_id != "pexels" else flow_bridge.fold_vi_ascii(title_vi or prompt[:60])
 
@@ -695,6 +905,7 @@ def _run_material_adapter(
     if not items or not getattr(items[0], "url", ""):
         raise StudioHttpError(502, f"Nguồn {generator_id} không trả về clip nào", "EMPTY_GENERATED_VIDEO")
     _download_url_to_file(items[0].url, dest_path)
+    return cost_ledger.compute_material_adapter_cost(generator_id, duration_sec)
 
 
 def _generate_one_slot_clip(
@@ -719,9 +930,14 @@ def _generate_one_slot_clip(
         timeline_store._write_timeline_locked(timeline_id, tl)
 
     inbox_dir = flow_bridge.flow_inbox_dir(timeline_id, create=True)
-    start_img = _resolve_slot_start_image(tl, slot, inbox_dir, execution_mode)
+    all_ing, candidate_ing_ids = _candidate_ingredient_ids(tl, slot)
+    if generator_id == "gemini_image":
+        start_img = _find_asset_path_across_ingredients(
+            all_ing, str(slot.get("start_asset_id") or ""), candidate_ing_ids
+        ) or _resolve_chained_prev_end_frame(tl, slot, inbox_dir, execution_mode)
+    else:
+        start_img = _resolve_slot_start_image(tl, slot, inbox_dir, execution_mode)
     end_img = _resolve_slot_end_image(tl, slot)
-    all_ing, _ = _candidate_ingredient_ids(tl, slot)
     represented_ing_ids = {
         iid
         for iid in (
@@ -749,18 +965,31 @@ def _generate_one_slot_clip(
     all_ing_refs = _resolve_slot_reference_images(tl, slot, max_refs=3) if is_veo3_ingredients else []
     use_multi_refs = is_veo3_ingredients and len(all_ing_refs) >= 2
     if (
-        start_img
+        generator_id != "gemini_image"
+        and start_img
         and not use_multi_refs
         and execution_mode == "chained"
         and "continue seamlessly" not in prompt.lower()
     ):
         prompt = f"Continue seamlessly from the reference start frame. {prompt}"
     dur_sec = max(4, int(slot.get("recommended_flow_seconds") or 5))
-    dest_path = flow_bridge.reserve_slot_take_path(inbox_dir, slot_index, generator_id, ".mp4")
+    ext = ".png" if generator_id == "gemini_image" else ".mp4"
+    dest_path = flow_bridge.reserve_slot_take_path(inbox_dir, slot_index, generator_id, ext)
 
     try:
-        if generator_id.startswith("custom_video_"):
-            provider_registry.run_custom_video_provider(
+        cost_meta: dict[str, Any] | None = None
+        if generator_id == "gemini_image":
+            cost_meta = _run_gemini_image(
+                tl=tl,
+                slot=slot,
+                prompt=prompt,
+                aspect=tl["aspect"],
+                start_image=start_img,
+                dest_path=dest_path,
+                cancel_event=cancel_event,
+            )
+        elif generator_id.startswith("custom_video_"):
+            cost_meta = provider_registry.run_custom_video_provider(
                 generator_id,
                 prompt=prompt,
                 duration_sec=dur_sec,
@@ -771,7 +1000,7 @@ def _generate_one_slot_clip(
                 cancel_event=cancel_event,
             )
         elif generator_id == "gemini_veo":
-            _run_gemini_veo(
+            cost_meta = _run_gemini_veo(
                 prompt=prompt,
                 duration_sec=dur_sec,
                 aspect=tl["aspect"],
@@ -784,13 +1013,25 @@ def _generate_one_slot_clip(
                 cancel_event=cancel_event,
             )
         else:
-            _run_material_adapter(
+            cost_meta = _run_material_adapter(
                 generator_id=generator_id,
                 prompt=prompt,
                 title_vi=str(slot.get("title_vi") or ""),
                 duration_sec=dur_sec,
                 aspect=tl["aspect"],
                 dest_path=dest_path,
+            )
+
+        if isinstance(cost_meta, dict) and dest_path.is_file() and dest_path.stat().st_size > 0:
+            cost_ledger.record_generation_cost(
+                project_id=str(tl.get("project_id") or ""),
+                timeline_id=timeline_id,
+                timeline_name=str(tl.get("name") or ""),
+                slot_index=slot_index,
+                slot_title=str(slot.get("title_vi") or f"Cảnh {slot_index}"),
+                filename=dest_path.name,
+                generator_id=generator_id,
+                **cost_meta,
             )
 
         if r2_storage.is_r2_enabled() and dest_path.is_file():

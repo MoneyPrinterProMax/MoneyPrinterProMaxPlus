@@ -268,3 +268,111 @@ dialog.studio-dialog::backdrop {
   background: rgba(9, 11, 15, 0.65);
   backdrop-filter: blur(2px);
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes flow-motion-zoom-in {
+    from {
+      transform: scale(1);
+    }
+    to {
+      transform: scale(1.13);
+    }
+  }
+
+  @keyframes flow-motion-zoom-out {
+    from {
+      transform: scale(1.14);
+    }
+    to {
+      transform: scale(1);
+    }
+  }
+
+  @keyframes flow-motion-pan-up {
+    from {
+      transform: scale(1.12) translateY(4%);
+    }
+    to {
+      transform: scale(1.12) translateY(-4%);
+    }
+  }
+
+  @keyframes flow-motion-pan-down {
+    from {
+      transform: scale(1.12) translateY(-4%);
+    }
+    to {
+      transform: scale(1.12) translateY(4%);
+    }
+  }
+
+  @keyframes flow-motion-pan-left {
+    from {
+      transform: scale(1.12) translateX(4%);
+    }
+    to {
+      transform: scale(1.12) translateX(-4%);
+    }
+  }
+
+  @keyframes flow-motion-pan-right {
+    from {
+      transform: scale(1.12) translateX(-4%);
+    }
+    to {
+      transform: scale(1.12) translateX(4%);
+    }
+  }
+
+  @keyframes flow-motion-shake {
+    0% {
+      transform: scale(1.16) translate(0, 0);
+    }
+    4% {
+      transform: scale(1.14) translate(-2.5%, 1.8%);
+    }
+    8% {
+      transform: scale(1.13) translate(2.2%, -1.6%);
+    }
+    12% {
+      transform: scale(1.12) translate(-1.5%, -1.1%);
+    }
+    16% {
+      transform: scale(1.11) translate(1.0%, 0.9%);
+    }
+    22% {
+      transform: scale(1.11) translate(-0.4%, 0.4%);
+    }
+    100% {
+      transform: scale(1.15) translate(0, 0);
+    }
+  }
+
+  .flow-preview-zoom_in {
+    animation: flow-motion-zoom-in var(--flow-motion-dur, 4s) linear forwards;
+  }
+
+  .flow-preview-zoom_out {
+    animation: flow-motion-zoom-out var(--flow-motion-dur, 4s) linear forwards;
+  }
+
+  .flow-preview-pan_up {
+    animation: flow-motion-pan-up var(--flow-motion-dur, 4s) linear forwards;
+  }
+
+  .flow-preview-pan_down {
+    animation: flow-motion-pan-down var(--flow-motion-dur, 4s) linear forwards;
+  }
+
+  .flow-preview-pan_left {
+    animation: flow-motion-pan-left var(--flow-motion-dur, 4s) linear forwards;
+  }
+
+  .flow-preview-pan_right {
+    animation: flow-motion-pan-right var(--flow-motion-dur, 4s) linear forwards;
+  }
+
+  .flow-preview-shake {
+    animation: flow-motion-shake var(--flow-motion-dur, 4s) linear forwards;
+  }
+}

@@ -18,6 +18,7 @@ import {
   type FlowExecutionMode,
   type FlowGeneratorId,
   type FlowGeneratorInfo,
+  formatUsd,
   patchProject,
   type StudioIngredient,
   type StudioProject,
@@ -62,6 +63,7 @@ type FlowSettingsSidebarProps = {
   onProjectUpdated?: () => void;
   onUploadThumbnail?: (file: File) => Promise<void> | void;
   onPreviewThumbnail?: (url: string) => void;
+  onOpenCostLedger?: () => void;
   onCollapse?: () => void;
 };
 
@@ -96,6 +98,7 @@ export function FlowSettingsSidebar({
   onProjectUpdated,
   onUploadThumbnail,
   onPreviewThumbnail,
+  onOpenCostLedger,
   onCollapse,
 }: FlowSettingsSidebarProps) {
   const [copiedInstructions, setCopiedInstructions] = useState(false);
@@ -141,6 +144,11 @@ export function FlowSettingsSidebar({
       ? generators
       : [
           { id: "manual" as FlowGeneratorId, label: "Thủ công Google Flow", configured: true },
+          {
+            id: "gemini_image" as FlowGeneratorId,
+            label: "Gemini Image (Khóa nhân vật)",
+            configured: false,
+          },
           { id: "gemini_veo" as FlowGeneratorId, label: "Gemini Veo API", configured: false },
           { id: "wavespeed" as FlowGeneratorId, label: "WaveSpeed AI", configured: false },
         ];
@@ -329,7 +337,7 @@ export function FlowSettingsSidebar({
                 disabled={slots.length === 0 || !generatorHasKey}
                 title={
                   generatorHasKey
-                    ? "Tự sinh video cho các cảnh còn thiếu"
+                    ? "Tự sinh cảnh còn thiếu"
                     : "Nguồn này chưa nhập API key trong Cài đặt"
                 }
                 iconLeft={<Play className="size-3.5" />}
@@ -408,6 +416,22 @@ export function FlowSettingsSidebar({
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="text-muted-foreground">Trạng thái</span>
               <AppBadge size="sm" variant={publishStatusVariant} label={publishStatusLabel} />
+            </div>
+          )}
+
+          {onOpenCostLedger && (
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-muted-foreground">Chi phí AI</span>
+              <button
+                type="button"
+                onClick={onOpenCostLedger}
+                className="ui-transition inline-flex items-center gap-1 rounded-[6px] border border-border bg-muted px-2 py-0.5 font-mono text-xs font-semibold text-foreground tabular-nums hover:border-primary hover:text-primary"
+              >
+                <span>{formatUsd(timeline.cost_summary?.total_cost_usd)}</span>
+                {(timeline.cost_summary?.run_count ?? 0) > 0 && (
+                  <span className="font-sans text-[10px] font-medium text-primary">Xem</span>
+                )}
+              </button>
             </div>
           )}
 

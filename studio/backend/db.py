@@ -205,6 +205,29 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS generation_costs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL DEFAULT '',
+    timeline_id TEXT NOT NULL DEFAULT '',
+    timeline_name TEXT NOT NULL DEFAULT '',
+    slot_index INTEGER NOT NULL DEFAULT 0,
+    slot_title TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL DEFAULT '',
+    media_kind TEXT NOT NULL DEFAULT 'video',
+    generator_id TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    video_tokens INTEGER NOT NULL DEFAULT 0,
+    thought_tokens INTEGER NOT NULL DEFAULT 0,
+    duration_sec REAL NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    pricing_source TEXT NOT NULL DEFAULT 'usage_tokens',
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gen_costs_project ON generation_costs(project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_gen_costs_timeline ON generation_costs(timeline_id, slot_index, created_at DESC);
 """
 
 _DB_LOCK = threading.RLock()

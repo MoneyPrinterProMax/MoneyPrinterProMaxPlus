@@ -21,7 +21,7 @@ from PIL import Image, ImageEnhance, ImageOps, UnidentifiedImageError
 
 from app import paths
 from app.utils import utils
-from studio.backend import db
+from studio.backend import cost_ledger, db
 from studio.backend.errors import StudioHttpError
 
 VALID_INGREDIENT_KINDS = frozenset({"character", "location", "product", "footage", "audio"})
@@ -30,7 +30,15 @@ VALID_YOUTUBE_PRIVACY = frozenset({"private", "unlisted", "public"})
 VALID_FACEBOOK_MODES = frozenset({"auto", "reels", "video"})
 VALID_RESOLUTIONS = frozenset({"720p", "1080p", "4k"})
 VALID_FLOW_GENERATORS = frozenset(
-    {"manual", "gemini_veo", "wavespeed", "volcengine_seedance", "metaso_minimax", "pexels"}
+    {
+        "manual",
+        "gemini_image",
+        "gemini_veo",
+        "wavespeed",
+        "volcengine_seedance",
+        "metaso_minimax",
+        "pexels",
+    }
 )
 VALID_EXECUTION_MODES = frozenset({"parallel", "chained"})
 
@@ -1033,9 +1041,15 @@ def list_projects_payload() -> dict[str, Any]:
             store["projects"].values(),
             key=lambda p: (0 if p["id"] == "default" else 1, -p["updated_at"]),
         )
+        cost_map = cost_ledger.summarize_projects_costs()
+        projects_out = []
+        for proj in ordered:
+            item = copy.deepcopy(proj)
+            item["cost_summary"] = cost_map.get(proj["id"], cost_ledger.empty_cost_summary())
+            projects_out.append(item)
         return {
             "active_project_id": store["active_project_id"],
-            "projects": copy.deepcopy(ordered),
+            "projects": projects_out,
             "templates": [copy.deepcopy(t) for t in PROJECT_TEMPLATES.values()],
             "task_counts": task_counts,
         }
@@ -1227,6 +1241,7 @@ def delete_project(project_id: str) -> dict[str, Any]:
         r2_storage.delete_entity_objects("ingredient", iid)
     for target_dir in dirs_to_remove:
         shutil.rmtree(target_dir, ignore_errors=True)
+    cost_ledger.delete_project_costs(pid)
     return {"deleted_id": pid, "active_project_id": active_id}
 
 

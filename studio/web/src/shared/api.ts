@@ -898,6 +898,7 @@ export interface ProjectTemplate {
 export type TimelineResolution = "720p" | "1080p" | "4k";
 export type FlowGeneratorId =
   | "manual"
+  | "gemini_image"
   | "gemini_veo"
   | "wavespeed"
   | "volcengine_seedance"
@@ -905,6 +906,71 @@ export type FlowGeneratorId =
   | "pexels"
   | (string & {});
 export type FlowExecutionMode = "parallel" | "chained";
+
+export interface CostRunEntry {
+  id: string;
+  project_id: string;
+  timeline_id: string;
+  timeline_name: string;
+  slot_index: number;
+  slot_title: string;
+  filename: string;
+  media_kind: "image" | "video";
+  generator_id: string;
+  model_id: string;
+  input_tokens: number;
+  output_tokens: number;
+  video_tokens: number;
+  thought_tokens: number;
+  duration_sec: number;
+  cost_usd: number;
+  pricing_source: string;
+  created_at: number;
+  is_active_take: boolean;
+  slot_deleted: boolean;
+}
+
+export interface CostSummary {
+  total_cost_usd: number;
+  active_cost_usd: number;
+  regen_cost_usd: number;
+  image_cost_usd: number;
+  video_cost_usd: number;
+  run_count: number;
+  regen_count: number;
+  image_count: number;
+  video_count: number;
+  entries?: CostRunEntry[];
+}
+
+export interface ProjectCostTimelineRow {
+  timeline_id: string;
+  timeline_name: string;
+  is_deleted: boolean;
+  total_cost_usd: number;
+  active_cost_usd: number;
+  regen_cost_usd: number;
+  image_cost_usd: number;
+  video_cost_usd: number;
+  run_count: number;
+  regen_count: number;
+  last_run_at: number;
+}
+
+export interface ProjectCostLedgerResponse {
+  project_id: string;
+  cost_summary: CostSummary;
+  by_timeline: ProjectCostTimelineRow[];
+  entries: CostRunEntry[];
+}
+
+export function formatUsd(value?: number | null): string {
+  const n = Number(value ?? 0);
+  if (!Number.isFinite(n) || n <= 0) return "$0.00";
+  if (n < 0.01) return `$${n.toFixed(4)}`;
+  if (n < 1) return `$${n.toFixed(3)}`;
+  return `$${n.toFixed(2)}`;
+}
 
 export interface FlowGeneratorInfo {
   id: FlowGeneratorId;
@@ -930,9 +996,15 @@ export interface StudioProject {
   default_execution_mode?: FlowExecutionMode;
   pinned_ingredient_ids: string[];
   social_defaults: ProjectSocialDefaults;
+  cost_summary?: CostSummary;
   created_at: number;
   updated_at: number;
 }
+
+export const fetchProjectCostLedger = (projectId: string, limit = 200) =>
+  apiRequest<ProjectCostLedgerResponse>(
+    `/api/studio/projects/${encodeURIComponent(projectId)}/costs?limit=${limit}`,
+  );
 
 export interface ProjectsListResponse {
   active_project_id: string;
@@ -1270,6 +1342,7 @@ export type TimelineMotion =
   | "pan_left"
   | "pan_right"
   | "shake";
+export type SlotPanelMotion = "" | "auto" | TimelineMotion;
 export type TimelineTransition = "none" | "xfade";
 export type ClipSourceType =
   | "local_material"
@@ -1293,7 +1366,7 @@ export interface TimelineFlowSlot {
   veo_prompt_en: string;
   flow_mode: FlowMode;
   camera_motion: string;
-  panel_motion?: string;
+  panel_motion?: SlotPanelMotion;
   clip_volume?: number | null;
   hard_cut_parts?: boolean;
   anchor_ingredient_id: string;
@@ -1317,6 +1390,10 @@ export interface TimelineFlowSlot {
   audio_url?: string;
   node_x?: number | null;
   node_y?: number | null;
+  cost_usd?: number;
+  active_take_cost_usd?: number;
+  regen_cost_usd?: number;
+  generation_runs?: CostRunEntry[];
 }
 
 export interface TimelineFlowChatMessage {
@@ -1531,6 +1608,7 @@ export interface TimelineSequence {
   exported_size_bytes?: number;
   exported_duration_sec?: number;
   continuity?: ContinuityAuditReport;
+  cost_summary?: CostSummary;
   created_at: number;
   updated_at: number;
 }
@@ -1562,6 +1640,7 @@ export interface TimelineSummary {
   exported_at?: number;
   exported_size_bytes?: number;
   exported_duration_sec?: number;
+  cost_summary?: CostSummary;
   created_at: number;
   updated_at: number;
 }

@@ -2,7 +2,7 @@ import { Plus, Search, Settings } from "lucide-react";
 import { useMemo, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
-import type { StudioProject, TimelineSummary } from "../../shared/api";
+import { formatUsd, type StudioProject, type TimelineSummary } from "../../shared/api";
 
 interface ProjectHubPageProps {
   projects: StudioProject[];
@@ -96,6 +96,9 @@ export function ProjectHubPage({
               `~${duration}s`,
               `${flowCount} video`,
               ...(renderCount > 0 ? [`${renderCount} đã xuất`] : []),
+              ...(proj.cost_summary && proj.cost_summary.total_cost_usd > 0
+                ? [formatUsd(proj.cost_summary.total_cost_usd)]
+                : []),
             ];
 
             return (

@@ -69,6 +69,8 @@ export function CustomProvidersForm({
   const [jobIdExpr, setJobIdExpr] = useState("id || task_id || data.id");
   const [statusExpr, setStatusExpr] = useState("status || data.status");
   const [videoUrlExpr, setVideoUrlExpr] = useState("output.video_url || video_url || data.url");
+  const [costExpr, setCostExpr] = useState("");
+  const [costPerSecUsd, setCostPerSecUsd] = useState("");
   const [doneValues, setDoneValues] = useState("completed, succeeded, done, success");
   const [errorValues, setErrorValues] = useState("failed, error, canceled");
   const [apiKey, setApiKey] = useState("");
@@ -99,6 +101,8 @@ export function CustomProvidersForm({
     setJobIdExpr("id || task_id || data.id");
     setStatusExpr("status || data.status");
     setVideoUrlExpr("output.video_url || video_url || data.url");
+    setCostExpr("");
+    setCostPerSecUsd("");
     setDoneValues("completed, succeeded, done, success");
     setErrorValues("failed, error, canceled");
     setApiKey("");
@@ -128,6 +132,9 @@ export function CustomProvidersForm({
     setJobIdExpr(String(cfg.job_id_expr ?? "id || task_id"));
     setStatusExpr(String(cfg.status_expr ?? "status"));
     setVideoUrlExpr(String(cfg.video_url_expr ?? "output.video_url"));
+    setCostExpr(String(cfg.cost_expr ?? ""));
+    const rawRate = Number(cfg.cost_per_sec_usd ?? 0);
+    setCostPerSecUsd(Number.isFinite(rawRate) && rawRate > 0 ? String(rawRate) : "");
     const dv = Array.isArray(cfg.success_statuses) ? cfg.success_statuses.join(", ") : "";
     const ev = Array.isArray(cfg.failure_statuses) ? cfg.failure_statuses.join(", ") : "";
     setDoneValues(dv || "completed, succeeded, done, success");
@@ -170,6 +177,7 @@ export function CustomProvidersForm({
         voices: voices.length ? voices : ["alloy"],
       };
     }
+    const parsedPerSec = Number(costPerSecUsd);
     return {
       submit_url: submitUrl.trim(),
       poll_url_template: pollUrlTemplate.trim(),
@@ -177,6 +185,8 @@ export function CustomProvidersForm({
       job_id_expr: jobIdExpr.trim(),
       status_expr: statusExpr.trim(),
       video_url_expr: videoUrlExpr.trim(),
+      cost_expr: costExpr.trim(),
+      cost_per_sec_usd: Number.isFinite(parsedPerSec) && parsedPerSec > 0 ? parsedPerSec : 0,
       success_statuses: splitList(doneValues),
       failure_statuses: splitList(errorValues),
       requires_api_key: false,
@@ -410,6 +420,21 @@ export function CustomProvidersForm({
                     value={errorValues}
                     onChange={setErrorValues}
                     placeholder="failed, error"
+                  />
+                  <AppInput
+                    label="Đường dẫn chi phí"
+                    value={costExpr}
+                    onChange={setCostExpr}
+                    placeholder="usage.cost (tùy chọn)"
+                  />
+                  <AppInput
+                    type="number"
+                    step={0.001}
+                    min={0}
+                    label="Đơn giá ($/giây)"
+                    value={costPerSecUsd}
+                    onChange={setCostPerSecUsd}
+                    placeholder="0.05"
                   />
                 </div>
               )}

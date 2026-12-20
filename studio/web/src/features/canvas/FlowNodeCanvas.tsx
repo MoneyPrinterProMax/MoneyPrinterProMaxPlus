@@ -24,18 +24,21 @@ import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppInput } from "../../components/ui/AppInput";
 import { AppTextarea } from "../../components/ui/AppTextarea";
-import type {
-  FlowExecutionMode,
-  FlowGeneratorId,
-  FlowMode,
-  IngredientAsset,
-  StudioIngredient,
-  StudioProject,
-  TimelineFlowSlot,
-  TimelineSequence,
+import {
+  type FlowExecutionMode,
+  type FlowGeneratorId,
+  type FlowMode,
+  formatUsd,
+  type IngredientAsset,
+  type SlotPanelMotion,
+  type StudioIngredient,
+  type StudioProject,
+  type TimelineFlowSlot,
+  type TimelineSequence,
 } from "../../shared/api";
 import { type BackendInfo, downloadMediaFile, resolveMediaSrc } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
+import { formatCostUsageLabel } from "./CostLedgerDialog";
 import {
   formatScenePromptWithIngredientRefs,
   ingredientDownloadFilename,
@@ -113,6 +116,35 @@ function buildWireGeometry(
   };
 }
 
+const PANEL_MOTION_OPTIONS: ReadonlyArray<{ value: SlotPanelMotion; label: string }> = [
+  { value: "", label: "Mặc định" },
+  { value: "auto", label: "Tự xoay 2.5D" },
+  { value: "zoom_in", label: "Phóng vào" },
+  { value: "zoom_out", label: "Thu ra" },
+  { value: "pan_up", label: "Lia lên" },
+  { value: "pan_down", label: "Lia xuống" },
+  { value: "pan_left", label: "Lia trái" },
+  { value: "pan_right", label: "Lia phải" },
+  { value: "shake", label: "Rung chấn" },
+  { value: "none", label: "Tĩnh" },
+];
+
+const PANEL_MOTION_LABEL = new Map<string, string>(
+  PANEL_MOTION_OPTIONS.map((o) => [o.value, o.label]),
+);
+
+function resolveSlotMotionLabel(slot: TimelineFlowSlot, v1Motion?: string): string {
+  const pm = (slot.panel_motion ?? "").trim().toLowerCase();
+  if (pm && PANEL_MOTION_LABEL.has(pm)) {
+    return PANEL_MOTION_LABEL.get(pm) ?? "Phóng vào";
+  }
+  const compiled = (v1Motion ?? "").trim().toLowerCase();
+  if (compiled && PANEL_MOTION_LABEL.has(compiled)) {
+    return PANEL_MOTION_LABEL.get(compiled) ?? "Phóng vào";
+  }
+  return "Phóng vào";
+}
+
 function slotStatusMeta(status: TimelineFlowSlot["status"]) {
   if (status === "matched")
     return { label: "Sẵn sàng", variant: "success" as const, dot: "bg-success" };
@@ -165,6 +197,7 @@ export function FlowNodeCanvas({
   const [editPrompt, setEditPrompt] = useState("");
   const [editFlowMode, setEditFlowMode] = useState<FlowMode>("frame_relay");
   const [editCamera, setEditCamera] = useState("");
+  const [editPanelMotion, setEditPanelMotion] = useState<SlotPanelMotion>("");
   const [editTargetSpeed, setEditTargetSpeed] = useState("");
   const [editStartAssetId, setEditStartAssetId] = useState("");
   const [editEndAssetId, setEditEndAssetId] = useState("");
@@ -251,6 +284,7 @@ export function FlowNodeCanvas({
     setEditPrompt(selectedSlot.veo_prompt_en);
     setEditFlowMode(selectedSlot.flow_mode);
     setEditCamera(selectedSlot.camera_motion);
+    setEditPanelMotion((selectedSlot.panel_motion as SlotPanelMotion | undefined) ?? "");
     setEditTargetSpeed(
       selectedSlot.target_speed != null && selectedSlot.target_speed > 0
         ? String(selectedSlot.target_speed)
@@ -450,6 +484,7 @@ export function FlowNodeCanvas({
                 veo_prompt_en: editPrompt.trim(),
                 flow_mode: editFlowMode,
                 camera_motion: editCamera.trim() || s.camera_motion,
+                panel_motion: editPanelMotion,
                 target_speed: nextTargetSpeed,
                 start_asset_id: editStartAssetId,
                 end_asset_id: editEndAssetId,
@@ -533,7 +568,16 @@ export function FlowNodeCanvas({
     const isImageClip = Boolean(
       slot.selected_file && /\.(jpg|jpeg|png|webp)$/i.test(slot.selected_file),
     );
+    const compiledV1 = timeline.v1_clips.find(
+      (c) => slot.selected_file && c.filename === slot.selected_file,
+    );
+    const motionBadgeLabel = isImageClip ? resolveSlotMotionLabel(slot, compiledV1?.motion) : "";
     const allTakes = Array.from(new Set([...slot.matched_files, ...slot.alternate_takes]));
+    const costByFile = new Map(
+      (slot.generation_runs ?? []).map((r) => [r.filename, r.cost_usd] as const),
+    );
+    const slotCost = slot.cost_usd ?? 0;
+    const runCount = slot.generation_runs?.length ?? 0;
     const pos = getPos(slot);
 
     return (
@@ -663,6 +707,15 @@ export function FlowNodeCanvas({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {slotCost > 0 && (
+              <span
+                title="Chi phí AI"
+                className="rounded-[5px] bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-semibold text-foreground tabular-nums"
+              >
+                {formatUsd(slotCost)}
+                {runCount > 1 ? ` · ${runCount} lần` : ""}
+              </span>
+            )}
             {slot.target_speed != null && (
               <span className="rounded-[5px] bg-secondary px-1.5 py-0.5 text-[10px] font-semibold text-foreground tabular-nums">
                 {slot.target_speed.toFixed(1)}x
@@ -706,12 +759,19 @@ export function FlowNodeCanvas({
             className={`relative overflow-hidden rounded-[8px] border border-border bg-black ${mediaFrameClass(timeline.aspect, positioned)}`}
           >
             {isImageClip ? (
-              <img
-                src={videoSrc}
-                alt={slot.title_vi}
-                loading="lazy"
-                className="h-full w-full object-contain"
-              />
+              <>
+                <img
+                  src={videoSrc}
+                  alt={slot.title_vi}
+                  loading="lazy"
+                  className="h-full w-full object-contain"
+                />
+                {motionBadgeLabel && (
+                  <span className="absolute top-2 left-2 rounded-[5px] bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                    {motionBadgeLabel}
+                  </span>
+                )}
+              </>
             ) : (
               <video
                 src={videoSrc}
@@ -1078,11 +1138,15 @@ export function FlowNodeCanvas({
               onChange={(e) => void onSwapTake(slot.slot_index, e.target.value)}
               className="h-[var(--ctrl-sm-h)] w-full rounded-ctrl-sm border border-input bg-input-bg px-2 text-meta text-foreground focus:outline-none"
             >
-              {allTakes.map((fname, idx) => (
-                <option key={fname} value={fname}>
-                  Take {idx + 1}: {fname}
-                </option>
-              ))}
+              {allTakes.map((fname, idx) => {
+                const takeCost = costByFile.get(fname) ?? 0;
+                return (
+                  <option key={fname} value={fname}>
+                    Take {idx + 1}: {fname}
+                    {takeCost > 0 ? ` (${formatUsd(takeCost)})` : ""}
+                  </option>
+                );
+              })}
             </select>
           )}
         </div>
@@ -1476,6 +1540,22 @@ export function FlowNodeCanvas({
                 onChange={setEditCamera}
               />
 
+              <label className="flex flex-col gap-[var(--sp-label)]">
+                <span className="text-label font-medium text-muted-foreground">Hiệu ứng ảnh</span>
+                <select
+                  name="slot-panel-motion"
+                  value={editPanelMotion}
+                  onChange={(e) => setEditPanelMotion(e.target.value as SlotPanelMotion)}
+                  className="ui-transition h-[var(--ctrl-md-h)] rounded-ctrl border border-input bg-input-bg px-2 text-field text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                >
+                  {PANEL_MOTION_OPTIONS.map((opt) => (
+                    <option key={opt.value || "_default"} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
               <AppInput
                 type="number"
                 name="slot-target-speed"
@@ -1523,6 +1603,50 @@ export function FlowNodeCanvas({
                   ))}
                 </select>
               </label>
+
+              {(selectedSlot.generation_runs?.length ?? 0) > 0 && (
+                <div className="flex flex-col gap-1.5 rounded-[8px] border border-border bg-muted/40 p-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-foreground">Lịch sử chi phí</span>
+                    <span className="font-mono font-semibold text-foreground tabular-nums">
+                      {formatUsd(selectedSlot.cost_usd)}
+                    </span>
+                  </div>
+                  {(selectedSlot.regen_cost_usd ?? 0) > 0 && (
+                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                      Đang dùng {formatUsd(selectedSlot.active_take_cost_usd)} · Gen lại{" "}
+                      {formatUsd(selectedSlot.regen_cost_usd)}
+                    </span>
+                  )}
+                  <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto pt-0.5">
+                    {(selectedSlot.generation_runs ?? []).map((run) => (
+                      <div
+                        key={run.id}
+                        className="flex items-center justify-between gap-2 rounded-[6px] border border-border bg-card px-2 py-1 text-[11px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1">
+                            <span className="truncate font-mono text-foreground">
+                              {run.filename || run.generator_id}
+                            </span>
+                            <AppBadge
+                              size="sm"
+                              variant={run.is_active_take ? "success" : "neutral"}
+                              label={run.is_active_take ? "Đang dùng" : "Gen lại"}
+                            />
+                          </div>
+                          <span className="block truncate text-[10px] text-muted-foreground tabular-nums">
+                            {formatCostUsageLabel(run)}
+                          </span>
+                        </div>
+                        <span className="shrink-0 font-mono font-semibold text-foreground tabular-nums">
+                          {formatUsd(run.cost_usd)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
                 <AppButton

@@ -53,6 +53,7 @@ import {
 import { toast } from "../../shared/toastStore";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
 import { resolveTaskPublishBadge } from "../tasks/utils/taskStatus";
+import { CostLedgerDialog } from "./CostLedgerDialog";
 import { FlowBatchUploadDialog } from "./FlowBatchUploadDialog";
 import { FlowFullPreviewDialog } from "./FlowFullPreviewDialog";
 import { FlowNodeCanvas } from "./FlowNodeCanvas";
@@ -108,6 +109,7 @@ export function CanvasEditorPage({
   const [batchUploadStatus, setBatchUploadStatus] = useState("");
   const [pendingBatchFiles, setPendingBatchFiles] = useState<File[] | null>(null);
   const [fullPreviewOpen, setFullPreviewOpen] = useState(false);
+  const [costLedgerOpen, setCostLedgerOpen] = useState(false);
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
   const [previewThumbUrl, setPreviewThumbUrl] = useState<string | null>(null);
   const [uploadingThumb, setUploadingThumb] = useState(false);
@@ -206,6 +208,10 @@ export function CanvasEditorPage({
     const isSameTimeline = draft?.id === remote.id;
     const statusChanged =
       slotStatusSignature(draft?.flow_slots) !== slotStatusSignature(remote.flow_slots);
+    const costRunsChanged =
+      (draft?.cost_summary?.run_count ?? 0) !== (remote.cost_summary?.run_count ?? 0);
+    const costActiveChanged =
+      (draft?.cost_summary?.active_cost_usd ?? 0) !== (remote.cost_summary?.active_cost_usd ?? 0);
     const thumbChanged =
       draft?.thumbnail_url !== remote.thumbnail_url ||
       draft?.custom_thumbnail_updated_at !== remote.custom_thumbnail_updated_at ||
@@ -214,29 +220,48 @@ export function CanvasEditorPage({
       !isSameTimeline ||
       remote.updated_at !== lastRemoteUpdatedAtRef.current ||
       statusChanged ||
+      costRunsChanged ||
+      costActiveChanged ||
       thumbChanged
     ) {
       if (!isSameTimeline) {
         setEditingVideoName(false);
+      }
+      if (isSameTimeline && (costRunsChanged || costActiveChanged)) {
+        void queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
+        void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+        void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
+        void queryClient.invalidateQueries({ queryKey: ["project-cost-ledger"] });
       }
       lastRemoteUpdatedAtRef.current = remote.updated_at;
       setDraft(remote);
     }
   }, [
     timelineQuery.data,
+    queryClient,
     draft?.id,
     draft?.flow_slots,
+    draft?.cost_summary?.run_count,
+    draft?.cost_summary?.active_cost_usd,
     draft?.thumbnail_url,
     draft?.custom_thumbnail_updated_at,
     draft?.exported_thumbnail_url,
   ]);
 
   function applyRemoteTimeline(next: TimelineSequence) {
+    const costChanged =
+      (draftRef.current?.cost_summary?.run_count ?? 0) !== (next.cost_summary?.run_count ?? 0) ||
+      (draftRef.current?.cost_summary?.active_cost_usd ?? 0) !==
+        (next.cost_summary?.active_cost_usd ?? 0);
     lastRemoteUpdatedAtRef.current = next.updated_at;
     setDraft(next);
     queryClient.setQueryData(["studio-timeline", serverId, next.id], { timeline: next });
     void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
     void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
+    if (costChanged) {
+      void queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
+      void queryClient.invalidateQueries({ queryKey: ["project-cost-ledger"] });
+    }
   }
 
   async function handleCreateNewTimeline() {
@@ -273,6 +298,8 @@ export function CanvasEditorPage({
       await deleteTimeline(id);
       await timelinesQuery.refetch();
       void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
+      void queryClient.invalidateQueries({ queryKey: ["project-cost-ledger"] });
       toast.success("Đã xóa video");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể xóa video");
@@ -1132,6 +1159,7 @@ export function CanvasEditorPage({
             }
             onUploadThumbnail={handleUploadThumbnail}
             onPreviewThumbnail={setPreviewThumbUrl}
+            onOpenCostLedger={() => setCostLedgerOpen(true)}
             onCollapse={() => {
               setMobileSettingsOpen(false);
               setSettingsDockOpen(false);
@@ -1180,6 +1208,13 @@ export function CanvasEditorPage({
         onClose={() => setFullPreviewOpen(false)}
         onRegenerateSlot={(idx) => void handleRunFlowGeneration([idx])}
         onExportFinal={() => void handleRender()}
+      />
+
+      <CostLedgerDialog
+        open={costLedgerOpen}
+        mode="timeline"
+        timeline={draft}
+        onClose={() => setCostLedgerOpen(false)}
       />
 
       <AppDialog

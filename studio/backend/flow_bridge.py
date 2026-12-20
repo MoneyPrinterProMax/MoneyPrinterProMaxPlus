@@ -100,18 +100,55 @@ def _resolve_slot_voice(
     return voice, round(max(0.5, min(2.0, rate)), 2)
 
 
+def _infer_keyword_motion(slot: dict[str, Any]) -> str:
+    hint = f"{slot.get('camera_motion') or ''} {slot.get('veo_prompt_en') or ''}".lower()
+    if any(
+        kw in hint
+        for kw in (
+            "camera_shake",
+            "shake",
+            "tremor",
+            "impact",
+            "slam",
+            "slap",
+            "punch",
+            "shockwave",
+            "rung",
+            "giật",
+            "đập bàn",
+            "tát",
+        )
+    ):
+        return "shake"
+    if any(kw in hint for kw in ("zoom_out", "zoom out", "pull back", "pull-back")):
+        return "zoom_out"
+    if any(kw in hint for kw in ("pan_up", "pan up", "tilt up")):
+        return "pan_up"
+    if any(kw in hint for kw in ("pan_down", "pan down", "tilt down")):
+        return "pan_down"
+    if any(kw in hint for kw in ("pan_left", "pan left")):
+        return "pan_left"
+    if any(kw in hint for kw in ("pan_right", "pan right")):
+        return "pan_right"
+    if any(kw in hint for kw in ("static", "locked-off", "locked off", "tĩnh")):
+        return "none"
+    return "zoom_in"
+
+
 def _resolve_part_motion(
     slot: dict[str, Any], proj_defaults: dict[str, Any], *, sidx: int, p_idx: int, is_image: bool
 ) -> str:
     if not is_image:
         return "none"
     pm = str(slot.get("panel_motion") or "").strip().lower()
+    if pm == "camera_shake":
+        pm = "shake"
     if pm in timeline_store.VALID_MOTIONS:
         return pm if p_idx == 0 else _AUTO_25D_MOTIONS[(sidx + p_idx) % len(_AUTO_25D_MOTIONS)]
     proj_motion = str(proj_defaults.get("image_motion") or "").strip().lower()
     if pm == "auto" or proj_motion == "auto_25d":
         return _AUTO_25D_MOTIONS[(sidx + p_idx) % len(_AUTO_25D_MOTIONS)]
-    return "zoom_in"
+    return _infer_keyword_motion(slot)
 
 
 def _get_inbox_sync_lock(timeline_id: str) -> threading.RLock:
@@ -1208,7 +1245,7 @@ def generate_flow_storyboard(
                 "veo_prompt_en": str(raw_row.get("veo_prompt_en") or "").strip()[:2000],
                 "flow_mode": flow_mode,
                 "camera_motion": str(raw_row.get("camera_motion") or _CAMERA_MOTIONS[idx % len(_CAMERA_MOTIONS)]),
-                "panel_motion": raw_row.get("panel_motion"),
+                "panel_motion": raw_row.get("panel_motion") if raw_row.get("panel_motion") is not None else raw_row.get("image_motion"),
                 "clip_volume": raw_row.get("clip_volume"),
                 "hard_cut_parts": bool(raw_row.get("hard_cut_parts", proj_defaults.get("hard_cut_image_parts", False))),
                 "anchor_ingredient_id": slot_anchor_id,
@@ -1741,7 +1778,13 @@ def _sync_flow_inbox_locked(
             "speed": 1.0,
             "volume": 0.0 if final_part["is_image"] else clip_vol,
             "fit_mode": "cover",
-            "motion": "zoom_in" if final_part["is_image"] else "none",
+            "motion": _resolve_part_motion(
+                final_slot,
+                proj_defaults,
+                sidx=int(final_slot["slot_index"]),
+                p_idx=0,
+                is_image=bool(final_part["is_image"]),
+            ),
             "transition_in": "none",
             "transition_duration": 0.35,
             "anchor_ingredient_id": final_slot.get("anchor_ingredient_id") or "",

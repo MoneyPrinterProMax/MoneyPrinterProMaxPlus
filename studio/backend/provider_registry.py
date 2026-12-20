@@ -24,7 +24,7 @@ import requests
 from edge_tts.submaker import Subtitle
 
 from app.config import config
-from studio.backend import db, r2_storage, security
+from studio.backend import cost_ledger, db, r2_storage, security
 from studio.backend.errors import StudioHttpError
 from studio.backend.routers.catalogs import clear_catalog_cache
 
@@ -323,6 +323,15 @@ def _sanitize_provider_config(category: str, adapter: str, raw: dict[str, Any]) 
             "error_expr": str(cfg.get("error_expr") or "error").strip()[:120],
             "video_url_expr": str(cfg.get("video_url_expr") or "output.video_url").strip()[:160],
             "supports_start_frame": bool(cfg.get("supports_start_frame", False)),
+            "cost_expr": str(cfg.get("cost_expr") or "").strip()[:160],
+            "cost_per_sec_usd": round(
+                max(0.0, min(50.0, cost_ledger._safe_float(cfg.get("cost_per_sec_usd")) or 0.0)),
+                6,
+            ),
+            "cost_per_run_usd": round(
+                max(0.0, min(500.0, cost_ledger._safe_float(cfg.get("cost_per_run_usd")) or 0.0)),
+                6,
+            ),
             "poll_interval_sec": max(1.0, min(30.0, float(cfg.get("poll_interval_sec") or 4.0))),
             "timeout_sec": max(15, min(900, int(cfg.get("timeout_sec") or 360))),
         }
@@ -617,7 +626,7 @@ def run_custom_video_provider(
     start_image: Path | None,
     dest_path: Path,
     cancel_event: threading.Event | None = None,
-) -> None:
+) -> dict[str, Any]:
     """Invoke a generic Custom Video REST API (sync or async polling with JMESPath)."""
     prof = get_provider_profile(provider_id, include_raw_secrets=True)
     if prof is None or not prof["enabled"] or prof["category"] != "video":
@@ -660,6 +669,7 @@ def run_custom_video_provider(
             raise StudioHttpError(502, f"Gửi lệnh tới '{prof['label']}' thất bại: {exc}", "CUSTOM_VIDEO_SUBMIT_FAILED") from exc
 
         video_url = jmespath.search(str(cfg.get("video_url_expr") or "output.video_url"), submit_json)
+        final_json = submit_json
         if not video_url and prof["adapter"] == "async_rest_poll":
             job_id = jmespath.search(str(cfg.get("job_id_expr") or "id"), submit_json)
             if not job_id:
@@ -696,6 +706,7 @@ def run_custom_video_provider(
                     raise StudioHttpError(502, f"'{prof['label']}' báo lỗi: {err_msg}", "CUSTOM_VIDEO_FAILED")
                 if candidate_url and (not status_val or status_val in success_set):
                     video_url = candidate_url
+                    final_json = poll_json
                     break
                 time.sleep(poll_interval)
 
@@ -703,6 +714,7 @@ def run_custom_video_provider(
             raise StudioHttpError(502, f"API '{prof['label']}' không trả về URL video", "EMPTY_GENERATED_VIDEO")
 
         download_media_to_path(video_url.strip(), dest_path)
+        return cost_ledger.compute_custom_provider_cost(cfg, final_json, duration_sec)
     finally:
         if tmp_r2_key:
             r2_storage.delete_object(tmp_r2_key)

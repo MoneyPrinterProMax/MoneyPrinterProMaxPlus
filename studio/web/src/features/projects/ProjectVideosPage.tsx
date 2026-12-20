@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Check,
+  Coins,
   Download,
   ExternalLink,
   Eye,
@@ -27,6 +28,7 @@ import {
   fetchTaskLinks,
   fetchTasks,
   fetchTimelines,
+  formatUsd,
   linkTaskToProject,
   patchTimeline,
   type StudioProject,
@@ -42,6 +44,7 @@ import {
   resolveMediaSrc,
 } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
+import { CostLedgerDialog } from "../canvas/CostLedgerDialog";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
 import { useAutoSyncPublishStatus } from "../tasks/useAutoSyncPublishStatus";
 import { formatPlatformShortLabel } from "../tasks/utils/publishPlatforms";
@@ -184,6 +187,9 @@ function buildVideoRow(
     aspect,
     resolution,
     ...(duration > 0 ? [`~${duration}s`] : []),
+    ...(tl?.cost_summary && tl.cost_summary.total_cost_usd > 0
+      ? [formatUsd(tl.cost_summary.total_cost_usd)]
+      : []),
     ...(formattedUpdatedAt && formattedUpdatedAt !== "-" ? [formattedUpdatedAt] : []),
   ];
 
@@ -230,6 +236,7 @@ export function ProjectVideosPage({
   } | null>(null);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [publishTarget, setPublishTarget] = useState<ProjectVideoRow | null>(null);
+  const [costLedgerOpen, setCostLedgerOpen] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [deleteBusyKey, setDeleteBusyKey] = useState<string | null>(null);
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -366,6 +373,8 @@ export function ProjectVideosPage({
         await deleteTimeline(row.timeline.id);
         await queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
         await queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
+        await queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
+        await queryClient.invalidateQueries({ queryKey: ["project-cost-ledger"] });
       } else if (row.task) {
         await deleteTask(row.task.task_id);
         await queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
@@ -488,6 +497,18 @@ export function ProjectVideosPage({
         </div>
 
         <div className="order-2 flex shrink-0 items-center gap-1.5 lg:order-3">
+          <AppButton
+            size="sm"
+            variant="outline"
+            aria-label="Sổ chi phí dự án"
+            title="Xem chi phí AI toàn dự án"
+            iconLeft={<Coins className="size-3.5" />}
+            onClick={() => setCostLedgerOpen(true)}
+            className="tabular-nums"
+          >
+            <span className="hidden sm:inline">Chi phí </span>
+            <span className="font-mono">{formatUsd(project.cost_summary?.total_cost_usd)}</span>
+          </AppButton>
           <button
             type="button"
             aria-label="Cấu hình dự án"
@@ -876,6 +897,14 @@ export function ProjectVideosPage({
           void queryClient.invalidateQueries({ queryKey: ["tasks-list"] });
           void queryClient.invalidateQueries({ queryKey: ["studio-task-links"] });
         }}
+      />
+
+      <CostLedgerDialog
+        open={costLedgerOpen}
+        mode="project"
+        project={project}
+        serverId={serverId}
+        onClose={() => setCostLedgerOpen(false)}
       />
     </div>
   );

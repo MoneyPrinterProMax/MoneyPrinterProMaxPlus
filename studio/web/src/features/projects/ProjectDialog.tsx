@@ -67,6 +67,7 @@ const CHAINED_TEMPLATES = new Set(["timelapse_makeover", "shopee_ai_kol"]);
 
 const FALLBACK_GENERATORS: Array<{ value: FlowGeneratorId; label: string }> = [
   { value: "manual", label: "Thủ công (Google Flow web)" },
+  { value: "gemini_image", label: "Gemini Image (Khóa nhân vật)" },
   { value: "gemini_veo", label: "Gemini Veo API" },
   { value: "wavespeed", label: "WaveSpeed AI Video" },
   { value: "volcengine_seedance", label: "Volcano Seedance" },

@@ -1,10 +1,51 @@
 import { Film, Pause, Play, RefreshCw, SkipForward } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
-import type { TimelineFlowSlot, TimelineSequence } from "../../shared/api";
+import type { TimelineFlowSlot, TimelineMotion, TimelineSequence } from "../../shared/api";
 import { type BackendInfo, resolveMediaSrc } from "../../shared/tauri";
+
+const VALID_PREVIEW_MOTIONS = new Set<string>([
+  "none",
+  "zoom_in",
+  "zoom_out",
+  "pan_up",
+  "pan_down",
+  "pan_left",
+  "pan_right",
+  "shake",
+]);
+
+function resolvePreviewImageMotion(
+  slot: TimelineFlowSlot | undefined,
+  timeline: TimelineSequence,
+): TimelineMotion {
+  if (!slot) return "none";
+  const matchedV1 = timeline.v1_clips.find(
+    (c) => slot.selected_file && c.filename === slot.selected_file,
+  );
+  if (matchedV1 && VALID_PREVIEW_MOTIONS.has(matchedV1.motion)) {
+    return matchedV1.motion;
+  }
+  const pm = (slot.panel_motion ?? "").trim().toLowerCase();
+  if (VALID_PREVIEW_MOTIONS.has(pm)) {
+    return pm as TimelineMotion;
+  }
+  const hint = `${slot.camera_motion ?? ""} ${slot.veo_prompt_en ?? ""}`.toLowerCase();
+  if (
+    /camera_shake|shake|tremor|impact|slam|slap|punch|shockwave|rung|giật|đập bàn|tát/.test(hint)
+  ) {
+    return "shake";
+  }
+  if (/zoom_out|zoom out|pull back|pull-back/.test(hint)) return "zoom_out";
+  if (/pan_up|pan up|tilt up/.test(hint)) return "pan_up";
+  if (/pan_down|pan down|tilt down/.test(hint)) return "pan_down";
+  if (/pan_left|pan left/.test(hint)) return "pan_left";
+  if (/pan_right|pan right/.test(hint)) return "pan_right";
+  if (/static|locked-off|locked off|tĩnh/.test(hint)) return "none";
+  return "zoom_in";
+}
 
 interface FlowFullPreviewDialogProps {
   open: boolean;
@@ -40,6 +81,8 @@ export function FlowFullPreviewDialog({
   const isImageClip = Boolean(
     activeSlot?.selected_file && /\.(jpg|jpeg|png|webp)$/i.test(activeSlot.selected_file),
   );
+  const imageMotion = isImageClip ? resolvePreviewImageMotion(activeSlot, timeline) : "none";
+  const imageMotionSec = Math.max(1.8, activeSlot?.tts_duration_sec || 3.5);
 
   useEffect(() => {
     if (!open) {
@@ -177,9 +220,14 @@ export function FlowFullPreviewDialog({
               {videoSrc ? (
                 isImageClip ? (
                   <img
+                    key={`${activeSlot.id}:${activeIndex}`}
                     src={videoSrc}
                     alt={activeSlot.title_vi}
-                    className="h-full w-full object-contain"
+                    style={{ "--flow-motion-dur": `${imageMotionSec}s` } as CSSProperties}
+                    className={[
+                      "h-full w-full object-contain",
+                      playing && imageMotion !== "none" ? `flow-preview-${imageMotion}` : "",
+                    ].join(" ")}
                   />
                 ) : (
                   <video

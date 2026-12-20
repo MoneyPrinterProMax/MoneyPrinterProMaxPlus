@@ -1035,9 +1035,9 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         "name": "studio_upsert_flow_storyboard",
         "description": (
             "Create or update a Google Flow Storyboard (S01..SN slots with copy-ready English "
-            "Veo prompts, pre-measured Vietnamese TTS beats, explicit S01_...mp4 filenames, and "
-            "Frames-to-Video relay modes) on a Canvas Timeline. Automatically creates a Timeline if "
-            "timeline_id is omitted."
+            "Veo/Image prompts, pre-measured TTS beats, panel_motion including auto/shake/pan_left/pan_right, "
+            "explicit S01_...mp4 filenames, and Frames-to-Video relay modes) on a Canvas Timeline. "
+            "Automatically creates a Timeline if timeline_id is omitted."
         ),
         "inputSchema": {
             "type": "object",
@@ -1102,9 +1102,11 @@ _BASE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_generate_flow_scenes",
         "description": (
-            "Generate videos for Flow Scene Nodes using a built-in engine (gemini_veo, "
-            "wavespeed, volcengine_seedance, metaso_minimax, pexels) or any enabled custom_video_* provider "
-            "from studio_list_catalogs(kind='video_sources'), either parallel or chained End-Frame Relay."
+            "Generate images (.png panels) or videos (.mp4 clips) for Flow Scene Nodes using a built-in engine "
+            "(gemini_image for character-locked @tag panels, gemini_veo, wavespeed, volcengine_seedance, "
+            "metaso_minimax, pexels) or any enabled custom_video_* provider from studio_list_catalogs(kind='video_sources'), "
+            "either parallel or chained End-Frame Relay. Switching from gemini_image to a video engine auto-uses "
+            "existing .png panels as 0% start frames (Hybrid I2V) and records USD cost_summary / generation_runs."
         ),
         "inputSchema": {
             "type": "object",

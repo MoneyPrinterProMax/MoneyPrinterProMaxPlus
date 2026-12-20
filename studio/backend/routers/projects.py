@@ -8,7 +8,7 @@ from fastapi import APIRouter, File, Query, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from studio.backend import project_store, r2_storage, timeline_store
+from studio.backend import cost_ledger, db, project_store, r2_storage, timeline_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.routers import auth as auth_router
 
@@ -215,6 +215,33 @@ def update_project(project_id: str, body: ProjectUpdateRequest) -> dict[str, Any
 def remove_project(project_id: str) -> dict[str, Any]:
     """Delete a non-last project and return fallback active project ID."""
     return project_store.delete_project(project_id)
+
+
+@router.get("/projects/{project_id}/costs")
+def get_project_costs(
+    project_id: str, limit: int = Query(default=200, ge=1, le=500)
+) -> dict[str, Any]:
+    """Return AI generation cost ledger and per-timeline breakdown for a project."""
+    clean_pid = project_id.strip()
+    proj = next(
+        (
+            p
+            for p in project_store.list_projects_payload().get("projects", [])
+            if p.get("id") == clean_pid
+        ),
+        None,
+    )
+    if proj is None:
+        raise StudioHttpError(404, "Không tìm thấy dự án", "PROJECT_NOT_FOUND")
+    existing_timelines: dict[str, dict[str, Any]] = {}
+    for tid, raw_tl in db.kv_list("timelines"):
+        try:
+            norm = timeline_store._normalize_timeline(raw_tl)
+        except Exception:
+            continue
+        if norm.get("project_id") == clean_pid:
+            existing_timelines[str(norm.get("id") or tid)] = norm
+    return cost_ledger.get_project_cost_ledger(clean_pid, existing_timelines, limit=limit)
 
 
 @router.post("/projects/{project_id}/compile")

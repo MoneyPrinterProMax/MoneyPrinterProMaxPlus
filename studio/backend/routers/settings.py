@@ -57,6 +57,8 @@ _MCP_SAFE_SETTINGS_ALLOWLIST: dict[str, frozenset[str]] = {
             "subtitle_provider",
             "openai_model_name",
             "gemini_model_name",
+            "gemini_veo_model",
+            "gemini_image_model",
             "gemini_vision_model_name",
             "deepseek_model_name",
             "qwen_model_name",

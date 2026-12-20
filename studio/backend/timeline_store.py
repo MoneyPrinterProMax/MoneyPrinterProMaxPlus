@@ -19,7 +19,7 @@ from urllib.parse import quote
 from filelock import FileLock
 
 from app.services import voice as voice_service
-from studio.backend import continuity, db, project_store
+from studio.backend import continuity, cost_ledger, db, project_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.routers import tasks_ext
 
@@ -33,6 +33,7 @@ VALID_TRACKS = frozenset({"v1", "v2", "t1", "a1", "a2"})
 VALID_FLOW_MODES = frozenset({"ingredients", "frame_relay", "scene_break"})
 VALID_FLOW_STATUSES = frozenset({"missing", "generating", "matched", "duration_short", "failed"})
 _A1_SLOT_ID_RE = re.compile(r"^a1_s0*(\d+)_")
+_V1_PART1_SLOT_ID_RE = re.compile(r"^v1_s0*(\d+)_1_")
 
 
 def _timeline_json_path(timeline_id: str) -> Path:
@@ -122,6 +123,8 @@ def _normalize_v1_clip(raw: dict[str, Any], idx: int) -> dict[str, Any]:
     )
     fit_mode = str(raw.get("fit_mode") or "cover").strip().lower()
     motion = str(raw.get("motion") or "zoom_in").strip().lower()
+    if motion == "camera_shake":
+        motion = "shake"
     trans_in = str(raw.get("transition_in") or ("xfade" if idx > 0 else "none")).strip().lower()
     return {
         "id": str(raw.get("id") or f"v1_{uuid.uuid4().hex[:8]}").strip()[:64],
@@ -337,7 +340,9 @@ def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         if raw_voice_rate is not None and str(raw_voice_rate).strip() != ""
         else None
     )
-    pm_raw = str(raw.get("panel_motion") or "").strip().lower()[:24]
+    pm_raw = str(raw.get("panel_motion") or raw.get("image_motion") or "").strip().lower()[:24]
+    if pm_raw == "camera_shake":
+        pm_raw = "shake"
     panel_motion = pm_raw if pm_raw in (VALID_MOTIONS | {"auto"}) else ""
     raw_clip_vol = raw.get("clip_volume")
     clip_volume = (
@@ -658,6 +663,9 @@ def list_timelines(project_id: str = "") -> list[dict[str, Any]]:
             }
         )
     summaries.sort(key=lambda item: -float(item["updated_at"]))
+    cost_map = cost_ledger.summarize_timelines_costs([s["id"] for s in summaries])
+    for item in summaries:
+        item["cost_summary"] = cost_map.get(item["id"], cost_ledger.empty_cost_summary())
     return summaries
 
 
@@ -694,6 +702,7 @@ def get_timeline(timeline_id: str, *, run_audit: bool = True) -> dict[str, Any]:
     """Read timeline JSON and optionally run continuity seam audit."""
     with _timeline_lock(timeline_id):
         tl = _read_timeline_locked(timeline_id)
+    cost_ledger.attach_timeline_costs(tl)
     audit = continuity.audit_timeline_continuity(tl) if run_audit else None
     if audit is not None:
         tl["continuity"] = audit
@@ -995,7 +1004,29 @@ def update_timeline(timeline_id: str, patch: dict[str, Any]) -> dict[str, Any]:
                 copy.deepcopy(m) for m in patch["flow_chat_messages"] if isinstance(m, dict)
             ]
         if isinstance(patch.get("flow_slots"), list):
-            tl["flow_slots"] = [copy.deepcopy(s) for s in patch["flow_slots"] if isinstance(s, dict)]
+            normalized_slots = [
+                _normalize_flow_slot(s, i)
+                for i, s in enumerate(patch["flow_slots"])
+                if isinstance(s, dict)
+            ]
+            tl["flow_slots"] = normalized_slots
+            if "v1_clips" not in patch:
+                motion_by_slot = {
+                    int(s["slot_index"]): str(s.get("panel_motion") or "")
+                    for s in normalized_slots
+                    if str(s.get("panel_motion") or "") in VALID_MOTIONS
+                }
+                if motion_by_slot:
+                    for clip in tl.get("v1_clips") or []:
+                        is_img = bool(clip.get("is_image")) or str(clip.get("media_kind") or "") == "image"
+                        if not is_img:
+                            continue
+                        m_slot = _V1_PART1_SLOT_ID_RE.match(str(clip.get("id") or ""))
+                        if not m_slot:
+                            continue
+                        sidx = int(m_slot.group(1))
+                        if sidx in motion_by_slot:
+                            clip["motion"] = motion_by_slot[sidx]
         for bfield in ("strict_continuity", "auto_duck_bgm"):
             if bfield in patch and patch[bfield] is not None:
                 tl[bfield] = bool(patch[bfield])

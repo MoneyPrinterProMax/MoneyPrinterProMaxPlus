@@ -1,0 +1,679 @@
+"""Append-only SQLite AI generation cost ledger and provider usage calculators."""
+
+from __future__ import annotations
+
+import math
+import time
+import uuid
+from typing import Any
+
+import jmespath
+
+from studio.backend import db
+
+# Official paid-tier pricing rates (USD per 1M tokens)
+_OMNI_INPUT_PER_M = 1.50
+_OMNI_VIDEO_PER_M = 12.00
+_OMNI_TEXT_PER_M = 9.00
+_OMNI_FALLBACK_PER_SEC: dict[str, float] = {
+    "360p": 0.023,
+    "720p": 0.070,
+    "1080p": 0.104,
+    "4k": 0.209,
+}
+
+_IMG_FLASH_RATES = (0.30, 30.00, 2.50)  # input, output, thought per 1M tokens
+_IMG_PRO_RATES = (2.00, 120.00, 12.00)
+
+
+def _field(obj: Any, name: str, default: Any = None) -> Any:
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _safe_int(val: Any) -> int:
+    try:
+        num = int(val or 0)
+        return max(0, num)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _safe_float(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None or val == "":
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < 0:
+        return None
+    return num
+
+
+def empty_cost_summary() -> dict[str, Any]:
+    """Return zero-initialized summary dict for timelines and projects."""
+    return {
+        "total_cost_usd": 0.0,
+        "active_cost_usd": 0.0,
+        "regen_cost_usd": 0.0,
+        "image_cost_usd": 0.0,
+        "video_cost_usd": 0.0,
+        "run_count": 0,
+        "regen_count": 0,
+        "image_count": 0,
+        "video_count": 0,
+        "entries": [],
+    }
+
+
+def compute_gemini_omni_cost(
+    interaction: Any, model_id: str, duration_sec: float, resolution: str
+) -> dict[str, Any]:
+    """Compute exact USD cost from Gemini Omni Interactions usage tokens or duration fallback."""
+    usage = _field(interaction, "usage")
+    input_tokens = _safe_int(_field(usage, "total_input_tokens", 0))
+    total_out = _safe_int(_field(usage, "total_output_tokens", 0))
+    thought_tokens = _safe_int(_field(usage, "total_thought_tokens", 0))
+
+    video_tokens = 0
+    for item in _field(usage, "output_tokens_by_modality") or []:
+        mod = str(_field(item, "modality", "") or "").lower()
+        if "video" in mod:
+            video_tokens += _safe_int(_field(item, "tokens", 0))
+    if video_tokens == 0 and total_out > 0:
+        video_tokens = total_out
+    text_out = max(0, total_out - video_tokens)
+
+    clean_dur = max(0.0, float(duration_sec or 0.0))
+    if input_tokens > 0 or total_out > 0:
+        cost_usd = (
+            input_tokens * _OMNI_INPUT_PER_M
+            + video_tokens * _OMNI_VIDEO_PER_M
+            + (text_out + thought_tokens) * _OMNI_TEXT_PER_M
+        ) / 1_000_000.0
+        pricing_source = "usage_tokens"
+    else:
+        res_key = str(resolution or "720p").strip().lower()
+        rate = _OMNI_FALLBACK_PER_SEC.get(res_key, 0.070)
+        cost_usd = clean_dur * rate
+        pricing_source = "rate_estimate"
+
+    return {
+        "media_kind": "video",
+        "model_id": str(model_id or "gemini-omni-1.2-flash").strip()[:120],
+        "input_tokens": input_tokens,
+        "output_tokens": total_out,
+        "video_tokens": video_tokens,
+        "thought_tokens": thought_tokens,
+        "duration_sec": round(clean_dur, 2),
+        "cost_usd": round(cost_usd, 6),
+        "pricing_source": pricing_source,
+    }
+
+
+def compute_gemini_image_cost(response: Any, model_id: str) -> dict[str, Any]:
+    """Compute USD cost for Gemini multimodal image generation from usage_metadata."""
+    um = _field(response, "usage_metadata")
+    input_tokens = _safe_int(_field(um, "prompt_token_count", 0))
+    output_tokens = _safe_int(_field(um, "candidates_token_count", 0))
+    thought_tokens = _safe_int(_field(um, "thoughts_token_count", 0))
+
+    clean_model = str(model_id or "gemini-2.5-flash-image").strip()[:120]
+    is_pro = "pro" in clean_model.lower()
+    in_rate, out_rate, th_rate = _IMG_PRO_RATES if is_pro else _IMG_FLASH_RATES
+
+    if output_tokens > 0:
+        cost_usd = (
+            input_tokens * in_rate + output_tokens * out_rate + thought_tokens * th_rate
+        ) / 1_000_000.0
+        pricing_source = "usage_tokens"
+    else:
+        cost_usd = 0.134 if is_pro else 0.039
+        pricing_source = "rate_estimate"
+
+    return {
+        "media_kind": "image",
+        "model_id": clean_model,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "video_tokens": 0,
+        "thought_tokens": thought_tokens,
+        "duration_sec": 0.0,
+        "cost_usd": round(cost_usd, 6),
+        "pricing_source": pricing_source,
+    }
+
+
+def compute_veo_cost(model_id: str, duration_sec: float, resolution: str) -> dict[str, Any]:
+    """Compute per-second Veo cost based on model tier and output resolution."""
+    m = str(model_id or "veo-2.0-generate-001").strip()
+    ml = m.lower()
+    res = str(resolution or "1080p").strip().lower()
+    if "lite" in ml:
+        rate = 0.08 if res == "1080p" else 0.05
+    elif "fast" in ml:
+        rate = 0.30 if res == "4k" else (0.12 if res == "1080p" else 0.10)
+    elif "veo-3" in ml:
+        rate = 0.60 if res == "4k" else 0.40
+    else:
+        rate = 0.50
+
+    clean_dur = max(0.0, float(duration_sec or 0.0))
+    return {
+        "media_kind": "video",
+        "model_id": m[:120],
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "video_tokens": 0,
+        "thought_tokens": 0,
+        "duration_sec": round(clean_dur, 2),
+        "cost_usd": round(clean_dur * rate, 6),
+        "pricing_source": "rate_estimate",
+    }
+
+
+def compute_custom_provider_cost(
+    cfg: dict[str, Any], payload_json: Any, duration_sec: float
+) -> dict[str, Any]:
+    """Extract custom Video API cost from JMESPath expression or configured unit rates."""
+    clean_dur = max(0.0, float(duration_sec or 0.0))
+    cost_expr = str(cfg.get("cost_expr") or "").strip()
+    cost_usd = 0.0
+    pricing_source = "unconfigured"
+
+    if cost_expr and payload_json is not None:
+        try:
+            raw_val = jmespath.search(cost_expr, payload_json)
+            parsed = _safe_float(raw_val)
+            if parsed is not None:
+                cost_usd = parsed
+                pricing_source = "provider_json"
+        except Exception:
+            pass
+
+    if pricing_source == "unconfigured":
+        per_sec = _safe_float(cfg.get("cost_per_sec_usd")) or 0.0
+        per_run = _safe_float(cfg.get("cost_per_run_usd")) or 0.0
+        if per_sec > 0:
+            cost_usd = clean_dur * per_sec
+            pricing_source = "rate_estimate"
+        elif per_run > 0:
+            cost_usd = per_run
+            pricing_source = "rate_estimate"
+
+    return {
+        "media_kind": "video",
+        "model_id": str(cfg.get("model") or "").strip()[:120],
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "video_tokens": 0,
+        "thought_tokens": 0,
+        "duration_sec": round(clean_dur, 2),
+        "cost_usd": round(cost_usd, 6),
+        "pricing_source": pricing_source,
+    }
+
+
+def compute_material_adapter_cost(generator_id: str, duration_sec: float) -> dict[str, Any] | None:
+    """Estimate cost for built-in material video adapters; returns None for free stock sources."""
+    gid = str(generator_id or "").strip().lower()
+    if gid == "pexels":
+        return None
+    rate_map = {
+        "wavespeed": 0.05,
+        "volcengine_seedance": 0.05,
+        "metaso_minimax": 0.06,
+    }
+    rate = rate_map.get(gid)
+    if rate is None:
+        return None
+    clean_dur = max(0.0, float(duration_sec or 0.0))
+    return {
+        "media_kind": "video",
+        "model_id": gid[:120],
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "video_tokens": 0,
+        "thought_tokens": 0,
+        "duration_sec": round(clean_dur, 2),
+        "cost_usd": round(clean_dur * rate, 6),
+        "pricing_source": "rate_estimate",
+    }
+
+
+def record_generation_cost(
+    *,
+    project_id: str,
+    timeline_id: str,
+    timeline_name: str = "",
+    slot_index: int = 0,
+    slot_title: str = "",
+    filename: str = "",
+    media_kind: str = "video",
+    generator_id: str = "",
+    model_id: str = "",
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    video_tokens: int = 0,
+    thought_tokens: int = 0,
+    duration_sec: float = 0.0,
+    cost_usd: float = 0.0,
+    pricing_source: str = "usage_tokens",
+    created_at: float | None = None,
+) -> dict[str, Any]:
+    """Append an immutable AI generation cost entry to SQLite."""
+    row_id = f"cost_{uuid.uuid4().hex[:12]}"
+    ts = float(created_at if created_at is not None else time.time())
+    clean_kind = "image" if str(media_kind or "").strip().lower() == "image" else "video"
+    clean_cost = round(max(0.0, float(cost_usd or 0.0)), 6)
+    record = {
+        "id": row_id,
+        "project_id": str(project_id or "").strip()[:64],
+        "timeline_id": str(timeline_id or "").strip()[:64],
+        "timeline_name": str(timeline_name or "").strip()[:100],
+        "slot_index": max(0, int(slot_index or 0)),
+        "slot_title": str(slot_title or "").strip()[:100],
+        "filename": str(filename or "").strip()[:256],
+        "media_kind": clean_kind,
+        "generator_id": str(generator_id or "").strip()[:64],
+        "model_id": str(model_id or "").strip()[:120],
+        "input_tokens": _safe_int(input_tokens),
+        "output_tokens": _safe_int(output_tokens),
+        "video_tokens": _safe_int(video_tokens),
+        "thought_tokens": _safe_int(thought_tokens),
+        "duration_sec": round(max(0.0, float(duration_sec or 0.0)), 2),
+        "cost_usd": clean_cost,
+        "pricing_source": str(pricing_source or "usage_tokens").strip()[:32],
+        "created_at": ts,
+    }
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO generation_costs (
+                id, project_id, timeline_id, timeline_name, slot_index, slot_title,
+                filename, media_kind, generator_id, model_id,
+                input_tokens, output_tokens, video_tokens, thought_tokens,
+                duration_sec, cost_usd, pricing_source, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                record["id"],
+                record["project_id"],
+                record["timeline_id"],
+                record["timeline_name"],
+                record["slot_index"],
+                record["slot_title"],
+                record["filename"],
+                record["media_kind"],
+                record["generator_id"],
+                record["model_id"],
+                record["input_tokens"],
+                record["output_tokens"],
+                record["video_tokens"],
+                record["thought_tokens"],
+                record["duration_sec"],
+                record["cost_usd"],
+                record["pricing_source"],
+                record["created_at"],
+            ),
+        )
+    return record
+
+
+def _format_entry(row: Any, *, is_active_take: bool = False, slot_deleted: bool = False) -> dict[str, Any]:
+    d = dict(row)
+    return {
+        "id": str(d["id"]),
+        "project_id": str(d.get("project_id") or ""),
+        "timeline_id": str(d.get("timeline_id") or ""),
+        "timeline_name": str(d.get("timeline_name") or ""),
+        "slot_index": int(d.get("slot_index") or 0),
+        "slot_title": str(d.get("slot_title") or ""),
+        "filename": str(d.get("filename") or ""),
+        "media_kind": str(d.get("media_kind") or "video"),
+        "generator_id": str(d.get("generator_id") or ""),
+        "model_id": str(d.get("model_id") or ""),
+        "input_tokens": int(d.get("input_tokens") or 0),
+        "output_tokens": int(d.get("output_tokens") or 0),
+        "video_tokens": int(d.get("video_tokens") or 0),
+        "thought_tokens": int(d.get("thought_tokens") or 0),
+        "duration_sec": round(float(d.get("duration_sec") or 0.0), 2),
+        "cost_usd": round(float(d.get("cost_usd") or 0.0), 6),
+        "pricing_source": str(d.get("pricing_source") or "usage_tokens"),
+        "created_at": float(d.get("created_at") or 0.0),
+        "is_active_take": bool(is_active_take),
+        "slot_deleted": bool(slot_deleted),
+    }
+
+
+def _find_active_row_ids(
+    rows: list[Any],
+    active_file_by_slot: dict[int, str],
+) -> set[str]:
+    """Identify the newest ledger row matching each slot's currently selected take."""
+    matched_id_by_slot: dict[int, str] = {}
+    for row in rows:
+        sidx = int(row["slot_index"] or 0)
+        sel = active_file_by_slot.get(sidx, "")
+        fname = str(row["filename"] or "").strip()
+        if sel and fname and sel == fname:
+            matched_id_by_slot[sidx] = str(row["id"])
+    return set(matched_id_by_slot.values())
+
+
+def attach_timeline_costs(tl: dict[str, Any]) -> dict[str, Any]:
+    """Populate slot-level and timeline-level AI generation cost metrics onto a timeline dict."""
+    tid = str(tl.get("id") or "").strip()
+    slots = [s for s in (tl.get("flow_slots") or []) if isinstance(s, dict)]
+    if not tid:
+        tl["cost_summary"] = empty_cost_summary()
+        return tl
+
+    with db.connect_db(write=False) as conn:
+        rows = conn.execute(
+            "SELECT * FROM generation_costs WHERE timeline_id = ? ORDER BY created_at ASC, rowid ASC",
+            (tid,),
+        ).fetchall()
+
+    slot_by_idx: dict[int, dict[str, Any]] = {}
+    active_file_by_slot: dict[int, str] = {}
+    for slot in slots:
+        sidx = int(slot.get("slot_index") or 0)
+        slot_by_idx[sidx] = slot
+        active_file_by_slot[sidx] = str(slot.get("selected_file") or "").strip()
+        slot["cost_usd"] = 0.0
+        slot["active_take_cost_usd"] = 0.0
+        slot["regen_cost_usd"] = 0.0
+        slot["generation_runs"] = []
+
+    if not rows:
+        tl["cost_summary"] = empty_cost_summary()
+        return tl
+
+    active_ids = _find_active_row_ids(rows, active_file_by_slot)
+    formatted_asc: list[dict[str, Any]] = []
+    runs_by_slot: dict[int, list[dict[str, Any]]] = {}
+
+    total_cost = 0.0
+    active_cost = 0.0
+    image_cost = 0.0
+    video_cost = 0.0
+    image_count = 0
+    video_count = 0
+    regen_count = 0
+
+    for row in rows:
+        sidx = int(row["slot_index"] or 0)
+        rid = str(row["id"])
+        is_active = rid in active_ids
+        is_deleted = sidx not in slot_by_idx
+        entry = _format_entry(row, is_active_take=is_active, slot_deleted=is_deleted)
+        formatted_asc.append(entry)
+        runs_by_slot.setdefault(sidx, []).append(entry)
+
+        c = entry["cost_usd"]
+        total_cost += c
+        if is_active:
+            active_cost += c
+        else:
+            regen_count += 1
+        if entry["media_kind"] == "image":
+            image_cost += c
+            image_count += 1
+        else:
+            video_cost += c
+            video_count += 1
+
+    for sidx, slot in slot_by_idx.items():
+        slot_runs = list(reversed(runs_by_slot.get(sidx, [])))
+        slot_total = sum(r["cost_usd"] for r in slot_runs)
+        slot_active = sum(r["cost_usd"] for r in slot_runs if r["is_active_take"])
+        slot["cost_usd"] = round(slot_total, 6)
+        slot["active_take_cost_usd"] = round(slot_active, 6)
+        slot["regen_cost_usd"] = round(max(0.0, slot_total - slot_active), 6)
+        slot["generation_runs"] = slot_runs
+
+    tl["cost_summary"] = {
+        "total_cost_usd": round(total_cost, 6),
+        "active_cost_usd": round(active_cost, 6),
+        "regen_cost_usd": round(max(0.0, total_cost - active_cost), 6),
+        "image_cost_usd": round(image_cost, 6),
+        "video_cost_usd": round(video_cost, 6),
+        "run_count": len(formatted_asc),
+        "regen_count": regen_count,
+        "image_count": image_count,
+        "video_count": video_count,
+        "entries": list(reversed(formatted_asc)),
+    }
+    return tl
+
+
+def _aggregate_group_rows(rows: list[Any], key_col: str) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        k = str(row[key_col] or "").strip()
+        if not k:
+            continue
+        out[k] = {
+            "total_cost_usd": round(float(row["total_cost_usd"] or 0.0), 6),
+            "active_cost_usd": 0.0,
+            "regen_cost_usd": 0.0,
+            "image_cost_usd": round(float(row["image_cost_usd"] or 0.0), 6),
+            "video_cost_usd": round(float(row["video_cost_usd"] or 0.0), 6),
+            "run_count": int(row["run_count"] or 0),
+            "regen_count": 0,
+            "image_count": int(row["image_count"] or 0),
+            "video_count": int(row["video_count"] or 0),
+        }
+    return out
+
+
+def summarize_timelines_costs(timeline_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Aggregate total AI spend per timeline in batched SQL queries."""
+    clean_ids = [str(tid).strip() for tid in timeline_ids if str(tid).strip()]
+    if not clean_ids:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    chunk_size = 400
+    with db.connect_db(write=False) as conn:
+        for i in range(0, len(clean_ids), chunk_size):
+            chunk = clean_ids[i : i + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT
+                    timeline_id,
+                    COALESCE(SUM(cost_usd), 0) AS total_cost_usd,
+                    COALESCE(SUM(CASE WHEN media_kind = 'image' THEN cost_usd ELSE 0 END), 0) AS image_cost_usd,
+                    COALESCE(SUM(CASE WHEN media_kind != 'image' THEN cost_usd ELSE 0 END), 0) AS video_cost_usd,
+                    COUNT(*) AS run_count,
+                    COALESCE(SUM(CASE WHEN media_kind = 'image' THEN 1 ELSE 0 END), 0) AS image_count,
+                    COALESCE(SUM(CASE WHEN media_kind != 'image' THEN 1 ELSE 0 END), 0) AS video_count
+                FROM generation_costs
+                WHERE timeline_id IN ({placeholders})
+                GROUP BY timeline_id
+                """,
+                tuple(chunk),
+            ).fetchall()
+            out.update(_aggregate_group_rows(rows, "timeline_id"))
+    return out
+
+
+def summarize_projects_costs() -> dict[str, dict[str, Any]]:
+    """Aggregate lifetime AI spend per project (including deleted draft timelines/scenes)."""
+    with db.connect_db(write=False) as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                project_id,
+                COALESCE(SUM(cost_usd), 0) AS total_cost_usd,
+                COALESCE(SUM(CASE WHEN media_kind = 'image' THEN cost_usd ELSE 0 END), 0) AS image_cost_usd,
+                COALESCE(SUM(CASE WHEN media_kind != 'image' THEN cost_usd ELSE 0 END), 0) AS video_cost_usd,
+                COUNT(*) AS run_count,
+                COALESCE(SUM(CASE WHEN media_kind = 'image' THEN 1 ELSE 0 END), 0) AS image_count,
+                COALESCE(SUM(CASE WHEN media_kind != 'image' THEN 1 ELSE 0 END), 0) AS video_count
+            FROM generation_costs
+            WHERE project_id != ''
+            GROUP BY project_id
+            """
+        ).fetchall()
+    return _aggregate_group_rows(rows, "project_id")
+
+
+def get_project_cost_ledger(
+    project_id: str,
+    existing_timelines: dict[str, Any],
+    *,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """Return full project cost summary, per-timeline breakdown (including deleted drafts), and recent runs."""
+    clean_pid = str(project_id or "").strip()
+    safe_limit = max(1, min(500, int(limit)))
+    with db.connect_db(write=False) as conn:
+        rows = conn.execute(
+            "SELECT * FROM generation_costs WHERE project_id = ? ORDER BY created_at ASC, rowid ASC",
+            (clean_pid,),
+        ).fetchall()
+
+    if not rows:
+        return {
+            "project_id": clean_pid,
+            "cost_summary": empty_cost_summary(),
+            "by_timeline": [],
+            "entries": [],
+        }
+
+    # Build lookup of active filenames per surviving timeline
+    tl_names: dict[str, str] = {}
+    tl_active_files: dict[str, dict[int, str]] = {}
+    for tid, val in existing_timelines.items():
+        if isinstance(val, dict):
+            tl_names[tid] = str(val.get("name") or tid)
+            tl_active_files[tid] = {
+                int(s.get("slot_index") or 0): str(s.get("selected_file") or "").strip()
+                for s in (val.get("flow_slots") or [])
+                if isinstance(s, dict)
+            }
+        else:
+            tl_names[tid] = str(val or tid)
+            tl_active_files[tid] = {}
+
+    rows_by_tl: dict[str, list[Any]] = {}
+    for row in rows:
+        tid = str(row["timeline_id"] or "").strip() or "_unknown"
+        rows_by_tl.setdefault(tid, []).append(row)
+
+    active_ids: set[str] = set()
+    for tid, tl_rows in rows_by_tl.items():
+        if tid in tl_active_files:
+            active_ids.update(_find_active_row_ids(tl_rows, tl_active_files[tid]))
+
+    total_cost = 0.0
+    active_cost = 0.0
+    image_cost = 0.0
+    video_cost = 0.0
+    image_count = 0
+    video_count = 0
+    regen_count = 0
+    formatted_asc: list[dict[str, Any]] = []
+    by_timeline_map: dict[str, dict[str, Any]] = {}
+
+    for row in rows:
+        tid = str(row["timeline_id"] or "").strip()
+        rid = str(row["id"])
+        is_deleted_tl = bool(tid) and tid not in existing_timelines
+        active_map = tl_active_files.get(tid, {})
+        sidx = int(row["slot_index"] or 0)
+        slot_deleted = is_deleted_tl or (sidx not in active_map)
+        is_active = rid in active_ids
+        entry = _format_entry(row, is_active_take=is_active, slot_deleted=slot_deleted)
+        if tid and tid in tl_names and tl_names[tid]:
+            entry["timeline_name"] = tl_names[tid]
+        formatted_asc.append(entry)
+
+        c = entry["cost_usd"]
+        total_cost += c
+        if is_active:
+            active_cost += c
+        else:
+            regen_count += 1
+        if entry["media_kind"] == "image":
+            image_cost += c
+            image_count += 1
+        else:
+            video_cost += c
+            video_count += 1
+
+        group_key = tid or "_unknown"
+        grp = by_timeline_map.get(group_key)
+        if grp is None:
+            grp = {
+                "timeline_id": tid,
+                "timeline_name": entry["timeline_name"] or tid or "Video nháp",
+                "is_deleted": is_deleted_tl,
+                "total_cost_usd": 0.0,
+                "active_cost_usd": 0.0,
+                "regen_cost_usd": 0.0,
+                "image_cost_usd": 0.0,
+                "video_cost_usd": 0.0,
+                "run_count": 0,
+                "regen_count": 0,
+                "last_run_at": 0.0,
+            }
+            by_timeline_map[group_key] = grp
+        elif entry["timeline_name"] and grp["is_deleted"]:
+            grp["timeline_name"] = entry["timeline_name"]
+        grp["total_cost_usd"] += c
+        if is_active:
+            grp["active_cost_usd"] += c
+        else:
+            grp["regen_count"] += 1
+        if entry["media_kind"] == "image":
+            grp["image_cost_usd"] += c
+        else:
+            grp["video_cost_usd"] += c
+        grp["run_count"] += 1
+        grp["last_run_at"] = max(grp["last_run_at"], entry["created_at"])
+
+    by_timeline: list[dict[str, Any]] = []
+    for grp in by_timeline_map.values():
+        t_tot = round(grp["total_cost_usd"], 6)
+        t_act = round(grp["active_cost_usd"], 6)
+        grp["total_cost_usd"] = t_tot
+        grp["active_cost_usd"] = t_act
+        grp["regen_cost_usd"] = round(max(0.0, t_tot - t_act), 6)
+        grp["image_cost_usd"] = round(grp["image_cost_usd"], 6)
+        grp["video_cost_usd"] = round(grp["video_cost_usd"], 6)
+        by_timeline.append(grp)
+    by_timeline.sort(key=lambda item: -float(item["last_run_at"]))
+
+    summary = {
+        "total_cost_usd": round(total_cost, 6),
+        "active_cost_usd": round(active_cost, 6),
+        "regen_cost_usd": round(max(0.0, total_cost - active_cost), 6),
+        "image_cost_usd": round(image_cost, 6),
+        "video_cost_usd": round(video_cost, 6),
+        "run_count": len(formatted_asc),
+        "regen_count": regen_count,
+        "image_count": image_count,
+        "video_count": video_count,
+    }
+    return {
+        "project_id": clean_pid,
+        "cost_summary": summary,
+        "by_timeline": by_timeline,
+        "entries": list(reversed(formatted_asc))[:safe_limit],
+    }
+
+
+def delete_project_costs(project_id: str) -> None:
+    """Remove all AI generation cost rows when an entire project is deleted."""
+    clean_pid = str(project_id or "").strip()
+    if not clean_pid:
+        return
+    with db.connect_db(write=True) as conn:
+        conn.execute("DELETE FROM generation_costs WHERE project_id = ?", (clean_pid,))
