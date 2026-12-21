@@ -892,3 +892,164 @@ def test_running_cookie_metadata_transient_cooldown_bulk_renew_and_size_guard(
     assert muse2api_manager.get_module_status()["update_available"] is False
     assert muse2api_manager.get_bootstrap_summary()["update_available"] is False
     assert (db.kv_get("modules", "muse2api") or {}).get("update_available") is False
+
+
+def test_account_zero_cost_session_and_quota_probe(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    client, _ = module_env
+    cur = muse2api_manager._current_dir()
+    (cur / "src" / "muse2api").mkdir(parents=True, exist_ok=True)
+    (cur / "src" / "muse2api" / "app.py").write_text("", encoding="utf-8")
+
+    acc_a = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "acc-a", "cookies": {"hatch_sess": "sa", "hatch_native_auth_device": "da"}},
+    ).json()["account"]
+    acc_b = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "acc-b", "cookies": {"hatch_sess": "sb", "hatch_native_auth_device": "db"}},
+    ).json()["account"]
+    mcp_tok = client.post("/api/studio/auth/tokens", json={"name": "Agent", "kind": "mcp"}).json()["raw_token"]
+
+    muse2api_manager._save_state_updates(
+        {"quota_exhausted_account_id": acc_a["id"], "quota_exhausted_message": "Previous quota limit"}
+    )
+    monkeypatch.setattr(muse2api_manager, "is_subprocess_running", lambda: True)
+
+    calls: list[tuple[str, str, Any]] = []
+    mode = {"b": "ok"}
+
+    class _QuotaProbeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _QuotaProbeClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def get(self, url: str, **kwargs: Any):
+            calls.append(("GET", url, kwargs.get("params")))
+            if url.endswith("/admin/accounts"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "id": acc_a["id"],
+                                "label": "acc-a",
+                                "enabled": True,
+                                "status": "active",
+                                "meta": {
+                                    "quota": {
+                                        "plan": "Free",
+                                        "weekly_used_pct": 35.0,
+                                        "resets_at": "Mon 00:00",
+                                        "found": True,
+                                        "checked_at": 1766360000.0,
+                                    }
+                                },
+                            },
+                            {"id": acc_b["id"], "label": "acc-b", "enabled": False, "status": "active"},
+                        ]
+                    },
+                )
+            if url.endswith(f"/admin/accounts/{acc_a['id']}/quota"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "account_id": acc_a["id"],
+                        "quota": {
+                            "plan": "Free",
+                            "weekly_used_pct": 35.0,
+                            "resets_at": "Mon 00:00",
+                            "found": True,
+                            "checked_at": 1766360000.0,
+                        },
+                    },
+                )
+            if url.endswith(f"/admin/accounts/{acc_b['id']}/quota"):
+                if mode["b"] == "expired":
+                    return httpx.Response(
+                        401,
+                        json={"error": {"code": "upstream_auth_failed", "message": "Session rejected, please sign in"}},
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "account_id": acc_b["id"],
+                        "quota": {"plan": "Pro", "weekly_used_pct": 12.5, "found": True, "checked_at": 1766360100.0},
+                    },
+                )
+            return httpx.Response(404)
+
+        def post(self, url: str, **kwargs: Any):
+            calls.append(("POST", url, None))
+            return httpx.Response(200, json={"status": "active"})
+
+        def patch(self, url: str, **kwargs: Any):
+            calls.append(("PATCH", url, kwargs.get("json")))
+            return httpx.Response(200, json={"account": {"id": url.split("/")[-1]}})
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _QuotaProbeClient)
+
+    # 1. Test active account refreshes quota snapshot and clears stale exhaustion.
+    res_a = client.post(f"/api/studio/modules/muse2api/accounts/{acc_a['id']}/test")
+    assert res_a.status_code == 200
+    body_a = res_a.json()
+    assert body_a["ok"] is True
+    assert body_a["busy"] is False
+    assert body_a["quota"]["used_pct"] == 35.0
+    assert body_a["quota"]["plan"] == "Free"
+    assert body_a["status"]["quota_exhausted"] is False
+    assert body_a["status"]["accounts"][0]["quota"]["used_pct"] == 35.0
+    assert ("POST", f"{muse2api_manager.MUSE2API_BASE_URL}/admin/accounts/{acc_a['id']}/reset", None) in calls
+
+    # 2. Test standby account triggers release_account cleanup (enabled True -> False) without changing active.
+    res_b = client.post(f"/api/studio/modules/muse2api/accounts/{acc_b['id']}/test")
+    assert res_b.status_code == 200
+    body_b = res_b.json()
+    assert body_b["ok"] is True
+    assert body_b["quota"]["used_pct"] == 12.5
+    patch_b = [c for c in calls if c[0] == "PATCH" and acc_b["id"] in c[1]]
+    assert [c[2] for c in patch_b] == [{"enabled": True}, {"enabled": False}]
+
+    # 3. Expired cookie returns structured ok=False failure with clear Vietnamese message.
+    mode["b"] = "expired"
+    res_exp = client.post(f"/api/studio/modules/muse2api/accounts/{acc_b['id']}/test")
+    assert res_exp.status_code == 200
+    body_exp = res_exp.json()
+    assert body_exp["ok"] is False
+    assert "hết hạn" in body_exp["message"].lower()
+
+    # 4. MCP studio_manage_module(action="test_account") without account_id tests the active account.
+    client.post("/api/studio/auth/logout")
+    mcp_headers = {"Authorization": f"Bearer {mcp_tok}"}
+    init = client.post(
+        "/mcp",
+        headers=mcp_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test"}},
+        },
+    )
+    rpc_headers = {**mcp_headers, "Mcp-Session-Id": init.headers["Mcp-Session-Id"]}
+    mcp_test = client.post(
+        "/mcp",
+        headers=rpc_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "studio_manage_module", "arguments": {"action": "test_account"}},
+        },
+    )
+    assert mcp_test.status_code == 200
+    mcp_payload = json.loads(mcp_test.json()["result"]["content"][0]["text"])
+    assert mcp_payload["ok"] is True
+    assert mcp_payload["account_id"] == acc_a["id"]
+    assert mcp_payload["quota"]["used_pct"] == 35.0

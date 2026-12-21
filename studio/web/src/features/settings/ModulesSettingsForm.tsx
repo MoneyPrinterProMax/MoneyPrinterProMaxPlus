@@ -1,5 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Check, Copy, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  FlaskConical,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -16,6 +25,7 @@ import {
   patchMuse2ApiConfig,
   renewMuse2ApiAccount,
   selectMuse2ApiAccount,
+  testMuse2ApiAccount,
 } from "../../shared/api";
 import { formatDateTime } from "../../shared/dateTime";
 import { toast } from "../../shared/toastStore";
@@ -60,7 +70,7 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
   const [addingAccount, setAddingAccount] = useState(false);
   const [busyAction, setBusyAction] = useState<{
     id: string;
-    kind: "select" | "renew" | "delete";
+    kind: "select" | "test" | "renew" | "delete";
   } | null>(null);
 
   const statusQuery = useQuery({
@@ -161,6 +171,26 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
       toast.success(`Đang dùng ${res.account.label || res.account.id}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể chuyển tài khoản muse.ai");
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleTest(accountId: string) {
+    setBusyAction({ id: accountId, kind: "test" });
+    try {
+      const res = await testMuse2ApiAccount(accountId);
+      await statusQuery.refetch();
+      onSaved?.();
+      if (!res.ok) {
+        toast.error(res.message);
+      } else if ((res.quota?.used_pct ?? 0) >= 100) {
+        toast.info(res.message);
+      } else {
+        toast.success(res.message);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể kiểm tra tài khoản muse.ai");
     } finally {
       setBusyAction(null);
     }
@@ -376,6 +406,13 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
                       <span className="mt-0.5 block text-[11px] text-muted-foreground tabular-nums">
                         {acc.cookie_count} cookie
                         {acc.earliest_expiry ? ` · Hạn ${formatDateTime(acc.earliest_expiry)}` : ""}
+                        {acc.quota?.used_pct != null
+                          ? ` · Quota ${acc.quota.used_pct}%`
+                          : acc.quota?.checked_at
+                            ? " · Đã kiểm tra"
+                            : ""}
+                        {acc.quota?.plan ? ` (${acc.quota.plan})` : ""}
+                        {acc.quota?.resets_at ? ` · Hồi ${acc.quota.resets_at}` : ""}
                       </span>
                       {acc.last_error && (
                         <span className="mt-0.5 block truncate text-[11px] text-destructive-fg">
@@ -383,7 +420,7 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
                         </span>
                       )}
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       {!acc.is_active && (
                         <AppButton
                           size="sm"
@@ -395,6 +432,16 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
                           Chọn dùng
                         </AppButton>
                       )}
+                      <AppButton
+                        size="sm"
+                        variant="ghost"
+                        loading={busyAction?.id === acc.id && busyAction.kind === "test"}
+                        disabled={busyAction !== null}
+                        iconLeft={<FlaskConical className="size-3.5" />}
+                        onClick={() => void handleTest(acc.id)}
+                      >
+                        Kiểm tra
+                      </AppButton>
                       <AppButton
                         size="sm"
                         variant="ghost"

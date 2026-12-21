@@ -75,7 +75,7 @@ def restart_muse2api_module() -> dict[str, Any]:
 
 @router.post("/modules/muse2api/accounts/renew")
 def renew_all_muse2api_accounts() -> dict[str, Any]:
-    """Refresh session cookies for all configured muse.ai accounts."""
+    """Refresh session cookies for configured active muse.ai account(s)."""
     return muse2api_manager.renew_accounts("")
 
 
@@ -83,6 +83,22 @@ def renew_all_muse2api_accounts() -> dict[str, Any]:
 def renew_one_muse2api_account(account_id: str) -> dict[str, Any]:
     """Refresh session cookies for a single muse.ai account."""
     return muse2api_manager.renew_accounts(account_id)
+
+
+@router.post("/modules/muse2api/accounts/test")
+def test_active_muse2api_account() -> dict[str, Any]:
+    """Verify active muse.ai session & zero-cost Usage quota via Chromium."""
+    res = muse2api_manager.test_account("")
+    clear_catalog_cache()
+    return res
+
+
+@router.post("/modules/muse2api/accounts/{account_id}/test")
+def test_one_muse2api_account(account_id: str) -> dict[str, Any]:
+    """Verify a specific muse.ai account session & zero-cost Usage quota via Chromium."""
+    res = muse2api_manager.test_account(account_id)
+    clear_catalog_cache()
+    return res
 
 
 @router.post("/modules/muse2api/accounts")

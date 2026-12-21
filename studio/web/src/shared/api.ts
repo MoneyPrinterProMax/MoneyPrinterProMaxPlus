@@ -2510,12 +2510,22 @@ export interface Muse2ApiBootstrapSummary {
   quota_message?: string;
 }
 
+export interface Muse2ApiAccountQuota {
+  plan: string;
+  used_pct: number | null;
+  resets_at: string;
+  extra_left: string;
+  found: boolean;
+  checked_at: number;
+}
+
 export interface Muse2ApiAccountSummary {
   id: string;
   label: string;
   enabled: boolean;
   is_active: boolean;
   quota_exhausted: boolean;
+  quota?: Muse2ApiAccountQuota | null;
   cooldown_until: number;
   status: string;
   cookie_count: number;
@@ -2526,6 +2536,16 @@ export interface Muse2ApiAccountSummary {
   last_error: string;
   success_count: number;
   fail_count: number;
+}
+
+export interface Muse2ApiAccountTestResponse {
+  ok: boolean;
+  busy: boolean;
+  account_id: string;
+  latency_ms: number;
+  quota: Muse2ApiAccountQuota | null;
+  message: string;
+  status: Muse2ApiStatusResponse;
 }
 
 export interface Muse2ApiStatusResponse {
@@ -2598,6 +2618,12 @@ export const selectMuse2ApiAccount = (accountId: string) =>
 export const renewMuse2ApiAccount = (accountId: string) =>
   apiRequest<{ results: Array<Record<string, unknown>>; status: Muse2ApiStatusResponse }>(
     `/api/studio/modules/muse2api/accounts/${encodeURIComponent(accountId)}/renew`,
+    { method: "POST" },
+  );
+
+export const testMuse2ApiAccount = (accountId: string) =>
+  apiRequest<Muse2ApiAccountTestResponse>(
+    `/api/studio/modules/muse2api/accounts/${encodeURIComponent(accountId)}/test`,
     { method: "POST" },
   );
 

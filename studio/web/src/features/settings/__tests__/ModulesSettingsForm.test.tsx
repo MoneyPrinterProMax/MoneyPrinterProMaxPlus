@@ -11,6 +11,14 @@ const SAMPLE_ACCOUNT: api.Muse2ApiAccountSummary = {
   enabled: true,
   is_active: true,
   quota_exhausted: false,
+  quota: {
+    plan: "Free",
+    used_pct: 35,
+    resets_at: "Mon",
+    extra_left: "",
+    found: true,
+    checked_at: 1766360000,
+  },
   cooldown_until: 0,
   status: "active",
   cookie_count: 2,
@@ -29,6 +37,7 @@ const STANDBY_ACCOUNT: api.Muse2ApiAccountSummary = {
   label: "muse-backup",
   enabled: false,
   is_active: false,
+  quota: null,
 };
 
 const BASE_STATUS: api.Muse2ApiStatusResponse = {
@@ -92,6 +101,15 @@ describe("ModulesSettingsForm", () => {
       results: [{ account_id: "acc_1", ok: true, error: "" }],
       status: BASE_STATUS,
     });
+    const testSpy = vi.spyOn(api, "testMuse2ApiAccount").mockResolvedValue({
+      ok: true,
+      busy: false,
+      account_id: "acc_1",
+      latency_ms: 120,
+      quota: SAMPLE_ACCOUNT.quota ?? null,
+      message: "Tài khoản 'muse-main' hoạt động tốt · Đã dùng 35% quota · hồi Mon",
+      status: BASE_STATUS,
+    });
 
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -107,6 +125,7 @@ describe("ModulesSettingsForm", () => {
     );
 
     expect(await screen.findByText(/muse2api có bản mới/)).toBeInTheDocument();
+    expect(screen.getByText(/Quota 35% \(Free\)/)).toBeInTheDocument();
     expect(screen.getByText(/Yêu cầu Agent cập nhật qua MCP/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Cập nhật ngay/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: /Tự cập nhật/i })).not.toBeInTheDocument();
@@ -139,6 +158,11 @@ describe("ModulesSettingsForm", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Chọn dùng" }));
     await waitFor(() => expect(selectSpy).toHaveBeenCalledWith("acc_2"));
+
+    const testButtons = screen.getAllByRole("button", { name: "Kiểm tra" });
+    expect(testButtons[0]).toBeDefined();
+    if (testButtons[0]) fireEvent.click(testButtons[0]);
+    await waitFor(() => expect(testSpy).toHaveBeenCalledWith("acc_1"));
 
     const renewButtons = screen.getAllByRole("button", { name: "Làm mới" });
     expect(renewButtons[0]).toBeDefined();

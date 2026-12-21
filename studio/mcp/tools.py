@@ -1145,8 +1145,9 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         "name": "studio_manage_module",
         "description": (
             "Inspect, enable/disable, check upstream GitHub updates, update, rollback, restart, "
-            "renew session cookies, or switch active muse.ai account from standby list when quota "
-            "is exhausted (currently 'muse2api'). Raw cookie upload/deletion remains restricted to Web UI 2FA."
+            "test live session/quota without spending credits, renew session cookies, or switch "
+            "active muse.ai account from standby list (currently 'muse2api'). "
+            "Raw cookie upload/deletion remains restricted to Web UI 2FA."
         ),
         "inputSchema": {
             "type": "object",
@@ -1166,6 +1167,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                         "update",
                         "rollback",
                         "restart",
+                        "test_account",
                         "renew_accounts",
                         "select_account",
                     ],
@@ -1179,7 +1181,10 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "account_id": {
                     "type": "string",
                     "default": "",
-                    "description": "Account ID when action='renew_accounts' or required when action='select_account'.",
+                    "description": (
+                        "Optional account ID for action='test_account' or 'renew_accounts'; "
+                        "required when action='select_account'."
+                    ),
                 },
             },
             "additionalProperties": False,
@@ -2893,6 +2898,14 @@ async def _handle_manage_module(
         return await requester.request_json("POST", "/api/studio/modules/muse2api/rollback")
     if action == "restart":
         return await requester.request_json("POST", "/api/studio/modules/muse2api/restart")
+    if action == "test_account":
+        account_id = str(args.get("account_id") or "").strip()
+        path = (
+            f"/api/studio/modules/muse2api/accounts/{quote(account_id, safe='')}/test"
+            if account_id
+            else "/api/studio/modules/muse2api/accounts/test"
+        )
+        return await requester.request_json("POST", path)
     if action == "renew_accounts":
         account_id = str(args.get("account_id") or "").strip()
         path = (
