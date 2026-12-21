@@ -1053,3 +1053,46 @@ def test_account_zero_cost_session_and_quota_probe(
     assert mcp_payload["ok"] is True
     assert mcp_payload["account_id"] == acc_a["id"]
     assert mcp_payload["quota"]["used_pct"] == 35.0
+
+
+def test_muse2api_video_compiles_at_tags_to_image1_and_flattens_rgba(
+    module_env: tuple[TestClient, Path],
+):
+    client, tmp_path = module_env
+    proj = client.post(
+        "/api/studio/projects",
+        json={"name": "Drama Prompt Test", "template_id": "blank"},
+    ).json()["project"]
+    ing_res = client.post(
+        "/api/studio/ingredients",
+        json={
+            "name": "Elena Vargas",
+            "tag": "elena",
+            "kind": "character",
+            "scope": "project",
+            "project_id": proj["id"],
+        },
+    )
+    assert ing_res.status_code == 200
+
+    compiled = flow_generator._compile_muse2api_video_prompt(
+        {"project_id": proj["id"]},
+        "Continue seamlessly from the reference start frame. [I2V VIDEO] Closeup on @elena signing paper in @sala_juntas while preserving @image2.",
+        has_start_image=True,
+    )
+    assert "[I2V" not in compiled
+    assert "@elena" not in compiled
+    assert "@sala_juntas" not in compiled
+    assert "Elena Vargas" in compiled
+    assert "sala juntas" in compiled
+    assert "@Image2" in compiled
+    assert compiled.startswith("Animate @Image1 as the opening first frame")
+
+    rgba_path = tmp_path / "rgba_start.png"
+    Image.new("RGBA", (32, 32), (20, 40, 80, 128)).save(rgba_path, format="PNG")
+    data_url = muse2api_manager._file_to_rgb_data_url(rgba_path)
+    assert data_url.startswith("data:image/png;base64,")
+    raw_bytes = base64.b64decode(data_url.split(",", 1)[1])
+    with Image.open(io.BytesIO(raw_bytes)) as out_img:
+        assert out_img.mode == "RGB"
+

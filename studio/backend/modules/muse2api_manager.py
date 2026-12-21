@@ -1803,6 +1803,26 @@ def _file_to_data_url(path: Path) -> str:
     return f"data:{mime};base64,{b64}"
 
 
+def _file_to_rgb_data_url(path: Path) -> str:
+    """Encode image as a 24-bit RGB data URL, flattening alpha channels that can trip upstream video filters."""
+    try:
+        with Image.open(path) as opened:
+            if opened.mode != "RGB":
+                buf = io.BytesIO()
+                if "A" in opened.getbands():
+                    rgba = opened.convert("RGBA")
+                    bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                    bg.paste(rgba, mask=rgba.getchannel("A"))
+                    bg.save(buf, format="PNG")
+                else:
+                    opened.convert("RGB").save(buf, format="PNG")
+                b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                return f"data:image/png;base64,{b64}"
+    except (UnidentifiedImageError, OSError, ValueError):
+        pass
+    return _file_to_data_url(path)
+
+
 def _download_loopback_media(media_url: str, *, regex: re.Pattern[str]) -> bytes:
     parsed = httpx.URL(str(media_url or "").strip())
     name = Path(parsed.path).name
@@ -1986,7 +2006,7 @@ def generate_video(
         "duration": clean_dur,
     }
     if start_image is not None and start_image.is_file():
-        payload["image"] = _file_to_data_url(start_image)
+        payload["image"] = _file_to_rgb_data_url(start_image)
 
     result = _submit_and_poll_task(
         submit_path="/v1/videos",

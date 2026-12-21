@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import mimetypes
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +32,10 @@ from studio.backend.modules import muse2api_manager
 _JOBS_LOCK = threading.Lock()
 _ACTIVE_JOBS: dict[str, threading.Event] = {}
 _IMAGE_GENERATORS = frozenset({"gemini_image", "muse2api_image"})
+_FLOW_STAGE_TAG_RE = re.compile(r"\[(?:I2V[^\]]*|2\.5D[^\]]*)\]\s*", re.IGNORECASE)
+_FLOW_BRACKET_PREFIX_RE = re.compile(r"^(?:\s*\[[^\]]{1,80}\]\s*)+")
+_MUSE_AT_TAG_RE = re.compile(r"@([A-Za-z0-9_-]+)")
+_MUSE_IMAGE_REF_RE = re.compile(r"^image(\d+)$", re.IGNORECASE)
 
 FLOW_GENERATOR_SPECS: tuple[dict[str, Any], ...] = (
     {
@@ -820,8 +825,43 @@ def _run_muse2api_image(
     )
 
 
+def _compile_muse2api_video_prompt(
+    tl: dict[str, Any] | None,
+    prompt: str,
+    *,
+    has_start_image: bool,
+) -> str:
+    """Strip internal [I2V] tags and @ingredient handles so muse.ai sees @Image1 instead of @username."""
+    cleaned = str(prompt or "").strip()
+    cleaned = cleaned.removeprefix("Continue seamlessly from the reference start frame.").strip()
+    cleaned = _FLOW_BRACKET_PREFIX_RE.sub("", _FLOW_STAGE_TAG_RE.sub("", cleaned)).strip()
+    proj_id = str((tl or {}).get("project_id") or "")
+    by_tag = {
+        str(ing.get("tag") or "").strip().lower(): str(ing.get("name") or "").lstrip("@").strip()
+        for ing in project_store.list_ingredients(project_id=proj_id, include_global=True)
+        if ing.get("tag")
+    }
+
+    def _replace_at_tag(match: re.Match[str]) -> str:
+        raw_tag = match.group(1)
+        img_m = _MUSE_IMAGE_REF_RE.match(raw_tag)
+        if img_m:
+            return f"@Image{img_m.group(1)}"
+        mapped = by_tag.get(raw_tag.lower())
+        return mapped if mapped else raw_tag.replace("_", " ")
+
+    cleaned = _MUSE_AT_TAG_RE.sub(_replace_at_tag, cleaned).strip()
+    if has_start_image and "@image1" not in cleaned.lower():
+        return (
+            "Animate @Image1 as the opening first frame with smooth, natural motion "
+            f"and consistent visual style: {cleaned}"
+        )
+    return cleaned
+
+
 def _run_muse2api_video(
     *,
+    tl: dict[str, Any] | None = None,
     prompt: str,
     duration_sec: int,
     aspect: str,
@@ -829,8 +869,13 @@ def _run_muse2api_video(
     dest_path: Path,
     cancel_event: threading.Event,
 ) -> dict[str, Any]:
+    compiled_prompt = _compile_muse2api_video_prompt(
+        tl,
+        prompt,
+        has_start_image=bool(start_image and start_image.is_file()),
+    )
     return muse2api_manager.generate_video(
-        prompt=prompt,
+        prompt=compiled_prompt,
         aspect=aspect,
         duration_sec=duration_sec,
         start_image=start_image,
@@ -1091,6 +1136,7 @@ def _generate_one_slot_clip(
             )
         elif generator_id == "muse2api_video":
             cost_meta = _run_muse2api_video(
+                tl=tl,
                 prompt=prompt,
                 duration_sec=dur_sec,
                 aspect=tl["aspect"],
