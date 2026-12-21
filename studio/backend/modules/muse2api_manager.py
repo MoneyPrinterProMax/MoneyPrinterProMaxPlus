@@ -157,11 +157,15 @@ def detect_chromium_path() -> str:
             "chromium-browser",
             "google-chrome",
             "google-chrome-stable",
+            "microsoft-edge",
+            "microsoft-edge-stable",
             "/usr/bin/chromium",
             "/usr/bin/chromium-browser",
             "/usr/bin/google-chrome",
+            "/usr/bin/microsoft-edge",
             "/snap/bin/chromium",
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
         ]
     )
     if sys.platform == "win32":
@@ -677,7 +681,8 @@ def _build_subprocess_env(state: dict[str, Any]) -> dict[str, str]:
     env["MUSE2API_API_KEY"] = api_key
     env["MUSE2API_ADMIN_KEY"] = admin_key
     env["MUSE2API_WARM_THREADS"] = "0"
-    env["MUSE2API_ACCOUNT_MAX_CONCURRENCY"] = "2"
+    env["MUSE2API_ACCOUNT_MAX_CONCURRENCY"] = "1"
+    env["MUSE2API_BROWSER_SITE_ISOLATION"] = "false"
     env["MUSE2API_MAX_FAILOVER"] = "0"
     env["MUSE2API_MEDIA_RETENTION_DAYS"] = "3"
     env["MUSE2API_REQUEST_LOG_RETENTION_DAYS"] = "7"

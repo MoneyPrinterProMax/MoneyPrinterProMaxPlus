@@ -4,6 +4,7 @@ services:
       context: ../..
       dockerfile: studio/deploy/Dockerfile.gateway
     container_name: mppmp-gateway
+    init: true
     restart: unless-stopped
     ports:
       - "127.0.0.1:${STUDIO_PORT:-23262}:23262"

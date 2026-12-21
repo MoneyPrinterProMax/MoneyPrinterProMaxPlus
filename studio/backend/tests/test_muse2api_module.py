@@ -610,9 +610,13 @@ def test_single_active_account_switch_and_explicit_quota_alerts(
     (cur / "src" / "muse2api").mkdir(parents=True, exist_ok=True)
     (cur / "src" / "muse2api" / "app.py").write_text("", encoding="utf-8")
 
-    # Verify subprocess env disables auto-failover across accounts.
+    # Verify subprocess env disables auto-failover and tunes VPS memory/concurrency.
     env = muse2api_manager._build_subprocess_env(muse2api_manager._load_state())
     assert env["MUSE2API_MAX_FAILOVER"] == "0"
+    assert env["MUSE2API_ACCOUNT_MAX_CONCURRENCY"] == "1"
+    assert env["MUSE2API_BROWSER_SITE_ISOLATION"] == "false"
+    dockerfile = (Path(__file__).resolve().parents[2] / "deploy" / "Dockerfile.gateway").read_text("utf-8")
+    assert "ARG INSTALL_CHROMIUM=1" in dockerfile
 
     push_calls: list[tuple[str, str, str]] = []
     monkeypatch.setattr(
