@@ -55,6 +55,10 @@ _MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
 _MAX_EXTRACTED_BYTES = 60 * 1024 * 1024
 _MAX_ARCHIVE_FILES = 1000
 _MAX_RESTART_FAILURES = 3
+_MAX_COOKIE_RAW_CHARS = 65536
+_MAX_COOKIES_PER_ACCOUNT = 64
+_MAX_COOKIE_VALUE_CHARS = 8192
+_MAX_ACCOUNTS = 32
 
 _STATE_LOCK = threading.RLock()
 _ACCOUNTS_LOCK = threading.RLock()
@@ -70,6 +74,7 @@ _STOP_EVENT = threading.Event()
 _RUNTIME_ERROR = ""
 _RESTART_FAILURES = 0
 _NEXT_RESTART_AT = 0.0
+_CHROMIUM_CACHE: tuple[float, str, str] = (0.0, "", "")
 _DRIVER_OVERRIDE = ""  # Test-only hook; production always runs "browser".
 _ATEXIT_REGISTERED = False
 
@@ -139,8 +144,12 @@ def _read_installed_version(directory: Path) -> str:
 
 
 def detect_chromium_path() -> str:
-    """Locate Chrome/Chromium/Edge binary without booting a browser process."""
+    """Locate Chrome/Chromium/Edge binary without booting a browser process (60s TTL cache)."""
+    global _CHROMIUM_CACHE
     configured = os.environ.get("MUSE2API_CHROMIUM_PATH", "").strip()
+    now_mono = time.monotonic()
+    if now_mono < _CHROMIUM_CACHE[0] and _CHROMIUM_CACHE[1] == configured:
+        return _CHROMIUM_CACHE[2]
     candidates: list[str] = [configured] if configured else []
     candidates.extend(
         [
@@ -163,16 +172,20 @@ def detect_chromium_path() -> str:
                 candidates.append(str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
                 candidates.append(str(Path(base) / "Chromium" / "Application" / "chrome.exe"))
 
+    resolved = ""
     for cand in candidates:
         if not cand:
             continue
         p = Path(cand)
         if p.is_file():
-            return str(p)
+            resolved = str(p)
+            break
         found = shutil.which(cand)
         if found:
-            return found
-    return ""
+            resolved = found
+            break
+    _CHROMIUM_CACHE = (now_mono + 60.0, configured, resolved)
+    return resolved
 
 
 def _default_state() -> dict[str, Any]:
@@ -296,6 +309,8 @@ def _write_accounts_unlocked(accounts: list[dict[str, Any]]) -> None:
 def _parse_cookie_input(raw_cookies: Any) -> tuple[dict[str, str], dict[str, int]]:
     value = raw_cookies
     if isinstance(value, str):
+        if len(value) > _MAX_COOKIE_RAW_CHARS:
+            raise StudioHttpError(400, "Dữ liệu cookie vượt quá giới hạn 64 KB", "INVALID_COOKIES")
         trimmed = value.strip()
         if not trimmed:
             raise StudioHttpError(400, "Cookie không được để trống", "INVALID_COOKIES")
@@ -304,6 +319,9 @@ def _parse_cookie_input(raw_cookies: Any) -> tuple[dict[str, str], dict[str, int
                 value = json.loads(trimmed)
             except ValueError as exc:
                 raise StudioHttpError(400, f"JSON cookie không hợp lệ: {exc}", "INVALID_COOKIES") from exc
+
+    if isinstance(value, (dict, list)) and len(value) > 256:
+        raise StudioHttpError(400, "Danh sách cookie quá lớn (tối đa 256 mục)", "INVALID_COOKIES")
 
     cookies: dict[str, str] = {}
     expires: dict[str, int] = {}
@@ -351,6 +369,12 @@ def _parse_cookie_input(raw_cookies: Any) -> tuple[dict[str, str], dict[str, int
 
     if not cookies:
         raise StudioHttpError(400, "Không tìm thấy cặp cookie hợp lệ nào", "INVALID_COOKIES")
+    if len(cookies) > _MAX_COOKIES_PER_ACCOUNT:
+        raise StudioHttpError(
+            400, f"Tối đa {_MAX_COOKIES_PER_ACCOUNT} cookie mỗi tài khoản", "INVALID_COOKIES"
+        )
+    if any(len(k) > 128 or len(v) > _MAX_COOKIE_VALUE_CHARS for k, v in cookies.items()):
+        raise StudioHttpError(400, "Giá trị cookie vượt quá giới hạn 8 KB", "INVALID_COOKIES")
     return cookies, expires
 
 
@@ -378,28 +402,36 @@ def _is_quota_error(status_code: int, code: str, message: str) -> bool:
     msg_l = str(message or "").strip().lower()
     if status_code == 429 or code_l == "upstream_quota_exhausted":
         return True
-    return any(
-        tok in msg_l
-        for tok in ("quota", "out of quota", "rate limit", "limit reached", "cooling down")
-    )
+    return any(tok in msg_l for tok in ("quota", "rate limit", "limit reached"))
 
 
 def _summarize_account(
     acc: dict[str, Any],
     *,
     from_disk_cookies: dict[str, Any] | None = None,
+    from_disk_expires: dict[str, Any] | None = None,
     state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     raw_cookies = from_disk_cookies if from_disk_cookies is not None else (acc.get("cookies") or {})
-    cookie_keys = set(raw_cookies.keys()) if isinstance(raw_cookies, dict) else set()
+    if isinstance(raw_cookies, dict) and raw_cookies:
+        cookie_keys = set(raw_cookies.keys())
+    elif isinstance(acc.get("cookie_names"), list):
+        cookie_keys = {str(k) for k in acc["cookie_names"] if k}
+    else:
+        cookie_keys = set()
     missing = [name for name in _REQUIRED_SESSION_COOKIES if name not in cookie_keys]
-    raw_exp = acc.get("cookie_expires") or {}
+    raw_exp = from_disk_expires if from_disk_expires is not None else (acc.get("cookie_expires") or {})
     exp_vals = [
         int(v)
         for v in raw_exp.values()
         if isinstance(v, (int, float)) and int(v) > 0
     ] if isinstance(raw_exp, dict) else []
-    earliest_expiry = min(exp_vals) if exp_vals else None
+    fallback_exp = acc.get("earliest_expiry")
+    earliest_expiry = (
+        min(exp_vals)
+        if exp_vals
+        else (int(fallback_exp) if isinstance(fallback_exp, (int, float)) and int(fallback_exp) > 0 else None)
+    )
     acc_id = str(acc.get("id") or "")
     status_val = str(acc.get("status") or "active")
     is_active = bool(acc.get("enabled", False))
@@ -441,7 +473,8 @@ def list_accounts_public(
 ) -> list[dict[str, Any]]:
     """Return masked account metadata (never exposing raw or partial cookie values)."""
     cur_state = state or _load_state()
-    if not prefer_disk and is_subprocess_running():
+    running = is_subprocess_running()
+    if not prefer_disk and running:
         try:
             _, admin_key = _get_keys(cur_state)
             with httpx.Client(timeout=3.0) as client:
@@ -452,16 +485,27 @@ def list_accounts_public(
             if resp.status_code == 200:
                 data = resp.json().get("data") or []
                 if isinstance(data, list):
-                    return [
-                        _summarize_account(item, state=cur_state)
-                        for item in data
-                        if isinstance(item, dict)
-                    ]
+                    with _ACCOUNTS_LOCK:
+                        disk_by_id = {str(d.get("id") or ""): d for d in _read_accounts_unlocked()}
+                    out: list[dict[str, Any]] = []
+                    for item in data:
+                        if not isinstance(item, dict):
+                            continue
+                        disk_acc = disk_by_id.get(str(item.get("id") or "")) or {}
+                        out.append(
+                            _summarize_account(
+                                item,
+                                from_disk_cookies=disk_acc.get("cookies"),
+                                from_disk_expires=disk_acc.get("cookie_expires"),
+                                state=cur_state,
+                            )
+                        )
+                    return out
         except Exception:
             pass
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
-        if _normalize_single_active(accounts):
+        if _normalize_single_active(accounts) and not running:
             _write_accounts_unlocked(accounts)
         return [_summarize_account(acc, state=cur_state) for acc in accounts]
 
@@ -472,9 +516,10 @@ def _total_account_count() -> int:
 
 
 def _enabled_account_count() -> int:
+    running = is_subprocess_running()
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
-        if _normalize_single_active(accounts):
+        if _normalize_single_active(accounts) and not running:
             _write_accounts_unlocked(accounts)
         return sum(
             1
@@ -647,6 +692,10 @@ def start_subprocess(*, wait_healthy: bool = True, timeout: float = 20.0) -> boo
     with _PROC_LOCK:
         if _is_proc_alive(_PROC):
             return True
+        with _ACCOUNTS_LOCK:
+            disk_accounts = _read_accounts_unlocked()
+            if _normalize_single_active(disk_accounts):
+                _write_accounts_unlocked(disk_accounts)
         _cleanup_orphan_chromium()
         cmd = [
             sys.executable,
@@ -730,19 +779,26 @@ def _bootstrap_pinned_source_if_needed() -> None:
         logger.warning("muse2api initial pinned fetch skipped: %s", exc)
 
 
-def _resolve_runtime_state(state: dict[str, Any]) -> str:
+def _resolve_runtime_state(
+    state: dict[str, Any],
+    *,
+    chromium_ok: bool | None = None,
+    enabled_accounts: int | None = None,
+    running: bool | None = None,
+    source_installed: bool | None = None,
+) -> str:
     if not state.get("enabled", True):
         return "disabled"
     if _RUNTIME_ERROR:
         return "degraded"
-    if is_subprocess_running():
+    if is_subprocess_running() if running is None else running:
         return "running"
-    if not _is_source_installed(_current_dir()):
+    if not (_is_source_installed(_current_dir()) if source_installed is None else source_installed):
         return "not_installed"
     if _DRIVER_OVERRIDE != "mock":
-        if not detect_chromium_path():
+        if not (bool(detect_chromium_path()) if chromium_ok is None else chromium_ok):
             return "missing_chromium"
-        if _enabled_account_count() == 0:
+        if (_enabled_account_count() if enabled_accounts is None else enabled_accounts) == 0:
             return "awaiting_account"
     return "starting" if _RESTART_FAILURES == 0 else "degraded"
 
@@ -1138,12 +1194,29 @@ def _handle_quota_exhausted(detail: str) -> NoReturn:
     raise StudioHttpError(429, msg, "MUSE2API_QUOTA_EXCEEDED")
 
 
+def _raise_if_quota_exhausted(status_code: int, code: str, detail: str) -> None:
+    if _is_quota_error(status_code, code, detail):
+        _handle_quota_exhausted(detail)
+    if "cooling down" in str(detail or "").lower():
+        if _account_summary_snapshot(_load_state())["quota_exhausted"]:
+            _handle_quota_exhausted(detail)
+
+
+def _maybe_boot_after_account_change(state: dict[str, Any]) -> None:
+    if state.get("enabled", True):
+        if not _is_source_installed(_current_dir()) and not os.environ.get("PYTEST_CURRENT_TEST"):
+            _bootstrap_pinned_source_if_needed()
+        reconcile_runtime(wait_healthy=False)
+
+
 def add_account(label: str, raw_cookies: Any, *, activate: bool | None = None) -> dict[str, Any]:
     """Add a muse.ai cookie account; extras default to standby so only 1 account is active."""
     cookies, expires = _parse_cookie_input(raw_cookies)
     clean_label = str(label or "").strip()[:80] or "muse.ai"
     state = _load_state()
     current_accounts = list_accounts_public(state=state)
+    if len(current_accounts) >= _MAX_ACCOUNTS:
+        raise StudioHttpError(400, f"Chỉ lưu tối đa {_MAX_ACCOUNTS} tài khoản muse.ai", "MAX_ACCOUNTS_REACHED")
     has_active = any(a.get("is_active") for a in current_accounts)
     use_activate = True if not has_active else bool(activate)
 
@@ -1190,7 +1263,12 @@ def add_account(label: str, raw_cookies: Any, *, activate: bool | None = None) -
             _clear_quota_exhausted()
         body = resp.json()
         fresh_state = _load_state()
-        summary = _summarize_account(body.get("account") or {}, from_disk_cookies=cookies, state=fresh_state)
+        summary = _summarize_account(
+            body.get("account") or {},
+            from_disk_cookies=cookies,
+            from_disk_expires=expires,
+            state=fresh_state,
+        )
         summary["missing_cookies"] = list(body.get("missing_cookies") or summary["missing_cookies"])
         return summary
 
@@ -1205,10 +1283,7 @@ def add_account(label: str, raw_cookies: Any, *, activate: bool | None = None) -
     if use_activate:
         _clear_quota_exhausted()
     fresh_state = _load_state()
-    if fresh_state.get("enabled", True):
-        if not _is_source_installed(_current_dir()) and not os.environ.get("PYTEST_CURRENT_TEST"):
-            _bootstrap_pinned_source_if_needed()
-        reconcile_runtime(wait_healthy=False)
+    _maybe_boot_after_account_change(fresh_state)
     return _summarize_account(account_doc, state=fresh_state)
 
 
@@ -1260,10 +1335,7 @@ def select_account(account_id: str) -> dict[str, Any]:
             _write_accounts_unlocked(accounts)
 
     _clear_quota_exhausted()
-    if state.get("enabled", True):
-        if not _is_source_installed(_current_dir()) and not os.environ.get("PYTEST_CURRENT_TEST"):
-            _bootstrap_pinned_source_if_needed()
-        reconcile_runtime(wait_healthy=False)
+    _maybe_boot_after_account_change(state)
     return get_module_status()
 
 
@@ -1290,18 +1362,13 @@ def delete_account(account_id: str) -> dict[str, Any]:
             raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
         if resp.status_code >= 400:
             raise StudioHttpError(502, "Không thể xóa tài khoản trên muse2api", "MUSE2API_ACCOUNT_FAILED")
-        if str(state.get("quota_exhausted_account_id") or "") == clean_id:
-            _clear_quota_exhausted()
-        if _enabled_account_count() == 0:
-            stop_subprocess()
-        return {"deleted": clean_id}
-
-    with _ACCOUNTS_LOCK:
-        accounts = _read_accounts_unlocked()
-        kept = [acc for acc in accounts if str(acc.get("id") or "") != clean_id]
-        if len(kept) == len(accounts):
-            raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
-        _write_accounts_unlocked(kept)
+    else:
+        with _ACCOUNTS_LOCK:
+            accounts = _read_accounts_unlocked()
+            kept = [acc for acc in accounts if str(acc.get("id") or "") != clean_id]
+            if len(kept) == len(accounts):
+                raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
+            _write_accounts_unlocked(kept)
 
     if str(state.get("quota_exhausted_account_id") or "") == clean_id:
         _clear_quota_exhausted()
@@ -1311,7 +1378,7 @@ def delete_account(account_id: str) -> dict[str, Any]:
 
 
 def renew_accounts(account_id: str = "") -> dict[str, Any]:
-    """Ask running muse2api (or lazy-start it) to refresh account session cookies."""
+    """Ask running muse2api (or lazy-start it) to refresh active/target session cookies without waking standbys."""
     state = _load_state()
     if not state.get("enabled", True):
         raise StudioHttpError(400, "Module muse2api đang tắt", "MODULE_DISABLED")
@@ -1327,15 +1394,21 @@ def renew_accounts(account_id: str = "") -> dict[str, Any]:
             raise StudioHttpError(502, "Không thể khởi động muse2api để làm mới phiên", "MODULE_START_FAILED")
 
     clean_id = _validate_account_id(account_id) if str(account_id or "").strip() else ""
-    targets = (
-        [clean_id]
-        if clean_id
-        else [_validate_account_id(str(a["id"])) for a in list_accounts_public() if a.get("id")]
-    )
-    if not targets:
-        raise StudioHttpError(400, "Chưa có tài khoản muse.ai nào để làm mới", "NO_ACCOUNTS")
+    pub_accounts = list_accounts_public(state=state)
+    active_ids = [str(a["id"]) for a in pub_accounts if a.get("is_active") and a.get("id")]
+    if clean_id:
+        targets = [clean_id]
+    else:
+        targets = [_validate_account_id(aid) for aid in active_ids]
+        if not targets:
+            raise StudioHttpError(
+                400,
+                "Chưa chọn tài khoản muse.ai đang dùng để làm mới",
+                "NO_ACTIVE_ACCOUNT",
+            )
 
     _, admin_key = _get_keys(state)
+    active_set = set(active_ids)
     results: list[dict[str, Any]] = []
     with httpx.Client(timeout=45.0) as client:
         for aid in targets:
@@ -1351,13 +1424,28 @@ def renew_accounts(account_id: str = "") -> dict[str, Any]:
                 body = resp.json() if resp.content else {}
                 if not isinstance(body, dict):
                     body = {}
+                ok = bool(body.get("ok", True))
+                if ok:
+                    client.post(
+                        f"{MUSE2API_BASE_URL}/admin/accounts/{aid}/reset",
+                        headers={"Authorization": f"Bearer {admin_key}"},
+                    )
+                    if aid not in active_set:
+                        client.patch(
+                            f"{MUSE2API_BASE_URL}/admin/accounts/{aid}",
+                            headers={"Authorization": f"Bearer {admin_key}"},
+                            json={"enabled": False},
+                        )
                 results.append(
                     {
                         "account_id": aid,
-                        "ok": bool(body.get("ok", True)),
+                        "ok": ok,
                         "error": str(body.get("error") or ""),
                     }
                 )
+    quota_id = str(_load_state().get("quota_exhausted_account_id") or "")
+    if quota_id and any(r["ok"] and r["account_id"] == quota_id for r in results):
+        _clear_quota_exhausted()
     return {"results": results, "status": get_module_status()}
 
 
@@ -1418,27 +1506,44 @@ def get_bootstrap_summary() -> dict[str, Any]:
     """Fast cached summary for GET /api/studio/bootstrap (never blocks on network or subprocess spawn)."""
     state = _load_state()
     cur_dir = _current_dir()
+    source_installed = _is_source_installed(cur_dir)
+    running = is_subprocess_running()
+    chromium_ok = bool(detect_chromium_path())
     installed_commit = str(state.get("installed_commit") or "")
     latest_commit = str(state.get("latest_commit") or "")
     snap = _account_summary_snapshot(state, prefer_disk=True)
+    enabled_count = sum(
+        1 for a in snap["accounts"] if a.get("is_active") and str(a.get("status") or "active") != "invalid"
+    )
+    ready = bool(state.get("enabled", True)) and (
+        running
+        or (_DRIVER_OVERRIDE == "mock" and source_installed)
+        or (chromium_ok and enabled_count >= 1)
+    )
     return {
         "enabled": bool(state.get("enabled", True)),
-        "state": _resolve_runtime_state(state),
-        "ready": is_ready(),
-        "source_installed": _is_source_installed(cur_dir),
+        "state": _resolve_runtime_state(
+            state,
+            chromium_ok=chromium_ok,
+            enabled_accounts=enabled_count,
+            running=running,
+            source_installed=source_installed,
+        ),
+        "ready": ready,
+        "source_installed": source_installed,
         "installed_commit": installed_commit,
         "installed_version": str(state.get("installed_version") or _read_installed_version(cur_dir)),
         "latest_commit": latest_commit,
         "update_available": bool(state.get("update_available", False))
         or _compute_update_available(installed_commit, latest_commit),
         "last_checked_at": float(state.get("last_checked_at") or 0.0),
-        "account_count": _enabled_account_count(),
+        "account_count": enabled_count,
         "active_account_id": snap["active_account_id"],
         "active_account_label": snap["active_account_label"],
         "standby_account_count": snap["standby_account_count"],
         "quota_exhausted": snap["quota_exhausted"],
         "quota_message": snap["quota_message"],
-        "chromium_available": bool(detect_chromium_path()),
+        "chromium_available": chromium_ok,
     }
 
 
@@ -1447,10 +1552,20 @@ def get_module_status() -> dict[str, Any]:
     state = _load_state()
     cur_dir = _current_dir()
     prev_dir = _previous_dir()
+    source_installed = _is_source_installed(cur_dir)
+    running = is_subprocess_running()
     installed_commit = str(state.get("installed_commit") or "")
     latest_commit = str(state.get("latest_commit") or "")
-    chromium_path = detect_chromium_path()
+    chromium_ok = bool(detect_chromium_path())
     snap = _account_summary_snapshot(state, prefer_disk=False)
+    enabled_count = sum(
+        1 for a in snap["accounts"] if a.get("is_active") and str(a.get("status") or "active") != "invalid"
+    )
+    ready = bool(state.get("enabled", True)) and (
+        running
+        or (_DRIVER_OVERRIDE == "mock" and source_installed)
+        or (chromium_ok and enabled_count >= 1)
+    )
     with _LOGS_LOCK:
         logs = list(_LOG_LINES)
     return {
@@ -1458,13 +1573,19 @@ def get_module_status() -> dict[str, Any]:
         "repo": UPSTREAM_REPO,
         "pinned_commit": DEFAULT_PINNED_COMMIT,
         "enabled": bool(state.get("enabled", True)),
-        "state": _resolve_runtime_state(state),
-        "ready": is_ready(),
-        "running": is_subprocess_running(),
+        "state": _resolve_runtime_state(
+            state,
+            chromium_ok=chromium_ok,
+            enabled_accounts=enabled_count,
+            running=running,
+            source_installed=source_installed,
+        ),
+        "ready": ready,
+        "running": running,
         "port": MUSE2API_PORT,
         "cdp_port": MUSE2API_CDP_PORT,
         "check_interval_hours": int(state.get("check_interval_hours") or 24),
-        "source_installed": _is_source_installed(cur_dir),
+        "source_installed": source_installed,
         "has_previous_version": _is_source_installed(prev_dir),
         "installed_commit": installed_commit,
         "installed_version": str(state.get("installed_version") or _read_installed_version(cur_dir)),
@@ -1478,7 +1599,7 @@ def get_module_status() -> dict[str, Any]:
         or _compute_update_available(installed_commit, latest_commit),
         "last_check_error": str(state.get("last_check_error") or ""),
         "runtime_error": _RUNTIME_ERROR,
-        "chromium_available": bool(chromium_path),
+        "chromium_available": chromium_ok,
         "active_account_id": snap["active_account_id"],
         "active_account_label": snap["active_account_label"],
         "standby_account_count": snap["standby_account_count"],
@@ -1536,8 +1657,7 @@ def _submit_and_poll_task(
         )
         if submit_resp.status_code >= 400:
             code, detail = _parse_upstream_error(submit_resp)
-            if _is_quota_error(submit_resp.status_code, code, detail):
-                _handle_quota_exhausted(detail)
+            _raise_if_quota_exhausted(submit_resp.status_code, code, detail)
             raise StudioHttpError(
                 502,
                 f"muse2api {kind_label} lỗi ({submit_resp.status_code}): {detail[:160]}",
@@ -1588,8 +1708,7 @@ def _submit_and_poll_task(
                     if isinstance(err_obj, dict)
                     else str(err_obj)
                 ) or status
-                if _is_quota_error(0, err_code, str(err_msg)):
-                    _handle_quota_exhausted(str(err_msg))
+                _raise_if_quota_exhausted(0, err_code, str(err_msg))
                 raise StudioHttpError(
                     502,
                     f"muse2api {kind_label} thất bại: {str(err_msg)[:180]}",
@@ -1720,8 +1839,7 @@ def chat_completion(prompt: str, *, model: str = "", request_timeout: float | No
         )
     if resp.status_code >= 400:
         code, detail = _parse_upstream_error(resp)
-        if _is_quota_error(resp.status_code, code, detail):
-            _handle_quota_exhausted(detail)
+        _raise_if_quota_exhausted(resp.status_code, code, detail)
         raise StudioHttpError(502, f"muse2api chat lỗi ({resp.status_code}): {detail[:160]}", "MUSE2API_CHAT_FAILED")
     _clear_quota_exhausted()
     choices = resp.json().get("choices") or []
@@ -1832,7 +1950,7 @@ def shutdown_muse2api_module() -> None:
 
 def _reset_for_tests() -> None:
     """Reset module globals between isolated pytest runs."""
-    global _RUNTIME_ERROR, _RESTART_FAILURES, _NEXT_RESTART_AT, _DRIVER_OVERRIDE
+    global _RUNTIME_ERROR, _RESTART_FAILURES, _NEXT_RESTART_AT, _CHROMIUM_CACHE, _DRIVER_OVERRIDE
     _STOP_EVENT.set()
     stop_subprocess()
     with _LOGS_LOCK:
@@ -1840,5 +1958,6 @@ def _reset_for_tests() -> None:
     _RUNTIME_ERROR = ""
     _RESTART_FAILURES = 0
     _NEXT_RESTART_AT = 0.0
+    _CHROMIUM_CACHE = (0.0, "", "")
     _DRIVER_OVERRIDE = ""
     _STOP_EVENT.clear()

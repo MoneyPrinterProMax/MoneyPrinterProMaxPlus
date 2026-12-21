@@ -41,7 +41,10 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
   const [toggling, setToggling] = useState(false);
   const [checking, setChecking] = useState(false);
   const [addingAccount, setAddingAccount] = useState(false);
-  const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<{
+    id: string;
+    kind: "select" | "renew" | "delete";
+  } | null>(null);
 
   const statusQuery = useQuery({
     queryKey: ["studio-module-muse2api", serverKey],
@@ -120,7 +123,7 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
   }
 
   async function handleSelect(accountId: string) {
-    setBusyAccountId(accountId);
+    setBusyAction({ id: accountId, kind: "select" });
     try {
       const res = await selectMuse2ApiAccount(accountId);
       setActivateOverride(null);
@@ -130,12 +133,12 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể chuyển tài khoản muse.ai");
     } finally {
-      setBusyAccountId(null);
+      setBusyAction(null);
     }
   }
 
   async function handleRenew(accountId: string) {
-    setBusyAccountId(accountId);
+    setBusyAction({ id: accountId, kind: "renew" });
     try {
       await renewMuse2ApiAccount(accountId);
       await statusQuery.refetch();
@@ -144,12 +147,12 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể làm mới phiên");
     } finally {
-      setBusyAccountId(null);
+      setBusyAction(null);
     }
   }
 
   async function handleDelete(accountId: string) {
-    setBusyAccountId(accountId);
+    setBusyAction({ id: accountId, kind: "delete" });
     try {
       await deleteMuse2ApiAccount(accountId);
       await statusQuery.refetch();
@@ -158,7 +161,7 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể xóa tài khoản");
     } finally {
-      setBusyAccountId(null);
+      setBusyAction(null);
     }
   }
 
@@ -341,8 +344,8 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
                         <AppButton
                           size="sm"
                           variant="outline"
-                          loading={busyAccountId === acc.id}
-                          disabled={busyAccountId === acc.id}
+                          loading={busyAction?.id === acc.id && busyAction.kind === "select"}
+                          disabled={busyAction !== null}
                           onClick={() => void handleSelect(acc.id)}
                         >
                           Chọn dùng
@@ -351,7 +354,8 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
                       <AppButton
                         size="sm"
                         variant="ghost"
-                        loading={busyAccountId === acc.id}
+                        loading={busyAction?.id === acc.id && busyAction.kind === "renew"}
+                        disabled={busyAction !== null}
                         iconLeft={<RefreshCw className="size-3.5" />}
                         onClick={() => void handleRenew(acc.id)}
                       >
@@ -361,7 +365,8 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
                         size="sm"
                         variant="ghost"
                         aria-label={`Xóa ${acc.label || acc.id}`}
-                        disabled={busyAccountId === acc.id}
+                        loading={busyAction?.id === acc.id && busyAction.kind === "delete"}
+                        disabled={busyAction !== null}
                         iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
                         onClick={() => void handleDelete(acc.id)}
                       >

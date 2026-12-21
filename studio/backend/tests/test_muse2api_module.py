@@ -745,3 +745,136 @@ def test_single_active_account_switch_and_explicit_quota_alerts(
         )
     assert len(push_calls) == 2
     assert "acc-b" in push_calls[1][2]
+
+
+def test_running_cookie_metadata_transient_cooldown_bulk_renew_and_size_guard(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    client, _ = module_env
+    cur = muse2api_manager._current_dir()
+    (cur / "src" / "muse2api").mkdir(parents=True, exist_ok=True)
+    (cur / "src" / "muse2api" / "app.py").write_text("", encoding="utf-8")
+
+    # 1. Oversized cookie payload (> 64 KB) rejected cleanly.
+    too_big = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "huge", "cookies": "hatch_sess=" + ("x" * 70000)},
+    )
+    assert too_big.status_code == 400
+    assert too_big.json()["code"] == "INVALID_COOKIES"
+
+    cookie_json = json.dumps(
+        [
+            {"name": "hatch_sess", "value": "sa", "expirationDate": 1999999999},
+            {"name": "hatch_native_auth_device", "value": "da", "expirationDate": 1999999998},
+        ]
+    )
+    acc_a = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "live-a", "cookies": cookie_json},
+    ).json()["account"]
+    acc_b = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "standby-b", "cookies": {"hatch_sess": "sb", "hatch_native_auth_device": "db"}},
+    ).json()["account"]
+    assert acc_a["is_active"] is True
+    assert acc_b["is_active"] is False
+
+    # 2. Transient 503 cooling down (no 429/quota on account) stays 502 and does NOT trigger quota alerts.
+    push_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        web_push,
+        "notify_action_event_async",
+        lambda category, *, title, **_kw: push_calls.append((category, title)),
+    )
+    monkeypatch.setattr(muse2api_manager, "ensure_running_for_request", lambda: muse2api_manager._load_state())
+    admin_calls: list[str] = []
+
+    class _LiveMockClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _LiveMockClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def get(self, url: str, **kwargs: Any):
+            if url.endswith("/admin/accounts"):
+                # Simulate real muse2api /admin/accounts hiding cookies & cookie_expires.
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "id": acc_a["id"],
+                                "label": "live-a",
+                                "enabled": True,
+                                "status": "active",
+                                "success_count": 4,
+                                "fail_count": 0,
+                            },
+                            {
+                                "id": acc_b["id"],
+                                "label": "standby-b",
+                                "enabled": False,
+                                "status": "active",
+                                "success_count": 0,
+                                "fail_count": 0,
+                            },
+                        ]
+                    },
+                )
+            return httpx.Response(404)
+
+        def post(self, url: str, **kwargs: Any):
+            if "/admin/accounts/" in url:
+                admin_calls.append(url)
+                if url.endswith("/renew"):
+                    return httpx.Response(200, json={"ok": True})
+                if url.endswith("/reset"):
+                    return httpx.Response(200, json={"status": "active"})
+            if url.endswith("/v1/chat/completions"):
+                return httpx.Response(
+                    503,
+                    json={
+                        "error": {
+                            "code": "no_account_available",
+                            "message": "all accounts are cooling down, try again later",
+                        }
+                    },
+                )
+            return httpx.Response(404)
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _LiveMockClient)
+
+    with pytest.raises(StudioHttpError) as exc_transient:
+        muse2api_manager.chat_completion("ping")
+    assert exc_transient.value.status_code == 502
+    assert exc_transient.value.code == "MUSE2API_CHAT_FAILED"
+    assert push_calls == []
+    assert client.get("/api/studio/modules/muse2api/status").json()["quota_exhausted"] is False
+
+    # 3. While running, live status merges disk cookies/expiry so cookie_count & required check stay intact.
+    monkeypatch.setattr(muse2api_manager, "is_subprocess_running", lambda: True)
+    live_status = client.get("/api/studio/modules/muse2api/status").json()
+    live_a = next(a for a in live_status["accounts"] if a["id"] == acc_a["id"])
+    assert live_a["cookie_count"] == 2
+    assert live_a["has_required_cookies"] is True
+    assert live_a["missing_cookies"] == []
+    assert live_a["earliest_expiry"] == 1999999998
+    assert live_a["success_count"] == 4
+
+    # 4. Bulk renew only refreshes active account (not standby) and resets quota state when exhausted.
+    muse2api_manager._save_state_updates(
+        {"quota_exhausted_account_id": acc_a["id"], "quota_exhausted_message": "Daily quota limit"}
+    )
+    renewed = client.post("/api/studio/modules/muse2api/accounts/renew")
+    assert renewed.status_code == 200
+    body = renewed.json()
+    assert body["results"] == [{"account_id": acc_a["id"], "ok": True, "error": ""}]
+    assert body["status"]["quota_exhausted"] is False
+    assert any(url.endswith(f"/admin/accounts/{acc_a['id']}/renew") for url in admin_calls)
+    assert any(url.endswith(f"/admin/accounts/{acc_a['id']}/reset") for url in admin_calls)
+    assert not any(acc_b["id"] in url for url in admin_calls)

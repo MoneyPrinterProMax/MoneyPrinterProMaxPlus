@@ -88,6 +88,10 @@ describe("ModulesSettingsForm", () => {
       deleted: "acc_1",
       status: { ...BASE_STATUS, accounts: [STANDBY_ACCOUNT] },
     });
+    const renewSpy = vi.spyOn(api, "renewMuse2ApiAccount").mockResolvedValue({
+      results: [{ account_id: "acc_1", ok: true, error: "" }],
+      status: BASE_STATUS,
+    });
 
     const onSaved = vi.fn();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -123,6 +127,12 @@ describe("ModulesSettingsForm", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Chọn dùng" }));
     await waitFor(() => expect(selectSpy).toHaveBeenCalledWith("acc_2"));
+
+    const renewButtons = screen.getAllByRole("button", { name: "Làm mới" });
+    expect(renewButtons[0]).toBeDefined();
+    if (renewButtons[0]) fireEvent.click(renewButtons[0]);
+    await waitFor(() => expect(renewSpy).toHaveBeenCalledWith("acc_1"));
+    expect(selectSpy).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Xóa muse-main" }));
     await waitFor(() => expect(delSpy).toHaveBeenCalledWith("acc_1"));
