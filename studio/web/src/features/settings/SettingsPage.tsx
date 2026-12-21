@@ -181,20 +181,24 @@ export function SettingsPage({
     customProvidersQuery.data?.providers?.length ?? bootstrap?.custom_provider_count ?? 0;
 
   const museModule = bootstrap?.modules?.muse2api;
-  const modulesPill = museModule?.update_available
-    ? "Bản mới"
-    : museModule?.enabled === false
-      ? "Tắt"
-      : museModule?.ready
-        ? "Sẵn"
-        : "Chờ";
-  const modulesBadgeVariant: AppBadgeVariant = museModule?.update_available
-    ? "warning"
-    : museModule?.enabled === false
-      ? "neutral"
-      : museModule?.ready
-        ? "success"
-        : "neutral";
+  const modulesPill = museModule?.quota_exhausted
+    ? "Hết quota"
+    : museModule?.update_available
+      ? "Bản mới"
+      : museModule?.enabled === false
+        ? "Tắt"
+        : museModule?.ready
+          ? "Sẵn"
+          : "Chờ";
+  const modulesBadgeVariant: AppBadgeVariant = museModule?.quota_exhausted
+    ? "danger"
+    : museModule?.update_available
+      ? "warning"
+      : museModule?.enabled === false
+        ? "neutral"
+        : museModule?.ready
+          ? "success"
+          : "neutral";
 
   const systemCodec = shortCodecTag(
     bootstrap?.video_codec_effective ||
@@ -236,7 +240,12 @@ export function SettingsPage({
       icon: <Blocks className="size-3.5 shrink-0" />,
       badge: modulesPill,
       badgeVariant: modulesBadgeVariant,
-      dot: Boolean(museModule?.enabled && museModule?.ready && !museModule?.update_available),
+      dot: Boolean(
+        museModule?.enabled &&
+          museModule?.ready &&
+          !museModule?.update_available &&
+          !museModule?.quota_exhausted,
+      ),
     },
     {
       key: "social",

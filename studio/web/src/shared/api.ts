@@ -2503,12 +2503,20 @@ export interface Muse2ApiBootstrapSummary {
   last_checked_at: number;
   account_count: number;
   chromium_available: boolean;
+  active_account_id?: string;
+  active_account_label?: string;
+  standby_account_count?: number;
+  quota_exhausted?: boolean;
+  quota_message?: string;
 }
 
 export interface Muse2ApiAccountSummary {
   id: string;
   label: string;
   enabled: boolean;
+  is_active: boolean;
+  quota_exhausted: boolean;
+  cooldown_until: number;
   status: string;
   cookie_count: number;
   has_required_cookies: boolean;
@@ -2545,6 +2553,11 @@ export interface Muse2ApiStatusResponse {
   last_check_error: string;
   runtime_error: string;
   chromium_available: boolean;
+  active_account_id: string;
+  active_account_label: string;
+  standby_account_count: number;
+  quota_exhausted: boolean;
+  quota_message: string;
   accounts: Muse2ApiAccountSummary[];
   logs: string[];
 }
@@ -2563,13 +2576,23 @@ export const checkMuse2ApiUpdate = () =>
     method: "POST",
   });
 
-export const addMuse2ApiAccount = (payload: { label: string; cookies: string }) =>
+export const addMuse2ApiAccount = (payload: {
+  label: string;
+  cookies: string;
+  activate?: boolean;
+}) =>
   apiRequest<{ account: Muse2ApiAccountSummary; status: Muse2ApiStatusResponse }>(
     "/api/studio/modules/muse2api/accounts",
     {
       method: "POST",
       body: JSON.stringify(payload),
     },
+  );
+
+export const selectMuse2ApiAccount = (accountId: string) =>
+  apiRequest<{ account: Muse2ApiAccountSummary; status: Muse2ApiStatusResponse }>(
+    `/api/studio/modules/muse2api/accounts/${encodeURIComponent(accountId)}/select`,
+    { method: "POST" },
   );
 
 export const renewMuse2ApiAccount = (accountId: string) =>

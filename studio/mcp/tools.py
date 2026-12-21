@@ -1145,8 +1145,8 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         "name": "studio_manage_module",
         "description": (
             "Inspect, enable/disable, check upstream GitHub updates, update, rollback, restart, "
-            "or renew session cookies for extension modules (currently 'muse2api'). "
-            "Raw cookie upload/deletion remains restricted to the Web UI with 2FA."
+            "renew session cookies, or switch active muse.ai account from standby list when quota "
+            "is exhausted (currently 'muse2api'). Raw cookie upload/deletion remains restricted to Web UI 2FA."
         ),
         "inputSchema": {
             "type": "object",
@@ -1167,6 +1167,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                         "rollback",
                         "restart",
                         "renew_accounts",
+                        "select_account",
                     ],
                     "default": "status",
                 },
@@ -1178,7 +1179,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "account_id": {
                     "type": "string",
                     "default": "",
-                    "description": "Optional account ID when action='renew_accounts'.",
+                    "description": "Account ID when action='renew_accounts' or required when action='select_account'.",
                 },
             },
             "additionalProperties": False,
@@ -2900,6 +2901,14 @@ async def _handle_manage_module(
             else "/api/studio/modules/muse2api/accounts/renew"
         )
         return await requester.request_json("POST", path)
+    if action == "select_account":
+        account_id = str(args.get("account_id") or "").strip()
+        if not account_id:
+            raise McpToolError("account_id is required for action='select_account'")
+        return await requester.request_json(
+            "POST",
+            f"/api/studio/modules/muse2api/accounts/{quote(account_id, safe='')}/select",
+        )
     raise McpToolError(f"Unsupported module action: {action}")
 
 

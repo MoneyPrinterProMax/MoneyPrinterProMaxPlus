@@ -9,6 +9,9 @@ const SAMPLE_ACCOUNT: api.Muse2ApiAccountSummary = {
   id: "acc_1",
   label: "muse-main",
   enabled: true,
+  is_active: true,
+  quota_exhausted: false,
+  cooldown_until: 0,
   status: "active",
   cookie_count: 2,
   has_required_cookies: true,
@@ -20,10 +23,18 @@ const SAMPLE_ACCOUNT: api.Muse2ApiAccountSummary = {
   fail_count: 0,
 };
 
+const STANDBY_ACCOUNT: api.Muse2ApiAccountSummary = {
+  ...SAMPLE_ACCOUNT,
+  id: "acc_2",
+  label: "muse-backup",
+  enabled: false,
+  is_active: false,
+};
+
 const BASE_STATUS: api.Muse2ApiStatusResponse = {
   module_id: "muse2api",
   repo: "www222fff/muse2api",
-  pinned_commit: "c975324ad7e649c0e6bc068b7a57bd48f82bf932",
+  pinned_commit: "c975324ad7e62af2fc8f0490cedd23937a4613d2",
   enabled: true,
   state: "awaiting_account",
   ready: false,
@@ -33,7 +44,7 @@ const BASE_STATUS: api.Muse2ApiStatusResponse = {
   check_interval_hours: 24,
   source_installed: true,
   has_previous_version: false,
-  installed_commit: "c975324ad7e649c0e6bc068b7a57bd48f82bf932",
+  installed_commit: "c975324ad7e62af2fc8f0490cedd23937a4613d2",
   installed_version: "0.6.0",
   previous_commit: "",
   latest_commit: "deadbeef1234567890abcdef1234567890abcdef",
@@ -45,7 +56,12 @@ const BASE_STATUS: api.Muse2ApiStatusResponse = {
   last_check_error: "",
   runtime_error: "",
   chromium_available: true,
-  accounts: [SAMPLE_ACCOUNT],
+  active_account_id: "acc_1",
+  active_account_label: "muse-main",
+  standby_account_count: 1,
+  quota_exhausted: false,
+  quota_message: "",
+  accounts: [SAMPLE_ACCOUNT, STANDBY_ACCOUNT],
   logs: [],
 };
 
@@ -61,12 +77,17 @@ describe("ModulesSettingsForm", () => {
       .mockResolvedValue({ ...BASE_STATUS, enabled: false, state: "disabled" });
     const checkSpy = vi.spyOn(api, "checkMuse2ApiUpdate").mockResolvedValue(BASE_STATUS);
     const addSpy = vi.spyOn(api, "addMuse2ApiAccount").mockResolvedValue({
-      account: SAMPLE_ACCOUNT,
+      account: STANDBY_ACCOUNT,
       status: BASE_STATUS,
     });
-    const delSpy = vi
-      .spyOn(api, "deleteMuse2ApiAccount")
-      .mockResolvedValue({ deleted: "acc_1", status: { ...BASE_STATUS, accounts: [] } });
+    const selectSpy = vi.spyOn(api, "selectMuse2ApiAccount").mockResolvedValue({
+      account: { ...STANDBY_ACCOUNT, enabled: true, is_active: true },
+      status: BASE_STATUS,
+    });
+    const delSpy = vi.spyOn(api, "deleteMuse2ApiAccount").mockResolvedValue({
+      deleted: "acc_1",
+      status: { ...BASE_STATUS, accounts: [STANDBY_ACCOUNT] },
+    });
 
     const onSaved = vi.fn();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -96,11 +117,60 @@ describe("ModulesSettingsForm", () => {
       expect(addSpy).toHaveBeenCalledWith({
         label: "acc-two",
         cookies: "hatch_sess=abc; hatch_native_auth_device=def",
+        activate: false,
       });
     });
 
+    fireEvent.click(screen.getByRole("button", { name: "Chọn dùng" }));
+    await waitFor(() => expect(selectSpy).toHaveBeenCalledWith("acc_2"));
+
     fireEvent.click(screen.getByRole("button", { name: "Xóa muse-main" }));
     await waitFor(() => expect(delSpy).toHaveBeenCalledWith("acc_1"));
+  });
+
+  it("shows explicit quota alert banner and defaults to immediate activation when active account is exhausted", async () => {
+    const quotaStatus: api.Muse2ApiStatusResponse = {
+      ...BASE_STATUS,
+      update_available: false,
+      quota_exhausted: true,
+      quota_message: "Tai khoan muse-main da het quota (429)",
+      accounts: [{ ...SAMPLE_ACCOUNT, quota_exhausted: true, status: "cooling" }, STANDBY_ACCOUNT],
+    };
+    vi.spyOn(api, "fetchMuse2ApiStatus").mockResolvedValue(quotaStatus);
+    const addSpy = vi.spyOn(api, "addMuse2ApiAccount").mockResolvedValue({
+      account: {
+        ...STANDBY_ACCOUNT,
+        id: "acc_3",
+        label: "acc-fresh",
+        enabled: true,
+        is_active: true,
+      },
+      status: { ...quotaStatus, quota_exhausted: false, active_account_id: "acc_3" },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ModulesSettingsForm serverKey="local" onSaved={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(/Tài khoản muse-main hết quota/)).toBeInTheDocument();
+    expect(screen.getByText(/Chọn 1 trong 1 tài khoản dự phòng bên dưới/)).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Dùng ngay sau khi thêm" })).toBeChecked();
+
+    fireEvent.change(screen.getByLabelText("Nhãn tài khoản"), { target: { value: "acc-fresh" } });
+    fireEvent.change(screen.getByLabelText("Cookie phiên"), {
+      target: { value: "hatch_sess=new; hatch_native_auth_device=dev" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Thêm tài khoản" }));
+    await waitFor(() => {
+      expect(addSpy).toHaveBeenCalledWith({
+        label: "acc-fresh",
+        cookies: "hatch_sess=new; hatch_native_auth_device=dev",
+        activate: true,
+      });
+    });
   });
 
   it("renders Module section badge in SettingsPage from bootstrap summary", async () => {
@@ -160,13 +230,14 @@ describe("ModulesSettingsForm", () => {
                 state: "awaiting_account",
                 ready: false,
                 source_installed: true,
-                installed_commit: "c975324ad7e649c0e6bc068b7a57bd48f82bf932",
+                installed_commit: "c975324ad7e62af2fc8f0490cedd23937a4613d2",
                 installed_version: "0.6.0",
                 latest_commit: "deadbeef",
                 update_available: true,
                 last_checked_at: 1766360000,
                 account_count: 0,
                 chromium_available: true,
+                quota_exhausted: true,
               },
             },
           }}
@@ -174,7 +245,7 @@ describe("ModulesSettingsForm", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText("Bản mới")).toBeInTheDocument();
+    expect(await screen.findByText("Hết quota")).toBeInTheDocument();
     expect(await screen.findByText("Module mở rộng")).toBeInTheDocument();
   });
 });

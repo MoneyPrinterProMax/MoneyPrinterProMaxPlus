@@ -160,6 +160,21 @@ export function StudioShell({
           )}
 
           {bootstrap?.modules?.muse2api?.enabled &&
+            bootstrap?.modules?.muse2api?.quota_exhausted &&
+            onOpenModuleAlert && (
+              <button
+                type="button"
+                title={bootstrap.modules.muse2api.quota_message || "muse.ai hết quota"}
+                aria-label="muse.ai hết quota"
+                onClick={onOpenModuleAlert}
+                className="ui-transition inline-flex h-7 items-center gap-1 rounded-[6px] bg-destructive-soft px-2 text-[11px] font-medium whitespace-nowrap text-destructive-fg hover:opacity-90"
+              >
+                <AlertTriangle className="size-3 shrink-0" />
+                <span>muse.ai hết quota</span>
+              </button>
+            )}
+
+          {bootstrap?.modules?.muse2api?.enabled &&
             bootstrap?.modules?.muse2api?.update_available &&
             onOpenModuleAlert && (
               <button

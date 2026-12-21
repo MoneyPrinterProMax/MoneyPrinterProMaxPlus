@@ -25,6 +25,7 @@ class Muse2ApiUpdateRequest(BaseModel):
 class Muse2ApiAccountCreateRequest(BaseModel):
     label: str = Field(default="", max_length=80)
     cookies: dict[str, Any] | str | list[dict[str, Any]]
+    activate: bool | None = None
 
 
 @router.get("/modules/muse2api/status")
@@ -88,9 +89,18 @@ def renew_one_muse2api_account(account_id: str) -> dict[str, Any]:
 def add_muse2api_account(body: Muse2ApiAccountCreateRequest, request: Request) -> dict[str, Any]:
     """Store a muse.ai cookie session (human browser session only; blocked for MCP/workers)."""
     auth_router.require_human_approval_session(request)
-    account = muse2api_manager.add_account(body.label, body.cookies)
+    account = muse2api_manager.add_account(body.label, body.cookies, activate=body.activate)
     clear_catalog_cache()
     return {"account": account, "status": muse2api_manager.get_module_status()}
+
+
+@router.post("/modules/muse2api/accounts/{account_id}/select")
+def select_muse2api_account(account_id: str) -> dict[str, Any]:
+    """Activate one muse.ai account from the saved list while keeping others on standby."""
+    status = muse2api_manager.select_account(account_id)
+    clear_catalog_cache()
+    account = next((a for a in status.get("accounts", []) if a.get("id") == account_id), None)
+    return {"account": account, "status": status}
 
 
 @router.delete("/modules/muse2api/accounts/{account_id}")

@@ -14,6 +14,7 @@ import {
   fetchMuse2ApiStatus,
   patchMuse2ApiConfig,
   renewMuse2ApiAccount,
+  selectMuse2ApiAccount,
 } from "../../shared/api";
 import { formatDateTime } from "../../shared/dateTime";
 import { toast } from "../../shared/toastStore";
@@ -36,6 +37,7 @@ function stateBadgeProps(state: string): { label: string; variant: AppBadgeVaria
 export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSettingsFormProps) {
   const [labelInput, setLabelInput] = useState("");
   const [cookiesInput, setCookiesInput] = useState("");
+  const [activateOverride, setActivateOverride] = useState<boolean | null>(null);
   const [toggling, setToggling] = useState(false);
   const [checking, setChecking] = useState(false);
   const [addingAccount, setAddingAccount] = useState(false);
@@ -47,6 +49,8 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
   });
 
   const status = statusQuery.data;
+  const defaultActivate = !status?.active_account_id || Boolean(status?.quota_exhausted);
+  const activateInput = activateOverride ?? defaultActivate;
   const stateMeta = stateBadgeProps(status?.state ?? (status?.enabled ? "starting" : "disabled"));
 
   async function handleToggle(nextEnabled: boolean) {
@@ -92,20 +96,41 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
       const res = await addMuse2ApiAccount({
         label: labelInput.trim(),
         cookies: cookiesInput.trim(),
+        activate: activateInput,
       });
       setLabelInput("");
       setCookiesInput("");
+      setActivateOverride(null);
       await statusQuery.refetch();
       onSaved?.();
       if (!res.account.has_required_cookies) {
         toast.info(`Đã lưu nhưng thiếu: ${res.account.missing_cookies.join(", ")}`);
       } else {
-        toast.success("Đã thêm tài khoản muse.ai");
+        toast.success(
+          res.account.is_active
+            ? "Đã thêm và kích hoạt tài khoản muse.ai"
+            : "Đã lưu tài khoản dự phòng muse.ai",
+        );
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể thêm tài khoản muse.ai");
     } finally {
       setAddingAccount(false);
+    }
+  }
+
+  async function handleSelect(accountId: string) {
+    setBusyAccountId(accountId);
+    try {
+      const res = await selectMuse2ApiAccount(accountId);
+      setActivateOverride(null);
+      await statusQuery.refetch();
+      onSaved?.();
+      toast.success(`Đang dùng ${res.account.label || res.account.id}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể chuyển tài khoản muse.ai");
+    } finally {
+      setBusyAccountId(null);
     }
   }
 
@@ -151,6 +176,7 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
             Module mở rộng
           </h2>
           <AppBadge size="sm" variant={stateMeta.variant} label={stateMeta.label} />
+          {status?.quota_exhausted && <AppBadge size="sm" variant="danger" label="Hết quota" />}
           {status?.update_available && <AppBadge size="sm" variant="warning" label="Có bản mới" />}
         </div>
 
@@ -177,6 +203,26 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
       </header>
 
       <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-3.5 sm:p-4">
+        {status?.quota_exhausted && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-[10px] border border-destructive/40 bg-destructive-soft px-3.5 py-2.5 text-xs text-destructive-fg"
+          >
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold">
+                Tài khoản {status.active_account_label || "muse.ai"} hết quota
+              </div>
+              <p className="m-0 mt-0.5 text-foreground/90">
+                {status.quota_message || "Hạn mức muse.ai hiện đã hết."}{" "}
+                {(status.standby_account_count ?? 0) > 0
+                  ? `Chọn 1 trong ${status.standby_account_count} tài khoản dự phòng bên dưới.`
+                  : "Thêm hoặc chọn tài khoản dự phòng bên dưới."}
+              </p>
+            </div>
+          </div>
+        )}
+
         {status?.update_available && (
           <div
             role="alert"
@@ -241,7 +287,7 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
 
         <AppCard
           title="Tài khoản muse.ai"
-          subtitle="Dán cookie phiên để dùng ảnh, video và chat miễn phí"
+          subtitle="Chọn 1 tài khoản chính, các tài khoản khác dự phòng"
         >
           <div className="flex flex-col gap-3">
             {(status?.accounts ?? []).length > 0 && (
@@ -259,15 +305,19 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
                         </span>
                         <AppBadge
                           size="sm"
-                          variant={
-                            acc.status === "active"
-                              ? "success"
-                              : acc.status === "cooling"
-                                ? "warning"
-                                : "danger"
-                          }
-                          label={acc.status}
+                          variant={acc.is_active ? "success" : "neutral"}
+                          label={acc.is_active ? "Đang dùng" : "Dự phòng"}
                         />
+                        {acc.quota_exhausted && (
+                          <AppBadge size="sm" variant="danger" label="Hết quota" />
+                        )}
+                        {!acc.quota_exhausted && acc.status && acc.status !== "active" && (
+                          <AppBadge
+                            size="sm"
+                            variant={acc.status === "cooling" ? "warning" : "danger"}
+                            label={acc.status}
+                          />
+                        )}
                         {!acc.has_required_cookies && (
                           <AppBadge
                             size="sm"
@@ -280,8 +330,24 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
                         {acc.cookie_count} cookie
                         {acc.earliest_expiry ? ` · Hạn ${formatDateTime(acc.earliest_expiry)}` : ""}
                       </span>
+                      {acc.last_error && (
+                        <span className="mt-0.5 block truncate text-[11px] text-destructive-fg">
+                          {acc.last_error}
+                        </span>
+                      )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
+                      {!acc.is_active && (
+                        <AppButton
+                          size="sm"
+                          variant="outline"
+                          loading={busyAccountId === acc.id}
+                          disabled={busyAccountId === acc.id}
+                          onClick={() => void handleSelect(acc.id)}
+                        >
+                          Chọn dùng
+                        </AppButton>
+                      )}
                       <AppButton
                         size="sm"
                         variant="ghost"
@@ -322,7 +388,16 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
                 value={cookiesInput}
                 onChange={setCookiesInput}
               />
-              <div className="flex justify-end">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <AppToggle
+                    aria-label="Dùng ngay sau khi thêm"
+                    checked={activateInput}
+                    disabled={addingAccount}
+                    onChange={(next) => setActivateOverride(next)}
+                  />
+                  <span>Dùng ngay sau khi thêm</span>
+                </div>
                 <AppButton
                   type="submit"
                   size="sm"

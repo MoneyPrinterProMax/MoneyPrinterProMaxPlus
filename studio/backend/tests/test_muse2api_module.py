@@ -133,16 +133,20 @@ def test_default_enabled_secret_isolation_and_cookie_storage(module_env: tuple[T
     assert added.status_code == 200
     acc = added.json()["account"]
     assert acc["label"] == "main-acc"
+    assert acc["is_active"] is True
+    assert acc["enabled"] is True
     assert acc["has_required_cookies"] is True
     assert acc["earliest_expiry"] == 1999999998
     assert "secret-session-token-xyz" not in json.dumps(added.json())
 
-    # Cookie header string without all required keys flags missing_cookies clearly.
+    # Adding a second account while main-acc is active defaults to standby (single-active list).
     partial = client.post(
         "/api/studio/modules/muse2api/accounts",
         json={"label": "partial", "cookies": "hatch_sess=only_one"},
     )
     assert partial.status_code == 200
+    assert partial.json()["account"]["is_active"] is False
+    assert partial.json()["account"]["enabled"] is False
     assert partial.json()["account"]["has_required_cookies"] is False
     assert partial.json()["account"]["missing_cookies"] == ["hatch_native_auth_device"]
 
@@ -150,10 +154,17 @@ def test_default_enabled_secret_isolation_and_cookie_storage(module_env: tuple[T
     assert accounts_path.is_file()
     assert not (tmp_path / "storage" / "studio" / "modules").exists()
 
-    # Delete account.
+    # Delete active account leaves remaining standby account waiting for manual selection.
     removed = client.delete(f"/api/studio/modules/muse2api/accounts/{acc['id']}")
     assert removed.status_code == 200
-    assert len(client.get("/api/studio/modules/muse2api/status").json()["accounts"]) == 1
+    after_status = client.get("/api/studio/modules/muse2api/status").json()
+    after_accounts = after_status["accounts"]
+    assert len(after_accounts) == 1
+    assert after_accounts[0]["label"] == "partial"
+    assert after_accounts[0]["is_active"] is False
+    assert after_status["active_account_id"] == ""
+    assert after_status["standby_account_count"] == 1
+    assert "Chưa chọn tài khoản muse.ai" in muse2api_manager.unready_reason_vi("awaiting_account")
 
 
 def test_24h_update_check_zip_slip_guard_and_rollback(
@@ -302,12 +313,17 @@ def test_security_boundaries_and_mcp_module_control(
     mcp_tok = client.post("/api/studio/auth/tokens", json={"name": "Agent", "kind": "mcp"}).json()["raw_token"]
     wrk_tok = client.post("/api/studio/auth/tokens", json={"name": "Worker", "kind": "worker"}).json()["raw_token"]
 
-    # Add an account while logged in as human owner.
+    # Add two accounts while logged in as human owner (first active, second standby).
     acc_res = client.post(
         "/api/studio/modules/muse2api/accounts",
         json={"label": "owner-acc", "cookies": {"hatch_sess": "v1", "hatch_native_auth_device": "v2"}},
     )
     acc_id = acc_res.json()["account"]["id"]
+    acc2_res = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "backup-acc", "cookies": {"hatch_sess": "v3", "hatch_native_auth_device": "v4"}},
+    )
+    acc2_id = acc2_res.json()["account"]["id"]
     client.post("/api/studio/auth/logout")
 
     # Worker token must be rejected on all module endpoints.
@@ -389,13 +405,37 @@ def test_security_boundaries_and_mcp_module_control(
     assert status_res.status_code == 200
     status_result = json.loads(status_res.json()["result"]["content"][0]["text"])
     assert status_result["modules"]["muse2api"]["update_available"] is True
+    assert status_result["modules"]["muse2api"]["active_account_id"] == acc_id
+    assert status_result["modules"]["muse2api"]["standby_account_count"] == 1
+
+    # Agent CAN switch active standby account via MCP select_account without reading/touching cookies.
+    select_res = client.post(
+        "/mcp",
+        headers=rpc_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "studio_manage_module",
+                "arguments": {"action": "select_account", "account_id": acc2_id},
+            },
+        },
+    )
+    assert select_res.status_code == 200
+    select_payload = json.loads(select_res.json()["result"]["content"][0]["text"])
+    assert select_payload["account"]["id"] == acc2_id
+    assert select_payload["account"]["is_active"] is True
+    assert select_payload["status"]["active_account_id"] == acc2_id
+    assert select_payload["status"]["standby_account_count"] == 1
+    assert "v3" not in json.dumps(select_payload)
 
     dis_res = client.post(
         "/mcp",
         headers=rpc_headers,
         json={
             "jsonrpc": "2.0",
-            "id": 4,
+            "id": 5,
             "method": "tools/call",
             "params": {"name": "studio_manage_module", "arguments": {"action": "disable"}},
         },
@@ -560,3 +600,148 @@ def test_flow_image_hybrid_video_llm_and_zero_quota_cost(
         )
     assert exc_cancel.value.code == "GENERATION_CANCELLED"
     assert any(p["url"].endswith("/admin/tasks/vid_t1/cancel") for p in submitted_payloads)
+
+
+def test_single_active_account_switch_and_explicit_quota_alerts(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    client, tmp_path = module_env
+    cur = muse2api_manager._current_dir()
+    (cur / "src" / "muse2api").mkdir(parents=True, exist_ok=True)
+    (cur / "src" / "muse2api" / "app.py").write_text("", encoding="utf-8")
+
+    # Verify subprocess env disables auto-failover across accounts.
+    env = muse2api_manager._build_subprocess_env(muse2api_manager._load_state())
+    assert env["MUSE2API_MAX_FAILOVER"] == "0"
+
+    push_calls: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        web_push,
+        "notify_action_event_async",
+        lambda category, *, title, body="", **_kw: push_calls.append((category, title, body)),
+    )
+
+    acc_a = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "acc-a", "cookies": {"hatch_sess": "sa", "hatch_native_auth_device": "da"}},
+    ).json()["account"]
+    acc_b = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "acc-b", "cookies": {"hatch_sess": "sb", "hatch_native_auth_device": "db"}},
+    ).json()["account"]
+    acc_c = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={
+            "label": "acc-c",
+            "cookies": {"hatch_sess": "sc", "hatch_native_auth_device": "dc"},
+            "activate": True,
+        },
+    ).json()["account"]
+    assert acc_a["is_active"] is True
+    assert acc_b["is_active"] is False
+    assert acc_c["is_active"] is True
+
+    # Selecting acc-a puts acc-b and acc-c into standby on disk.
+    sel_a = client.post(f"/api/studio/modules/muse2api/accounts/{acc_a['id']}/select")
+    assert sel_a.status_code == 200
+    status_a = sel_a.json()["status"]
+    assert status_a["active_account_id"] == acc_a["id"]
+    assert status_a["standby_account_count"] == 2
+    accounts_disk = json.loads((tmp_path / "storage" / "modules" / "muse2api" / "data" / "accounts.json").read_text("utf-8"))
+    enabled_on_disk = [item["id"] for item in accounts_disk if item.get("enabled")]
+    assert enabled_on_disk == [acc_a["id"]]
+
+    monkeypatch.setattr(muse2api_manager, "ensure_running_for_request", lambda: muse2api_manager._load_state())
+
+    # Simulate upstream 429 quota exhaustion during image generation.
+    class _QuotaClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _QuotaClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: Any):
+            if url.endswith("/v1/images/generations"):
+                return httpx.Response(
+                    429,
+                    json={
+                        "error": {
+                            "code": "upstream_quota_exhausted",
+                            "message": "Daily quota limit reached on muse.ai",
+                        }
+                    },
+                )
+            if url.endswith("/v1/chat/completions"):
+                return httpx.Response(
+                    503,
+                    json={
+                        "error": {
+                            "code": "no_account_available",
+                            "message": "all accounts are cooling down, try again later",
+                        }
+                    },
+                )
+            return httpx.Response(404)
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _QuotaClient)
+
+    with pytest.raises(StudioHttpError) as exc_img:
+        muse2api_manager.generate_image(
+            prompt="Quota test",
+            aspect="9:16",
+            reference_paths=[],
+            dest_path=cur / "quota.png",
+            cancel_event=threading.Event(),
+        )
+    assert exc_img.value.status_code == 429
+    assert exc_img.value.code == "MUSE2API_QUOTA_EXCEEDED"
+    assert "acc-a" in exc_img.value.message
+    assert "hết quota" in exc_img.value.message.lower()
+
+    # Subsequent cooldown / chat call hits explicit quota error too without spamming duplicate Web Push.
+    with pytest.raises(StudioHttpError) as exc_chat:
+        muse2api_manager.chat_completion("hi")
+    assert exc_chat.value.status_code == 429
+    assert exc_chat.value.code == "MUSE2API_QUOTA_EXCEEDED"
+    assert len(push_calls) == 1
+    assert push_calls[0][0] == "module_update"
+    assert "acc-a" in push_calls[0][2]
+
+    # Status + bootstrap expose clear quota_exhausted alert flags and standby count.
+    status_q = client.get("/api/studio/modules/muse2api/status").json()
+    assert status_q["quota_exhausted"] is True
+    assert status_q["active_account_id"] == acc_a["id"]
+    assert status_q["standby_account_count"] == 2
+    assert status_q["active_account_label"] == "acc-a"
+    assert "Daily quota" in status_q["quota_message"]
+    assert any(a["id"] == acc_a["id"] and a["quota_exhausted"] is True for a in status_q["accounts"])
+
+    boot_q = client.get("/api/studio/bootstrap").json()["modules"]["muse2api"]
+    assert boot_q["quota_exhausted"] is True
+    assert boot_q["active_account_label"] == "acc-a"
+    assert boot_q["standby_account_count"] == 2
+
+    # Switching to standby acc-b clears quota_exhausted state immediately.
+    sel_b = client.post(f"/api/studio/modules/muse2api/accounts/{acc_b['id']}/select")
+    assert sel_b.status_code == 200
+    status_b = sel_b.json()["status"]
+    assert status_b["quota_exhausted"] is False
+    assert status_b["quota_message"] == ""
+    assert status_b["active_account_id"] == acc_b["id"]
+    assert status_b["standby_account_count"] == 2
+
+    # If acc-b later exhausts quota too, a fresh Web Push notification is sent.
+    with pytest.raises(StudioHttpError):
+        muse2api_manager.generate_image(
+            prompt="Quota test B",
+            aspect="9:16",
+            reference_paths=[],
+            dest_path=cur / "quota_b.png",
+            cancel_event=threading.Event(),
+        )
+    assert len(push_calls) == 2
+    assert "acc-b" in push_calls[1][2]
