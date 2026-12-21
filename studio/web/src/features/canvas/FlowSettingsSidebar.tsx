@@ -9,7 +9,7 @@ import {
   Square,
   Upload,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
@@ -18,13 +18,16 @@ import {
   type FlowExecutionMode,
   type FlowGeneratorId,
   type FlowGeneratorInfo,
+  fetchWaveSpeedStatus,
   formatUsd,
   patchProject,
+  patchWaveSpeedConfig,
   type StudioIngredient,
   type StudioProject,
   type TimelineAspect,
   type TimelineResolution,
   type TimelineSequence,
+  type WaveSpeedStatusResponse,
 } from "../../shared/api";
 import { type BackendInfo, downloadMediaFile } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
@@ -71,6 +74,14 @@ type FlowSettingsSidebarProps = {
 const SELECT_CLS =
   "ui-transition h-[var(--ctrl-sm-h)] w-full rounded-ctrl-sm border border-input bg-input-bg px-2 text-ctrl-sm font-medium text-foreground hover:border-input-hover focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none";
 
+const FALLBACK_WAVESPEED_I2V_MODEL = "wavespeed-ai/wan-2.2/i2v-5b-720p";
+const FALLBACK_WAVESPEED_PRESETS = [
+  { id: "wavespeed-ai/wan-2.2/i2v-5b-720p", label: "Wan 2.2 5B 720p ($0.05/clip)" },
+  { id: "wavespeed-ai/wan-2.2/i2v-480p-ultra-fast", label: "Wan 2.2 480p Fast ($0.01/s)" },
+  { id: "wavespeed-ai/wan-2.2/i2v-720p-ultra-fast", label: "Wan 2.2 720p Fast ($0.02/s)" },
+  { id: "vidu/q2-pro/image-to-video-fast", label: "Vidu Q2 Pro Fast ($0.015/s)" },
+];
+
 export function FlowSettingsSidebar({
   project,
   timeline,
@@ -107,8 +118,36 @@ export function FlowSettingsSidebar({
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [draftFlowInstructions, setDraftFlowInstructions] = useState("");
   const [savingInstructions, setSavingInstructions] = useState(false);
+  const [wsStatus, setWsStatus] = useState<WaveSpeedStatusResponse | null>(null);
+  const [savingWsModel, setSavingWsModel] = useState(false);
 
   const thumbInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (generatorId !== "wavespeed") return;
+    let cancelled = false;
+    void fetchWaveSpeedStatus()
+      .then((next) => {
+        if (!cancelled) setWsStatus(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [generatorId]);
+
+  async function handleChangeWaveSpeedModel(nextModel: string) {
+    setSavingWsModel(true);
+    try {
+      const updated = await patchWaveSpeedConfig({ i2v_model: nextModel });
+      setWsStatus(updated);
+      toast.success("Đã đổi mô hình WaveSpeed");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể đổi mô hình");
+    } finally {
+      setSavingWsModel(false);
+    }
+  }
 
   const slots = timeline.flow_slots ?? [];
   const summaryText = timeline.flow_idea || project?.description || "";
@@ -212,6 +251,11 @@ export function FlowSettingsSidebar({
       (ing) => ing.kind !== "audio" && Boolean(ing.tag) && (idSet.size === 0 || idSet.has(ing.id)),
     );
   }, [ingredients, selectedIngredientIds]);
+
+  const wsPresets =
+    wsStatus && wsStatus.i2v_presets.length > 0 ? wsStatus.i2v_presets : FALLBACK_WAVESPEED_PRESETS;
+  const activeWsModel = wsStatus?.i2v_model || FALLBACK_WAVESPEED_I2V_MODEL;
+  const hasActiveWsPreset = wsPresets.some((p) => p.id === activeWsModel);
 
   async function handleCopyText(text: string, okMessage: string, onCopied?: () => void) {
     try {
@@ -329,6 +373,33 @@ export function FlowSettingsSidebar({
               ))}
             </select>
           </label>
+
+          {generatorId === "wavespeed" && (
+            <label className="flex flex-col gap-1">
+              <span className="flex items-center justify-between gap-2 text-label font-medium text-muted-foreground">
+                <span>Model WaveSpeed</span>
+                {wsStatus?.active_balance_usd != null && (
+                  <span className="font-mono text-[11px] font-semibold text-foreground tabular-nums">
+                    ${wsStatus.active_balance_usd.toFixed(2)}
+                  </span>
+                )}
+              </span>
+              <select
+                aria-label="Mô hình WaveSpeed"
+                value={activeWsModel}
+                disabled={savingWsModel}
+                onChange={(e) => void handleChangeWaveSpeedModel(e.target.value)}
+                className={SELECT_CLS}
+              >
+                {!hasActiveWsPreset && <option value={activeWsModel}>{activeWsModel}</option>}
+                {wsPresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <label className="flex flex-col gap-1">
             <span className="text-label font-medium text-muted-foreground">Chế độ</span>

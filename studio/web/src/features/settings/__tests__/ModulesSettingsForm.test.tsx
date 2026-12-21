@@ -2,8 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../../shared/api";
+import { FlowSettingsSidebar } from "../../canvas/FlowSettingsSidebar";
 import { ModulesSettingsForm } from "../ModulesSettingsForm";
 import { SettingsPage } from "../SettingsPage";
+import { TtsProviderForm } from "../TtsProviderForm";
 
 const SAMPLE_ACCOUNT: api.Muse2ApiAccountSummary = {
   id: "acc_1",
@@ -72,6 +74,52 @@ const BASE_STATUS: api.Muse2ApiStatusResponse = {
   quota_message: "",
   accounts: [SAMPLE_ACCOUNT, STANDBY_ACCOUNT],
   logs: [],
+};
+
+const SAMPLE_WS_ACCOUNT: api.WaveSpeedAccountSummary = {
+  id: "ws_1",
+  label: "ws-main",
+  masked_key: "...9876",
+  is_active: true,
+  credit_exhausted: false,
+  balance_usd: 1.0,
+  currency: "USD",
+  checked_at: 1766360000,
+  last_used_at: 0,
+  last_error: "",
+  success_count: 2,
+  fail_count: 0,
+};
+
+const SAMPLE_WS_STATUS: api.WaveSpeedStatusResponse = {
+  module_id: "wavespeed",
+  enabled: true,
+  state: "ready",
+  ready: true,
+  i2v_model: "wavespeed-ai/wan-2.2/i2v-5b-720p",
+  t2v_model: "alibaba/wan-3.0/text-to-video",
+  default_duration_mode: "auto",
+  max_concurrency: 2,
+  i2v_presets: [
+    {
+      id: "wavespeed-ai/wan-2.2/i2v-5b-720p",
+      label: "Wan 2.2 5B 720p ($0.05/clip)",
+      price_hint: "$0.05 / clip 5s",
+    },
+    {
+      id: "wavespeed-ai/wan-2.2/i2v-720p-ultra-fast",
+      label: "Wan 2.2 720p Fast ($0.02/s)",
+      price_hint: "$0.10 / 5s · $0.16 / 8s",
+    },
+  ],
+  t2v_presets: [{ id: "alibaba/wan-3.0/text-to-video", label: "Wan 3.0 Text-to-Video" }],
+  active_account_id: "ws_1",
+  active_account_label: "ws-main",
+  active_balance_usd: 1.0,
+  standby_account_count: 0,
+  credit_exhausted: false,
+  credit_message: "",
+  accounts: [SAMPLE_WS_ACCOUNT],
 };
 
 describe("ModulesSettingsForm", () => {
@@ -293,5 +341,171 @@ describe("ModulesSettingsForm", () => {
 
     expect(await screen.findByText("Hết quota")).toBeInTheDocument();
     expect(await screen.findByText("Module mở rộng")).toBeInTheDocument();
+  });
+
+  it("switches between WaveSpeed AI and muse2api in master-detail, edits presets, tests USD balance, and manages keys", async () => {
+    vi.spyOn(api, "fetchWaveSpeedStatus").mockResolvedValue(SAMPLE_WS_STATUS);
+    vi.spyOn(api, "fetchMuse2ApiStatus").mockResolvedValue({
+      ...BASE_STATUS,
+      update_available: false,
+      quota_exhausted: false,
+    });
+    const patchWsSpy = vi.spyOn(api, "patchWaveSpeedConfig").mockResolvedValue({
+      ...SAMPLE_WS_STATUS,
+      i2v_model: "wavespeed-ai/wan-2.2/i2v-720p-ultra-fast",
+      max_concurrency: 3,
+    });
+    const testWsSpy = vi.spyOn(api, "testWaveSpeedAccount").mockResolvedValue({
+      ok: true,
+      account_id: "ws_1",
+      latency_ms: 85,
+      balance_usd: 1.0,
+      currency: "USD",
+      message: "Khóa 'ws-main' hoạt động tốt · Số dư $1.00 USD",
+      status: SAMPLE_WS_STATUS,
+    });
+    const addWsSpy = vi.spyOn(api, "addWaveSpeedAccount").mockResolvedValue({
+      account: {
+        ...SAMPLE_WS_ACCOUNT,
+        id: "ws_2",
+        label: "ws-backup",
+        masked_key: "...1111",
+        is_active: false,
+      },
+      status: SAMPLE_WS_STATUS,
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ModulesSettingsForm serverKey="local" onSaved={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(/Số dư \$1\.00 USD/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Mô hình I2V WaveSpeed"), {
+      target: { value: "wavespeed-ai/wan-2.2/i2v-720p-ultra-fast" },
+    });
+    fireEvent.change(screen.getByLabelText("Luồng song song WaveSpeed"), {
+      target: { value: "3" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu cấu hình" }));
+    await waitFor(() =>
+      expect(patchWsSpy).toHaveBeenCalledWith({
+        i2v_model: "wavespeed-ai/wan-2.2/i2v-720p-ultra-fast",
+        t2v_model: "alibaba/wan-3.0/text-to-video",
+        default_duration_mode: "auto",
+        max_concurrency: 3,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Kiểm tra" }));
+    await waitFor(() => expect(testWsSpy).toHaveBeenCalledWith("ws_1"));
+
+    fireEvent.change(screen.getByLabelText("Nhãn khóa"), { target: { value: "ws-backup" } });
+    fireEvent.change(screen.getByLabelText("Khóa API"), {
+      target: { value: "ws_live_secret_1111" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Thêm khóa" }));
+    await waitFor(() =>
+      expect(addWsSpy).toHaveBeenCalledWith({
+        label: "ws-backup",
+        api_key: "ws_live_secret_1111",
+        activate: false,
+      }),
+    );
+
+    // Switching rail tab to muse2api renders muse2api management panel.
+    fireEvent.click(screen.getByRole("button", { name: /muse2api/ }));
+    expect(await screen.findByText("Tài khoản muse.ai")).toBeInTheDocument();
+  });
+
+  it("removes WaveSpeed key field from TtsProviderForm and renders quick model switcher in FlowSettingsSidebar", async () => {
+    render(
+      <TtsProviderForm
+        settings={{
+          sections: { app: {}, azure: {}, elevenlabs: {}, whisper: {}, proxy: {}, diagnostics: {} },
+          secrets: {},
+          storage: { active_directory: "", configured_directory: "", can_pick_directory: false },
+          config_file: "",
+        }}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.queryByLabelText("Khóa WaveSpeed")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Khóa Pexels")).toBeInTheDocument();
+
+    vi.spyOn(api, "fetchWaveSpeedStatus").mockResolvedValue(SAMPLE_WS_STATUS);
+    const patchWsSpy = vi.spyOn(api, "patchWaveSpeedConfig").mockResolvedValue({
+      ...SAMPLE_WS_STATUS,
+      i2v_model: "wavespeed-ai/wan-2.2/i2v-720p-ultra-fast",
+    });
+
+    render(
+      <FlowSettingsSidebar
+        project={null}
+        timeline={{
+          id: "tl_1",
+          project_id: "p1",
+          name: "Ep 1",
+          aspect: "9:16",
+          resolution: "1080p",
+          target_duration_sec: 60,
+          fps: 30,
+          strict_continuity: true,
+          auto_duck_bgm: true,
+          subtitle_style: {
+            enabled: true,
+            font_name: "BeVietnamPro-Bold.ttf",
+            font_size: 58,
+            text_color: "#FFFFFF",
+            stroke_color: "#000000",
+            stroke_width: 4,
+            x_pct: 50,
+            y_pct: 68,
+            max_width_pct: 84,
+            display_mode: "word_by_word",
+            animation: "pop_spring",
+          },
+          v1_clips: [],
+          v2_clips: [],
+          a1_clips: [],
+          a2_clips: [],
+          t1_items: [],
+          track_muted: { v1: false, v2: false, t1: false, a1: false, a2: false },
+          v1_layout: [],
+          total_duration: 0,
+          last_task_id: "",
+          preview_filename: "",
+          flow_slots: [],
+          created_at: 1,
+          updated_at: 1,
+        }}
+        ingredients={[]}
+        selectedIngredientIds={[]}
+        backendInfo={null}
+        generatorId="wavespeed"
+        generatorHasKey
+        executionMode="parallel"
+        onChangeAspect={vi.fn()}
+        onChangeResolution={vi.fn()}
+        onChangeGenerator={vi.fn()}
+        onChangeExecutionMode={vi.fn()}
+        onChangeIngredientIds={vi.fn()}
+      />,
+    );
+
+    const modelSelect = await screen.findByLabelText("Mô hình WaveSpeed");
+    expect(modelSelect).toBeInTheDocument();
+    expect(screen.getByText("$1.00")).toBeInTheDocument();
+    fireEvent.change(modelSelect, {
+      target: { value: "wavespeed-ai/wan-2.2/i2v-720p-ultra-fast" },
+    });
+    await waitFor(() =>
+      expect(patchWsSpy).toHaveBeenCalledWith({
+        i2v_model: "wavespeed-ai/wan-2.2/i2v-720p-ultra-fast",
+      }),
+    );
   });
 });

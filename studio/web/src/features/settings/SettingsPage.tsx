@@ -64,12 +64,7 @@ interface SettingsPageProps {
   onOpenAnalytics?: () => void;
 }
 
-const MATERIAL_SECRET_KEYS = [
-  "pexels_api_keys",
-  "pixabay_api_keys",
-  "coverr_api_keys",
-  "wavespeed_api_keys",
-] as const;
+const MATERIAL_SECRET_KEYS = ["pexels_api_keys", "pixabay_api_keys", "coverr_api_keys"] as const;
 
 const TTS_ENGINE_SECTIONS = [
   "azure",
@@ -181,22 +176,38 @@ export function SettingsPage({
     customProvidersQuery.data?.providers?.length ?? bootstrap?.custom_provider_count ?? 0;
 
   const museModule = bootstrap?.modules?.muse2api;
-  const modulesPill = museModule?.quota_exhausted
+  const wsModule = bootstrap?.modules?.wavespeed;
+  const anyQuotaOrCreditExhausted = Boolean(
+    museModule?.quota_exhausted || wsModule?.credit_exhausted,
+  );
+  const modulesReadyCount = Number(Boolean(museModule?.ready)) + Number(Boolean(wsModule?.ready));
+  const modulesAllDisabled =
+    Boolean(museModule || wsModule) && museModule?.enabled === false && wsModule?.enabled === false;
+  const modulesAllDotReady =
+    modulesReadyCount > 0 &&
+    !anyQuotaOrCreditExhausted &&
+    !museModule?.update_available &&
+    (wsModule?.enabled === false || Boolean(wsModule?.ready)) &&
+    (museModule?.enabled === false || Boolean(museModule?.ready));
+
+  const modulesPill = anyQuotaOrCreditExhausted
     ? "Hết quota"
     : museModule?.update_available
       ? "Bản mới"
-      : museModule?.enabled === false
+      : modulesAllDisabled
         ? "Tắt"
-        : museModule?.ready
-          ? "Sẵn"
-          : "Chờ";
-  const modulesBadgeVariant: AppBadgeVariant = museModule?.quota_exhausted
+        : modulesReadyCount >= 2
+          ? "2 sẵn"
+          : modulesReadyCount === 1
+            ? "Sẵn"
+            : "Chờ";
+  const modulesBadgeVariant: AppBadgeVariant = anyQuotaOrCreditExhausted
     ? "danger"
     : museModule?.update_available
       ? "warning"
-      : museModule?.enabled === false
+      : modulesAllDisabled
         ? "neutral"
-        : museModule?.ready
+        : modulesReadyCount > 0
           ? "success"
           : "neutral";
 
@@ -240,12 +251,7 @@ export function SettingsPage({
       icon: <Blocks className="size-3.5 shrink-0" />,
       badge: modulesPill,
       badgeVariant: modulesBadgeVariant,
-      dot: Boolean(
-        museModule?.enabled &&
-          museModule?.ready &&
-          !museModule?.update_available &&
-          !museModule?.quota_exhausted,
-      ),
+      dot: modulesAllDotReady,
     },
     {
       key: "social",

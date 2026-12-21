@@ -43,6 +43,7 @@ export interface BootstrapInfo {
     running_jobs: number;
   };
   modules?: {
+    wavespeed?: WaveSpeedBootstrapSummary;
     muse2api?: Muse2ApiBootstrapSummary;
   };
   custom_provider_count?: never;
@@ -2729,5 +2730,116 @@ export const testMuse2ApiAccount = (accountId: string) =>
 export const deleteMuse2ApiAccount = (accountId: string) =>
   apiRequest<{ deleted: string; status: Muse2ApiStatusResponse }>(
     `/api/studio/modules/muse2api/accounts/${encodeURIComponent(accountId)}`,
+    { method: "DELETE" },
+  );
+
+// --- Extension Modules (WaveSpeed AI) ---
+
+export interface WaveSpeedModelPreset {
+  id: string;
+  label: string;
+  price_hint?: string;
+}
+
+export interface WaveSpeedBootstrapSummary {
+  enabled: boolean;
+  state: string;
+  ready: boolean;
+  i2v_model: string;
+  account_count: number;
+  active_account_label?: string;
+  active_balance_usd?: number | null;
+  standby_account_count?: number;
+  credit_exhausted?: boolean;
+}
+
+export interface WaveSpeedAccountSummary {
+  id: string;
+  label: string;
+  masked_key: string;
+  is_active: boolean;
+  credit_exhausted: boolean;
+  balance_usd: number | null;
+  currency: string;
+  checked_at: number;
+  last_used_at: number;
+  last_error: string;
+  success_count: number;
+  fail_count: number;
+}
+
+export interface WaveSpeedStatusResponse {
+  module_id: string;
+  enabled: boolean;
+  state: string;
+  ready: boolean;
+  i2v_model: string;
+  t2v_model: string;
+  default_duration_mode: "auto" | "5" | "8";
+  max_concurrency: number;
+  i2v_presets: WaveSpeedModelPreset[];
+  t2v_presets: WaveSpeedModelPreset[];
+  active_account_id: string;
+  active_account_label: string;
+  active_balance_usd: number | null;
+  standby_account_count: number;
+  credit_exhausted: boolean;
+  credit_message: string;
+  accounts: WaveSpeedAccountSummary[];
+}
+
+export interface WaveSpeedAccountTestResponse {
+  ok: boolean;
+  account_id: string;
+  latency_ms: number;
+  balance_usd: number | null;
+  currency: string;
+  message: string;
+  status: WaveSpeedStatusResponse;
+}
+
+export const fetchWaveSpeedStatus = () =>
+  apiRequest<WaveSpeedStatusResponse>("/api/studio/modules/wavespeed/status");
+
+export const patchWaveSpeedConfig = (payload: {
+  enabled?: boolean;
+  i2v_model?: string;
+  t2v_model?: string;
+  default_duration_mode?: "auto" | "5" | "8";
+  max_concurrency?: number;
+}) =>
+  apiRequest<WaveSpeedStatusResponse>("/api/studio/modules/wavespeed/config", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+
+export const addWaveSpeedAccount = (payload: {
+  label: string;
+  api_key: string;
+  activate?: boolean;
+}) =>
+  apiRequest<{ account: WaveSpeedAccountSummary; status: WaveSpeedStatusResponse }>(
+    "/api/studio/modules/wavespeed/accounts",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const selectWaveSpeedAccount = (accountId: string) =>
+  apiRequest<{ account: WaveSpeedAccountSummary; status: WaveSpeedStatusResponse }>(
+    `/api/studio/modules/wavespeed/accounts/${encodeURIComponent(accountId)}/select`,
+    { method: "POST" },
+  );
+
+export const testWaveSpeedAccount = (accountId: string) =>
+  apiRequest<WaveSpeedAccountTestResponse>(
+    `/api/studio/modules/wavespeed/accounts/${encodeURIComponent(accountId)}/test`,
+    { method: "POST" },
+  );
+
+export const deleteWaveSpeedAccount = (accountId: string) =>
+  apiRequest<{ deleted: string; status: WaveSpeedStatusResponse }>(
+    `/api/studio/modules/wavespeed/accounts/${encodeURIComponent(accountId)}`,
     { method: "DELETE" },
   );

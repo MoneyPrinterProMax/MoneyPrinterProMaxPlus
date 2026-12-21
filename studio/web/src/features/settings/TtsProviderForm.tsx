@@ -14,18 +14,12 @@ interface TtsProviderFormProps {
   onSaved: () => void;
 }
 
-const MATERIAL_KEY_FIELDS = [
-  "pexels_api_keys",
-  "pixabay_api_keys",
-  "coverr_api_keys",
-  "wavespeed_api_keys",
-] as const;
+const MATERIAL_KEY_FIELDS = ["pexels_api_keys", "pixabay_api_keys", "coverr_api_keys"] as const;
 
 const MATERIAL_LABELS_VI: Record<(typeof MATERIAL_KEY_FIELDS)[number], string> = {
   pexels_api_keys: "Khóa Pexels",
   pixabay_api_keys: "Khóa Pixabay",
   coverr_api_keys: "Khóa Coverr",
-  wavespeed_api_keys: "Khóa WaveSpeed",
 };
 
 const FIELD_LABELS_VI: Record<string, string> = {

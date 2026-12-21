@@ -307,10 +307,18 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                     or path.startswith("/api/studio/providers")
                     or path.startswith("/api/studio/settings/storage")
                     or path == "/api/studio/settings/test-llm"
-                    or path.rstrip("/") == "/api/studio/modules/muse2api/accounts"
+                    or path.rstrip("/") in {
+                        "/api/studio/modules/muse2api/accounts",
+                        "/api/studio/modules/wavespeed/accounts",
+                    }
                     or (
                         request.method == "DELETE"
-                        and path.startswith("/api/studio/modules/muse2api/accounts/")
+                        and path.startswith(
+                            (
+                                "/api/studio/modules/muse2api/accounts/",
+                                "/api/studio/modules/wavespeed/accounts/",
+                            )
+                        )
                     )
                     or (path == "/api/studio/settings" and is_mutating)
                     or (
@@ -456,7 +464,7 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
         security,
         whisper_http,
     )
-    from studio.backend.modules import muse2api_manager
+    from studio.backend.modules import muse2api_manager, wavespeed_manager
     from studio.backend.errors import (
         StudioHttpError,
         studio_exception_handler,
@@ -489,6 +497,7 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     whisper_http.install()
     provider_registry.install_provider_registry()
     muse2api_manager.install_muse2api_module()
+    wavespeed_manager.install_wavespeed_module()
     try:
         cost_ledger.backfill_historical_costs()
     except Exception as exc:

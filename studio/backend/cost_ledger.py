@@ -300,6 +300,12 @@ def compute_wavespeed_i2v_cost(model_id: str, duration_sec: float) -> dict[str, 
     elif "vidu/q2-pro/image-to-video-fast" in mid:
         eff_dur = clean_dur
         cost_usd = 0.015 * clean_dur
+    elif "seedance-v1.5-pro" in mid:
+        eff_dur = clean_dur
+        cost_usd = 0.02 * clean_dur
+    elif "kling-v2.6-std" in mid:
+        eff_dur = clean_dur
+        cost_usd = 0.042 * clean_dur
     else:
         eff_dur = clean_dur
         cost_usd = 0.03 * clean_dur

@@ -17,7 +17,7 @@ from app.services import state as sm
 from app.services import video as video_service
 from app.utils import utils
 from studio.backend import hw_codec, project_store, r2_storage, whisper_http
-from studio.backend.modules import muse2api_manager
+from studio.backend.modules import muse2api_manager, wavespeed_manager
 from studio.backend.routers import auth as auth_router
 from studio.backend.routers import worker as worker_router
 
@@ -110,7 +110,10 @@ def get_bootstrap() -> dict[str, object]:
         "remote_mode": remote_mode,
         "r2": r2_storage.r2_status_summary(),
         "workers": worker_router.get_worker_summary(),
-        "modules": {"muse2api": muse2api_manager.get_bootstrap_summary()},
+        "modules": {
+            "wavespeed": wavespeed_manager.get_bootstrap_summary(),
+            "muse2api": muse2api_manager.get_bootstrap_summary(),
+        },
         "ffmpeg_ready": ffmpeg_ready,
         "ffmpeg_path": ffmpeg_bin,
         "redis_enabled": bool(app_snapshot.get("enable_redis", False)),

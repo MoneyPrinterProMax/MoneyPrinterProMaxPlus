@@ -1152,17 +1152,17 @@ _BASE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_manage_module",
         "description": (
-            "Inspect, enable/disable, check upstream GitHub updates, update, rollback, restart, "
-            "test live session/quota without spending credits, renew session cookies, or switch "
-            "active muse.ai account from standby list (currently 'muse2api'). "
-            "Raw cookie upload/deletion remains restricted to Web UI 2FA."
+            "Inspect, enable/disable, configure models/concurrency ('wavespeed'), check upstream GitHub "
+            "updates/update/rollback/restart ('muse2api'), probe balance/quota without spending credits, "
+            "or switch active account from standby list ('wavespeed' or 'muse2api'). "
+            "Raw API key / cookie upload and deletion remain restricted to Web UI 2FA."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "module_id": {
                     "type": "string",
-                    "enum": ["muse2api"],
+                    "enum": ["wavespeed", "muse2api"],
                     "default": "muse2api",
                 },
                 "action": {
@@ -1171,6 +1171,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                         "status",
                         "enable",
                         "disable",
+                        "configure",
                         "check_update",
                         "update",
                         "rollback",
@@ -1193,6 +1194,27 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                         "Optional account ID for action='test_account' or 'renew_accounts'; "
                         "required when action='select_account'."
                     ),
+                },
+                "i2v_model": {
+                    "type": "string",
+                    "default": "",
+                    "description": "WaveSpeed I2V model slug when module_id='wavespeed' and action='configure'.",
+                },
+                "t2v_model": {
+                    "type": "string",
+                    "default": "",
+                    "description": "WaveSpeed T2V model slug when module_id='wavespeed' and action='configure'.",
+                },
+                "default_duration_mode": {
+                    "type": "string",
+                    "enum": ["auto", "5", "8"],
+                    "description": "WaveSpeed clip duration mode when module_id='wavespeed' and action='configure'.",
+                },
+                "max_concurrency": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4,
+                    "description": "Max parallel slots (1-4; keep 2 for Bronze $1 trial) when configuring 'wavespeed'.",
                 },
             },
             "additionalProperties": False,
@@ -2885,54 +2907,55 @@ async def _handle_manage_module(
     requester: StudioRequester, args: dict[str, Any]
 ) -> dict[str, Any]:
     module_id = str(args.get("module_id") or "muse2api").strip().lower()
-    if module_id != "muse2api":
+    if module_id not in {"muse2api", "wavespeed"}:
         raise McpToolError(f"Unsupported module_id: {module_id}")
     action = str(args.get("action") or "status").strip().lower()
+    base = f"/api/studio/modules/{module_id}"
     if action == "status":
-        return await requester.request_json("GET", "/api/studio/modules/muse2api/status")
+        return await requester.request_json("GET", f"{base}/status")
     if action in {"enable", "disable"}:
         return await requester.request_json(
             "PATCH",
-            "/api/studio/modules/muse2api/config",
+            f"{base}/config",
             json_body={"enabled": action == "enable"},
         )
-    if action == "check_update":
-        return await requester.request_json("POST", "/api/studio/modules/muse2api/check-update")
-    if action == "update":
-        target_sha = str(args.get("target_sha") or "").strip()
-        return await requester.request_json(
-            "POST",
-            "/api/studio/modules/muse2api/update",
-            json_body={"target_sha": target_sha},
-        )
-    if action == "rollback":
-        return await requester.request_json("POST", "/api/studio/modules/muse2api/rollback")
-    if action == "restart":
-        return await requester.request_json("POST", "/api/studio/modules/muse2api/restart")
+    if action == "configure":
+        if module_id != "wavespeed":
+            raise McpToolError(f"Action 'configure' is not supported for module '{module_id}'")
+        patch_body: dict[str, Any] = {}
+        for key in ("i2v_model", "t2v_model", "default_duration_mode"):
+            val = str(args.get(key) or "").strip()
+            if val:
+                patch_body[key] = val
+        if args.get("max_concurrency") is not None:
+            patch_body["max_concurrency"] = _clamp_int(args["max_concurrency"], 2, 1, 4)
+        if not patch_body:
+            raise McpToolError("Provide at least one config field (i2v_model, t2v_model, default_duration_mode, max_concurrency)")
+        return await requester.request_json("PATCH", f"{base}/config", json_body=patch_body)
     if action == "test_account":
         account_id = str(args.get("account_id") or "").strip()
-        path = (
-            f"/api/studio/modules/muse2api/accounts/{quote(account_id, safe='')}/test"
-            if account_id
-            else "/api/studio/modules/muse2api/accounts/test"
-        )
-        return await requester.request_json("POST", path)
-    if action == "renew_accounts":
-        account_id = str(args.get("account_id") or "").strip()
-        path = (
-            f"/api/studio/modules/muse2api/accounts/{quote(account_id, safe='')}/renew"
-            if account_id
-            else "/api/studio/modules/muse2api/accounts/renew"
-        )
+        path = f"{base}/accounts/{quote(account_id, safe='')}/test" if account_id else f"{base}/accounts/test"
         return await requester.request_json("POST", path)
     if action == "select_account":
         account_id = str(args.get("account_id") or "").strip()
         if not account_id:
             raise McpToolError("account_id is required for action='select_account'")
-        return await requester.request_json(
-            "POST",
-            f"/api/studio/modules/muse2api/accounts/{quote(account_id, safe='')}/select",
-        )
+        return await requester.request_json("POST", f"{base}/accounts/{quote(account_id, safe='')}/select")
+    if module_id != "muse2api":
+        raise McpToolError(f"Action '{action}' is not supported for module '{module_id}'")
+    if action == "check_update":
+        return await requester.request_json("POST", f"{base}/check-update")
+    if action == "update":
+        target_sha = str(args.get("target_sha") or "").strip()
+        return await requester.request_json("POST", f"{base}/update", json_body={"target_sha": target_sha})
+    if action == "rollback":
+        return await requester.request_json("POST", f"{base}/rollback")
+    if action == "restart":
+        return await requester.request_json("POST", f"{base}/restart")
+    if action == "renew_accounts":
+        account_id = str(args.get("account_id") or "").strip()
+        path = f"{base}/accounts/{quote(account_id, safe='')}/renew" if account_id else f"{base}/accounts/renew"
+        return await requester.request_json("POST", path)
     raise McpToolError(f"Unsupported module action: {action}")
 
 
