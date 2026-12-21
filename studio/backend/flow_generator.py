@@ -33,11 +33,11 @@ _ACTIVE_JOBS: dict[str, threading.Event] = {}
 FLOW_GENERATOR_SPECS: tuple[dict[str, Any], ...] = (
     {
         "id": "manual",
-        "label": "Thủ công (Google Flow web)",
+        "label": "Tự tải file lên (Thủ công)",
         "requires_key": False,
         "supports_start_frame": True,
         "settings_section": "",
-        "hint_vi": "Hiện nút Copy Prompt và Upload file trên từng Node cảnh",
+        "hint_vi": "Tự tạo clip/ảnh từ bất kỳ công cụ nào rồi tải file lên cảnh",
     },
     {
         "id": "gemini_image",
@@ -1109,7 +1109,7 @@ def start_flow_generation(
     if use_gen == "manual":
         raise StudioHttpError(
             400,
-            "Đang chọn Thủ công Google Flow - dùng Copy Prompt & Upload file hoặc chọn nguồn API AI",
+            "Đang chọn Tự tải file lên (Thủ công) - dùng Copy Prompt & Upload file hoặc chọn nguồn API AI",
             "GENERATOR_KEY_MISSING",
         )
     if not _is_generator_configured(use_gen):

@@ -865,7 +865,7 @@ export function FlowNodeCanvas({
                 </div>
                 <button
                   type="button"
-                  title="Tải ảnh khung đầu cho Google Flow"
+                  title="Tải ảnh khung đầu tham chiếu"
                   onClick={() =>
                     void handleDownloadAsset(
                       prevFrameSrc,

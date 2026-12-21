@@ -143,7 +143,11 @@ export function FlowSettingsSidebar({
     generators.length > 0
       ? generators
       : [
-          { id: "manual" as FlowGeneratorId, label: "Thủ công Google Flow", configured: true },
+          {
+            id: "manual" as FlowGeneratorId,
+            label: "Tự tải file lên (Thủ công)",
+            configured: true,
+          },
           {
             id: "gemini_image" as FlowGeneratorId,
             label: "Gemini Image (Khóa nhân vật)",

@@ -66,7 +66,7 @@ const DURATION_PRESETS = [16, 32, 45, 60, 90] as const;
 const CHAINED_TEMPLATES = new Set(["timelapse_makeover", "shopee_ai_kol"]);
 
 const FALLBACK_GENERATORS: Array<{ value: FlowGeneratorId; label: string }> = [
-  { value: "manual", label: "Thủ công (Google Flow web)" },
+  { value: "manual", label: "Tự tải file lên (Thủ công)" },
   { value: "gemini_image", label: "Gemini Image (Khóa nhân vật)" },
   { value: "gemini_veo", label: "Gemini Veo API" },
   { value: "wavespeed", label: "WaveSpeed AI Video" },
