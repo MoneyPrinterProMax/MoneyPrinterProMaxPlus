@@ -11,6 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import requests
 from PIL import Image, UnidentifiedImageError
@@ -36,6 +37,9 @@ _FLOW_STAGE_TAG_RE = re.compile(r"\[(?:I2V[^\]]*|2\.5D[^\]]*)\]\s*", re.IGNORECA
 _FLOW_BRACKET_PREFIX_RE = re.compile(r"^(?:\s*\[[^\]]{1,80}\]\s*)+")
 _MUSE_AT_TAG_RE = re.compile(r"@([A-Za-z0-9_-]+)")
 _MUSE_IMAGE_REF_RE = re.compile(r"^image(\d+)$", re.IGNORECASE)
+_WAVESPEED_API_BASE = "https://api.wavespeed.ai/api/v3"
+_WAVESPEED_DEFAULT_I2V_MODEL = "wavespeed-ai/wan-2.2/i2v-5b-720p"
+_SAFE_WAVESPEED_MODEL_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+){1,3}$")
 
 FLOW_GENERATOR_SPECS: tuple[dict[str, Any], ...] = (
     {
@@ -82,9 +86,9 @@ FLOW_GENERATOR_SPECS: tuple[dict[str, Any], ...] = (
         "id": "wavespeed",
         "label": "WaveSpeed AI Video",
         "requires_key": True,
-        "supports_start_frame": False,
+        "supports_start_frame": True,
         "settings_section": "tts",
-        "hint_vi": "Dùng khóa WaveSpeed AI Video trong mục Giọng đọc & Nguồn",
+        "hint_vi": "Dùng Khóa WaveSpeed - tự chạy I2V khung đầu (Wan 2.2 $0.05/clip) hoặc T2V",
     },
     {
         "id": "volcengine_seedance",
@@ -825,13 +829,13 @@ def _run_muse2api_image(
     )
 
 
-def _compile_muse2api_video_prompt(
+def _strip_flow_prompt_tags(
     tl: dict[str, Any] | None,
     prompt: str,
     *,
-    has_start_image: bool,
+    preserve_image_refs: bool = False,
 ) -> str:
-    """Strip internal [I2V] tags and @ingredient handles so muse.ai sees @Image1 instead of @username."""
+    """Strip internal [I2V]/[2.5D] tags and resolve @ingredient handles to plain names."""
     cleaned = str(prompt or "").strip()
     cleaned = cleaned.removeprefix("Continue seamlessly from the reference start frame.").strip()
     cleaned = _FLOW_BRACKET_PREFIX_RE.sub("", _FLOW_STAGE_TAG_RE.sub("", cleaned)).strip()
@@ -844,13 +848,24 @@ def _compile_muse2api_video_prompt(
 
     def _replace_at_tag(match: re.Match[str]) -> str:
         raw_tag = match.group(1)
-        img_m = _MUSE_IMAGE_REF_RE.match(raw_tag)
-        if img_m:
-            return f"@Image{img_m.group(1)}"
+        if preserve_image_refs:
+            img_m = _MUSE_IMAGE_REF_RE.match(raw_tag)
+            if img_m:
+                return f"@Image{img_m.group(1)}"
         mapped = by_tag.get(raw_tag.lower())
         return mapped if mapped else raw_tag.replace("_", " ")
 
-    cleaned = _MUSE_AT_TAG_RE.sub(_replace_at_tag, cleaned).strip()
+    return _MUSE_AT_TAG_RE.sub(_replace_at_tag, cleaned).strip()
+
+
+def _compile_muse2api_video_prompt(
+    tl: dict[str, Any] | None,
+    prompt: str,
+    *,
+    has_start_image: bool,
+) -> str:
+    """Strip internal [I2V] tags and @ingredient handles so muse.ai sees @Image1 instead of @username."""
+    cleaned = _strip_flow_prompt_tags(tl, prompt, preserve_image_refs=True)
     if has_start_image and "@image1" not in cleaned.lower():
         return (
             "Animate @Image1 as the opening first frame with smooth, natural motion "
@@ -882,6 +897,180 @@ def _run_muse2api_video(
         dest_path=dest_path,
         cancel_event=cancel_event,
     )
+
+
+def _run_wavespeed_i2v(
+    *,
+    tl: dict[str, Any] | None,
+    prompt: str,
+    duration_sec: int,
+    start_image: Path,
+    dest_path: Path,
+    cancel_event: threading.Event,
+) -> dict[str, Any]:
+    """Run Image-to-Video on WaveSpeed /api/v3 using Wan 2.2 (or configured I2V model) and Bronze-safe polling."""
+    if cancel_event.is_set():
+        raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+
+    try:
+        api_key = str(material_service.get_api_key("wavespeed_api_keys") or "").strip()
+    except ValueError:
+        api_key = ""
+    if not api_key:
+        raise StudioHttpError(400, "Nguồn 'wavespeed' chưa có khóa API trong Cài đặt", "GENERATOR_KEY_MISSING")
+
+    def _redact_ws(text: str) -> str:
+        return str(text or "").replace(api_key, "***") if api_key else str(text or "")
+
+    model_id = str(config.app.get("wavespeed_i2v_model") or _WAVESPEED_DEFAULT_I2V_MODEL).strip().strip("/")
+    if not _SAFE_WAVESPEED_MODEL_RE.match(model_id):
+        raise StudioHttpError(400, f"Tên model WaveSpeed không hợp lệ: '{model_id}'", "INVALID_GENERATOR")
+    start_img_url, tmp_r2_key = provider_registry._prepare_start_image_reference(start_image)
+    try:
+        clean_prompt = _strip_flow_prompt_tags(tl, prompt, preserve_image_refs=False) or "Smooth natural cinematic motion"
+        payload: dict[str, Any] = {"prompt": clean_prompt, "image": start_img_url, "seed": -1}
+        if "i2v-5b" in model_id.lower():
+            eff_dur = 5
+        else:
+            eff_dur = 8 if duration_sec >= 7 else 5
+            payload["duration"] = eff_dur
+
+        try:
+            submit_resp = requests.post(
+                f"{_WAVESPEED_API_BASE}/{model_id}",
+                json=payload,
+                headers={"Authorization": f"Bearer {api_key}"},
+                proxies=config.proxy,
+                verify=material_service._get_tls_verify(),
+                timeout=(30, 60),
+                allow_redirects=False,
+            )
+        except Exception as exc:
+            raise StudioHttpError(
+                502,
+                f"WaveSpeed lỗi kết nối ({type(exc).__name__}): {_redact_ws(str(exc))}",
+                "WAVESPEED_SUBMIT_FAILED",
+            ) from exc
+
+        http_status = int(getattr(submit_resp, "status_code", 0) or 0)
+        try:
+            body = submit_resp.json()
+        except ValueError:
+            body = None
+        body_code = body.get("code") if isinstance(body, dict) else None
+        if http_status != 200 or body_code != 200:
+            raw_err = (
+                (body.get("message") or body.get("error"))
+                if isinstance(body, dict)
+                else getattr(submit_resp, "text", "")[:200]
+            )
+            detail = _redact_ws(str(raw_err or "")).strip() or f"HTTP {http_status}"
+            low_detail = detail.lower()
+            err_code = body_code if isinstance(body_code, int) and body_code >= 400 else http_status
+            if err_code in {401, 403}:
+                raise StudioHttpError(
+                    400,
+                    f"WaveSpeed từ chối khóa API hoặc model '{model_id}': {detail}",
+                    "WAVESPEED_AUTH_FAILED",
+                )
+            if err_code == 402 or any(
+                tok in low_detail for tok in ("insufficient", "balance", "credit", "top-up", "paid")
+            ):
+                raise StudioHttpError(
+                    402,
+                    f"WaveSpeed thiếu credit hoặc model '{model_id}' cần nạp tiền: {detail}",
+                    "WAVESPEED_INSUFFICIENT_CREDIT",
+                )
+            if err_code == 429:
+                raise StudioHttpError(
+                    429,
+                    f"WaveSpeed vượt giới hạn song song (Bronze tối đa 2 tác vụ): {detail}",
+                    "WAVESPEED_RATE_LIMIT",
+                )
+            raise StudioHttpError(
+                502,
+                f"WaveSpeed từ chối yêu cầu ({http_status}): {detail}",
+                "WAVESPEED_SUBMIT_FAILED",
+            )
+
+        data_obj = body.get("data") if isinstance(body, dict) else None
+        prediction_id = str(data_obj.get("id") or "").strip() if isinstance(data_obj, dict) else ""
+        if not prediction_id:
+            raise StudioHttpError(502, "WaveSpeed không trả về prediction id", "WAVESPEED_NO_PREDICTION_ID")
+
+        poll_url = f"{_WAVESPEED_API_BASE}/predictions/{quote(prediction_id, safe='')}/result"
+        deadline = time.monotonic() + 600.0
+        transient_failures = 0
+        while True:
+            if time.monotonic() > deadline:
+                raise StudioHttpError(504, "WaveSpeed quá thời gian chờ", "GENERATOR_TIMEOUT")
+            if cancel_event.wait(3.0):
+                raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+            try:
+                poll_resp = requests.get(
+                    poll_url,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    proxies=config.proxy,
+                    verify=material_service._get_tls_verify(),
+                    timeout=(20, 30),
+                    allow_redirects=False,
+                )
+                poll_status = int(getattr(poll_resp, "status_code", 0) or 0)
+                if 300 <= poll_status < 400:
+                    raise StudioHttpError(502, "WaveSpeed poll không được chuyển hướng (3xx)", "WAVESPEED_POLL_FAILED")
+                if poll_status in {408, 429, 500, 502, 503, 504}:
+                    raise requests.RequestException(f"HTTP {poll_status}")
+                if 400 <= poll_status < 500:
+                    raise StudioHttpError(
+                        502,
+                        f"WaveSpeed từ chối kiểm tra tiến độ (HTTP {poll_status})",
+                        "WAVESPEED_POLL_FAILED",
+                    )
+                poll_resp.raise_for_status()
+                poll_json = poll_resp.json()
+                transient_failures = 0
+            except StudioHttpError:
+                raise
+            except (requests.RequestException, ValueError) as exc:
+                transient_failures += 1
+                if transient_failures > 3:
+                    raise StudioHttpError(
+                        502,
+                        f"WaveSpeed lỗi kiểm tra tiến độ: {_redact_ws(str(exc))}",
+                        "WAVESPEED_POLL_FAILED",
+                    ) from exc
+                continue
+
+            data = (
+                poll_json.get("data")
+                if isinstance(poll_json, dict) and isinstance(poll_json.get("data"), dict)
+                else (poll_json if isinstance(poll_json, dict) else {})
+            )
+            st = str(data.get("status") or "").strip().lower()
+            if st == "completed":
+                outputs = data.get("outputs") if isinstance(data.get("outputs"), list) else []
+                video_url = next(
+                    (
+                        str(u).strip()
+                        for u in outputs
+                        if isinstance(u, str) and str(u).strip().startswith(("http://", "https://"))
+                    ),
+                    "",
+                )
+                if not video_url:
+                    raise StudioHttpError(502, "WaveSpeed không trả về URL video", "EMPTY_GENERATED_VIDEO")
+                _download_url_to_file(video_url, dest_path)
+                return cost_ledger.compute_wavespeed_i2v_cost(model_id, float(eff_dur))
+            if st in {"failed", "cancelled", "canceled", "timeout", "deleted"}:
+                err_txt = _redact_ws(str(data.get("error") or st)).strip() or st
+                raise StudioHttpError(
+                    502,
+                    f"WaveSpeed lỗi sinh video ({st}): {err_txt}",
+                    "WAVESPEED_PREDICTION_FAILED",
+                )
+    finally:
+        if tmp_r2_key:
+            r2_storage.delete_object(tmp_r2_key)
 
 
 def _run_gemini_veo(
@@ -1168,6 +1357,15 @@ def _generate_one_slot_clip(
                 dest_path=dest_path,
                 cancel_event=cancel_event,
             )
+        elif generator_id == "wavespeed" and start_img is not None and start_img.is_file():
+            cost_meta = _run_wavespeed_i2v(
+                tl=tl,
+                prompt=prompt,
+                duration_sec=dur_sec,
+                start_image=start_img,
+                dest_path=dest_path,
+                cancel_event=cancel_event,
+            )
         else:
             cost_meta = _run_material_adapter(
                 generator_id=generator_id,
@@ -1316,7 +1514,7 @@ def start_flow_generation(
     def _run_job() -> None:
         try:
             if use_mode == "parallel" and len(target_indices) > 1:
-                with ThreadPoolExecutor(max_workers=min(3, len(target_indices))) as pool:
+                with ThreadPoolExecutor(max_workers=min(2 if use_gen == "wavespeed" else 3, len(target_indices))) as pool:
                     futures = [
                         pool.submit(
                             _generate_one_slot_clip,

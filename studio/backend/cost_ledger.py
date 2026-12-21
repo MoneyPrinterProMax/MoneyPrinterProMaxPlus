@@ -284,6 +284,38 @@ def compute_material_adapter_cost(generator_id: str, duration_sec: float) -> dic
     }
 
 
+def compute_wavespeed_i2v_cost(model_id: str, duration_sec: float) -> dict[str, Any]:
+    """Compute WaveSpeed I2V cost from the configured WaveSpeed model tier."""
+    mid = str(model_id or "wavespeed-ai/wan-2.2/i2v-5b-720p").strip().lower()
+    clean_dur = max(1.0, float(duration_sec or 5.0))
+    if "i2v-5b" in mid:
+        eff_dur = 5.0
+        cost_usd = 0.05
+    elif "i2v-480p-ultra-fast" in mid:
+        eff_dur = clean_dur
+        cost_usd = 0.01 * clean_dur
+    elif "i2v-720p-ultra-fast" in mid:
+        eff_dur = clean_dur
+        cost_usd = 0.02 * clean_dur
+    elif "vidu/q2-pro/image-to-video-fast" in mid:
+        eff_dur = clean_dur
+        cost_usd = 0.015 * clean_dur
+    else:
+        eff_dur = clean_dur
+        cost_usd = 0.03 * clean_dur
+    return {
+        "media_kind": "video",
+        "model_id": str(model_id or mid).strip()[:120],
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "video_tokens": 0,
+        "thought_tokens": 0,
+        "duration_sec": round(eff_dur, 2),
+        "cost_usd": round(cost_usd, 6),
+        "pricing_source": "model_rate",
+    }
+
+
 def record_generation_cost(
     *,
     project_id: str,

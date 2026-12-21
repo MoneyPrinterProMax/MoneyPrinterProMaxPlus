@@ -60,6 +60,8 @@ _MCP_SAFE_SETTINGS_ALLOWLIST: dict[str, frozenset[str]] = {
             "gemini_veo_model",
             "gemini_image_model",
             "gemini_vision_model_name",
+            "wavespeed_i2v_model",
+            "wavespeed_text_to_video_model",
             "deepseek_model_name",
             "qwen_model_name",
             "moonshot_model_name",

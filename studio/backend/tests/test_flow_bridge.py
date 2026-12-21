@@ -1393,8 +1393,155 @@ def test_gemini_omni_and_veo3_send_scene_ingredient_reference_images(
     assert all(str(r.reference_type).endswith("ASSET") for r in cfg_refs.reference_images)
 
 
+def test_wavespeed_i2v_uses_start_frame_strips_tags_and_records_cost(
+    flow_env: tuple[TestClient, Path],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import io
+    from types import SimpleNamespace
 
+    from PIL import Image
 
+    from studio.backend import flow_generator
 
+    client, tmp_path = flow_env
 
+    proj = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={
+            "name": "WaveSpeed Trial Drama",
+            "template_id": "clean_documentary",
+            "default_params": {"video_aspect": "9:16"},
+        },
+    ).json()["project"]
+
+    client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={
+            "name": "Elena Vargas",
+            "tag": "elena",
+            "kind": "character",
+            "scope": "project",
+            "project_id": proj["id"],
+            "anchor_prompt": "Young woman in white blouse",
+        },
+    )
+
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": proj["id"], "name": "Ep 1 WaveSpeed Test", "aspect": "9:16"},
+    ).json()["timeline"]
+    tid = tl["id"]
+
+    client.post(
+        f"/api/studio/timelines/{tid}/flow/storyboard",
+        headers=HEADERS,
+        json={
+            "idea": "Boardroom signing",
+            "slots": [
+                {
+                    "slot_index": 1,
+                    "title_vi": "Ky don lanh lung",
+                    "slug_filename": "S01_ky_don.mp4",
+                    "voiceover_vi": "Elena signed calmly.",
+                    "veo_prompt_en": "[I2V VIDEO] @elena signs contract calmly at @sala_juntas.",
+                    "recommended_flow_seconds": 8,
+                }
+            ],
+            "auto_synthesize_tts": False,
+        },
+    )
+
+    inbox_dir = flow_bridge.flow_inbox_dir(tid, create=True)
+    kf_path = inbox_dir / "S01_keyframe.png"
+    buf = io.BytesIO()
+    Image.new("RGB", (360, 640), color=(40, 80, 120)).save(buf, format="PNG")
+    kf_path.write_bytes(buf.getvalue())
+    sync_res = client.post(
+        f"/api/studio/timelines/{tid}/flow/sync",
+        headers=HEADERS,
+        json={"auto_synthesize_tts": False},
+    )
+    assert sync_res.status_code == 200
+    assert sync_res.json()["timeline"]["flow_slots"][0]["selected_file"] == "S01_keyframe.png"
+
+    sample_mp4 = tmp_path / "wavespeed_sample.mp4"
+    _make_solid_mp4(sample_mp4, duration=5.0, color="#224466")
+    mp4_bytes = sample_mp4.read_bytes()
+
+    captured_posts: list[dict[str, object]] = []
+    captured_gets: list[dict[str, object]] = []
+
+    def _fake_post(url: str, json=None, headers=None, **kwargs):
+        captured_posts.append({"url": url, "json": json, "headers": headers})
+        return SimpleNamespace(
+            status_code=200,
+            text="",
+            json=lambda: {"code": 200, "data": {"id": "pred_123", "status": "created"}},
+        )
+
+    def _fake_get(url: str, headers=None, **kwargs):
+        captured_gets.append({"url": url, "headers": headers})
+        return SimpleNamespace(
+            status_code=200,
+            text="",
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "code": 200,
+                "data": {
+                    "id": "pred_123",
+                    "status": "completed",
+                    "outputs": ["https://cdn.wavespeed.ai/out.mp4"],
+                },
+            },
+        )
+
+    def _fake_download(url: str, dest_path: Path) -> None:
+        assert url == "https://cdn.wavespeed.ai/out.mp4"
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        dest_path.write_bytes(mp4_bytes)
+
+    monkeypatch.setattr(
+        config,
+        "app",
+        {**config.app, "wavespeed_api_keys": ["ws_test_secret_123"], "wavespeed_i2v_model": ""},
+    )
+    monkeypatch.setattr(flow_generator.requests, "post", _fake_post)
+    monkeypatch.setattr(flow_generator.requests, "get", _fake_get)
+    monkeypatch.setattr(flow_generator, "_download_url_to_file", _fake_download)
+
+    gen_res = client.post(
+        f"/api/studio/timelines/{tid}/flow/generate",
+        headers=HEADERS,
+        json={
+            "generator": "wavespeed",
+            "execution_mode": "parallel",
+            "slot_indices": [1],
+            "force_regenerate": True,
+            "wait": True,
+            "auto_synthesize_tts": False,
+        },
+    )
+    assert gen_res.status_code == 200
+    assert len(captured_posts) == 1
+    post_call = captured_posts[0]
+    assert str(post_call["url"]).endswith("/api/v3/wavespeed-ai/wan-2.2/i2v-5b-720p")
+    assert post_call["headers"] == {"Authorization": "Bearer ws_test_secret_123"}
+    payload = post_call["json"]
+    assert isinstance(payload, dict)
+    assert str(payload["image"]).startswith("data:image/png;base64,")
+    assert "@elena" not in payload["prompt"]
+    assert "[I2V VIDEO]" not in payload["prompt"]
+    assert "Elena Vargas" in payload["prompt"]
+    assert "duration" not in payload
+    assert len(captured_gets) == 1
+    assert str(captured_gets[0]["url"]).endswith("/api/v3/predictions/pred_123/result")
+
+    slot1 = gen_res.json()["timeline"]["flow_slots"][0]
+    assert str(slot1["selected_file"]).endswith("_wavespeed.mp4")
+    assert slot1["status_note"] == ""
+    assert slot1["active_take_cost_usd"] == pytest.approx(0.05)
 
