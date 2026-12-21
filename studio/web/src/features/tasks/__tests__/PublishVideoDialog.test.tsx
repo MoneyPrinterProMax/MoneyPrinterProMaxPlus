@@ -901,4 +901,132 @@ describe("PublishVideoDialog multi-platform & MCP draft integrity", () => {
       );
     });
   });
+
+  it("loads first_comment from draft, shows status badges, and retries failed first comment", async () => {
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: true,
+        client_id: "cid",
+        has_client_secret: true,
+        channel_id: "ch1",
+        channel_title: "Kênh YT",
+        default_privacy: "public",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: true,
+        app_id: "app1",
+        has_app_secret: false,
+        default_page_id: "pg1",
+        default_mode: "reels",
+        pages: [{ id: "pg1", name: "Page 1" }],
+      },
+    });
+    vi.spyOn(api, "fetchTaskLive").mockResolvedValue({
+      task_id: "task_fc_ui_1",
+      task: {
+        task_id: "task_fc_ui_1",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_fc_ui_1/final-1.mp4"],
+        cross_post_state: "complete",
+        cross_post_first_comment: "Which Day 2 spot next?",
+        cross_post_results: [
+          {
+            platform: "youtube",
+            success: true,
+            video_id: "yt1",
+            url: "https://youtu.be/yt1",
+            remote_status: "published",
+            first_comment_status: "posted",
+            first_comment_id: "cmt1",
+          },
+          {
+            platform: "facebook",
+            success: true,
+            video_id: "fb1",
+            url: "https://www.facebook.com/reel/fb1",
+            remote_status: "published",
+            first_comment_status: "failed",
+            first_comment_error: "Thiếu quyền pages_manage_engagement",
+          },
+        ],
+      },
+      task_dir: "/tasks/task_fc_ui_1",
+      local_files: ["final-1.mp4"],
+      next_seq: 0,
+      lines: [],
+    });
+    const saveDraftSpy = vi.spyOn(api, "saveTaskPublishDraft").mockResolvedValue({
+      link: {
+        task_id: "task_fc_ui_1",
+        project_id: "default",
+        ingredient_ids: [],
+        params_snapshot: {},
+        created_at: 1,
+      },
+      publish_draft: null,
+    });
+    const postCommentSpy = vi.spyOn(api, "postTaskFirstComment").mockResolvedValue({
+      task_id: "task_fc_ui_1",
+      first_comment: "Which Day 2 spot next?",
+      results: [
+        { platform: "facebook", status: "posted", comment_id: "fb_c1", error: "", updated: true },
+      ],
+    });
+
+    renderWithQuery(
+      <PublishVideoDialog
+        open
+        serverId="local"
+        taskId="task_fc_ui_1"
+        publishDraft={{
+          platforms: ["youtube", "facebook"],
+          title: "Day 1 Gate",
+          description: "Desc",
+          tags: ["shorts"],
+          youtube_privacy: "public",
+          youtube_made_for_kids: false,
+          facebook_page_id: "pg1",
+          facebook_mode: "reels",
+          video_file: "final-1.mp4",
+          first_comment: "Which Day 2 spot next?",
+          staged_by: "mcp",
+          staged_at: 200,
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = await screen.findByLabelText("Bình luận đầu tiên");
+    expect(input).toHaveValue("Which Day 2 spot next?");
+    expect(screen.getByText("Đã bình luận")).toBeInTheDocument();
+    expect(screen.getByText("Lỗi bình luận")).toBeInTheDocument();
+    expect(screen.getByText("Thiếu quyền pages_manage_engagement")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Lưu nháp" }));
+    await waitFor(() => {
+      expect(saveDraftSpy).toHaveBeenCalledWith(
+        "task_fc_ui_1",
+        expect.objectContaining({
+          first_comment: "Which Day 2 spot next?",
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Thử lại bình luận" }));
+    await waitFor(() => {
+      expect(postCommentSpy).toHaveBeenCalledWith("task_fc_ui_1", {
+        platforms: ["facebook"],
+        first_comment: "Which Day 2 spot next?",
+      });
+    });
+  });
 });

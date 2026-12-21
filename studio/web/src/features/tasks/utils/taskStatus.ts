@@ -191,9 +191,18 @@ export function collectTaskIdsNeedingAutoSync(
     );
     if (!hasRemoteVid) continue;
     const schedIso = isTaskStillScheduled(task, links[task.task_id]?.publish_draft);
-    if (!schedIso) continue;
-    const schedMs = schedIso !== "scheduled" ? Date.parse(schedIso) : 0;
-    const isOverdue = !Number.isNaN(schedMs) && schedMs > 0 && schedMs <= nowMs;
+    const hasPendingComment = (task.cross_post_results ?? []).some(
+      (e) =>
+        e.success &&
+        (e.platform === "youtube" || e.platform === "facebook") &&
+        e.first_comment_status === "pending" &&
+        e.remote_status !== "private" &&
+        e.remote_status !== "removed",
+    );
+    if (!schedIso && !hasPendingComment) continue;
+    const schedMs = schedIso && schedIso !== "scheduled" ? Date.parse(schedIso) : 0;
+    const isOverdue =
+      hasPendingComment || (!Number.isNaN(schedMs) && schedMs > 0 && schedMs <= nowMs);
     const lastSynced = Number(task.cross_post_synced_at ?? 0);
     const minAge = isOverdue ? 60 : 300;
     if (lastSynced <= 0 || nowSec - lastSynced >= minAge) {

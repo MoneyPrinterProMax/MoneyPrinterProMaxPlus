@@ -540,7 +540,8 @@ export function SocialAccountsForm({
               </div>
 
               <p className="m-0 text-xs text-muted-foreground">
-                Cần quyền pages_show_list, pages_read_engagement và pages_manage_posts trên Fanpage
+                Cần quyền pages_show_list, pages_read_engagement, pages_manage_posts và
+                pages_manage_engagement trên Fanpage
               </p>
             </div>
           </AppCard>

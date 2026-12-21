@@ -255,6 +255,7 @@ export interface TaskStatusRecord {
   cross_post_published_at?: number;
   cross_post_scheduled_at?: string | null;
   cross_post_synced_at?: number;
+  cross_post_first_comment?: string;
   created_at?: number;
   updated_at?: number;
   params?: Partial<TaskVideoPayload>;
@@ -522,6 +523,10 @@ export interface CrossPostPlatformResult {
   scheduled_at?: string;
   remote_status?: "scheduled" | "published" | "private" | "removed";
   remote_checked_at?: number;
+  first_comment_status?: "pending" | "posted" | "failed";
+  first_comment_id?: string;
+  first_comment_error?: string;
+  first_comment_posted_at?: number;
   error?: string;
   [extra: string]: unknown;
 }
@@ -565,8 +570,30 @@ export interface PublishTaskPayload {
   facebook_mode?: string;
   video_file?: string;
   scheduled_at?: string;
+  first_comment?: string;
   platform_overrides?: Partial<Record<"youtube" | "facebook", PlatformCopyOverride>>;
 }
+
+export interface FirstCommentResultItem {
+  platform: string;
+  status: string;
+  comment_id: string;
+  error: string;
+  updated: boolean;
+}
+
+export const postTaskFirstComment = (
+  taskId: string,
+  payload?: { platforms?: Array<"youtube" | "facebook">; first_comment?: string },
+) =>
+  apiRequest<{
+    task_id: string;
+    first_comment: string;
+    results: FirstCommentResultItem[];
+  }>(`/api/studio/tasks/${encodeURIComponent(taskId)}/first-comment`, {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+  });
 
 export const fetchSocialAccounts = () =>
   apiRequest<SocialAccountsSummary>("/api/studio/social/accounts");
@@ -918,10 +945,14 @@ export type FlowGeneratorId =
 export type PuppetBodyPreset =
   | "suit_male"
   | "dress_female"
+  | "gown_luxury"
   | "casual_male"
   | "office_female"
   | "matriarch"
   | "guard_doctor"
+  | "delivery_apron"
+  | "ancient_robe"
+  | "prison_stripes"
   | "full_sprite";
 
 export interface PuppetRigConfig {
@@ -929,6 +960,19 @@ export interface PuppetRigConfig {
   facing: "right" | "left";
   head_scale?: number;
 }
+
+export type StageOutfit = "default" | Exclude<PuppetBodyPreset, "full_sprite">;
+export type StageProp =
+  | "none"
+  | "tea_cup"
+  | "contract"
+  | "black_card"
+  | "cash_stack"
+  | "phone"
+  | "mic"
+  | "crown"
+  | "bandage"
+  | (string & {});
 
 export type StageEmotion = "neutral" | "angry" | "smirk" | "cry" | "shock" | "happy" | "kneel";
 export type StageAction =
@@ -972,6 +1016,8 @@ export interface StageLine {
   vfx: StageVfx;
   sfx: StageSfx;
   camera: StageCamera;
+  outfit?: StageOutfit;
+  prop?: StageProp;
   text: string;
   pause_after?: number;
 }
@@ -1160,6 +1206,7 @@ export interface PublishDraft {
   facebook_page_id: string;
   facebook_mode: "auto" | "reels" | "video";
   video_file: string;
+  first_comment?: string;
   platform_copy?: Partial<Record<"youtube" | "facebook", PlatformCopyItem>>;
   staged_by: string;
   staged_at: number;
@@ -1385,6 +1432,7 @@ export const saveTaskPublishDraft = (
     facebook_mode?: "auto" | "reels" | "video";
     video_file?: string;
     scheduled_at?: string;
+    first_comment?: string;
     platform_copy?: Partial<Record<"youtube" | "facebook", PlatformCopyItem>>;
     staged_by?: string;
   },

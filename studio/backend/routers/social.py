@@ -62,12 +62,20 @@ class PublishTaskRequest(BaseModel):
     facebook_mode: str = Field(default="", max_length=32)
     video_file: str = Field(default="", max_length=1024)
     scheduled_at: str = Field(default="", max_length=64)
+    first_comment: str = Field(default="", max_length=1000)
     platform_overrides: dict[str, PlatformCopyOverride] = Field(default_factory=dict)
 
 
 class ScheduleApprovedPublishRequest(BaseModel):
     scheduled_at: str = Field(default="", max_length=64)
     platforms: list[str] = Field(default_factory=list, max_length=2)
+
+
+class PostFirstCommentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    platforms: list[str] = Field(default_factory=list, max_length=2)
+    first_comment: str = Field(default="", max_length=1000)
 
 
 class SyncPublishStatusRequest(BaseModel):
@@ -301,6 +309,7 @@ def publish_task(task_id: str, body: PublishTaskRequest, request: Request) -> di
         facebook_mode=body.facebook_mode,
         video_file=body.video_file,
         scheduled_at=body.scheduled_at,
+        first_comment=body.first_comment,
         platform_overrides={
             key: val.model_dump(exclude_none=True)
             for key, val in body.platform_overrides.items()
@@ -352,9 +361,23 @@ def publish_task_scheduled_approved(
             video_file=str(draft.get("video_file") or ""),
             platform_overrides=overrides,
             scheduled_at=utc_iso,
+            first_comment=str(draft.get("first_comment") or ""),
             finalize_draft_approval=True,
         )
     except Exception:
         project_store.finalize_scheduled_draft_state(task_id, success=False)
         raise
     return {**res, "scheduled_at": utc_iso}
+
+
+@router.post("/tasks/{task_id}/first-comment")
+def post_task_first_comment_route(
+    task_id: str, body: PostFirstCommentRequest, request: Request
+) -> dict[str, Any]:
+    """Manually post or retry the task's first comment on published YouTube/Facebook videos."""
+    auth_router.require_human_approval_session(request)
+    return social_publishers.post_task_first_comment(
+        task_id,
+        platforms=body.platforms or None,
+        text=body.first_comment,
+    )

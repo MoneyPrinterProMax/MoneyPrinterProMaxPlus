@@ -516,6 +516,15 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                         "human approves and schedules in 1 click."
                     ),
                 },
+                "first_comment": {
+                    "type": "string",
+                    "default": "",
+                    "maxLength": 1000,
+                    "description": (
+                        "Optional first comment auto-posted on YouTube/Facebook once the video is "
+                        "live (immediate if public now, or automatically after scheduled release)."
+                    ),
+                },
                 "platform_copy": {
                     "type": "object",
                     "description": "Optional per-platform overrides keyed by youtube or facebook.",
@@ -759,7 +768,12 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "local_material_files": {"type": "array", "items": {"type": "string"}},
                 "puppet_rig": {
                     "type": "object",
-                    "description": "2D puppet rig settings for characters: body_preset (suit_male, dress_female, casual_male, office_female, matriarch, guard_doctor, full_sprite), facing (right, left), head_scale (0.6..1.6).",
+                    "description": (
+                        "2D puppet rig settings for characters: body_preset "
+                        "(suit_male, dress_female, gown_luxury, casual_male, office_female, "
+                        "matriarch, guard_doctor, delivery_apron, ancient_robe, prison_stripes, full_sprite), "
+                        "facing (right, left), head_scale (0.6..1.6)."
+                    ),
                 },
                 "from_material": {
                     "type": "object",
@@ -1046,7 +1060,8 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         "name": "studio_upsert_flow_storyboard",
         "description": (
             "Create or update a Storyboard (S01..SN slots up to 80 scenes for short or 20-60m episodes, "
-            "with Veo/Image prompts, 2D puppet stage_lines, measured TTS beats, and Frames-to-Video relay modes). "
+            "with Veo/Image prompts, 2D puppet stage_lines supporting per-line outfit switching and hand/head props, "
+            "measured TTS beats, and Frames-to-Video relay modes). "
             "Automatically creates a Timeline if timeline_id is omitted."
         ),
         "inputSchema": {
@@ -2036,6 +2051,7 @@ async def _handle_stage_publish_draft(
         "facebook_mode": str(args.get("facebook_mode") or "auto").strip().lower(),
         "video_file": str(args.get("video_file") or ""),
         "scheduled_at": str(args.get("scheduled_at") or "").strip(),
+        "first_comment": str(args.get("first_comment") or "").strip(),
         "staged_by": "mcp",
     }
     if "youtube_made_for_kids" in args and args["youtube_made_for_kids"] is not None:

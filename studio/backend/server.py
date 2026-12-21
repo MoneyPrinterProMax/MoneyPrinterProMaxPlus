@@ -329,6 +329,7 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                         path.startswith("/api/studio/tasks/")
                         and (
                             path.endswith("/publish")
+                            or path.endswith("/first-comment")
                             or path.endswith("/publish-draft/approve")
                             or path.endswith("/publish-draft/revoke")
                         )
@@ -413,8 +414,8 @@ def _privacy_policy_html(method: str = "GET") -> HTMLResponse:
 
     <h2>2. Data We Access and Use</h2>
     <ul>
-      <li><strong>YouTube Data API v3:</strong> With explicit OAuth 2.0 consent, the app requests <code>youtube.upload</code> and <code>youtube.readonly</code> scopes strictly to read the connected channel name/ID and upload videos initiated by the owner.</li>
-      <li><strong>Meta Graph API (Facebook Pages):</strong> The app uses <code>pages_show_list</code>, <code>pages_read_engagement</code>, and <code>pages_manage_posts</code> permissions solely to list authorized Pages and publish owner-approved Reels or videos.</li>
+      <li><strong>YouTube Data API v3:</strong> With explicit OAuth 2.0 consent, the app requests <code>youtube.upload</code>, <code>youtube.readonly</code>, <code>yt-analytics.readonly</code>, and <code>youtube.force-ssl</code> scopes strictly to read channel metadata and analytics, upload videos, and post owner-authored first comments initiated by the owner.</li>
+      <li><strong>Meta Graph API (Facebook Pages):</strong> The app uses <code>pages_show_list</code>, <code>pages_read_engagement</code>, <code>pages_manage_posts</code>, and <code>pages_manage_engagement</code> permissions solely to list authorized Pages, read Page insights, publish owner-approved Reels or videos, and post owner-authored first comments.</li>
       <li>No personal data from third-party users is collected, sold, rented, or shared with external advertisers or data brokers.</li>
     </ul>
 
@@ -462,6 +463,7 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
         provider_registry,
         r2_storage,
         security,
+        social_publishers,
         whisper_http,
     )
     from studio.backend.modules import muse2api_manager, wavespeed_manager
@@ -504,6 +506,11 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
         logging.getLogger(__name__).warning(
             "Historical cost backfill skipped on error: %s", exc
         )
+    if (
+        not os.environ.get("PYTEST_CURRENT_TEST")
+        and os.environ.get("STUDIO_DISABLE_PUBLISH_POLLER", "").strip() != "1"
+    ):
+        social_publishers.start_scheduled_publish_poller()
 
     dist_dir = (REPO_ROOT / "studio" / "web" / "dist").resolve()
     has_web_dist = (dist_dir / "index.html").is_file()

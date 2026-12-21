@@ -149,6 +149,7 @@ class TaskPublishDraftRequest(BaseModel):
     facebook_mode: str = Field(default="auto", max_length=32)
     video_file: str = Field(default="", max_length=1024)
     scheduled_at: str = Field(default="", max_length=64)
+    first_comment: str = Field(default="", max_length=1000)
     platform_copy: dict[str, PlatformCopyDraft] = Field(default_factory=dict)
     staged_by: str = Field(default="mcp", max_length=64)
 

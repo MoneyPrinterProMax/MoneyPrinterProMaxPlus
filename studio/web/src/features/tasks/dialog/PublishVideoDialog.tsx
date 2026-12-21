@@ -24,6 +24,7 @@ import {
   fetchTaskLive,
   type ProjectSocialDefaults,
   type PublishDraft,
+  postTaskFirstComment,
   publishTaskVideo,
   revokeTaskPublishApproval,
   saveTaskPublishDraft,
@@ -112,6 +113,7 @@ export function PublishVideoDialog({
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [copiedQuick, setCopiedQuick] = useState(false);
   const [syncingStatus, setSyncingStatus] = useState(false);
+  const [postingCommentPlatform, setPostingCommentPlatform] = useState<string | null>(null);
 
   const [useYoutube, setUseYoutube] = useState(false);
   const [useFacebook, setUseFacebook] = useState(false);
@@ -119,6 +121,7 @@ export function PublishVideoDialog({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [tagsText, setTagsText] = useState("");
+  const [firstComment, setFirstComment] = useState("");
   const [useCustomFbCopy, setUseCustomFbCopy] = useState(false);
   const [fbDescriptionOverride, setFbDescriptionOverride] = useState("");
   const [quickPlatform, setQuickPlatform] = useState<QuickSharePlatform>("tiktok");
@@ -215,6 +218,8 @@ export function PublishVideoDialog({
       terminalNotifiedRef.current = null;
       setSubmittedPoll(false);
       setScheduledLocal("");
+      setFirstComment("");
+      setPostingCommentPlatform(null);
       setProbedDurationSec(0);
       setProbedAspect("");
       return;
@@ -231,6 +236,7 @@ export function PublishVideoDialog({
       setUseCustomFbCopy(false);
       setFbDescriptionOverride("");
       setQuickCaption("");
+      setFirstComment(activeDraft?.first_comment ?? activeTask?.cross_post_first_comment ?? "");
       if (activeDraft) {
         const draftTags = activeDraft.tags ?? projectSocialDefaults?.default_hashtags ?? [];
         const hasYt = activeDraft.platforms.includes("youtube");
@@ -492,6 +498,7 @@ export function PublishVideoDialog({
         scheduledLocal.trim() && Number.isFinite(new Date(scheduledLocal).getTime())
           ? new Date(scheduledLocal).toISOString()
           : "",
+      first_comment: firstComment.trim(),
       platform_copy: {
         youtube: { title: ytCleanTitle, description: cleanDesc, hashtags: ytTags },
         facebook: { title: fbCleanTitle, description: fbCleanDesc, hashtags: fbTags },
@@ -607,6 +614,7 @@ export function PublishVideoDialog({
       scheduledAtIso = new Date(parsedMs).toISOString();
     }
 
+    const trimmedComment = firstComment.trim();
     setSubmitting(true);
     try {
       terminalNotifiedRef.current = null;
@@ -623,6 +631,7 @@ export function PublishVideoDialog({
         facebook_mode: fbMode,
         video_file: videoFile,
         scheduled_at: scheduledAtIso,
+        ...(trimmedComment ? { first_comment: trimmedComment } : {}),
         platform_overrides: platformOverrides,
       });
       setSubmittedPoll(true);
@@ -633,6 +642,42 @@ export function PublishVideoDialog({
       toast.error(err instanceof Error ? err.message : "Không thể đăng video");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handlePostFirstComment(platform: DirectPublishPlatform) {
+    if (!taskId || postingCommentPlatform) return;
+    const text = (
+      firstComment ||
+      activeTask?.cross_post_first_comment ||
+      activeDraft?.first_comment ||
+      ""
+    ).trim();
+    if (!text) {
+      toast.error("Vui lòng nhập nội dung bình luận đầu tiên");
+      return;
+    }
+    setPostingCommentPlatform(platform);
+    try {
+      const res = await postTaskFirstComment(taskId, {
+        platforms: [platform],
+        first_comment: text,
+      });
+      await Promise.all([
+        liveQuery.refetch(),
+        queryClient.invalidateQueries({ queryKey: ["tasks-list"] }),
+        queryClient.invalidateQueries({ queryKey: ["studio-task-links"] }),
+      ]);
+      const entry = res.results.find((item) => item.platform === platform);
+      if (entry?.status === "posted") {
+        toast.success(`Đã đăng bình luận đầu lên ${formatPlatformFullLabel(platform)}`);
+      } else {
+        toast.error(entry?.error || "Không thể đăng bình luận đầu");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Đăng bình luận đầu thất bại");
+    } finally {
+      setPostingCommentPlatform(null);
     }
   }
 
@@ -1033,6 +1078,16 @@ export function PublishVideoDialog({
                 </div>
               </div>
 
+              <AppTextarea
+                id="mppm-publish-first-comment"
+                label="Bình luận đầu tiên"
+                rows={2}
+                disabled={busyPublish}
+                placeholder="Câu hỏi kéo bình luận..."
+                value={firstComment}
+                onChange={(val) => setFirstComment(val.slice(0, 1000))}
+              />
+
               {useYoutube && ytConnected && useFacebook && fbConnected && (
                 <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-muted/50 p-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -1162,46 +1217,96 @@ export function PublishVideoDialog({
             </div>
             {crossResults.map((item) => {
               const entryBadge = resolvePlatformEntryBadge(item);
+              const commentBadge =
+                item.first_comment_status === "posted"
+                  ? { label: "Đã bình luận", variant: "success" as const }
+                  : item.first_comment_status === "pending"
+                    ? { label: "Chờ bình luận", variant: "neutral" as const }
+                    : item.first_comment_status === "failed"
+                      ? { label: "Lỗi bình luận", variant: "warning" as const }
+                      : null;
+              const effectiveCommentText = (
+                firstComment ||
+                activeTask?.cross_post_first_comment ||
+                activeDraft?.first_comment ||
+                ""
+              ).trim();
               const canRetryPlatform =
                 !item.success &&
                 !busyPublish &&
                 (item.platform === "youtube" || item.platform === "facebook");
+              const canPostComment =
+                item.success &&
+                Boolean(item.video_id) &&
+                !busyPublish &&
+                (item.platform === "youtube" || item.platform === "facebook") &&
+                item.remote_status !== "scheduled" &&
+                item.remote_status !== "removed" &&
+                !(item.platform === "youtube" && item.remote_status === "private") &&
+                item.first_comment_status !== "posted" &&
+                Boolean(effectiveCommentText);
               return (
-                <div
-                  key={item.platform}
-                  className="flex flex-wrap items-center justify-between gap-2 text-xs"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-foreground">
-                      {formatPlatformFullLabel(item.platform)}
-                    </span>
-                    <AppBadge size="sm" variant={entryBadge.variant} label={entryBadge.label} />
-                    {item.mode && <span className="text-muted-foreground">({item.mode})</span>}
+                <div key={item.platform} className="flex flex-col gap-1 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-foreground">
+                        {formatPlatformFullLabel(item.platform)}
+                      </span>
+                      <AppBadge size="sm" variant={entryBadge.variant} label={entryBadge.label} />
+                      {commentBadge && (
+                        <AppBadge
+                          size="sm"
+                          variant={commentBadge.variant}
+                          label={commentBadge.label}
+                        />
+                      )}
+                      {item.mode && <span className="text-muted-foreground">({item.mode})</span>}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {item.url ? (
+                        <AppButton
+                          size="sm"
+                          variant="outline"
+                          iconLeft={<ExternalLink className="size-3.5" />}
+                          onClick={() => void openExternalUrl(item.url ?? "")}
+                        >
+                          {VI.publishPostLink}
+                        </AppButton>
+                      ) : item.error ? (
+                        <span className="text-destructive">{item.error}</span>
+                      ) : null}
+                      {canRetryPlatform && (
+                        <AppButton
+                          size="sm"
+                          variant="secondary"
+                          iconLeft={<RefreshCw className="size-3" />}
+                          onClick={() =>
+                            void handleSubmit([item.platform as DirectPublishPlatform])
+                          }
+                        >
+                          Thử lại
+                        </AppButton>
+                      )}
+                      {canPostComment && (
+                        <AppButton
+                          size="sm"
+                          variant="secondary"
+                          loading={postingCommentPlatform === item.platform}
+                          disabled={Boolean(postingCommentPlatform)}
+                          onClick={() =>
+                            void handlePostFirstComment(item.platform as DirectPublishPlatform)
+                          }
+                        >
+                          {item.first_comment_status === "failed"
+                            ? "Thử lại bình luận"
+                            : "Đăng bình luận"}
+                        </AppButton>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {item.url ? (
-                      <AppButton
-                        size="sm"
-                        variant="outline"
-                        iconLeft={<ExternalLink className="size-3.5" />}
-                        onClick={() => void openExternalUrl(item.url ?? "")}
-                      >
-                        {VI.publishPostLink}
-                      </AppButton>
-                    ) : item.error ? (
-                      <span className="text-destructive">{item.error}</span>
-                    ) : null}
-                    {canRetryPlatform && (
-                      <AppButton
-                        size="sm"
-                        variant="secondary"
-                        iconLeft={<RefreshCw className="size-3" />}
-                        onClick={() => void handleSubmit([item.platform as DirectPublishPlatform])}
-                      >
-                        Thử lại
-                      </AppButton>
-                    )}
-                  </div>
+                  {item.first_comment_error && (
+                    <span className="text-meta text-destructive">{item.first_comment_error}</span>
+                  )}
                 </div>
               );
             })}

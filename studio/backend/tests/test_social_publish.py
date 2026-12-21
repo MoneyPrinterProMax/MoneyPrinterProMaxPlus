@@ -534,6 +534,7 @@ def test_youtube_scopes_redirect_pinning_and_outbound_domain_guards(
     assert "https://www.googleapis.com/auth/youtube.upload" in social_publishers.YOUTUBE_SCOPES
     assert "https://www.googleapis.com/auth/youtube.readonly" in social_publishers.YOUTUBE_SCOPES
     assert "https://www.googleapis.com/auth/yt-analytics.readonly" in social_publishers.YOUTUBE_SCOPES
+    assert "https://www.googleapis.com/auth/youtube.force-ssl" in social_publishers.YOUTUBE_SCOPES
 
     social_store.update_youtube_config(
         client_id="cid-sec", client_secret="csec-sec", default_privacy="private", made_for_kids=False
@@ -553,6 +554,7 @@ def test_youtube_scopes_redirect_pinning_and_outbound_domain_guards(
         extra_origin="https://mppmp.pegacorn.dev",
     )
     assert "yt-analytics.readonly" in ok["authorize_url"]
+    assert "youtube.force-ssl" in ok["authorize_url"]
 
     # Outbound upload URL pinning blocks attacker redirect domains before sending tokens.
     with pytest.raises(StudioHttpError):
@@ -2600,3 +2602,322 @@ def test_scoped_analytics_and_sync_status_never_cross_channels(
     assert task_after is not None
     assert task_after["cross_post_scheduled_at"] == "2027-01-10T10:00:00Z"
     assert [e["remote_status"] for e in task_after["cross_post_results"]] == ["scheduled", "scheduled"]
+
+
+def test_first_comment_immediate_403_scheduled_sync_and_security(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+
+    from studio.backend import db, project_store
+
+    monkeypatch.setattr(social_publishers, "_FIRST_COMMENT_RETRY_DELAYS_SEC", (0.0,))
+    monkeypatch.setattr(social_publishers, "_FB_COMMENT_RETRY_DELAYS_SEC", (0.0,))
+    monkeypatch.setattr(social_publishers, "_SYNC_FORCE_COOLDOWN_SEC", 0.0)
+    monkeypatch.setattr(social_publishers, "set_youtube_video_thumbnail", lambda *_a, **_kw: True)
+    monkeypatch.setattr(social_publishers, "set_facebook_video_thumbnail", lambda *_a, **_kw: True)
+    monkeypatch.setenv("STUDIO_ROLE", "gateway")
+    monkeypatch.setenv("STUDIO_ADMIN_USERNAME", "ownerfc")
+    monkeypatch.setenv("STUDIO_ADMIN_PASSWORD", "OwnerFcStrong!99")
+    db.reset_db_cache()
+    app = server.create_studio_app(session_token=TEST_TOKEN)
+
+    social_store.update_youtube_config(
+        client_id="cid-fc", client_secret="csec-fc", default_privacy="public", made_for_kids=False
+    )
+    social_store.save_youtube_tokens(
+        access_token="yt-fc-tok",
+        refresh_token="yt-fc-ref",
+        expires_at=9999999999.0,
+        channel_id="UC_FC",
+        channel_title="FC Channel",
+    )
+    social_store.save_facebook_connection(
+        app_id="fb-fc",
+        app_secret="fb-fc-sec",
+        pages=[{"id": "pg_fc", "name": "FC Page", "access_token": "pt_fc"}],
+        default_page_id="pg_fc",
+        default_mode="reels",
+    )
+
+    # 1. Immediate public upload posts first comment on both YT and FB.
+    tid_imm = "task-fc-imm-1"
+    tdir = Path(utils.task_dir(tid_imm))
+    tdir.mkdir(parents=True, exist_ok=True)
+    vid_file = tdir / "final-1.mp4"
+    vid_file.write_bytes(b"mp4-fc")
+    sm.state.update_task(tid_imm, state=1, progress=100, videos=[str(vid_file)])
+
+    monkeypatch.setattr(
+        social_publishers,
+        "upload_to_youtube",
+        lambda *_a, **_kw: {
+            "platform": "youtube",
+            "channel_id": "UC_FC",
+            "success": True,
+            "video_id": "yt_imm_1",
+            "url": "https://youtu.be/yt_imm_1",
+            "privacy_status": "public",
+            "remote_status": "published",
+        },
+    )
+    monkeypatch.setattr(
+        social_publishers,
+        "upload_to_facebook",
+        lambda *_a, **_kw: {
+            "platform": "facebook",
+            "page_id": "pg_fc",
+            "mode": "reels",
+            "success": True,
+            "video_id": "fb_imm_1",
+            "url": "https://www.facebook.com/reel/fb_imm_1",
+            "remote_status": "published",
+        },
+    )
+
+    comment_posts: list[tuple[str, dict]] = []
+
+    def fake_comment_post(url, json=None, data=None, **_kwargs):
+        if url == social_publishers.YOUTUBE_COMMENT_THREADS_URL:
+            comment_posts.append(("youtube", json))
+            return SimpleNamespace(status_code=200, json=lambda: {"id": "yt_cmt_1"})
+        if url == f"{social_publishers.FB_GRAPH_BASE}/fb_imm_1/comments":
+            comment_posts.append(("facebook", data))
+            return SimpleNamespace(status_code=200, json=lambda: {"id": "fb_cmt_1"})
+        raise AssertionError(f"Unexpected POST url: {url}")
+
+    monkeypatch.setattr(social_publishers.requests, "post", fake_comment_post)
+    social_publishers.schedule_task_publish(
+        tid_imm,
+        platforms=["youtube", "facebook"],
+        title="Immediate FC",
+        description="Desc",
+        youtube_privacy="public",
+        first_comment="Day 1 done - Day 2 path or planters?",
+    )
+    social_publishers.wait_for_publish(tid_imm)
+
+    imm_after = sm.state.get_task(tid_imm)
+    assert imm_after is not None
+    assert imm_after["cross_post_state"] == "complete"
+    assert imm_after["cross_post_first_comment"] == "Day 1 done - Day 2 path or planters?"
+    by_plat = {e["platform"]: e for e in imm_after["cross_post_results"]}
+    assert by_plat["youtube"]["first_comment_status"] == "posted"
+    assert by_plat["youtube"]["first_comment_id"] == "yt_cmt_1"
+    assert by_plat["facebook"]["first_comment_status"] == "posted"
+    assert by_plat["facebook"]["first_comment_id"] == "fb_cmt_1"
+    assert len(comment_posts) == 2
+
+    # 2. Missing scope 403 / code 200 fails comment softly without failing video publish.
+    tid_403 = "task-fc-403-1"
+    tdir_403 = Path(utils.task_dir(tid_403))
+    tdir_403.mkdir(parents=True, exist_ok=True)
+    v403 = tdir_403 / "final-1.mp4"
+    v403.write_bytes(b"mp4-403")
+    sm.state.update_task(tid_403, state=1, progress=100, videos=[str(v403)])
+
+    def fake_403_post(url, **_kwargs):
+        if url == social_publishers.YOUTUBE_COMMENT_THREADS_URL:
+            return SimpleNamespace(
+                status_code=403,
+                json=lambda: {
+                    "error": {
+                        "message": "Request had insufficient authentication scopes.",
+                        "errors": [{"reason": "insufficientPermissions"}],
+                    }
+                },
+            )
+        return SimpleNamespace(
+            status_code=400,
+            json=lambda: {"error": {"code": 200, "message": "(#200) Requires pages_manage_engagement"}},
+        )
+
+    monkeypatch.setattr(social_publishers.requests, "post", fake_403_post)
+    social_publishers.schedule_task_publish(
+        tid_403,
+        platforms=["youtube", "facebook"],
+        title="Scope Fail FC",
+        description="Desc",
+        youtube_privacy="public",
+        first_comment="Question?",
+    )
+    social_publishers.wait_for_publish(tid_403)
+    after_403 = sm.state.get_task(tid_403)
+    assert after_403 is not None
+    assert after_403["cross_post_state"] == "complete"
+    by_403 = {e["platform"]: e for e in after_403["cross_post_results"]}
+    assert by_403["youtube"]["first_comment_status"] == "failed"
+    assert "youtube.force-ssl" in by_403["youtube"]["first_comment_error"]
+    assert by_403["facebook"]["first_comment_status"] == "failed"
+    assert "pages_manage_engagement" in by_403["facebook"]["first_comment_error"]
+    assert not social_publishers._task_has_pending_first_comment(after_403)
+
+    # 3. Scheduled publish defers comment as pending; sync posts once on release and never duplicates.
+    tid_sched = "task-fc-sched-1"
+    tdir_s = Path(utils.task_dir(tid_sched))
+    tdir_s.mkdir(parents=True, exist_ok=True)
+    v_s = tdir_s / "final-1.mp4"
+    v_s.write_bytes(b"mp4-sched")
+    thumb_s = tdir_s / "thumbnail-1.jpg"
+    thumb_s.write_bytes(b"jpg-sched")
+    sm.state.update_task(tid_sched, state=1, progress=100, videos=[str(v_s)])
+
+    sched_iso = (datetime.now(tz=timezone.utc) + timedelta(hours=3)).isoformat()
+    monkeypatch.setattr(
+        social_publishers,
+        "upload_to_youtube",
+        lambda *_a, **_kw: {
+            "platform": "youtube",
+            "channel_id": "UC_FC",
+            "success": True,
+            "video_id": "yt_sched_fc",
+            "url": "https://youtu.be/yt_sched_fc",
+            "privacy_status": "scheduled",
+            "remote_status": "scheduled",
+            "scheduled_at": sched_iso,
+        },
+    )
+    monkeypatch.setattr(
+        social_publishers,
+        "upload_to_facebook",
+        lambda *_a, **_kw: {
+            "platform": "facebook",
+            "page_id": "pg_fc",
+            "mode": "reels",
+            "success": True,
+            "video_id": "fb_sched_fc",
+            "url": "https://www.facebook.com/reel/fb_sched_fc",
+            "remote_status": "scheduled",
+            "video_state": "SCHEDULED",
+            "scheduled_at": sched_iso,
+        },
+    )
+
+    sync_comment_calls: list[str] = []
+
+    def fake_sched_comment_post(url, **_kwargs):
+        sync_comment_calls.append(url)
+        if url == social_publishers.YOUTUBE_COMMENT_THREADS_URL:
+            return SimpleNamespace(status_code=200, json=lambda: {"id": "yt_cmt_sched"})
+        if url == f"{social_publishers.FB_GRAPH_BASE}/fb_sched_fc/comments":
+            return SimpleNamespace(status_code=200, json=lambda: {"id": "fb_cmt_sched"})
+        raise AssertionError(f"Unexpected post url: {url}")
+
+    monkeypatch.setattr(social_publishers.requests, "post", fake_sched_comment_post)
+
+    remote_state = {"yt": "scheduled", "fb_pub": False}
+
+    def fake_sync_get(url, **_kwargs):
+        if url == social_publishers.YOUTUBE_VIDEOS_URL:
+            st_obj = (
+                {"privacyStatus": "private", "publishAt": sched_iso}
+                if remote_state["yt"] == "scheduled"
+                else {"privacyStatus": "public"}
+            )
+            return SimpleNamespace(status_code=200, json=lambda: {"items": [{"id": "yt_sched_fc", "status": st_obj}]})
+        if url == f"{social_publishers.FB_GRAPH_BASE}/fb_sched_fc":
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "id": "fb_sched_fc",
+                    "published": remote_state["fb_pub"],
+                    "permalink_url": "https://www.facebook.com/reel/fb_sched_fc",
+                },
+            )
+        raise AssertionError(f"Unexpected get url: {url}")
+
+    monkeypatch.setattr(social_publishers.requests, "get", fake_sync_get)
+
+    draft_fc = {
+        "platforms": ["youtube", "facebook"],
+        "title": "Scheduled FC",
+        "description": "Desc",
+        "tags": ["shorts"],
+        "youtube_privacy": "public",
+        "facebook_page_id": "pg_fc",
+        "facebook_mode": "reels",
+        "scheduled_at": sched_iso,
+        "first_comment": "Choose Day 2 target!",
+    }
+
+    with TestClient(app) as client:
+        assert (
+            client.post(
+                "/api/studio/auth/login",
+                json={"username": "ownerfc", "password": "OwnerFcStrong!99"},
+            ).status_code
+            == 200
+        )
+        appr = client.post(
+            f"/api/studio/tasks/{tid_sched}/publish-draft/approve",
+            json=draft_fc,
+        )
+        assert appr.status_code == 200
+        fp_orig = appr.json()["publish_draft"]["approved_fingerprint"]
+        fp_tampered = project_store.compute_publish_draft_fingerprint(
+            {**appr.json()["publish_draft"], "first_comment": "Tampered"},
+            appr.json()["publish_draft"]["media_digests"],
+        )
+        assert fp_tampered != fp_orig
+
+        tampered = client.post(
+            f"/api/studio/tasks/{tid_sched}/publish-draft",
+            headers={"x-studio-token": TEST_TOKEN, "x-studio-mcp-internal": "1"},
+            json={**draft_fc, "first_comment": "Tampered comment"},
+        )
+        assert tampered.status_code == 200
+        assert tampered.json()["publish_draft"]["approval_state"] == "pending"
+
+        # Restore approval cleanly on original draft_fc and test publish-scheduled forwarding.
+        assert (
+            client.post(
+                f"/api/studio/tasks/{tid_sched}/publish-draft/approve",
+                json=draft_fc,
+            ).status_code
+            == 200
+        )
+        ok_pub = client.post(
+            f"/api/studio/tasks/{tid_sched}/publish-scheduled",
+            headers={"x-studio-token": TEST_TOKEN, "x-studio-mcp-internal": "1"},
+            json={"scheduled_at": sched_iso},
+        )
+        assert ok_pub.status_code == 200
+        social_publishers.wait_for_publish(tid_sched)
+
+        assert sync_comment_calls == []
+        sched_task = sm.state.get_task(tid_sched)
+        assert sched_task is not None
+        assert all(
+            e["first_comment_status"] == "pending" for e in sched_task["cross_post_results"]
+        )
+
+        # First sync while still scheduled -> zero comment API calls.
+        social_publishers.sync_social_publish_status(task_ids=[tid_sched], force=True)
+        assert sync_comment_calls == []
+
+        # Flip YT + FB live and sync -> posts once on each!
+        remote_state["yt"] = "public"
+        remote_state["fb_pub"] = True
+        sync_res = social_publishers.sync_social_publish_status(task_ids=[tid_sched], force=True)
+        assert sync_res["updated_count"] == 1
+        assert len(sync_comment_calls) == 2
+
+        # Second sync MUST NOT post duplicates.
+        social_publishers.sync_social_publish_status(task_ids=[tid_sched], force=True)
+        assert len(sync_comment_calls) == 2
+
+        # MCP token MUST be blocked from /first-comment with 403.
+        mcp_blocked = client.post(
+            f"/api/studio/tasks/{tid_sched}/first-comment",
+            headers={"x-studio-token": TEST_TOKEN, "x-studio-mcp-internal": "1"},
+            json={"platforms": ["youtube"], "first_comment": "Injected"},
+        )
+        assert mcp_blocked.status_code == 403
+
+        # Manual retry by human session on a failed-comment task works and posts once.
+        manual_res = client.post(
+            f"/api/studio/tasks/{tid_403}/first-comment",
+            json={"platforms": ["youtube"], "first_comment": "Retry manually"},
+        )
+        assert manual_res.status_code == 200
+        assert manual_res.json()["results"][0]["status"] == "posted"

@@ -717,6 +717,7 @@ def test_mcp_security_guardrails_publish_draft_and_live_events(mcp_client: TestC
                     "tags": ["test"],
                     "youtube_privacy": "unlisted",
                     "scheduled_at": future_dt.isoformat(),
+                    "first_comment": "Pick Day 2 location!",
                 },
             },
             req_id=5,
@@ -726,10 +727,12 @@ def test_mcp_security_guardrails_publish_draft_and_live_events(mcp_client: TestC
     draft_data = json.loads(draft_res.json()["result"]["content"][0]["text"])
     assert draft_data["status"] == "draft_pending_human_approval"
     assert draft_data["publish_draft"]["scheduled_at"] == expected_utc
+    assert draft_data["publish_draft"]["first_comment"] == "Pick Day 2 location!"
     links = mcp_client.get("/api/studio/tasks/links", headers=headers).json()["links"]
     assert links["task-ready-42"]["publish_draft"]["title"] == "Video test cho duyệt"
     assert links["task-ready-42"]["publish_draft"]["youtube_privacy"] == "unlisted"
     assert links["task-ready-42"]["publish_draft"]["scheduled_at"] == expected_utc
+    assert links["task-ready-42"]["publish_draft"]["first_comment"] == "Pick Day 2 location!"
 
     # 4. Live activity events feed records started + completed/error with monotonic seq.
     events_payload = mcp_client.get("/api/studio/mcp/events?after=0", headers=headers).json()

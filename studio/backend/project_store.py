@@ -50,10 +50,14 @@ VALID_PUPPET_BODIES = frozenset(
     {
         "suit_male",
         "dress_female",
+        "gown_luxury",
         "casual_male",
         "office_female",
         "matriarch",
         "guard_doctor",
+        "delivery_apron",
+        "ancient_robe",
+        "prison_stripes",
         "full_sprite",
     }
 )
@@ -733,6 +737,7 @@ _DRAFT_CONTENT_KEYS = (
     "video_file",
     "platform_copy",
     "scheduled_at",
+    "first_comment",
 )
 
 
@@ -819,6 +824,7 @@ def compute_publish_draft_fingerprint(
         "facebook_mode": str(draft.get("facebook_mode") or "auto"),
         "platform_copy": draft.get("platform_copy") or {},
         "scheduled_at": str(draft.get("scheduled_at") or ""),
+        "first_comment": str(draft.get("first_comment") or ""),
         "resolved_video_name": str(media_digests.get("resolved_video_name") or ""),
         "video_sha256": str(media_digests.get("video_sha256") or ""),
         "video_size_bytes": int(media_digests.get("video_size_bytes") or 0),
@@ -891,6 +897,9 @@ def _sanitize_publish_draft(raw: Any, *, trust_stored_approval: bool = False) ->
                 "description": str(entry.get("description") or "").strip()[:5000],
                 "hashtags": [t.lstrip("#")[:64] for t in entry_tags if t.lstrip("#")],
             }
+    raw_first_comment = re.sub(
+        r"[\x00-\x08\x0b-\x1f\x7f-\x9f]+", " ", str(raw.get("first_comment") or "")
+    ).strip()[:1000]
     sanitized: dict[str, Any] = {
         "platforms": dedup_platforms,
         "title": str(raw.get("title") or "").strip()[:255],
@@ -902,6 +911,7 @@ def _sanitize_publish_draft(raw: Any, *, trust_stored_approval: bool = False) ->
         "facebook_mode": fb_mode,
         "video_file": str(raw.get("video_file") or "").strip()[:1024],
         "platform_copy": platform_copy,
+        "first_comment": raw_first_comment,
         "staged_by": str(raw.get("staged_by") or "mcp").strip()[:64] or "mcp",
         "staged_at": float(raw.get("staged_at") or time.time()),
         "approval_state": "pending",

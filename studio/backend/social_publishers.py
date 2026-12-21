@@ -29,12 +29,14 @@ YOUTUBE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 YOUTUBE_CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels"
 YOUTUBE_PLAYLIST_ITEMS_URL = "https://www.googleapis.com/youtube/v3/playlistItems"
 YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
+YOUTUBE_COMMENT_THREADS_URL = "https://www.googleapis.com/youtube/v3/commentThreads"
 YOUTUBE_ANALYTICS_URL = "https://youtubeanalytics.googleapis.com/v2/reports"
 YOUTUBE_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 YOUTUBE_SCOPES = (
     "https://www.googleapis.com/auth/youtube.upload "
     "https://www.googleapis.com/auth/youtube.readonly "
-    "https://www.googleapis.com/auth/yt-analytics.readonly"
+    "https://www.googleapis.com/auth/yt-analytics.readonly "
+    "https://www.googleapis.com/auth/youtube.force-ssl"
 )
 YOUTUBE_CHUNK_BYTES = 8 * 1024 * 1024
 
@@ -73,7 +75,12 @@ _ALLOWED_SOCIAL_PERMALINK_DOMAINS = (
     "fb.watch",
 )
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+_COMMENT_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]+")
 _WS_RE = re.compile(r"\s+")
+_FIRST_COMMENT_MAX_LEN = 1000
+_FIRST_COMMENT_MAX_ATTEMPTS = 3
+_FIRST_COMMENT_RETRY_DELAYS_SEC: tuple[float, ...] = (1.5, 3.0)
+_FB_COMMENT_RETRY_DELAYS_SEC: tuple[float, ...] = (2.0, 4.0)
 _YOUTUBE_OAUTH_CALLBACK_PATH = "/api/studio/social/youtube/oauth/callback"
 
 _OAUTH_FLOW_TTL_SECONDS = 600.0
@@ -87,6 +94,11 @@ _analytics_lock = threading.Lock()
 _analytics_cache: dict[tuple[str, int, int], tuple[float, dict[str, Any]]] = {}
 _sync_lock = threading.Lock()
 _last_task_sync_ts: OrderedDict[str, float] = OrderedDict()
+_first_comment_lock = threading.Lock()
+_active_first_comments: set[tuple[str, str]] = set()
+_poller_lock = threading.Lock()
+_poller_stop = threading.Event()
+_poller_thread: threading.Thread | None = None
 
 _publish_lock = threading.Lock()
 _active_publishes: dict[str, Future[None]] = {}
@@ -109,6 +121,8 @@ def clear_runtime_state() -> None:
         _active_publishes.clear()
     with _sync_lock:
         _last_task_sync_ts.clear()
+    with _first_comment_lock:
+        _active_first_comments.clear()
     clear_analytics_cache()
 
 
@@ -144,6 +158,12 @@ def _sanitize_untrusted_label(value: Any, max_len: int = 120) -> str:
     text = _CONTROL_CHARS_RE.sub(" ", str(value or ""))
     text = _WS_RE.sub(" ", text).strip()
     return text[:max_len]
+
+
+def sanitize_first_comment(value: Any) -> str:
+    """Normalize a first-comment body, preserving newlines while capping length."""
+    text = _COMMENT_CONTROL_RE.sub(" ", str(value or ""))
+    return text.strip()[:_FIRST_COMMENT_MAX_LEN]
 
 
 def _validate_youtube_redirect_uri(redirect_uri: str, *, extra_origin: str = "") -> str:
@@ -615,6 +635,224 @@ def _wait_for_youtube_processing(
             return token, True
         time.sleep(_YT_PROCESSING_POLL_INTERVAL_SEC)
     return token, False
+
+
+def post_youtube_top_level_comment(
+    video_id: str,
+    text: str,
+    *,
+    channel_id: str = "",
+) -> dict[str, Any]:
+    """Post a top-level comment on a public/unlisted YouTube video via commentThreads.insert."""
+    clean_vid = str(video_id or "").strip()
+    clean_text = sanitize_first_comment(text)
+    if not clean_vid or not _VIDEO_ID_RE.fullmatch(clean_vid) or not clean_text:
+        return {"ok": False, "comment_id": "", "error": "Thiếu video_id hoặc nội dung bình luận", "retryable": False}
+
+    try:
+        token = ensure_youtube_access_token(channel_id=channel_id)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "comment_id": "",
+            "error": _sanitize_untrusted_label(str(exc), 180) or "Lỗi xác thực YouTube",
+            "retryable": False,
+        }
+
+    refreshed = False
+    last_error = "Không thể đăng bình luận YouTube"
+    last_retryable = False
+    attempt = 0
+    max_attempts = len(_FIRST_COMMENT_RETRY_DELAYS_SEC) + 1
+    while attempt < max_attempts:
+        try:
+            resp = requests.post(
+                YOUTUBE_COMMENT_THREADS_URL,
+                params={"part": "snippet"},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json; charset=UTF-8",
+                },
+                json={
+                    "snippet": {
+                        "videoId": clean_vid,
+                        "topLevelComment": {"snippet": {"textOriginal": clean_text}},
+                    }
+                },
+                timeout=20,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            last_error = _sanitize_untrusted_label(str(exc), 180) or "Lỗi mạng YouTube"
+            last_retryable = True
+            if attempt < len(_FIRST_COMMENT_RETRY_DELAYS_SEC):
+                time.sleep(_FIRST_COMMENT_RETRY_DELAYS_SEC[attempt])
+            attempt += 1
+            continue
+
+        if resp.status_code == 401 and not refreshed:
+            refreshed = True
+            try:
+                token = ensure_youtube_access_token(channel_id=channel_id, force_refresh=True)
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "comment_id": "",
+                    "error": _sanitize_untrusted_label(str(exc), 180) or "Hết hạn token YouTube",
+                    "retryable": False,
+                }
+            continue
+
+        if 200 <= resp.status_code < 300:
+            try:
+                body = resp.json() or {}
+            except ValueError:
+                body = {}
+            return {
+                "ok": True,
+                "comment_id": str(body.get("id") or "").strip(),
+                "error": "",
+                "retryable": False,
+            }
+
+        try:
+            err_obj = (resp.json() or {}).get("error") or {}
+        except ValueError:
+            err_obj = {}
+        err_items = err_obj.get("errors") if isinstance(err_obj, dict) else []
+        reasons = {
+            str(it.get("reason") or "").strip()
+            for it in (err_items or [])
+            if isinstance(it, dict)
+        }
+        msg_lower = _extract_error_message(resp).lower()
+
+        if resp.status_code == 403:
+            if "processingFailure" in reasons:
+                last_error = "YouTube đang hoàn tất xử lý video trước khi nhận bình luận"
+                last_retryable = True
+            elif (
+                "insufficientPermissions" in reasons
+                or "forbidden" in reasons
+                or "insufficient" in msg_lower
+                or "scope" in msg_lower
+                or "permission" in msg_lower
+            ):
+                return {
+                    "ok": False,
+                    "comment_id": "",
+                    "error": "Thiếu quyền bình luận YouTube (kết nối lại kênh trong Cài đặt để cấp quyền youtube.force-ssl)",
+                    "retryable": False,
+                }
+            else:
+                return {
+                    "ok": False,
+                    "comment_id": "",
+                    "error": _sanitize_untrusted_label(_extract_error_message(resp), 180),
+                    "retryable": False,
+                }
+        elif resp.status_code in {404, 429, 500, 502, 503, 504}:
+            last_error = _sanitize_untrusted_label(_extract_error_message(resp), 180)
+            last_retryable = True
+        else:
+            return {
+                "ok": False,
+                "comment_id": "",
+                "error": _sanitize_untrusted_label(_extract_error_message(resp), 180),
+                "retryable": False,
+            }
+
+        if attempt < len(_FIRST_COMMENT_RETRY_DELAYS_SEC):
+            time.sleep(_FIRST_COMMENT_RETRY_DELAYS_SEC[attempt])
+        attempt += 1
+
+    return {"ok": False, "comment_id": "", "error": last_error, "retryable": last_retryable}
+
+
+def post_facebook_video_comment(
+    video_id: str,
+    text: str,
+    *,
+    page_token: str,
+    app_secret: str = "",
+    allow_propagation_retry: bool = False,
+) -> dict[str, Any]:
+    """Post a top-level comment on a published Facebook video or Reel via Graph API."""
+    clean_vid = str(video_id or "").strip()
+    clean_tok = str(page_token or "").strip()
+    clean_text = sanitize_first_comment(text)
+    if not clean_vid or not clean_tok or not _VIDEO_ID_RE.fullmatch(clean_vid) or not clean_text:
+        return {"ok": False, "comment_id": "", "error": "Thiếu video_id, token hoặc nội dung bình luận", "retryable": False}
+
+    proof_params = _fb_proof_params(clean_tok, app_secret) or None
+    url = f"{FB_GRAPH_BASE}/{clean_vid}/comments"
+    max_attempts = len(_FB_COMMENT_RETRY_DELAYS_SEC) + 1
+    last_error = "Không thể đăng bình luận Facebook"
+    last_retryable = False
+
+    for attempt in range(max_attempts):
+        try:
+            resp = requests.post(
+                url,
+                headers={"Authorization": f"Bearer {clean_tok}"},
+                params=proof_params,
+                data={"message": clean_text},
+                timeout=20,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            last_error = _sanitize_untrusted_label(str(exc), 180) or "Lỗi mạng Facebook"
+            last_retryable = True
+            if attempt < len(_FB_COMMENT_RETRY_DELAYS_SEC):
+                time.sleep(_FB_COMMENT_RETRY_DELAYS_SEC[attempt])
+            continue
+
+        if 200 <= resp.status_code < 300:
+            try:
+                body = resp.json() or {}
+            except ValueError:
+                body = {}
+            return {
+                "ok": True,
+                "comment_id": str(body.get("id") or "").strip(),
+                "error": "",
+                "retryable": False,
+            }
+
+        try:
+            err_obj = (resp.json() or {}).get("error") or {}
+        except ValueError:
+            err_obj = {}
+        err_code = err_obj.get("code") if isinstance(err_obj, dict) else None
+        raw_msg = _extract_error_message(resp)
+        msg_lower = raw_msg.lower()
+
+        if err_code in {10, 200} or "pages_manage_engagement" in msg_lower:
+            return {
+                "ok": False,
+                "comment_id": "",
+                "error": "Thiếu quyền pages_manage_engagement trên Fanpage (cập nhật token mới trong Cài đặt)",
+                "retryable": False,
+            }
+
+        retryable = resp.status_code in {429, 500, 502, 503, 504} or (
+            allow_propagation_retry and resp.status_code == 400
+        )
+        if retryable:
+            last_error = _sanitize_untrusted_label(raw_msg, 180)
+            last_retryable = True
+            if attempt < len(_FB_COMMENT_RETRY_DELAYS_SEC):
+                time.sleep(_FB_COMMENT_RETRY_DELAYS_SEC[attempt])
+            continue
+
+        return {
+            "ok": False,
+            "comment_id": "",
+            "error": _sanitize_untrusted_label(raw_msg, 180),
+            "retryable": False,
+        }
+
+    return {"ok": False, "comment_id": "", "error": last_error, "retryable": last_retryable}
 
 
 def set_youtube_video_thumbnail(
@@ -2580,6 +2818,283 @@ def _task_has_scheduled_state(task: dict[str, Any], link: dict[str, Any] | None)
     return False
 
 
+def _task_has_pending_first_comment(task: dict[str, Any]) -> bool:
+    for e in task.get("cross_post_results") or []:
+        if not isinstance(e, dict) or e.get("success") is not True:
+            continue
+        if (
+            e.get("first_comment_status") == "pending"
+            and int(e.get("first_comment_attempts") or 0) < _FIRST_COMMENT_MAX_ATTEMPTS
+            and e.get("remote_status") not in {"private", "removed"}
+        ):
+            return True
+    return False
+
+
+def _apply_comment_outcome_to_entry(
+    entry: dict[str, Any],
+    outcome: dict[str, Any],
+    *,
+    attempt_num: int,
+    manual: bool,
+) -> None:
+    if outcome.get("ok"):
+        entry["first_comment_status"] = "posted"
+        entry["first_comment_id"] = str(outcome.get("comment_id") or "")
+        entry["first_comment_posted_at"] = round(time.time(), 3)
+        entry["first_comment_attempts"] = attempt_num
+        entry.pop("first_comment_error", None)
+        return
+    entry["first_comment_attempts"] = attempt_num
+    entry["first_comment_error"] = str(outcome.get("error") or "Không thể đăng bình luận")
+    should_retry = (
+        not manual
+        and bool(outcome.get("retryable"))
+        and attempt_num < _FIRST_COMMENT_MAX_ATTEMPTS
+    )
+    entry["first_comment_status"] = "pending" if should_retry else "failed"
+
+
+def _resolve_comment_target_creds(
+    task_id: str,
+    platform: str,
+    entry: dict[str, Any],
+    store: dict[str, Any],
+    projects_social: dict[str, dict[str, Any]],
+    task_to_proj: dict[str, str],
+    active_pid: str,
+) -> tuple[dict[str, str] | None, str]:
+    proj_social = projects_social.get(task_to_proj.get(task_id) or active_pid, {})
+    if platform == "youtube":
+        yt_channels = [
+            c for c in ((store.get("youtube") or {}).get("channels") or [])
+            if isinstance(c, dict) and c.get("id")
+        ]
+        if not yt_channels:
+            return None, "Chưa kết nối kênh YouTube để bình luận"
+        req_cid = str(entry.get("channel_id") or "").strip() or str(
+            proj_social.get("youtube_channel_id") or ""
+        ).strip()
+        if req_cid:
+            if any(str(c["id"]) == req_cid for c in yt_channels):
+                return {"channel_id": req_cid}, ""
+            return None, "Kênh YouTube của video chưa được kết nối để bình luận"
+        if len(yt_channels) == 1:
+            return {"channel_id": str(yt_channels[0]["id"])}, ""
+        return None, "Chưa xác định kênh YouTube của video để bình luận"
+
+    fb = store.get("facebook") or {}
+    pages_by_id = {
+        str(p["id"]): p
+        for p in (fb.get("pages") or [])
+        if isinstance(p, dict) and p.get("id") and p.get("access_token")
+    }
+    if not pages_by_id:
+        return None, "Chưa kết nối Fanpage Facebook để bình luận"
+    req_pid = str(entry.get("page_id") or "").strip() or str(
+        proj_social.get("facebook_page_id") or ""
+    ).strip()
+    if req_pid:
+        page = pages_by_id.get(req_pid)
+        if page is None:
+            return None, "Fanpage của bài đăng không còn kết nối để bình luận"
+    elif len(pages_by_id) == 1:
+        page = next(iter(pages_by_id.values()))
+    else:
+        return None, "Chưa xác định Fanpage của bài đăng để bình luận"
+    return {
+        "page_token": str(page["access_token"]),
+        "app_secret": str(fb.get("app_secret") or ""),
+    }, ""
+
+
+def _post_first_comment_for_entry(
+    task_id: str,
+    platform: str,
+    *,
+    text_override: str = "",
+    manual: bool = False,
+) -> dict[str, Any]:
+    from studio.backend import project_store
+
+    tid = task_id.strip()
+    plat = platform.strip().lower()
+    lock_key = (tid, plat)
+    with _first_comment_lock:
+        if lock_key in _active_first_comments:
+            return {"platform": plat, "status": "in_progress", "comment_id": "", "error": "", "updated": False}
+        _active_first_comments.add(lock_key)
+
+    try:
+        task = sm.state.get_task(tid)
+        if not isinstance(task, dict):
+            return {"platform": plat, "status": "failed", "comment_id": "", "error": "Không tìm thấy tác vụ", "updated": False}
+        link = project_store.get_task_link(tid)
+        draft_comment = ((link or {}).get("publish_draft") or {}).get("first_comment")
+        comment_text = sanitize_first_comment(
+            text_override or task.get("cross_post_first_comment") or draft_comment or ""
+        )
+        if not comment_text:
+            return {"platform": plat, "status": "failed", "comment_id": "", "error": "Chưa có nội dung bình luận đầu", "updated": False}
+
+        entries = task.get("cross_post_results") or []
+        target_entry = next(
+            (
+                e for e in entries
+                if isinstance(e, dict)
+                and e.get("success") is True
+                and str(e.get("platform") or "").strip().lower() == plat
+                and _VIDEO_ID_RE.fullmatch(str(e.get("video_id") or "").strip())
+            ),
+            None,
+        )
+        if target_entry is None:
+            return {"platform": plat, "status": "failed", "comment_id": "", "error": f"Chưa có video {plat} để bình luận", "updated": False}
+
+        if target_entry.get("first_comment_status") == "posted":
+            return {
+                "platform": plat,
+                "status": "posted",
+                "comment_id": str(target_entry.get("first_comment_id") or ""),
+                "error": "",
+                "updated": False,
+            }
+
+        remote_st = str(target_entry.get("remote_status") or "").strip().lower()
+        if remote_st in {"scheduled", "removed"} or (plat == "youtube" and remote_st == "private"):
+            return {
+                "platform": plat,
+                "status": str(target_entry.get("first_comment_status") or "pending"),
+                "comment_id": "",
+                "error": "Video chưa công khai trên kênh nên chưa thể đăng bình luận đầu",
+                "updated": False,
+            }
+
+        store = social_store.load_store()
+        projects_social, task_to_proj, active_pid = _resolve_projects_social_map()
+        creds, cred_err = _resolve_comment_target_creds(
+            tid, plat, target_entry, store, projects_social, task_to_proj, active_pid
+        )
+        attempt_num = int(target_entry.get("first_comment_attempts") or 0) + 1
+        vid = str(target_entry["video_id"]).strip()
+
+        if creds is None:
+            outcome = {"ok": False, "comment_id": "", "error": cred_err, "retryable": False}
+        elif plat == "youtube":
+            outcome = post_youtube_top_level_comment(
+                vid, comment_text, channel_id=creds["channel_id"]
+            )
+        else:
+            outcome = post_facebook_video_comment(
+                vid,
+                comment_text,
+                page_token=creds["page_token"],
+                app_secret=creds["app_secret"],
+                allow_propagation_retry=manual,
+            )
+
+        fresh_task = sm.state.get_task(tid) or task
+        updated_entries: list[dict[str, Any]] = []
+        result_entry: dict[str, Any] = {}
+        for raw in fresh_task.get("cross_post_results") or []:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            if (
+                item.get("success") is True
+                and str(item.get("platform") or "").strip().lower() == plat
+            ):
+                _apply_comment_outcome_to_entry(
+                    item, outcome, attempt_num=attempt_num, manual=manual
+                )
+                result_entry = item
+            updated_entries.append(item)
+
+        _patch_task_fields(
+            tid,
+            cross_post_results=updated_entries,
+            cross_post_first_comment=comment_text,
+        )
+        if outcome.get("ok"):
+            log_buffer.append(
+                tid,
+                "INFO",
+                f"[Publish] Đã tự đăng bình luận đầu lên {plat} ({result_entry.get('first_comment_id', '')})",
+            )
+        else:
+            log_buffer.append(
+                tid,
+                "WARN",
+                f"[Publish] Không đăng được bình luận đầu trên {plat}: {result_entry.get('first_comment_error', '')}",
+            )
+        return {
+            "platform": plat,
+            "status": str(result_entry.get("first_comment_status") or "failed"),
+            "comment_id": str(result_entry.get("first_comment_id") or ""),
+            "error": str(result_entry.get("first_comment_error") or ""),
+            "updated": True,
+        }
+    finally:
+        with _first_comment_lock:
+            _active_first_comments.discard(lock_key)
+
+
+def post_task_first_comment(
+    task_id: str,
+    *,
+    platforms: list[str] | None = None,
+    text: str = "",
+) -> dict[str, Any]:
+    """Post or retry the task's first comment on YouTube and/or Facebook on demand."""
+    from studio.backend import project_store
+
+    tid = task_id.strip()
+    if not _SAFE_TASK_ID_RE.fullmatch(tid):
+        raise StudioHttpError(400, "Mã tác vụ không hợp lệ", "INVALID_TASK_ID")
+    task = sm.state.get_task(tid)
+    if not isinstance(task, dict):
+        raise StudioHttpError(404, "Không tìm thấy tác vụ", "TASK_NOT_FOUND")
+
+    link = project_store.get_task_link(tid)
+    draft_comment = ((link or {}).get("publish_draft") or {}).get("first_comment")
+    clean_text = sanitize_first_comment(
+        text or task.get("cross_post_first_comment") or draft_comment or ""
+    )
+    if not clean_text:
+        raise StudioHttpError(400, "Chưa có nội dung bình luận đầu", "FIRST_COMMENT_REQUIRED")
+
+    available_plats: list[str] = []
+    for raw in task.get("cross_post_results") or []:
+        if (
+            isinstance(raw, dict)
+            and raw.get("success") is True
+            and str(raw.get("platform") or "").strip().lower() in {"youtube", "facebook"}
+            and _VIDEO_ID_RE.fullmatch(str(raw.get("video_id") or "").strip())
+        ):
+            p = str(raw["platform"]).strip().lower()
+            if p not in available_plats:
+                available_plats.append(p)
+
+    requested = [
+        str(p).strip().lower()
+        for p in (platforms or [])
+        if str(p).strip().lower() in {"youtube", "facebook"}
+    ]
+    targets = [p for p in requested if p in available_plats] if requested else available_plats
+    if not targets:
+        raise StudioHttpError(400, "Chưa có bài đăng thành công để bình luận", "NO_PUBLISHED_VIDEO")
+
+    results = [
+        _post_first_comment_for_entry(tid, plat, text_override=clean_text, manual=True)
+        for plat in targets
+    ]
+    return {
+        "task_id": tid,
+        "first_comment": clean_text,
+        "results": results,
+    }
+
+
 def sync_social_publish_status(
     *,
     task_ids: list[str] | None = None,
@@ -2621,7 +3136,7 @@ def sync_social_publish_status(
             )
             if not has_vid:
                 continue
-            if not force and not _task_has_scheduled_state(task, links.get(tid)):
+            if not force and not _task_has_scheduled_state(task, links.get(tid)) and not _task_has_pending_first_comment(task):
                 continue
             candidates.append(task)
             if len(candidates) >= 20:
@@ -2643,7 +3158,13 @@ def sync_social_publish_status(
                 cooldown = _SYNC_FORCE_COOLDOWN_SEC
             else:
                 sched_ts = _parse_iso_epoch_utc(task.get("cross_post_scheduled_at"))
-                is_overdue = bool(sched_ts > 0 and sched_ts <= now)
+                is_overdue = bool(sched_ts > 0 and sched_ts <= now) or any(
+                    isinstance(e, dict)
+                    and e.get("success") is True
+                    and e.get("remote_status") == "published"
+                    and e.get("first_comment_status") == "pending"
+                    for e in (task.get("cross_post_results") or [])
+                )
                 cooldown = _SYNC_OVERDUE_TTL_SEC if is_overdue else _SYNC_FUTURE_TTL_SEC
                 last_ts = max(
                     float(task.get("cross_post_synced_at") or 0.0),
@@ -2843,6 +3364,25 @@ def sync_social_publish_status(
         eligible_tids.append(tid)
         if _apply_reconciled_task_observations(tid, observations, now=now):
             updated_tids.append(tid)
+        fresh_task = sm.state.get_task(tid) or {}
+        for entry in fresh_task.get("cross_post_results") or []:
+            if not isinstance(entry, dict) or entry.get("success") is not True:
+                continue
+            plat = str(entry.get("platform") or "").strip().lower()
+            if (
+                plat in {"youtube", "facebook"}
+                and entry.get("remote_status") == "published"
+                and entry.get("first_comment_status") == "pending"
+                and int(entry.get("first_comment_attempts") or 0) < _FIRST_COMMENT_MAX_ATTEMPTS
+            ):
+                fc_res = _post_first_comment_for_entry(tid, plat, manual=False)
+                if fc_res.get("updated") and tid not in updated_tids:
+                    updated_tids.append(tid)
+                fc_err = str(fc_res.get("error") or "").strip()
+                if fc_err:
+                    warn = f"{plat} bình luận đầu: {fc_err}"
+                    if warn not in warnings:
+                        warnings.append(warn)
 
     with _sync_lock:
         for tid in eligible_tids:
@@ -2864,6 +3404,35 @@ def sync_social_publish_status(
     }
 
 
+def start_scheduled_publish_poller(interval_sec: float = 300.0) -> bool:
+    """Start a background daemon syncing scheduled videos & pending first comments."""
+    global _poller_thread
+    with _poller_lock:
+        if _poller_thread is not None and _poller_thread.is_alive():
+            return False
+        _poller_stop.clear()
+
+        def _loop() -> None:
+            _poller_stop.wait(min(interval_sec, 45.0))
+            while not _poller_stop.is_set():
+                try:
+                    sync_social_publish_status(force=False)
+                except Exception:
+                    pass
+                _poller_stop.wait(interval_sec)
+
+        _poller_thread = threading.Thread(
+            target=_loop, name="studio-social-sync-poller", daemon=True
+        )
+        _poller_thread.start()
+        return True
+
+
+def stop_scheduled_publish_poller() -> None:
+    """Signal the scheduled publish sync daemon to stop (primarily for tests)."""
+    _poller_stop.set()
+
+
 def schedule_task_publish(
     task_id: str,
     *,
@@ -2879,10 +3448,12 @@ def schedule_task_publish(
     video_file: str = "",
     platform_overrides: dict[str, dict[str, Any]] | None = None,
     scheduled_at: str = "",
+    first_comment: str = "",
     finalize_draft_approval: bool = False,
     force_republish: bool = False,
 ) -> dict[str, Any]:
     """Validate target platforms, project channel bindings, schedule window & video path."""
+    clean_first_comment = sanitize_first_comment(first_comment)
     publish_at_iso = ""
     scheduled_ts: int | None = None
     if str(scheduled_at or "").strip():
@@ -3136,6 +3707,50 @@ def schedule_task_publish(
                                             "WARN",
                                             f"[Publish] Không đặt được thumbnail tự động cho {plat_label} (video vẫn đăng thành công)",
                                         )
+                            if clean_first_comment:
+                                is_deferred = (
+                                    (plat == "youtube" and (bool(publish_at_iso) or yt_privacy == "private"))
+                                    or (plat == "facebook" and scheduled_ts is not None)
+                                )
+                                if is_deferred:
+                                    res["first_comment_status"] = "pending"
+                                    log_buffer.append(
+                                        task_id,
+                                        "INFO",
+                                        f"[Publish] Đã xếp hàng bình luận đầu cho {plat} khi video công khai",
+                                    )
+                                else:
+                                    if plat == "youtube":
+                                        assert chosen_yt_channel is not None
+                                        fc_out = post_youtube_top_level_comment(
+                                            str(res["video_id"]),
+                                            clean_first_comment,
+                                            channel_id=str(chosen_yt_channel["id"]),
+                                        )
+                                    else:
+                                        assert chosen_fb_page is not None
+                                        fc_out = post_facebook_video_comment(
+                                            str(res["video_id"]),
+                                            clean_first_comment,
+                                            page_token=chosen_fb_page["access_token"],
+                                            app_secret=fb_app_secret,
+                                            allow_propagation_retry=True,
+                                        )
+                                    _apply_comment_outcome_to_entry(
+                                        res, fc_out, attempt_num=1, manual=False
+                                    )
+                                    if fc_out.get("ok"):
+                                        log_buffer.append(
+                                            task_id,
+                                            "INFO",
+                                            f"[Publish] Đã tự đăng bình luận đầu lên {plat} ({res.get('first_comment_id', '')})",
+                                        )
+                                    else:
+                                        log_buffer.append(
+                                            task_id,
+                                            "WARN",
+                                            f"[Publish] Không đăng được bình luận đầu trên {plat}: {res.get('first_comment_error', '')}",
+                                        )
                         run_results.append(res)
                         log_buffer.append(
                             task_id, "INFO", f"[Publish] {plat} hoàn tất: {res.get('url', '')}"
@@ -3158,12 +3773,14 @@ def schedule_task_publish(
                 merged_results = [merged_map[k] for k in ordered_keys]
 
                 if errors:
-                    _patch_task_fields(
-                        task_id,
-                        cross_post_state="failed",
-                        cross_post_results=merged_results,
-                        cross_post_error="; ".join(errors),
-                    )
+                    err_fields: dict[str, Any] = {
+                        "cross_post_state": "failed",
+                        "cross_post_results": merged_results,
+                        "cross_post_error": "; ".join(errors),
+                    }
+                    if clean_first_comment:
+                        err_fields["cross_post_first_comment"] = clean_first_comment
+                    _patch_task_fields(task_id, **err_fields)
                     if finalize_draft_approval:
                         from studio.backend import project_store
 
@@ -3184,6 +3801,8 @@ def schedule_task_publish(
                         "cross_post_error": None,
                         "cross_post_published_at": time.time(),
                     }
+                    if clean_first_comment:
+                        done_fields["cross_post_first_comment"] = clean_first_comment
                     if publish_at_iso:
                         done_fields["cross_post_scheduled_at"] = publish_at_iso
                     _patch_task_fields(task_id, **done_fields)
