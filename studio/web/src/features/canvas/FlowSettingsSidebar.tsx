@@ -56,6 +56,7 @@ type FlowSettingsSidebarProps = {
   onChangeExecutionMode: (mode: FlowExecutionMode) => void;
   onRunFlowGeneration?: () => void;
   onCancelGeneration?: () => void;
+  onOpenScriptImport?: () => void;
   onChangeIngredientIds: (nextIds: string[]) => void;
   onCreateIngredient?: () => void;
   onOpenIngredients?: () => void;
@@ -91,6 +92,7 @@ export function FlowSettingsSidebar({
   onChangeExecutionMode,
   onRunFlowGeneration,
   onCancelGeneration,
+  onOpenScriptImport,
   onChangeIngredientIds,
   onCreateIngredient,
   onOpenIngredients,
@@ -146,6 +148,11 @@ export function FlowSettingsSidebar({
           {
             id: "manual" as FlowGeneratorId,
             label: "Tự tải file lên (Thủ công)",
+            configured: true,
+          },
+          {
+            id: "puppet_2d" as FlowGeneratorId,
+            label: "Hoạt hình 2D",
             configured: true,
           },
           {
@@ -364,6 +371,18 @@ export function FlowSettingsSidebar({
                 Chạy Flow
               </AppButton>
             ))}
+
+          {generatorId === "puppet_2d" && onOpenScriptImport && (
+            <AppButton
+              size="sm"
+              variant="outline"
+              fullWidth
+              iconLeft={<FileText className="size-3.5" />}
+              onClick={onOpenScriptImport}
+            >
+              Nhập kịch bản
+            </AppButton>
+          )}
 
           <div className="flex items-center gap-1.5 pt-0.5">
             <AppButton

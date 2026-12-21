@@ -19,7 +19,7 @@ from urllib.parse import quote
 from filelock import FileLock
 
 from app.services import voice as voice_service
-from studio.backend import continuity, cost_ledger, db, project_store
+from studio.backend import continuity, cost_ledger, db, project_store, stage_compiler
 from studio.backend.errors import StudioHttpError
 from studio.backend.routers import tasks_ext
 
@@ -268,7 +268,7 @@ def _normalize_chat_message(raw: dict[str, Any], idx: int) -> dict[str, Any]:
     proposed = (
         [
             _normalize_flow_slot(item, i)
-            for i, item in enumerate(raw_slots[:20])
+            for i, item in enumerate(raw_slots[:80])
             if isinstance(item, dict)
         ]
         if isinstance(raw_slots, list)
@@ -302,9 +302,36 @@ def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
     slug_filename = str(raw.get("slug_filename") or default_slug).strip()[:80] or default_slug
 
     try:
-        rec_sec = max(5, min(16, int(raw.get("recommended_flow_seconds") or 5)))
+        rec_sec = max(5, min(180, int(raw.get("recommended_flow_seconds") or 5)))
     except (TypeError, ValueError):
         rec_sec = 5
+
+    raw_stage_lines = raw.get("stage_lines")
+    stage_lines: list[dict[str, Any]] = []
+    if isinstance(raw_stage_lines, list):
+        for s_idx, item in enumerate(raw_stage_lines[:32]):
+            norm_line = stage_compiler.normalize_stage_line(item, s_idx)
+            if norm_line is not None:
+                stage_lines.append(norm_line)
+
+    raw_timings = raw.get("line_timings")
+    line_timings: list[dict[str, Any]] = []
+    if isinstance(raw_timings, list):
+        for item in raw_timings[:32]:
+            if not isinstance(item, dict):
+                continue
+            t_start = round(_clamp_num(item.get("start_offset"), 0.0, 0.0, 600.0), 3)
+            t_end = round(max(t_start + 0.05, _clamp_num(item.get("end_offset"), t_start + 0.5, 0.05, 600.0)), 3)
+            t_txt = str(item.get("text") or "").strip()[:500]
+            if t_txt:
+                line_timings.append(
+                    {
+                        "speaker": str(item.get("speaker") or "narrator").strip()[:32],
+                        "text": t_txt,
+                        "start_offset": t_start,
+                        "end_offset": t_end,
+                    }
+                )
 
     tags = [
         str(t).strip().lstrip("@")[:32]
@@ -357,7 +384,7 @@ def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         "slot_index": slot_index,
         "title_vi": str(raw.get("title_vi") or f"Cảnh {slot_index}").strip()[:100] or f"Cảnh {slot_index}",
         "slug_filename": slug_filename,
-        "voiceover_vi": str(raw.get("voiceover_vi") or "").strip()[:1000],
+        "voiceover_vi": str(raw.get("voiceover_vi") or "").strip()[:4000],
         "voice_name": str(raw.get("voice_name") or "").strip()[:128],
         "voice_rate": voice_rate,
         "veo_prompt_en": str(raw.get("veo_prompt_en") or "").strip()[:2000],
@@ -370,11 +397,14 @@ def _normalize_flow_slot(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         "start_asset_id": str(raw.get("start_asset_id") or "").strip()[:64],
         "end_asset_id": str(raw.get("end_asset_id") or "").strip()[:64],
         "ingredient_tags": tags,
-        "tts_duration_sec": round(_clamp_num(raw.get("tts_duration_sec"), default_tts, 0.0, 120.0), 2),
+        "tts_duration_sec": round(_clamp_num(raw.get("tts_duration_sec"), default_tts, 0.0, 300.0), 2),
         "recommended_flow_seconds": rec_sec,
         "target_speed": target_speed,
         "target_playback_sec": target_playback_sec,
         "extend_needed": bool(raw.get("extend_needed", False)),
+        "stage_lines": stage_lines,
+        "stage_vo_file": str(raw.get("stage_vo_file") or "").strip()[:128],
+        "line_timings": line_timings,
         "status": status,
         "status_note": str(raw.get("status_note") or "").strip()[:240],
         "matched_files": matched_files,
@@ -471,14 +501,18 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         )
         vo_text = str(slot.get("voiceover_vi") or "").strip()
         slot_voice = str(slot.get("voice_name") or "").strip()
+        stage_vo = str(slot.get("stage_vo_file") or "").strip()
         audio_fname = (
-            (
-                a1_by_slot_idx.get(int(slot["slot_index"]))
-                or a1_by_voice_text.get((slot_voice, vo_text))
-                or a1_by_text.get(vo_text, "")
+            stage_vo
+            or (
+                (
+                    a1_by_slot_idx.get(int(slot["slot_index"]))
+                    or a1_by_voice_text.get((slot_voice, vo_text))
+                    or a1_by_text.get(vo_text, "")
+                )
+                if vo_text
+                else ""
             )
-            if vo_text
-            else ""
         )
         slot["audio_url"] = (
             f"/api/studio/timelines/media/{tl_id}/media/{quote(audio_fname, safe='')}"
@@ -546,7 +580,7 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         "t1_items": t1,
         "a1_clips": a1,
         "a2_clips": a2,
-        "flow_idea": str(raw.get("flow_idea") or "").strip()[:4000],
+        "flow_idea": str(raw.get("flow_idea") or "").strip()[:120000],
         "flow_voice_name": str(raw.get("flow_voice_name") or "").strip()[:128],
         "flow_generator": project_store._sanitize_flow_generator(raw.get("flow_generator")),
         "flow_execution_mode": project_store._sanitize_execution_mode(raw.get("flow_execution_mode")),

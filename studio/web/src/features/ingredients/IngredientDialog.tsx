@@ -1,5 +1,16 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check, Copy, Crop, Download, Star, Trash2, Upload, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Crop,
+  Download,
+  Eraser,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -16,6 +27,7 @@ import {
   type IngredientAsset,
   type IngredientKind,
   type IngredientScope,
+  type PuppetBodyPreset,
   patchIngredient,
   patchIngredientAsset,
   type StudioIngredient,
@@ -58,6 +70,23 @@ const SCOPE_OPTIONS: DropdownOption<IngredientScope>[] = [
   { value: "global", label: INGREDIENT_SCOPE_VI.global },
 ];
 
+const BODY_PRESET_OPTIONS: DropdownOption<PuppetBodyPreset>[] = [
+  { value: "suit_male", label: "Vest nam" },
+  { value: "casual_male", label: "Áo thun nam" },
+  { value: "dress_female", label: "Váy nữ" },
+  { value: "office_female", label: "Công sở nữ" },
+  { value: "matriarch", label: "Phu nhân" },
+  { value: "guard_doctor", label: "Blouse / Vệ sĩ" },
+  { value: "full_sprite", label: "Ảnh nguyên người" },
+];
+
+const FACING_OPTIONS: DropdownOption<"right" | "left">[] = [
+  { value: "right", label: "Nhìn phải" },
+  { value: "left", label: "Nhìn trái" },
+];
+
+const STAGE_LABEL_PRESETS = ["neutral", "angry", "smirk", "cry", "shock"] as const;
+
 export function IngredientDialog({
   open,
   ingredient,
@@ -75,6 +104,8 @@ export function IngredientDialog({
   const [anchorPrompt, setAnchorPrompt] = useState("");
   const [factsText, setFactsText] = useState("");
   const [voiceName, setVoiceName] = useState("");
+  const [bodyPreset, setBodyPreset] = useState<PuppetBodyPreset>("suit_male");
+  const [facing, setFacing] = useState<"right" | "left">("right");
   const [bgmFile, setBgmFile] = useState("");
   const [localFiles, setLocalFiles] = useState<string[]>([]);
   const [assets, setAssets] = useState<IngredientAsset[]>([]);
@@ -135,6 +166,8 @@ export function IngredientDialog({
       setAnchorPrompt(ingredient.anchor_prompt);
       setFactsText(ingredient.facts.join("\n"));
       setVoiceName(ingredient.voice_name);
+      setBodyPreset(ingredient.puppet_rig?.body_preset ?? "suit_male");
+      setFacing(ingredient.puppet_rig?.facing ?? "right");
       setBgmFile(ingredient.bgm_file);
       setLocalFiles(ingredient.local_material_files);
       setAssets(ingredient.reference_assets);
@@ -147,6 +180,8 @@ export function IngredientDialog({
       setAnchorPrompt("");
       setFactsText("");
       setVoiceName("");
+      setBodyPreset("suit_male");
+      setFacing("right");
       setBgmFile("");
       setLocalFiles([]);
       setAssets([]);
@@ -174,7 +209,7 @@ export function IngredientDialog({
     if (files.length === 0) return;
 
     if (!ingredient) {
-      const remainingSlots = Math.max(0, 8 - pendingImagesRef.current.length);
+      const remainingSlots = Math.max(0, 12 - pendingImagesRef.current.length);
       if (remainingSlots <= 0) return;
       const added = files.slice(0, remainingSlots).map((file, idx) => ({
         id: `pick-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
@@ -189,7 +224,7 @@ export function IngredientDialog({
     try {
       let latest = ingredient;
       for (const file of files) {
-        if (latest.reference_assets.length >= 8) break;
+        if (latest.reference_assets.length >= 12) break;
         const res = await uploadIngredientAsset(latest.id, file);
         latest = res.ingredient;
       }
@@ -262,6 +297,28 @@ export function IngredientDialog({
       toast.success(`Đã tạo bản ${cropAspect}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể cắt ảnh");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveBgAsset(asset: IngredientAsset) {
+    if (!ingredient) return;
+    setBusy(true);
+    try {
+      const res = await transformIngredientAsset(ingredient.id, asset.id, {
+        remove_bg: "auto",
+        stage_label: asset.stage_label || "Đã tách nền",
+        replace: true,
+        make_primary: Boolean(asset.is_primary),
+        keep_history: true,
+      });
+      setAssets(res.ingredient.reference_assets);
+      setWarnings(res.ingredient.quality_warnings);
+      void queryClient.invalidateQueries({ queryKey: ["studio-ingredients"] });
+      toast.success("Đã tách nền PNG");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tách nền");
     } finally {
       setBusy(false);
     }
@@ -357,6 +414,7 @@ export function IngredientDialog({
           voice_name: voiceName,
           bgm_file: bgmFile,
           local_material_files: localFiles,
+          ...(kind === "character" ? { puppet_rig: { body_preset: bodyPreset, facing } } : {}),
         });
         saved = res.ingredient;
       } else {
@@ -371,9 +429,10 @@ export function IngredientDialog({
           voice_name: voiceName,
           bgm_file: bgmFile,
           local_material_files: localFiles,
+          ...(kind === "character" ? { puppet_rig: { body_preset: bodyPreset, facing } } : {}),
         });
         saved = res.ingredient;
-        for (const item of pendingImages.slice(0, 8)) {
+        for (const item of pendingImages.slice(0, 12)) {
           const uploaded = await uploadIngredientAsset(
             saved.id,
             item.file,
@@ -471,12 +530,30 @@ export function IngredientDialog({
         )}
 
         {kind === "character" && (
-          <AppDropdown
-            label="Giọng đọc gắn kèm"
-            options={voiceOptions}
-            value={voiceName}
-            onChange={(next) => setVoiceName(next ?? "")}
-          />
+          <>
+            <AppDropdown
+              label="Giọng đọc gắn kèm"
+              options={voiceOptions}
+              value={voiceName}
+              onChange={(next) => setVoiceName(next ?? "")}
+            />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <AppDropdown
+                label="Kiểu thân 2D"
+                searchable={false}
+                options={BODY_PRESET_OPTIONS}
+                value={bodyPreset}
+                onChange={(next) => setBodyPreset(next ?? "suit_male")}
+              />
+              <AppDropdown
+                label="Hướng mặt ảnh"
+                searchable={false}
+                options={FACING_OPTIONS}
+                value={facing}
+                onChange={(next) => setFacing(next ?? "right")}
+              />
+            </div>
+          </>
         )}
 
         {kind === "audio" && (
@@ -565,7 +642,7 @@ export function IngredientDialog({
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-label font-medium text-muted-foreground">
-                Ảnh tham chiếu (tối đa 8 trạng thái)
+                Ảnh tham chiếu (tối đa 12 trạng thái)
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 <AppDropdown<TimelineAspect>
@@ -595,7 +672,7 @@ export function IngredientDialog({
                 >
                   {copiedPrompt ? "Đã chép" : "Copy Prompt"}
                 </AppButton>
-                {assets.length + pendingImages.length < 8 && (
+                {assets.length + pendingImages.length < 12 && (
                   <label
                     className={[
                       "ui-transition inline-flex h-[var(--ctrl-sm-h)] items-center gap-1 rounded-ctrl-sm border border-border bg-secondary px-2.5 text-ctrl-sm font-medium text-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30",
@@ -682,6 +759,26 @@ export function IngredientDialog({
                           }}
                           className="w-full rounded-pill border border-input bg-input-bg px-1.5 py-0.5 text-meta text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
                         />
+                        {kind === "character" && (
+                          <div className="flex flex-wrap gap-1">
+                            {STAGE_LABEL_PRESETS.map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleUpdateStageLabel(asset.id, preset)}
+                                className={[
+                                  "ui-transition min-h-6 rounded-full px-2 py-0.5 text-[10px] font-medium focus-visible:ring-2 focus-visible:ring-ring/40 focus:outline-none md:min-h-5 md:px-1.5",
+                                  asset.stage_label === preset
+                                    ? "bg-primary text-primary-foreground"
+                                    : "bg-muted text-muted-foreground hover:text-foreground",
+                                ].join(" ")}
+                              >
+                                {preset}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                         <div className="flex items-center justify-between gap-1">
                           <span
                             title={asset.filename}
@@ -718,7 +815,18 @@ export function IngredientDialog({
                           ) : (
                             <span className="text-[10px] text-muted-foreground">Đang dùng</span>
                           )}
-                          <div className="flex items-center gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`Tách nền ${asset.filename}`}
+                              title="Tách nền trong suốt"
+                              onClick={() => void handleRemoveBgAsset(asset)}
+                              className="inline-flex min-h-7 items-center gap-0.5 rounded border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50 md:min-h-6 md:px-1.5 md:text-[10px]"
+                            >
+                              <Eraser className="size-3 md:size-2.5" />
+                              <span>Tách nền</span>
+                            </button>
                             <button
                               type="button"
                               disabled={busy}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import copy
 import hashlib
 import io
@@ -17,7 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from filelock import FileLock
-from PIL import Image, ImageEnhance, ImageOps, UnidentifiedImageError
+import numpy as np
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps, UnidentifiedImageError
 
 from app import paths
 from app.utils import utils
@@ -32,6 +34,7 @@ VALID_RESOLUTIONS = frozenset({"720p", "1080p", "4k"})
 VALID_FLOW_GENERATORS = frozenset(
     {
         "manual",
+        "puppet_2d",
         "gemini_image",
         "gemini_veo",
         "muse2api_image",
@@ -43,6 +46,18 @@ VALID_FLOW_GENERATORS = frozenset(
     }
 )
 VALID_EXECUTION_MODES = frozenset({"parallel", "chained"})
+VALID_PUPPET_BODIES = frozenset(
+    {
+        "suit_male",
+        "dress_female",
+        "casual_male",
+        "office_female",
+        "matriarch",
+        "guard_doctor",
+        "full_sprite",
+    }
+)
+VALID_PUPPET_FACINGS = frozenset({"right", "left"})
 
 SUPPORTED_REF_EXTENSIONS: dict[str, str] = {
     ".jpg": "JPEG",
@@ -52,7 +67,7 @@ SUPPORTED_REF_EXTENSIONS: dict[str, str] = {
 }
 SUPPORTED_VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".avi", ".flv", ".mkv", ".webm"})
 MAX_REF_ASSET_BYTES = 20 * 1024 * 1024
-MAX_REF_ASSETS_PER_INGREDIENT = 8
+MAX_REF_ASSETS_PER_INGREDIENT = 12
 MAX_FACTS_PER_INGREDIENT = 12
 MAX_FACT_LENGTH = 240
 MAX_TASK_LINKS = 1000
@@ -291,6 +306,45 @@ PROJECT_TEMPLATES: dict[str, dict[str, Any]] = {
             ),
         },
     },
+    "puppet_2d": {
+        "template_id": "puppet_2d",
+        "name": "Hoạt hình 2D",
+        "description": "Hoạt hình nhân vật 2D tự cử động, nhép môi đa giọng đọc từ kịch bản hoặc truyện dài.",
+        "target_duration_sec": 180,
+        "default_video_generator": "puppet_2d",
+        "default_execution_mode": "parallel",
+        "visual_style_prompt": (
+            "Clean 2D cel-shaded comic animation, expressive character heads, crisp outlines"
+        ),
+        "default_params": {
+            "video_aspect": "9:16",
+            "video_fit_mode": "cover",
+            "image_motion": "none",
+            "video_concat_mode": "sequential",
+            "video_transition_mode": None,
+            "video_clip_duration": 8,
+            "video_clip_speed": 1.0,
+            "match_materials_to_script": False,
+            "video_source": "local",
+            "video_language": "vi",
+            "voice_name": "vi-VN-HoaiMyNeural-Female",
+            "voice_volume": 1.0,
+            "voice_rate": 1.05,
+            "bgm_type": "random",
+            "bgm_volume": 0.14,
+            "subtitle_enabled": True,
+            "subtitle_position": "bottom",
+            "subtitle_y_pct": 80.0,
+            "subtitle_max_width_pct": 86.0,
+            "subtitle_display_mode": "word_by_word",
+            "subtitle_animation": "pop_spring",
+            "font_name": "BeVietnamPro-Bold.ttf",
+            "font_size": 62,
+            "paragraph_number": 1,
+            "video_script_prompt": "",
+            "custom_system_prompt": "",
+        },
+    },
     "blank": {
         "template_id": "blank",
         "name": "Tùy chỉnh",
@@ -353,7 +407,7 @@ def _sanitize_target_duration(raw: Any, fallback: int = 60) -> int:
         val = int(round(float(raw)))
     except (TypeError, ValueError):
         return fallback
-    return max(10, min(600, val))
+    return max(10, min(3600, val))
 
 
 _CUSTOM_FLOW_GEN_RE = re.compile(r"^custom_video_[a-z0-9][a-z0-9_-]{0,48}$")
@@ -529,6 +583,7 @@ def _normalize_store(raw: Any) -> dict[str, Any]:
                 "bgm_file": str(item.get("bgm_file") or "").strip()[:256],
                 "bgm_volume": _optional_float(item.get("bgm_volume"), 0.0, 1.0),
                 "local_material_files": _normalize_str_list(item.get("local_material_files"), 24),
+                "puppet_rig": _normalize_puppet_rig(item.get("puppet_rig")),
                 "reference_assets": assets,
                 "quality_warnings": _collect_asset_warnings(assets),
                 "created_at": float(item.get("created_at") or time.time()),
@@ -588,6 +643,26 @@ def _optional_float(value: Any, min_val: float, max_val: float) -> float | None:
     except (TypeError, ValueError):
         return None
     return max(min_val, min(max_val, num))
+
+
+def _normalize_puppet_rig(raw: Any) -> dict[str, Any]:
+    data = raw if isinstance(raw, dict) else {}
+    body = str(data.get("body_preset") or "suit_male").strip().lower()
+    if body not in VALID_PUPPET_BODIES:
+        body = "suit_male"
+    facing = str(data.get("facing") or "right").strip().lower()
+    if facing not in VALID_PUPPET_FACINGS:
+        facing = "right"
+    try:
+        scale = float(data.get("head_scale") if data.get("head_scale") is not None else 1.0)
+    except (TypeError, ValueError):
+        scale = 1.0
+    scale = round(max(0.6, min(1.6, scale)), 2)
+    return {
+        "body_preset": body,
+        "facing": facing,
+        "head_scale": scale,
+    }
 
 
 def _normalize_facts(raw: Any) -> list[str]:
@@ -1086,6 +1161,15 @@ def create_project(
     if isinstance(default_params, dict):
         params.update(default_params)
 
+    eff_gen = (
+        str(default_video_generator or "").strip()
+        or str(tpl.get("default_video_generator") or "manual")
+    )
+    eff_mode = (
+        str(default_execution_mode or "").strip()
+        or str(tpl.get("default_execution_mode") or "")
+    )
+
     path = _db_path()
     with _db_lock(path):
         store = _read_locked(path)
@@ -1114,8 +1198,8 @@ def create_project(
                 target_duration_sec, int(tpl.get("target_duration_sec") or 60)
             ),
             "resolution": _sanitize_resolution(resolution),
-            "default_video_generator": _sanitize_flow_generator(default_video_generator),
-            "default_execution_mode": _sanitize_execution_mode(default_execution_mode, tpl_key),
+            "default_video_generator": _sanitize_flow_generator(eff_gen),
+            "default_execution_mode": _sanitize_execution_mode(eff_mode, tpl_key),
             "pinned_ingredient_ids": valid_pins,
             "social_defaults": _sanitize_social_defaults(
                 social_defaults if social_defaults is not None else tpl.get("social_defaults")
@@ -1386,6 +1470,7 @@ def create_ingredient(payload: dict[str, Any]) -> dict[str, Any]:
             "bgm_file": str(payload.get("bgm_file") or "").strip()[:256],
             "bgm_volume": _optional_float(payload.get("bgm_volume"), 0.0, 1.0),
             "local_material_files": _normalize_str_list(payload.get("local_material_files"), 24),
+            "puppet_rig": _normalize_puppet_rig(payload.get("puppet_rig")),
             "reference_assets": [],
             "quality_warnings": [],
             "created_at": now,
@@ -1452,6 +1537,9 @@ def update_ingredient(ingredient_id: str, patch: dict[str, Any]) -> dict[str, An
             ing["bgm_volume"] = _optional_float(patch.get("bgm_volume"), 0.0, 1.0)
         if "local_material_files" in patch and patch["local_material_files"] is not None:
             ing["local_material_files"] = _normalize_str_list(patch["local_material_files"], 24)
+        if "puppet_rig" in patch and patch["puppet_rig"] is not None:
+            merged_rig = {**(_normalize_puppet_rig(ing.get("puppet_rig"))), **(patch["puppet_rig"] if isinstance(patch["puppet_rig"], dict) else {})}
+            ing["puppet_rig"] = _normalize_puppet_rig(merged_rig)
 
         _sync_ingredient_asset_filenames_locked(ing, renamed_out=renamed)
         ing["updated_at"] = time.time()
@@ -1803,6 +1891,179 @@ def _apply_channel_color_match(source_img: Image.Image, ref_img: Image.Image, st
     return Image.merge("RGB", tuple(bands_out))
 
 
+def _flood_exterior_bg_mask(cand_bg: np.ndarray) -> np.ndarray:
+    """Flood-fill candidate background pixels strictly from the image borders so interior whites (eyes/teeth) stay opaque."""
+    h, w = cand_bg.shape
+    if h == 0 or w == 0:
+        return cand_bg
+    step = max(1, (max(h, w) + 319) // 320)
+    if step > 1:
+        hs = h // step
+        ws = w // step
+        small_cand = (
+            cand_bg[: hs * step, : ws * step]
+            .reshape(hs, step, ws, step)
+            .all(axis=(1, 3))
+        )
+    else:
+        hs, ws = h, w
+        small_cand = cand_bg
+
+    visited = np.zeros((hs, ws), dtype=bool)
+    q: deque[tuple[int, int]] = deque()
+    for x in range(ws):
+        if small_cand[0, x]:
+            visited[0, x] = True
+            q.append((0, x))
+        if hs > 1 and small_cand[hs - 1, x]:
+            visited[hs - 1, x] = True
+            q.append((hs - 1, x))
+    for y in range(1, hs - 1):
+        if small_cand[y, 0]:
+            visited[y, 0] = True
+            q.append((y, 0))
+        if ws > 1 and small_cand[y, ws - 1]:
+            visited[y, ws - 1] = True
+            q.append((y, ws - 1))
+
+    while q:
+        cy, cx = q.popleft()
+        if cy > 0 and small_cand[cy - 1, cx] and not visited[cy - 1, cx]:
+            visited[cy - 1, cx] = True
+            q.append((cy - 1, cx))
+        if cy + 1 < hs and small_cand[cy + 1, cx] and not visited[cy + 1, cx]:
+            visited[cy + 1, cx] = True
+            q.append((cy + 1, cx))
+        if cx > 0 and small_cand[cy, cx - 1] and not visited[cy, cx - 1]:
+            visited[cy, cx - 1] = True
+            q.append((cy, cx - 1))
+        if cx + 1 < ws and small_cand[cy, cx + 1] and not visited[cy, cx + 1]:
+            visited[cy, cx + 1] = True
+            q.append((cy, cx + 1))
+
+    if step == 1:
+        return visited
+
+    full_mask = np.zeros((h, w), dtype=bool)
+    full_mask[: hs * step, : ws * step] = np.repeat(np.repeat(visited, step, axis=0), step, axis=1)
+    # Seed 1px borders directly at full resolution and grow into cand_bg across coarse block boundaries.
+    full_mask[0, :] |= cand_bg[0, :]
+    full_mask[h - 1, :] |= cand_bg[h - 1, :]
+    full_mask[:, 0] |= cand_bg[:, 0]
+    full_mask[:, w - 1] |= cand_bg[:, w - 1]
+    for _ in range(step + 2):
+        grown = full_mask.copy()
+        grown[1:, :] |= full_mask[:-1, :]
+        grown[:-1, :] |= full_mask[1:, :]
+        grown[:, 1:] |= full_mask[:, :-1]
+        grown[:, :-1] |= full_mask[:, 1:]
+        full_mask = grown & cand_bg
+    return full_mask
+
+
+def remove_background_rgba(
+    img: Image.Image,
+    mode: str = "auto",
+    *,
+    trim_transparent: bool = True,
+) -> Image.Image:
+    """Cut out solid/green/white studio backgrounds into clean 32-bit RGBA without punching holes inside subjects."""
+    rgba = img.convert("RGBA")
+    arr = np.asarray(rgba, dtype=np.uint8).copy()
+    h, w = arr.shape[:2]
+    clean_mode = (mode or "auto").strip().lower()
+    if clean_mode not in {"auto", "white", "green"}:
+        clean_mode = "auto"
+
+    alpha = arr[:, :, 3]
+    corner_alpha = int(min(alpha[0, 0], alpha[0, w - 1], alpha[h - 1, 0], alpha[h - 1, w - 1]))
+    if clean_mode == "auto" and corner_alpha < 128 and float(np.mean(alpha < 32)) > 0.05:
+        if trim_transparent:
+            bbox = rgba.getbbox()
+            if bbox:
+                pad_x = max(2, int((bbox[2] - bbox[0]) * 0.04))
+                pad_y = max(2, int((bbox[3] - bbox[1]) * 0.04))
+                crop_box = (
+                    max(0, bbox[0] - pad_x),
+                    max(0, bbox[1] - pad_y),
+                    min(w, bbox[2] + pad_x),
+                    min(h, bbox[3] + pad_y),
+                )
+                return rgba.crop(crop_box)
+        return rgba
+
+    rgb = arr[:, :, :3].astype(np.int16)
+    r, g, b = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
+    is_green = False
+
+    if clean_mode == "green":
+        cand_bg = (g > 85) & ((g - np.maximum(r, b)) > 24)
+        is_green = True
+    elif clean_mode == "white":
+        max_c = np.maximum(np.maximum(r, g), b)
+        min_c = np.minimum(np.minimum(r, g), b)
+        cand_bg = (r > 224) & (g > 224) & (b > 224) & ((max_c - min_c) < 28)
+    else:
+        strip = max(1, min(4, min(h, w) // 20))
+        border_rgb = np.concatenate(
+            [
+                rgb[:strip, :, :].reshape(-1, 3),
+                rgb[h - strip :, :, :].reshape(-1, 3),
+                rgb[:, :strip, :].reshape(-1, 3),
+                rgb[:, w - strip :, :].reshape(-1, 3),
+            ],
+            axis=0,
+        )
+        bg_dom_g = (border_rgb[:, 1] > 85) & (
+            (border_rgb[:, 1] - np.maximum(border_rgb[:, 0], border_rgb[:, 2])) > 24
+        )
+        if float(np.mean(bg_dom_g)) > 0.45:
+            cand_bg = (g > 85) & ((g - np.maximum(r, b)) > 24)
+            is_green = True
+        else:
+            bg_rgb = np.median(border_rgb, axis=0).astype(np.float32)
+            dist = np.linalg.norm(rgb.astype(np.float32) - bg_rgb, axis=2)
+            cand_bg = dist <= 40.0
+
+    exterior_bg = _flood_exterior_bg_mask(cand_bg)
+    if float(np.mean(exterior_bg)) > 0.98:
+        # Never erase the entire image on accidental uniform solid colors.
+        return rgba
+
+    hard_alpha = np.where(exterior_bg, 0, alpha).astype(np.uint8)
+    soft = Image.fromarray(hard_alpha, mode="L").filter(ImageFilter.GaussianBlur(radius=0.8))
+    soft_arr = np.asarray(soft, dtype=np.uint8)
+    final_alpha = np.where(exterior_bg, 0, np.minimum(hard_alpha, soft_arr))
+
+    if is_green:
+        edge_zone = (final_alpha > 0) & (
+            np.roll(exterior_bg, 1, axis=0)
+            | np.roll(exterior_bg, -1, axis=0)
+            | np.roll(exterior_bg, 1, axis=1)
+            | np.roll(exterior_bg, -1, axis=1)
+        )
+        arr[edge_zone, 1] = np.minimum(
+            arr[edge_zone, 1], np.maximum(arr[edge_zone, 0], arr[edge_zone, 2]) + 4
+        )
+
+    arr[:, :, 3] = final_alpha
+    out_rgba = Image.fromarray(arr, mode="RGBA")
+    if trim_transparent:
+        bbox = out_rgba.getbbox()
+        if bbox:
+            pad_x = max(2, int((bbox[2] - bbox[0]) * 0.04))
+            pad_y = max(2, int((bbox[3] - bbox[1]) * 0.04))
+            out_rgba = out_rgba.crop(
+                (
+                    max(0, bbox[0] - pad_x),
+                    max(0, bbox[1] - pad_y),
+                    min(w, bbox[2] + pad_x),
+                    min(h, bbox[3] + pad_y),
+                )
+            )
+    return out_rgba
+
+
 def transform_ingredient_reference_asset(
     ingredient_id: str,
     asset_id: str,
@@ -1816,23 +2077,42 @@ def transform_ingredient_reference_asset(
     if match_asset_id:
         _, _, match_path = resolve_ingredient_asset_file(match_ingredient_id, match_asset_id)
 
+    remove_bg_mode = str(options.get("remove_bg") or "").strip().lower()
+    crop_aspect = str(options.get("crop_aspect") or "").strip()
+
     with Image.open(src_path) as opened:
         opened.load()
         img = ImageOps.exif_transpose(opened)
+        source_has_alpha = False
         if img.mode in {"RGBA", "LA", "P"}:
-            rgba = img.convert("RGBA")
-            bg = Image.new("RGB", rgba.size, (243, 244, 246))
-            bg.paste(rgba, mask=rgba.split()[3])
-            img = bg
+            rgba_src = img.convert("RGBA")
+            alpha_ext = rgba_src.getchannel("A").getextrema()
+            source_has_alpha = bool(alpha_ext and alpha_ext[0] < 250)
+            if remove_bg_mode in {"auto", "white", "green"} or source_has_alpha:
+                img = rgba_src
+            else:
+                bg = Image.new("RGB", rgba_src.size, (243, 244, 246))
+                bg.paste(rgba_src, mask=rgba_src.split()[3])
+                img = bg
         elif img.mode != "RGB":
             img = img.convert("RGB")
 
-    if bool(options.get("flip_horizontal", False)):
-        img = ImageOps.mirror(img)
+    if remove_bg_mode in {"auto", "white", "green"}:
+        img = remove_background_rgba(
+            img, remove_bg_mode, trim_transparent=(crop_aspect not in {"9:16", "16:9", "1:1"})
+        )
 
-    crop_aspect = str(options.get("crop_aspect") or "").strip()
+    keep_rgba = img.mode == "RGBA"
+    alpha_band = img.getchannel("A") if keep_rgba else None
+    rgb_img = img.convert("RGB") if keep_rgba else img
+
+    if bool(options.get("flip_horizontal", False)):
+        rgb_img = ImageOps.mirror(rgb_img)
+        if alpha_band is not None:
+            alpha_band = ImageOps.mirror(alpha_band)
+
     if crop_aspect in {"9:16", "16:9", "1:1"}:
-        w, h = img.size
+        w, h = rgb_img.size
         ratio_map = {"9:16": 9.0 / 16.0, "16:9": 16.0 / 9.0, "1:1": 1.0}
         target_ratio = ratio_map[crop_aspect]
         cur_ratio = w / max(1, h)
@@ -1842,20 +2122,24 @@ def transform_ingredient_reference_asset(
         else:
             new_w = w
             new_h = max(64, int(round(w / target_ratio)))
-        img = ImageOps.fit(img, (new_w, new_h), method=Image.Resampling.LANCZOS)
+        rgb_img = ImageOps.fit(rgb_img, (new_w, new_h), method=Image.Resampling.LANCZOS)
+        if alpha_band is not None:
+            alpha_band = ImageOps.fit(alpha_band, (new_w, new_h), method=Image.Resampling.LANCZOS)
 
     resize_max = options.get("resize_max")
     if resize_max is not None:
         max_dim = max(256, min(4096, int(resize_max)))
-        if max(img.size) > max_dim:
-            img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        if max(rgb_img.size) > max_dim:
+            rgb_img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            if alpha_band is not None:
+                alpha_band = alpha_band.resize(rgb_img.size, Image.Resampling.LANCZOS)
 
     if match_path is not None:
         strength = _clamp_factor(options.get("match_strength"), 0.75, 0.1, 1.0)
         with Image.open(match_path) as m_open:
             m_open.load()
             ref_img = ImageOps.exif_transpose(m_open).convert("RGB")
-        img = _apply_channel_color_match(img, ref_img, strength)
+        rgb_img = _apply_channel_color_match(rgb_img, ref_img, strength)
 
     brightness = _clamp_factor(options.get("brightness"), 1.0, 0.5, 1.8)
     contrast = _clamp_factor(options.get("contrast"), 1.0, 0.5, 1.8)
@@ -1863,27 +2147,34 @@ def transform_ingredient_reference_asset(
     warmth = _clamp_factor(options.get("warmth"), 0.0, -1.0, 1.0)
 
     if abs(brightness - 1.0) > 1e-3:
-        img = ImageEnhance.Brightness(img).enhance(brightness)
+        rgb_img = ImageEnhance.Brightness(rgb_img).enhance(brightness)
     if abs(contrast - 1.0) > 1e-3:
-        img = ImageEnhance.Contrast(img).enhance(contrast)
+        rgb_img = ImageEnhance.Contrast(rgb_img).enhance(contrast)
     if abs(saturation - 1.0) > 1e-3:
-        img = ImageEnhance.Color(img).enhance(saturation)
+        rgb_img = ImageEnhance.Color(rgb_img).enhance(saturation)
     if abs(warmth) > 1e-3:
         delta = round(18.0 * warmth)
-        r_b, g_b, b_b = img.split()
+        r_b, g_b, b_b = rgb_img.split()
         r_lut = [max(0, min(255, v + delta)) for v in range(256)]
         b_lut = [max(0, min(255, v - delta)) for v in range(256)]
-        img = Image.merge("RGB", (r_b.point(r_lut), g_b, b_b.point(b_lut)))
+        rgb_img = Image.merge("RGB", (r_b.point(r_lut), g_b, b_b.point(b_lut)))
 
     out_buf = io.BytesIO()
-    img.save(out_buf, format="JPEG", quality=92, optimize=True)
+    if keep_rgba and alpha_band is not None:
+        r_b, g_b, b_b = rgb_img.split()
+        Image.merge("RGBA", (r_b, g_b, b_b, alpha_band)).save(out_buf, format="PNG", optimize=True)
+        out_filename = "transformed.png"
+    else:
+        rgb_img.save(out_buf, format="JPEG", quality=92, optimize=True)
+        out_filename = "transformed.jpg"
+
     replace_existing = bool(options.get("replace", True))
     keep_history = bool(options.get("keep_history", True))
     make_primary = bool(options.get("make_primary", True))
     stage_label = str(options.get("stage_label") or "Đã chỉnh sửa").strip()[:60]
     return add_ingredient_reference_asset(
         ingredient_id,
-        "transformed.jpg",
+        out_filename,
         out_buf.getvalue(),
         stage_label=stage_label,
         replace_asset_id=asset_id if replace_existing else "",

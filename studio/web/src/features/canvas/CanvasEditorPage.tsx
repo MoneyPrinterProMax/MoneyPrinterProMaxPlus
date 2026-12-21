@@ -18,6 +18,8 @@ import { useEffect, useRef, useState } from "react";
 import type { AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
+import { AppInput } from "../../components/ui/AppInput";
+import { AppTextarea } from "../../components/ui/AppTextarea";
 import {
   cancelFlowGeneration,
   createTimeline,
@@ -43,6 +45,7 @@ import {
   type TimelineSequence,
   uploadFlowInboxFiles,
   uploadTimelineThumbnail,
+  upsertFlowStoryboard,
 } from "../../shared/api";
 import {
   type BackendInfo,
@@ -120,6 +123,10 @@ export function CanvasEditorPage({
   const [editingVideoName, setEditingVideoName] = useState(false);
   const [videoNameDraft, setVideoNameDraft] = useState("");
   const [savingVideoName, setSavingVideoName] = useState(false);
+  const [scriptImportOpen, setScriptImportOpen] = useState(false);
+  const [scriptIdeaDraft, setScriptIdeaDraft] = useState("");
+  const [scriptSceneCountDraft, setScriptSceneCountDraft] = useState("");
+  const [importingScript, setImportingScript] = useState(false);
 
   const videoNameInputRef = useRef<HTMLInputElement | null>(null);
   const lastRemoteUpdatedAtRef = useRef<number>(0);
@@ -521,6 +528,7 @@ export function CanvasEditorPage({
           (prev?.clip_volume ?? null) !== (s.clip_volume ?? null) ||
           Boolean(prev?.hard_cut_parts) !== Boolean(s.hard_cut_parts) ||
           (prev?.target_speed ?? null) !== (s.target_speed ?? null) ||
+          JSON.stringify(prev?.stage_lines ?? []) !== JSON.stringify(s.stage_lines ?? []) ||
           prev?.flow_mode !== s.flow_mode
         );
       });
@@ -710,6 +718,37 @@ export function CanvasEditorPage({
     }
   }
 
+  async function handleImportScript2d() {
+    if (!draft || importingScript) return;
+    const ideaText = scriptIdeaDraft.trim();
+    if (!ideaText) {
+      toast.error("Vui lòng nhập nội dung kịch bản");
+      return;
+    }
+    const rawCount = Number(scriptSceneCountDraft.trim());
+    const parsedCount =
+      Number.isFinite(rawCount) && rawCount > 0 ? Math.min(80, Math.round(rawCount)) : 0;
+    setImportingScript(true);
+    try {
+      const res = await upsertFlowStoryboard(draft.id, {
+        idea: ideaText,
+        scene_count: parsedCount,
+        ingredient_ids: draft.flow_ingredient_ids ?? activeProject?.pinned_ingredient_ids ?? [],
+        auto_synthesize_tts: true,
+        use_llm: true,
+      });
+      if (res.timeline) {
+        applyRemoteTimeline(res.timeline);
+      }
+      setScriptImportOpen(false);
+      toast.success("Đã tách phân cảnh 2D");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tách kịch bản");
+    } finally {
+      setImportingScript(false);
+    }
+  }
+
   const activeExportTaskId = lastRenderedTaskId || draft?.last_task_id || "";
   const exportTaskLiveQuery = useQuery({
     queryKey: ["canvas-export-task", serverId, activeExportTaskId],
@@ -850,7 +889,9 @@ export function CanvasEditorPage({
   const activeExecutionMode: FlowExecutionMode =
     draft.flow_execution_mode ?? activeProject?.default_execution_mode ?? "parallel";
   const generatorInfo = generators.find((g) => g.id === activeGeneratorId);
-  const generatorHasKey = activeGeneratorId !== "manual" && Boolean(generatorInfo?.configured);
+  const generatorHasKey =
+    activeGeneratorId === "puppet_2d" ||
+    (activeGeneratorId !== "manual" && Boolean(generatorInfo?.configured));
   const isGeneratingAny = flowSlots.some((s) => s.status === "generating");
 
   return (
@@ -1148,6 +1189,11 @@ export function CanvasEditorPage({
             }
             onRunFlowGeneration={() => void handleRunFlowGeneration()}
             onCancelGeneration={() => void handleCancelFlowGeneration()}
+            onOpenScriptImport={() => {
+              setScriptIdeaDraft(draft.flow_idea ?? "");
+              setScriptSceneCountDraft("");
+              setScriptImportOpen(true);
+            }}
             onChangeIngredientIds={(ids) => void handleChangeFlowIngredients(ids)}
             onCreateIngredient={
               onCreateIngredient ? () => handleCreateAndAttachIngredient() : undefined
@@ -1178,6 +1224,11 @@ export function CanvasEditorPage({
             generatorHasKey={generatorHasKey}
             executionMode={activeExecutionMode}
             slotUploadProgress={slotUploadProgress}
+            onOpenScriptImport={() => {
+              setScriptIdeaDraft(draft.flow_idea ?? "");
+              setScriptSceneCountDraft("");
+              setScriptImportOpen(true);
+            }}
             onCreateIngredient={onCreateIngredient ? handleCreateAndAttachIngredient : undefined}
             onPatchSlots={handlePatchFlowSlots}
             onUploadSlotFile={handleUploadFlowSlotFile}
@@ -1311,6 +1362,54 @@ export function CanvasEditorPage({
           void exportTaskLiveQuery.refetch();
         }}
       />
+
+      <AppDialog
+        open={scriptImportOpen}
+        onClose={() => !importingScript && setScriptImportOpen(false)}
+        size="lg"
+        title="Nhập kịch bản 2D"
+        footer={
+          <>
+            <AppButton
+              size="sm"
+              variant="secondary"
+              disabled={importingScript}
+              onClick={() => setScriptImportOpen(false)}
+            >
+              Hủy
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant="primary"
+              loading={importingScript}
+              onClick={() => void handleImportScript2d()}
+            >
+              Tách phân cảnh
+            </AppButton>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <AppTextarea
+            name="script-import-2d"
+            label="Truyện hoặc kịch bản"
+            rows={10}
+            placeholder="@lieu_nhu_yen (angry, slap_strike): Cô dám nói vậy à?!"
+            value={scriptIdeaDraft}
+            onChange={setScriptIdeaDraft}
+          />
+          <AppInput
+            type="number"
+            name="script-scene-count"
+            label="Số cảnh (tùy chọn)"
+            min={1}
+            max={80}
+            placeholder="Tự động"
+            value={scriptSceneCountDraft}
+            onChange={setScriptSceneCountDraft}
+          />
+        </div>
+      </AppDialog>
     </div>
   );
 }

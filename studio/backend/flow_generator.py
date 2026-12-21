@@ -25,6 +25,7 @@ from studio.backend import (
     project_store,
     provider_registry,
     r2_storage,
+    stage_2d,
     timeline_store,
 )
 from studio.backend.errors import StudioHttpError
@@ -49,6 +50,14 @@ FLOW_GENERATOR_SPECS: tuple[dict[str, Any], ...] = (
         "supports_start_frame": True,
         "settings_section": "",
         "hint_vi": "Tự tạo clip/ảnh từ bất kỳ công cụ nào rồi tải file lên cảnh",
+    },
+    {
+        "id": "puppet_2d",
+        "label": "Hoạt hình 2D",
+        "requires_key": False,
+        "supports_start_frame": False,
+        "settings_section": "",
+        "hint_vi": "Ghép mặt nhân vật vào khung xương 2D, tự cử động và nhép môi theo thoại",
     },
     {
         "id": "gemini_image",
@@ -126,7 +135,7 @@ def _has_list_key(app_key: str) -> bool:
 
 def _is_generator_configured(generator_id: str) -> bool:
     gid = generator_id.strip().lower()
-    if gid == "manual":
+    if gid in {"manual", "puppet_2d"}:
         return True
     if gid in {"gemini_veo", "gemini_image"}:
         return bool(str(config.app.get("gemini_api_key") or "").strip())
@@ -1303,7 +1312,20 @@ def _generate_one_slot_clip(
 
     try:
         cost_meta: dict[str, Any] | None = None
-        if generator_id == "gemini_image":
+        puppet_slot_patch: dict[str, Any] | None = None
+        if generator_id == "puppet_2d":
+            puppet_res = stage_2d.render_puppet_2d_slot(
+                tl=tl,
+                slot=slot,
+                ingredients=all_ing,
+                timeline_id=timeline_id,
+                dest_path=dest_path,
+                cancel_event=cancel_event,
+                auto_synthesize_tts=auto_synthesize_tts,
+            )
+            cost_meta = puppet_res.get("cost_meta")
+            puppet_slot_patch = puppet_res.get("slot_patch")
+        elif generator_id == "gemini_image":
             cost_meta = _run_gemini_image(
                 tl=tl,
                 slot=slot,
@@ -1394,11 +1416,16 @@ def _generate_one_slot_clip(
 
         with timeline_store._timeline_lock(timeline_id):
             latest_tl = timeline_store._read_timeline_locked(timeline_id)
-            for item in latest_tl["flow_slots"]:
+            for idx_item, item in enumerate(latest_tl["flow_slots"]):
                 if int(item["slot_index"]) == slot_index:
                     item["selected_file"] = dest_path.name
                     item["status"] = "matched"
                     item["status_note"] = ""
+                    if isinstance(puppet_slot_patch, dict):
+                        item.update(puppet_slot_patch)
+                        latest_tl["flow_slots"][idx_item] = timeline_store._normalize_flow_slot(
+                            item, idx_item
+                        )
                     break
             latest_tl["updated_at"] = time.time()
             timeline_store._write_timeline_locked(timeline_id, latest_tl)

@@ -668,6 +668,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                         "shopee_ai_kol",
                         "timelapse_makeover",
                         "story_horizontal",
+                        "puppet_2d",
                         "blank",
                     ],
                     "default": "blank",
@@ -676,7 +677,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "visual_style_prompt": {"type": "string"},
                 "flow_instructions": {"type": "string"},
                 "default_params": {"type": "object"},
-                "target_duration_sec": {"type": "integer", "minimum": 10, "maximum": 600},
+                "target_duration_sec": {"type": "integer", "minimum": 10, "maximum": 3600},
                 "resolution": {"type": "string", "enum": ["720p", "1080p", "4k"]},
                 "default_video_generator": {
                     "type": "string",
@@ -756,6 +757,10 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "bgm_file": {"type": "string"},
                 "bgm_volume": {"type": "number", "minimum": 0.0, "maximum": 1.0},
                 "local_material_files": {"type": "array", "items": {"type": "string"}},
+                "puppet_rig": {
+                    "type": "object",
+                    "description": "2D puppet rig settings for characters: body_preset (suit_male, dress_female, casual_male, office_female, matriarch, guard_doctor, full_sprite), facing (right, left), head_scale (0.6..1.6).",
+                },
                 "from_material": {
                     "type": "object",
                     "properties": {
@@ -793,6 +798,12 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "default": "transform",
                 },
                 "crop_aspect": {"type": "string", "enum": ["", "9:16", "16:9", "1:1"], "default": ""},
+                "remove_bg": {
+                    "type": "string",
+                    "enum": ["", "auto", "white", "green"],
+                    "default": "",
+                    "description": "Optional exterior background cutout into transparent RGBA PNG.",
+                },
                 "flip_horizontal": {"type": "boolean", "default": False},
                 "resize_max": {"type": "integer", "minimum": 256, "maximum": 4096},
                 "brightness": {"type": "number", "minimum": 0.5, "maximum": 1.8},
@@ -1034,9 +1045,8 @@ _BASE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_upsert_flow_storyboard",
         "description": (
-            "Create or update a Google Flow Storyboard (S01..SN slots with copy-ready English "
-            "Veo/Image prompts, pre-measured TTS beats, panel_motion including auto/shake/pan_left/pan_right, "
-            "explicit S01_...mp4 filenames, and Frames-to-Video relay modes) on a Canvas Timeline. "
+            "Create or update a Storyboard (S01..SN slots up to 80 scenes for short or 20-60m episodes, "
+            "with Veo/Image prompts, 2D puppet stage_lines, measured TTS beats, and Frames-to-Video relay modes). "
             "Automatically creates a Timeline if timeline_id is omitted."
         ),
         "inputSchema": {
@@ -1047,12 +1057,13 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "name": {"type": "string", "default": ""},
                 "aspect": {"type": "string", "enum": ["9:16", "16:9", "1:1"]},
                 "idea": {"type": "string", "default": ""},
-                "scene_count": {"type": "integer", "minimum": 1, "maximum": 20, "default": 6},
+                "scene_count": {"type": "integer", "minimum": 0, "maximum": 80, "default": 6},
                 "voice_name": {"type": "string", "default": ""},
                 "voice_rate": {"type": "number", "minimum": 0.5, "maximum": 2.0},
                 "ingredient_ids": {"type": "array", "items": {"type": "string"}},
                 "slots": {"type": "array", "items": {"type": "object"}},
                 "auto_synthesize_tts": {"type": "boolean", "default": True},
+                "use_llm": {"type": "boolean", "default": True},
             },
             "additionalProperties": False,
         },
@@ -1103,11 +1114,8 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         "name": "studio_generate_flow_scenes",
         "description": (
             "Generate images (.png panels) or videos (.mp4 clips) for Flow Scene Nodes using a built-in engine "
-            "(gemini_image / muse2api_image for character-locked @tag panels, gemini_veo, muse2api_video, "
-            "wavespeed, volcengine_seedance, metaso_minimax, pexels) or any enabled custom_video_* provider from "
-            "studio_list_catalogs(kind='video_sources'), either parallel or chained End-Frame Relay. Switching "
-            "from an image generator to a video engine auto-uses existing .png panels as 0% start frames (Hybrid I2V) "
-            "and records USD cost_summary / generation_runs."
+            "(puppet_2d for zero-AI-cost 2D puppet animation with RMS lip-sync, gemini_image / muse2api_image for @tag panels, "
+            "gemini_veo, muse2api_video, wavespeed, volcengine_seedance, metaso_minimax, pexels) or custom_video_* providers."
         ),
         "inputSchema": {
             "type": "object",
@@ -2130,6 +2138,7 @@ async def _handle_edit_ingredient_asset(
             k: args[k]
             for k in (
                 "crop_aspect",
+                "remove_bg",
                 "flip_horizontal",
                 "resize_max",
                 "brightness",
@@ -2385,6 +2394,7 @@ async def _handle_upsert_flow_storyboard(
         "ingredient_ids",
         "slots",
         "auto_synthesize_tts",
+        "use_llm",
     ):
         if k in args and args[k] is not None:
             body[k] = args[k]
@@ -2619,6 +2629,7 @@ async def _handle_upsert_ingredient(requester: StudioRequester, args: dict[str, 
         "bgm_file",
         "bgm_volume",
         "local_material_files",
+        "puppet_rig",
     ):
         if field in args and args[field] is not None:
             payload[field] = args[field]

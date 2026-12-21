@@ -67,6 +67,7 @@ const CHAINED_TEMPLATES = new Set(["timelapse_makeover", "shopee_ai_kol"]);
 
 const FALLBACK_GENERATORS: Array<{ value: FlowGeneratorId; label: string }> = [
   { value: "manual", label: "Tự tải file lên (Thủ công)" },
+  { value: "puppet_2d", label: "Hoạt hình 2D" },
   { value: "gemini_image", label: "Gemini Image (Khóa nhân vật)" },
   { value: "muse2api_image", label: "muse.ai Image (Module)" },
   { value: "gemini_veo", label: "Gemini Veo API" },
@@ -307,6 +308,9 @@ export function ProjectDialog({
     if (tplAspect === "9:16" || tplAspect === "16:9" || tplAspect === "1:1") {
       setAspect(tplAspect);
     }
+    if (tpl.default_video_generator) {
+      setDefaultGenerator(tpl.default_video_generator);
+    }
     setDefaultExecMode(CHAINED_TEMPLATES.has(nextTplId) ? "chained" : "parallel");
   }
 
@@ -372,7 +376,7 @@ export function ProjectDialog({
       toast.error("Vui lòng nhập tên dự án");
       return;
     }
-    const parsedDur = Math.max(10, Math.min(600, Math.round(Number(targetDurationSec) || 60)));
+    const parsedDur = Math.max(10, Math.min(3600, Math.round(Number(targetDurationSec) || 60)));
     const parsedTags = hashtagsText
       .split(/[,\s]+/)
       .map((t) => t.trim().replace(/^#/, ""))
@@ -587,7 +591,7 @@ export function ProjectDialog({
               type="number"
               label="Thời lượng (giây)"
               min={10}
-              max={600}
+              max={3600}
               value={targetDurationSec}
               onChange={setTargetDurationSec}
             />

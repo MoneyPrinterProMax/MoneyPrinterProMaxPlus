@@ -2,6 +2,7 @@ import {
   Check,
   Copy,
   Download,
+  FileText,
   LayoutGrid,
   Link2,
   Loader2,
@@ -31,6 +32,10 @@ import {
   formatUsd,
   type IngredientAsset,
   type SlotPanelMotion,
+  type StageAction,
+  type StageEmotion,
+  type StageLine,
+  type StageSfx,
   type StudioIngredient,
   type StudioProject,
   type TimelineFlowSlot,
@@ -55,6 +60,7 @@ interface FlowNodeCanvasProps {
   generatorHasKey: boolean;
   executionMode: FlowExecutionMode;
   slotUploadProgress?: Record<number, number>;
+  onOpenScriptImport?: () => void;
   onCreateIngredient?: (onCreated?: (ing: StudioIngredient) => void) => void;
   onPatchSlots: (nextSlots: TimelineFlowSlot[]) => Promise<void>;
   onUploadSlotFile: (slotIndex: number, file: File) => Promise<void>;
@@ -173,6 +179,7 @@ export function FlowNodeCanvas({
   generatorHasKey,
   executionMode,
   slotUploadProgress,
+  onOpenScriptImport,
   onCreateIngredient,
   onPatchSlots,
   onUploadSlotFile,
@@ -202,6 +209,7 @@ export function FlowNodeCanvas({
   const [editStartAssetId, setEditStartAssetId] = useState("");
   const [editEndAssetId, setEditEndAssetId] = useState("");
   const [editTags, setEditTags] = useState<string[]>([]);
+  const [editStageRows, setEditStageRows] = useState<Array<StageLine & { _uid: string }>>([]);
   const [savingInspector, setSavingInspector] = useState(false);
   const [confirmDeleteSlot, setConfirmDeleteSlot] = useState(false);
 
@@ -293,6 +301,12 @@ export function FlowNodeCanvas({
     setEditStartAssetId(selectedSlot.start_asset_id ?? "");
     setEditEndAssetId(selectedSlot.end_asset_id ?? "");
     setEditTags(selectedSlot.ingredient_tags ?? []);
+    setEditStageRows(
+      (selectedSlot.stage_lines ?? []).map((ln, idx) => ({
+        ...ln,
+        _uid: `seed-${timeline.id}-${selectedSlot.slot_index}-${idx}-${ln.speaker}`,
+      })),
+    );
   }, [selectedSlot, timeline.id]);
 
   const isLegacyRootOffset = useMemo(
@@ -474,13 +488,22 @@ export function FlowNodeCanvas({
         Number.isFinite(parsedSpeed) && parsedSpeed > 0
           ? Math.max(0.25, Math.min(4, Math.round(parsedSpeed * 100) / 100))
           : null;
+      const cleanedStageLines: StageLine[] = editStageRows
+        .map(({ _uid: _unused, ...line }) => line)
+        .filter((ln) => ln.text.trim() || ln.sfx !== "none");
+      const fallbackVo =
+        editVo.trim() ||
+        cleanedStageLines
+          .map((ln) => ln.text.trim())
+          .filter(Boolean)
+          .join(" ");
       await onPatchSlots(
         slots.map((s) =>
           s.slot_index === selectedSlot.slot_index
             ? {
                 ...s,
                 title_vi: editTitle.trim() || s.title_vi,
-                voiceover_vi: editVo.trim(),
+                voiceover_vi: fallbackVo,
                 veo_prompt_en: editPrompt.trim(),
                 flow_mode: editFlowMode,
                 camera_motion: editCamera.trim() || s.camera_motion,
@@ -489,6 +512,7 @@ export function FlowNodeCanvas({
                 start_asset_id: editStartAssetId,
                 end_asset_id: editEndAssetId,
                 ingredient_tags: editTags,
+                stage_lines: cleanedStageLines,
                 anchor_ingredient_id: firstTaggedIng?.id ?? s.anchor_ingredient_id,
               }
             : s,
@@ -707,6 +731,11 @@ export function FlowNodeCanvas({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {(slot.stage_lines?.length ?? 0) > 0 && (
+              <span className="rounded-[5px] bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums">
+                {slot.stage_lines?.length} thoại
+              </span>
+            )}
             {slotCost > 0 && (
               <span
                 title="Chi phí AI"
@@ -1325,6 +1354,16 @@ export function FlowNodeCanvas({
                 >
                   Thêm cảnh
                 </AppButton>
+                {generatorId === "puppet_2d" && onOpenScriptImport && (
+                  <AppButton
+                    size="sm"
+                    variant="outline"
+                    iconLeft={<FileText className="size-3.5" />}
+                    onClick={onOpenScriptImport}
+                  >
+                    Nhập kịch bản
+                  </AppButton>
+                )}
               </div>
             </div>
           </div>
@@ -1340,6 +1379,16 @@ export function FlowNodeCanvas({
           >
             Thêm cảnh
           </AppButton>
+          {generatorId === "puppet_2d" && onOpenScriptImport && (
+            <AppButton
+              size="sm"
+              variant="outline"
+              iconLeft={<FileText className="size-3.5" />}
+              onClick={onOpenScriptImport}
+            >
+              Nhập kịch bản
+            </AppButton>
+          )}
           <AppButton
             size="sm"
             variant="ghost"
@@ -1452,6 +1501,166 @@ export function FlowNodeCanvas({
                 value={editVo}
                 onChange={setEditVo}
               />
+
+              {(generatorId === "puppet_2d" || editStageRows.length > 0) && (
+                <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-muted/40 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-label font-medium text-muted-foreground">
+                      Thoại phân vai ({editStageRows.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditStageRows((prev) => [
+                          ...prev,
+                          {
+                            _uid: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                            speaker: editTags[0] ?? "narrator",
+                            emotion: "neutral",
+                            action: "idle",
+                            vfx: "none",
+                            sfx: "none",
+                            camera: "focus_speaker",
+                            text: "",
+                          },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-secondary"
+                    >
+                      <Plus className="size-3" />
+                      <span>Thêm thoại</span>
+                    </button>
+                  </div>
+                  <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
+                    {editStageRows.map((line, lIdx) => (
+                      <div
+                        key={line._uid}
+                        className="flex flex-col gap-1.5 rounded-[6px] border border-border bg-card p-2 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <select
+                            aria-label={`Vai nói dòng ${lIdx + 1}`}
+                            value={line.speaker}
+                            onChange={(e) =>
+                              setEditStageRows((prev) =>
+                                prev.map((it) =>
+                                  it._uid === line._uid ? { ...it, speaker: e.target.value } : it,
+                                ),
+                              )
+                            }
+                            className="h-7 min-w-0 flex-1 rounded border border-input bg-input-bg px-1.5 text-[11px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                          >
+                            <option value="narrator">Dẫn chuyện</option>
+                            {ingredients
+                              .filter((i) => i.kind === "character")
+                              .map((i) => (
+                                <option key={i.id} value={i.tag}>
+                                  @{i.tag}
+                                </option>
+                              ))}
+                          </select>
+                          <button
+                            type="button"
+                            aria-label={`Xóa dòng thoại ${lIdx + 1}`}
+                            onClick={() =>
+                              setEditStageRows((prev) => prev.filter((it) => it._uid !== line._uid))
+                            }
+                            className="inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-destructive-soft hover:text-destructive-fg focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                          >
+                            <Trash2 className="size-3" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          <select
+                            aria-label={`Biểu cảm dòng ${lIdx + 1}`}
+                            value={line.emotion}
+                            onChange={(e) =>
+                              setEditStageRows((prev) =>
+                                prev.map((it) =>
+                                  it._uid === line._uid
+                                    ? { ...it, emotion: e.target.value as StageEmotion }
+                                    : it,
+                                ),
+                              )
+                            }
+                            className="h-7 rounded border border-input bg-input-bg px-1 text-[10px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                          >
+                            <option value="neutral">Bình thường</option>
+                            <option value="angry">Tức giận</option>
+                            <option value="smirk">Nhếch mép</option>
+                            <option value="cry">Khóc</option>
+                            <option value="shock">Kinh ngạc</option>
+                            <option value="happy">Vui vẻ</option>
+                            <option value="kneel">Quỳ gối</option>
+                          </select>
+                          <select
+                            aria-label={`Hành động dòng ${lIdx + 1}`}
+                            value={line.action}
+                            onChange={(e) =>
+                              setEditStageRows((prev) =>
+                                prev.map((it) =>
+                                  it._uid === line._uid
+                                    ? { ...it, action: e.target.value as StageAction }
+                                    : it,
+                                ),
+                              )
+                            }
+                            className="h-7 rounded border border-input bg-input-bg px-1 text-[10px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                          >
+                            <option value="idle">Đứng yên</option>
+                            <option value="enter_left">Vào từ trái</option>
+                            <option value="enter_right">Vào từ phải</option>
+                            <option value="point">Chỉ tay</option>
+                            <option value="step_forward">Bước tới</option>
+                            <option value="step_back">Lùi lại</option>
+                            <option value="jump_angry">Nhảy giận</option>
+                            <option value="tremble">Run rẩy</option>
+                            <option value="slap_strike">Vung tay tát</option>
+                            <option value="fall_knees">Quỳ xuống</option>
+                          </select>
+                          <select
+                            aria-label={`SFX dòng ${lIdx + 1}`}
+                            value={line.sfx}
+                            onChange={(e) =>
+                              setEditStageRows((prev) =>
+                                prev.map((it) =>
+                                  it._uid === line._uid
+                                    ? { ...it, sfx: e.target.value as StageSfx }
+                                    : it,
+                                ),
+                              )
+                            }
+                            className="h-7 rounded border border-input bg-input-bg px-1 text-[10px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                          >
+                            <option value="none">Không tiếng</option>
+                            <option value="slap">Tiếng tát</option>
+                            <option value="table_slam">Đập bàn</option>
+                            <option value="glass_shatter">Vỡ kính</option>
+                            <option value="boom_sting">Tiếng bùm</option>
+                            <option value="thunder">Sấm chớp</option>
+                            <option value="phone_ring">Chuông đt</option>
+                            <option value="crowd_gasp">Ồ lên</option>
+                            <option value="footsteps">Bước chân</option>
+                          </select>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={line.text}
+                          placeholder="Nội dung câu thoại…"
+                          onChange={(e) =>
+                            setEditStageRows((prev) =>
+                              prev.map((it) =>
+                                it._uid === line._uid ? { ...it, text: e.target.value } : it,
+                              ),
+                            )
+                          }
+                          className="w-full rounded border border-input bg-input-bg px-1.5 py-1 text-[11px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <AppTextarea
                 name="slot-prompt"

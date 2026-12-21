@@ -18,7 +18,7 @@ from PIL import Image, ImageOps
 from app.config import config
 from app.models.llm_provider import get_llm_provider
 from app.services import llm as llm_service
-from studio.backend import continuity, db, project_store, r2_storage, timeline_store
+from studio.backend import continuity, db, project_store, r2_storage, stage_compiler, timeline_store
 from studio.backend.errors import StudioHttpError
 
 _INBOX_SYNC_GUARD = threading.Lock()
@@ -1060,6 +1060,7 @@ def generate_flow_storyboard(
     ingredient_ids: list[str] | None = None,
     slots_override: list[dict[str, Any]] | None = None,
     auto_synthesize_tts: bool = True,
+    use_llm: bool = True,
 ) -> dict[str, Any]:
     """Compile an idea or agent-authored scenes into Google Flow slots + measured Vietnamese TTS beats."""
     with timeline_store._timeline_lock(timeline_id):
@@ -1071,15 +1072,19 @@ def generate_flow_storyboard(
         proj = proj_payload["projects"][0]
     proj_defaults = proj.get("default_params") or {}
 
-    count = max(1, min(20, int(scene_count or 6)))
+    raw_sc = int(scene_count or 0)
+    count = max(1, min(80, raw_sc if raw_sc > 0 else 6))
     clean_idea = str(idea or tl.get("flow_idea") or "").strip()
     resolved_ing_ids = _resolve_flow_ingredient_ids(tl, proj, ingredient_ids)
+    eff_generator = str(tl.get("flow_generator") or proj.get("default_video_generator") or "manual").strip().lower()
+    is_puppet_mode = eff_generator == "puppet_2d"
+    all_proj_ings = project_store.list_ingredients(project_id=proj["id"], include_global=True)
     compiled = project_store.compile_project_plan(
         proj["id"],
-        video_subject=clean_idea or tl.get("name") or proj["name"],
-        video_script=clean_idea,
+        video_subject=(clean_idea[:300] if clean_idea else "") or tl.get("name") or proj["name"],
+        video_script=clean_idea[:20000],
         ingredient_ids=resolved_ing_ids,
-        amount=count,
+        amount=min(20, count),
     )
 
     silent_mode = _is_silent_voice_project(proj, compiled, voice_name)
@@ -1103,6 +1108,17 @@ def generate_flow_storyboard(
     raw_rows: list[dict[str, Any]] | None = None
     if isinstance(slots_override, list) and slots_override:
         raw_rows = [copy.deepcopy(item) for item in slots_override if isinstance(item, dict)]
+    if raw_rows is None and is_puppet_mode and clean_idea:
+        target_for_stage = raw_sc if raw_sc > 0 else None
+        stage_ings = [*(all_proj_ings or []), *(compiled.get("ingredients") or [])]
+        raw_rows = stage_compiler.compile_story_to_stage_slots(
+            clean_idea,
+            stage_ings,
+            target_scene_count=target_for_stage,
+            use_llm=use_llm,
+        )
+        if not raw_rows:
+            raw_rows = None
     if raw_rows is None:
         raw_rows = _compile_llm_flow_slots(
             idea=clean_idea,
@@ -1133,7 +1149,6 @@ def generate_flow_storyboard(
     )
     default_anchor_id = str(visual_ing["id"]) if visual_ing else ""
     default_tags = [str(ing["tag"]) for ing in (compiled.get("ingredients") or []) if ing.get("tag")]
-    all_proj_ings = project_store.list_ingredients(project_id=proj["id"], include_global=True)
     ings_by_id, ings_by_tag = _index_ingredients([*(all_proj_ings or []), *(compiled.get("ingredients") or [])])
 
     media_dir = (continuity.timeline_dir(timeline_id) / "media").resolve()
@@ -1159,7 +1174,9 @@ def generate_flow_storyboard(
             slot_index = idx + 1
 
         title_vi = str(raw_row.get("title_vi") or f"Cảnh {slot_index}").strip()[:100]
-        vo = str(raw_row.get("voiceover_vi") or "").strip()[:1000]
+        raw_stage_lines = raw_row.get("stage_lines")
+        has_multi_stage_lines = isinstance(raw_stage_lines, list) and len(raw_stage_lines) > 0
+        vo = str(raw_row.get("voiceover_vi") or "").strip()[:4000]
         flow_mode = str(
             raw_row.get("flow_mode") or ("ingredients" if slot_index == 1 else "frame_relay")
         ).strip().lower()
@@ -1171,7 +1188,19 @@ def generate_flow_storyboard(
         if slug_hint and continuity._SAFE_ID_RE.match(slug_hint) and slug_hint.lower().endswith(".mp4"):
             slug_filename = slug_hint[:64]
 
-        if vo:
+        if is_puppet_mode and has_multi_stage_lines:
+            # Multi-speaker 2D scenes synthesize & mix per-character voices when rendering the slot.
+            slot_voice, slot_rate = use_voice, use_rate
+            est_sec = max(
+                2.5,
+                sum(
+                    max(1.2, len(str(ln.get("text") or "").split()) * 0.42) + 0.18
+                    for ln in (raw_stage_lines or [])
+                    if isinstance(ln, dict) and str(ln.get("text") or "").strip()
+                ),
+            )
+            audio_file, beat_dur = "", round(est_sec, 2)
+        elif vo:
             slot_voice, slot_rate = (
                 ("", use_rate)
                 if silent_mode
@@ -1222,15 +1251,17 @@ def generate_flow_storyboard(
 
         raw_rec = raw_row.get("recommended_flow_seconds")
         try:
-            rec_sec = max(5, min(16, int(raw_rec))) if raw_rec is not None else None
+            rec_sec = max(5, min(180, int(raw_rec))) if raw_rec is not None else None
         except (TypeError, ValueError):
             rec_sec = None
         if rec_sec is None:
-            if not vo and speed_hint is not None and speed_hint >= 1.4:
+            if is_puppet_mode:
+                rec_sec = max(5, min(180, int(round(beat_dur))))
+            elif not vo and speed_hint is not None and speed_hint >= 1.4:
                 rec_sec = 8
             else:
                 rec_sec = 5 if beat_dur <= 4.6 else 8
-        extend_needed = beat_dur > 7.8
+        extend_needed = False if is_puppet_mode else (beat_dur > 7.8)
 
         prev_x, prev_y = existing_pos_by_idx.get(slot_index, (None, None))
         slot_obj = timeline_store._normalize_flow_slot(
@@ -1257,6 +1288,7 @@ def generate_flow_storyboard(
                 "target_speed": raw_row.get("target_speed"),
                 "target_playback_sec": raw_row.get("target_playback_sec"),
                 "extend_needed": extend_needed,
+                "stage_lines": raw_stage_lines,
                 "status": "missing",
                 "node_x": raw_row.get("node_x", prev_x),
                 "node_y": raw_row.get("node_y", prev_y),
@@ -1265,7 +1297,7 @@ def generate_flow_storyboard(
         )
         built_slots.append(slot_obj)
 
-        if vo:
+        if vo and audio_file:
             a1_id = f"a1_s{slot_index:02d}_{uuid.uuid4().hex[:6]}"
             new_a1.append(
                 {
@@ -1589,10 +1621,33 @@ def _sync_flow_inbox_locked(
     slot_audio: dict[int, tuple[str, float, dict[str, Any]]] = {}
     can_synth = bool(auto_synthesize_tts)
     for slot in updated_slots:
+        sidx = int(slot["slot_index"])
         vo = str(slot.get("voiceover_vi") or "").strip()
+        stage_vo_file = str(slot.get("stage_vo_file") or "").strip()
+        stage_vo_path = (media_dir / stage_vo_file) if stage_vo_file else None
+        if stage_vo_path is not None and stage_vo_path.is_file():
+            probed_vo = continuity.probe_media_file(stage_vo_path)
+            stage_dur = round(
+                float(probed_vo.get("duration") or slot.get("tts_duration_sec") or 0.0), 3
+            )
+            existing_a1 = existing_a1_by_slot.get(sidx) or {}
+            slot["tts_duration_sec"] = round(stage_dur, 2)
+            slot_audio[sidx] = (
+                stage_vo_file,
+                max(0.2, stage_dur),
+                {
+                    **existing_a1,
+                    "voice_name": str(existing_a1.get("voice_name") or use_voice),
+                    "voice_rate": float(existing_a1.get("voice_rate") or use_rate),
+                },
+            )
+            continue
+
+        if str(tl.get("flow_generator") or "").strip().lower() == "puppet_2d" and slot.get("stage_lines"):
+            continue
+
         if not vo:
             continue
-        sidx = int(slot["slot_index"])
         existing_a1 = (
             existing_a1_by_slot.get(sidx)
             or existing_a1_by_voice_text.get((str(slot.get("voice_name") or "").strip(), vo))
@@ -1647,7 +1702,10 @@ def _sync_flow_inbox_locked(
     # Build Track V1 preserving full timelapse completion and native ASMR audio when silent.
     new_v1: list[dict[str, Any]] = []
     slot_v1_ids: dict[int, list[str]] = {}
-    has_any_vo = any(str(s.get("voiceover_vi") or "").strip() for s in updated_slots)
+    has_any_vo = any(
+        str(s.get("voiceover_vi") or "").strip() or str(s.get("stage_vo_file") or "").strip()
+        for s in updated_slots
+    )
     if clip_audio_volume is None:
         clip_vol = 0.0 if has_any_vo else 1.0
     else:
@@ -1844,16 +1902,37 @@ def _sync_flow_inbox_locked(
                 "linked_v1_id": linked_v1_id,
             }
         )
-        aligned_t1.append(
-            {
-                "id": f"t1_s{sidx:02d}_{uuid.uuid4().hex[:6]}",
-                "text": vo,
-                "start_sec": round(start_sec, 3),
-                "end_sec": round(start_sec + beat_dur, 3),
-                "linked_a1_id": a1_id,
-                "linked_v1_id": linked_v1_id,
-            }
-        )
+        line_timings = slot.get("line_timings") or []
+        if slot.get("stage_vo_file") and isinstance(line_timings, list) and line_timings:
+            for lt_idx, lt in enumerate(line_timings):
+                if not isinstance(lt, dict) or not str(lt.get("text") or "").strip():
+                    continue
+                lt_start = round(start_sec + float(lt.get("start_offset") or 0.0), 3)
+                lt_end = round(
+                    max(lt_start + 0.15, start_sec + float(lt.get("end_offset") or beat_dur)),
+                    3,
+                )
+                aligned_t1.append(
+                    {
+                        "id": f"t1_s{sidx:02d}_{lt_idx + 1}_{uuid.uuid4().hex[:5]}",
+                        "text": str(lt["text"]).strip()[:500],
+                        "start_sec": lt_start,
+                        "end_sec": lt_end,
+                        "linked_a1_id": a1_id,
+                        "linked_v1_id": linked_v1_id,
+                    }
+                )
+        else:
+            aligned_t1.append(
+                {
+                    "id": f"t1_s{sidx:02d}_{uuid.uuid4().hex[:6]}",
+                    "text": vo,
+                    "start_sec": round(start_sec, 3),
+                    "end_sec": round(start_sec + beat_dur, 3),
+                    "linked_a1_id": a1_id,
+                    "linked_v1_id": linked_v1_id,
+                }
+            )
         a1_cursor = round(start_sec + beat_dur, 3)
 
     bgm_clip: dict[str, Any] | None = None

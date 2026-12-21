@@ -46,14 +46,14 @@ class TimelineCreateRequest(BaseModel):
     name: str = Field(default="", max_length=80)
     aspect: str = Field(default="", max_length=16)
     resolution: str = Field(default="", max_length=16)
-    target_duration_sec: int | None = Field(default=None, ge=10, le=600)
+    target_duration_sec: int | None = Field(default=None, ge=10, le=3600)
     flash_hook_sec: float | None = Field(default=None, ge=0.0, le=1.5)
     flow_generator: str = Field(default="", max_length=64)
     flow_execution_mode: str = Field(default="", max_length=16)
     flow_ingredient_ids: list[str] | None = Field(default=None, max_length=32)
     strict_continuity: bool = True
     auto_duck_bgm: bool = True
-    script: str = Field(default="", max_length=20000)
+    script: str = Field(default="", max_length=120000)
     ingredient_ids: list[str] = Field(default_factory=list, max_length=32)
     voice_name: str = Field(default="", max_length=128)
     voice_rate: float | None = Field(default=None, ge=0.5, le=2.0)
@@ -72,7 +72,7 @@ class TimelinePatchRequest(BaseModel):
     name: str | None = Field(default=None, max_length=80)
     aspect: str | None = Field(default=None, max_length=16)
     resolution: str | None = Field(default=None, max_length=16)
-    target_duration_sec: int | None = Field(default=None, ge=10, le=600)
+    target_duration_sec: int | None = Field(default=None, ge=10, le=3600)
     flash_hook_sec: float | None = Field(default=None, ge=0.0, le=1.5)
     strict_continuity: bool | None = None
     auto_duck_bgm: bool | None = None
@@ -83,7 +83,7 @@ class TimelinePatchRequest(BaseModel):
     t1_items: list[dict[str, Any]] | None = None
     a1_clips: list[dict[str, Any]] | None = None
     a2_clips: list[dict[str, Any]] | None = None
-    flow_idea: str | None = Field(default=None, max_length=4000)
+    flow_idea: str | None = Field(default=None, max_length=120000)
     flow_voice_name: str | None = Field(default=None, max_length=128)
     flow_generator: str | None = Field(default=None, max_length=64)
     flow_execution_mode: str | None = Field(default=None, max_length=16)
@@ -103,13 +103,14 @@ class FlowGenerateRequest(BaseModel):
 
 
 class FlowStoryboardRequest(BaseModel):
-    idea: str = Field(default="", max_length=4000)
-    scene_count: int = Field(default=6, ge=1, le=20)
+    idea: str = Field(default="", max_length=120000)
+    scene_count: int = Field(default=6, ge=0, le=80)
     voice_name: str = Field(default="", max_length=128)
     voice_rate: float | None = Field(default=None, ge=0.5, le=2.0)
     ingredient_ids: list[str] = Field(default_factory=list, max_length=32)
     slots: list[dict[str, Any]] | None = None
     auto_synthesize_tts: bool = True
+    use_llm: bool = True
 
 
 class FlowSyncRequest(BaseModel):
@@ -360,6 +361,7 @@ def create_flow_storyboard_route(
         ingredient_ids=body.ingredient_ids,
         slots_override=body.slots,
         auto_synthesize_tts=body.auto_synthesize_tts,
+        use_llm=body.use_llm,
     )
 
 

@@ -894,6 +894,8 @@ export interface ProjectTemplate {
   visual_style_prompt: string;
   flow_instructions?: string;
   target_duration_sec?: number;
+  default_video_generator?: FlowGeneratorId;
+  default_execution_mode?: FlowExecutionMode;
   social_defaults?: Partial<ProjectSocialDefaults>;
   default_params: Partial<TaskVideoPayload>;
 }
@@ -901,6 +903,7 @@ export interface ProjectTemplate {
 export type TimelineResolution = "720p" | "1080p" | "4k";
 export type FlowGeneratorId =
   | "manual"
+  | "puppet_2d"
   | "gemini_image"
   | "gemini_veo"
   | "muse2api_image"
@@ -910,6 +913,74 @@ export type FlowGeneratorId =
   | "metaso_minimax"
   | "pexels"
   | (string & {});
+
+export type PuppetBodyPreset =
+  | "suit_male"
+  | "dress_female"
+  | "casual_male"
+  | "office_female"
+  | "matriarch"
+  | "guard_doctor"
+  | "full_sprite";
+
+export interface PuppetRigConfig {
+  body_preset: PuppetBodyPreset;
+  facing: "right" | "left";
+  head_scale?: number;
+}
+
+export type StageEmotion = "neutral" | "angry" | "smirk" | "cry" | "shock" | "happy" | "kneel";
+export type StageAction =
+  | "idle"
+  | "enter_left"
+  | "enter_right"
+  | "exit_left"
+  | "exit_right"
+  | "step_forward"
+  | "step_back"
+  | "jump_angry"
+  | "tremble"
+  | "slap_strike"
+  | "fall_knees"
+  | "point";
+export type StageVfx =
+  | "none"
+  | "anger_vein"
+  | "sweat_drop"
+  | "shock_lines"
+  | "slap_mark"
+  | "dark_gloom"
+  | "question_marks";
+export type StageSfx =
+  | "none"
+  | "slap"
+  | "table_slam"
+  | "glass_shatter"
+  | "boom_sting"
+  | "thunder"
+  | "phone_ring"
+  | "crowd_gasp"
+  | "footsteps";
+export type StageCamera = "wide" | "focus_speaker" | "close_reaction" | "impact_shake";
+
+export interface StageLine {
+  speaker: string;
+  side?: "left" | "center" | "right";
+  emotion: StageEmotion;
+  action: StageAction;
+  vfx: StageVfx;
+  sfx: StageSfx;
+  camera: StageCamera;
+  text: string;
+  pause_after?: number;
+}
+
+export interface StageLineTiming {
+  speaker: string;
+  text: string;
+  start_offset: number;
+  end_offset: number;
+}
 export type FlowExecutionMode = "parallel" | "chained";
 
 export interface CostRunEntry {
@@ -1048,6 +1119,7 @@ export interface StudioIngredient {
   bgm_file: string;
   bgm_volume: number | null;
   local_material_files: string[];
+  puppet_rig?: PuppetRigConfig;
   reference_assets: IngredientAsset[];
   quality_warnings: string[];
   created_at: number;
@@ -1195,6 +1267,7 @@ export const createIngredient = (payload: {
   bgm_file?: string;
   bgm_volume?: number | null;
   local_material_files?: string[];
+  puppet_rig?: PuppetRigConfig;
 }) =>
   apiRequest<{ ingredient: StudioIngredient }>("/api/studio/ingredients", {
     method: "POST",
@@ -1216,6 +1289,7 @@ export const patchIngredient = (
     bgm_file: string;
     bgm_volume: number | null;
     local_material_files: string[];
+    puppet_rig: PuppetRigConfig;
   }>,
 ) =>
   apiRequest<{ ingredient: StudioIngredient }>(
@@ -1276,6 +1350,7 @@ export const transformIngredientAsset = (
   assetId: string,
   payload: {
     crop_aspect?: "" | "9:16" | "16:9" | "1:1";
+    remove_bg?: "" | "auto" | "white" | "green";
     flip_horizontal?: boolean;
     resize_max?: number;
     brightness?: number;
@@ -1383,6 +1458,9 @@ export interface TimelineFlowSlot {
   target_speed?: number | null;
   target_playback_sec?: number | null;
   extend_needed: boolean;
+  stage_lines?: StageLine[];
+  stage_vo_file?: string;
+  line_timings?: StageLineTiming[];
   status: FlowSlotStatus;
   status_note: string;
   matched_files: string[];
@@ -1719,6 +1797,27 @@ export const patchTimeline = (
 
 export const fetchFlowGenerators = () =>
   apiRequest<{ generators: FlowGeneratorInfo[] }>("/api/studio/timelines/flow/generators");
+
+export const upsertFlowStoryboard = (
+  timelineId: string,
+  payload: {
+    idea: string;
+    scene_count?: number;
+    voice_name?: string;
+    voice_rate?: number;
+    ingredient_ids?: string[];
+    slots?: Array<Record<string, unknown>>;
+    auto_synthesize_tts?: boolean;
+    use_llm?: boolean;
+  },
+) =>
+  apiRequest<FlowSyncResponse>(
+    `/api/studio/timelines/${encodeURIComponent(timelineId)}/flow/storyboard`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 
 export const startFlowGeneration = (
   timelineId: string,

@@ -45,9 +45,10 @@ def test_projects_crud_templates_and_last_project_guard(studio_env: tuple[TestCl
     body = listed.json()
     assert body["active_project_id"] == "default"
     assert len(body["projects"]) == 1
-    assert len(body["templates"]) == 5
+    assert len(body["templates"]) == 6
     tpl_ids = {t["template_id"] for t in body["templates"]}
     assert "shopee_ai_kol" in tpl_ids
+    assert "puppet_2d" in tpl_ids
 
     cant_delete = client.delete("/api/studio/projects/default", headers=HEADERS)
     assert cant_delete.status_code == 400

@@ -22,9 +22,9 @@ class ProjectCreateRequest(BaseModel):
     visual_style_prompt: str | None = Field(default=None, max_length=1000)
     flow_instructions: str | None = Field(default=None, max_length=4000)
     default_params: dict[str, Any] | None = None
-    target_duration_sec: int | None = Field(default=None, ge=10, le=600)
+    target_duration_sec: int | None = Field(default=None, ge=10, le=3600)
     resolution: str = Field(default="1080p", max_length=16)
-    default_video_generator: str = Field(default="manual", max_length=64)
+    default_video_generator: str = Field(default="", max_length=64)
     default_execution_mode: str = Field(default="", max_length=16)
     pinned_ingredient_ids: list[str] | None = None
     social_defaults: dict[str, Any] | None = None
@@ -42,7 +42,7 @@ class ProjectUpdateRequest(BaseModel):
     visual_style_prompt: str | None = Field(default=None, max_length=1000)
     flow_instructions: str | None = Field(default=None, max_length=4000)
     default_params: dict[str, Any] | None = None
-    target_duration_sec: int | None = Field(default=None, ge=10, le=600)
+    target_duration_sec: int | None = Field(default=None, ge=10, le=3600)
     resolution: str | None = Field(default=None, max_length=16)
     default_video_generator: str | None = Field(default=None, max_length=64)
     default_execution_mode: str | None = Field(default=None, max_length=16)
@@ -72,6 +72,7 @@ class IngredientCreateRequest(BaseModel):
     bgm_file: str = Field(default="", max_length=256)
     bgm_volume: float | None = Field(default=None, ge=0.0, le=1.0)
     local_material_files: list[str] = Field(default_factory=list, max_length=24)
+    puppet_rig: dict[str, Any] | None = None
 
 
 class IngredientUpdateRequest(BaseModel):
@@ -87,6 +88,7 @@ class IngredientUpdateRequest(BaseModel):
     bgm_file: str | None = Field(default=None, max_length=256)
     bgm_volume: float | None = Field(default=None, ge=0.0, le=1.0)
     local_material_files: list[str] | None = None
+    puppet_rig: dict[str, Any] | None = None
 
 
 class PromoteMaterialRequest(BaseModel):
@@ -114,6 +116,7 @@ class IngredientAssetPatchRequest(BaseModel):
 
 class IngredientAssetTransformRequest(BaseModel):
     crop_aspect: str = Field(default="", max_length=16)
+    remove_bg: str = Field(default="", max_length=16)
     flip_horizontal: bool = False
     resize_max: int | None = Field(default=None, ge=256, le=4096)
     brightness: float = Field(default=1.0, ge=0.5, le=1.8)
