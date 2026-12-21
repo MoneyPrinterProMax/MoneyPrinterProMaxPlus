@@ -36,7 +36,15 @@ _SERVER_TAKE_RE = re.compile(
     re.IGNORECASE,
 )
 _BACKFILL_PAID_GENERATORS = frozenset(
-    {"gemini_veo", "gemini_image", "wavespeed", "volcengine_seedance", "metaso_minimax"}
+    {
+        "gemini_veo",
+        "gemini_image",
+        "muse2api_image",
+        "muse2api_video",
+        "wavespeed",
+        "volcengine_seedance",
+        "metaso_minimax",
+    }
 )
 
 
@@ -229,6 +237,23 @@ def compute_custom_provider_cost(
         "duration_sec": round(clean_dur, 2),
         "cost_usd": round(cost_usd, 6),
         "pricing_source": pricing_source,
+    }
+
+
+def compute_muse2api_cost(
+    media_kind: str, model_id: str, duration_sec: float = 0.0
+) -> dict[str, Any]:
+    """Record zero USD spend for muse.ai web-session quota runs."""
+    return {
+        "media_kind": "image" if media_kind == "image" else "video",
+        "model_id": str(model_id or ("muse-image" if media_kind == "image" else "muse-video"))[:120],
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "video_tokens": 0,
+        "thought_tokens": 0,
+        "duration_sec": 0.0 if media_kind == "image" else round(max(0.0, float(duration_sec or 0.0)), 2),
+        "cost_usd": 0.0,
+        "pricing_source": "module_quota",
     }
 
 
@@ -769,8 +794,14 @@ def _compute_backfill_cost_meta(
         if ext not in image_extensions:
             return None
         return compute_gemini_image_cost(None, gemini_image_model)
+    if gen_tag == "muse2api_image":
+        if ext not in image_extensions:
+            return None
+        return compute_muse2api_cost("image", "muse-image")
     if ext in image_extensions:
         return None
+    if gen_tag == "muse2api_video":
+        return compute_muse2api_cost("video", "muse-video", duration_sec)
     if gen_tag == "gemini_veo":
         if "omni" in gemini_video_model.lower():
             return compute_gemini_omni_cost(None, gemini_video_model, duration_sec, resolution)
@@ -911,7 +942,7 @@ def backfill_historical_costs(*, force: bool = False) -> dict[str, Any]:
                 )
                 duration_sec = (
                     0.0
-                    if gen_tag == "gemini_image" or ext in continuity.IMAGE_EXTENSIONS
+                    if gen_tag in {"gemini_image", "muse2api_image"} or ext in continuity.IMAGE_EXTENSIONS
                     else _resolve_backfill_duration(
                         fname=fname,
                         local_path=local_path,

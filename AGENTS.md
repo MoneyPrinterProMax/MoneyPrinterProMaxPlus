@@ -20,6 +20,8 @@ Desktop + Web studio (Tauri v2 thin-client + React 19 + standalone FastAPI backe
 - `23261`: `studio/web` Vite dev server (proxies `/api`, `/tasks`, `/ping`, `/mcp` to `23262`)
 - `23262`: `studio/backend` FastAPI server + Streamable HTTP `/mcp` (local `127.0.0.1:23262`; Tailnet via `tailscale serve`)
 - `23263`: Optional `whisper-server.exe` (Vulkan) local HTTP endpoint (`127.0.0.1:23263`)
+- `23264`: Optional `muse2api` module loopback HTTP endpoint (`127.0.0.1:23264`)
+- `23265`: Optional `muse2api` headless Chromium CDP port (`127.0.0.1:23265`)
 
 ## Commands
 
@@ -44,6 +46,7 @@ Desktop + Web studio (Tauri v2 thin-client + React 19 + standalone FastAPI backe
 
 - `app/`, `webui/`, `desktop/`, `resource/`: untouched upstream core
 - `studio/backend/`: Standalone FastAPI server (`/api/studio/*`, `/mcp`, and `app.asgi.get_application()`)
+- `studio/backend/modules/`: Toggleable extension module supervisors (`muse2api`)
 - `studio/mcp/`: Pure-stdlib MCP server core + `stdio` bridge for local AI agents
 - `studio/web/`: React 19 + Vite + Tailwind v4 UI
 - `studio/src-tauri/`: Tauri v2 thin-client desktop host

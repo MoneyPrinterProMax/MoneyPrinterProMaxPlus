@@ -1,0 +1,562 @@
+"""Tests for muse2api toggleable module, 24h update alerts, security boundaries, and Flow/LLM execution."""
+
+from __future__ import annotations
+
+import base64
+import copy
+import io
+import json
+import threading
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.config import config
+from studio.backend import db, flow_generator, provider_registry, security, web_push
+from studio.backend.errors import StudioHttpError
+from studio.backend.log_buffer import log_buffer
+from studio.backend.modules import muse2api_manager
+from studio.backend.routers.catalogs import clear_catalog_cache
+from studio.backend.server import create_studio_app
+
+_ADMIN_USER = "owner"
+_ADMIN_PASS = "StrongOwnerPass!234"
+_COMMIT_A = "a" * 40
+_COMMIT_B = "b" * 40
+
+
+def _png_bytes(color: tuple[int, int, int] = (40, 120, 200)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_zip(files: dict[str, bytes], *, symlink_name: str = "") -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel, content in files.items():
+            zf.writestr(rel, content)
+        if symlink_name:
+            zi = zipfile.ZipInfo(symlink_name)
+            zi.create_system = 3
+            zi.external_attr = (0o120777 << 16)
+            zf.writestr(zi, b"/etc/passwd")
+    return buf.getvalue()
+
+
+@pytest.fixture()
+def module_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    tmp_config = tmp_path / "config.toml"
+    tmp_config.write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("MPT_HOME", str(tmp_path))
+    monkeypatch.setenv("STUDIO_DB_PATH", str(tmp_path / "studio.db"))
+    monkeypatch.setenv("STUDIO_ROLE", "gateway")
+    monkeypatch.setenv("STUDIO_REQUIRE_AUTH", "1")
+    monkeypatch.setenv("STUDIO_MFA_JWT_SECRET", "jwt-secret-key-32-bytes-minimum-abcdef")
+    monkeypatch.setenv("STUDIO_MASTER_KEY", "master-key-32-bytes-minimum-abcdef123")
+    monkeypatch.setenv("STUDIO_ADMIN_USERNAME", _ADMIN_USER)
+    monkeypatch.setenv("STUDIO_ADMIN_PASSWORD", _ADMIN_PASS)
+    monkeypatch.setenv("STUDIO_ENFORCE_2FA", "0")
+    monkeypatch.delenv("STUDIO_ENV", raising=False)
+
+    monkeypatch.setattr(config, "root_dir", str(tmp_path))
+    monkeypatch.setattr(config, "config_file", str(tmp_config))
+
+    saved_sections = {
+        name: dict(getattr(config, name))
+        for name in ("app", "azure", "elevenlabs", "whisper", "proxy", "diagnostics")
+    }
+    saved_cfg = copy.deepcopy(config._cfg)
+
+    muse2api_manager._reset_for_tests()
+    db.reset_db_cache()
+    clear_catalog_cache()
+    log_buffer.clear()
+
+    app = create_studio_app()
+    try:
+        with TestClient(app) as client:
+            login = client.post(
+                "/api/studio/auth/login",
+                json={"username": _ADMIN_USER, "password": _ADMIN_PASS},
+            )
+            assert login.status_code == 200
+            yield client, tmp_path
+    finally:
+        muse2api_manager._reset_for_tests()
+        for name, data in saved_sections.items():
+            sec = getattr(config, name)
+            sec.clear()
+            sec.update(data)
+        config._cfg.clear()
+        config._cfg.update(saved_cfg)
+        db.reset_db_cache()
+        clear_catalog_cache()
+        log_buffer.clear()
+
+
+def test_default_enabled_secret_isolation_and_cookie_storage(module_env: tuple[TestClient, Path]):
+    client, tmp_path = module_env
+
+    boot = client.get("/api/studio/bootstrap").json()
+    m_boot = boot["modules"]["muse2api"]
+    assert m_boot["enabled"] is True
+    assert m_boot["update_available"] is False
+
+    status = client.get("/api/studio/modules/muse2api/status").json()
+    assert status["enabled"] is True
+    assert status["check_interval_hours"] == 24
+    raw_json = json.dumps(status)
+    stored = db.kv_get("modules", "muse2api") or {}
+    api_key = security.decrypt_secret(stored["api_key_enc"])
+    admin_key = security.decrypt_secret(stored["admin_key_enc"])
+    assert api_key not in raw_json
+    assert admin_key not in raw_json
+
+    # Add cookie using EditThisCookie JSON list format; confirm file stays outside storage/studio.
+    cookie_json = json.dumps(
+        [
+            {"name": "hatch_sess", "value": "secret-session-token-xyz", "expirationDate": 1999999999},
+            {"name": "hatch_native_auth_device", "value": "dev-token-abc", "expirationDate": 1999999998},
+        ]
+    )
+    added = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "main-acc", "cookies": cookie_json},
+    )
+    assert added.status_code == 200
+    acc = added.json()["account"]
+    assert acc["label"] == "main-acc"
+    assert acc["has_required_cookies"] is True
+    assert acc["earliest_expiry"] == 1999999998
+    assert "secret-session-token-xyz" not in json.dumps(added.json())
+
+    # Cookie header string without all required keys flags missing_cookies clearly.
+    partial = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "partial", "cookies": "hatch_sess=only_one"},
+    )
+    assert partial.status_code == 200
+    assert partial.json()["account"]["has_required_cookies"] is False
+    assert partial.json()["account"]["missing_cookies"] == ["hatch_native_auth_device"]
+
+    accounts_path = tmp_path / "storage" / "modules" / "muse2api" / "data" / "accounts.json"
+    assert accounts_path.is_file()
+    assert not (tmp_path / "storage" / "studio" / "modules").exists()
+
+    # Delete account.
+    removed = client.delete(f"/api/studio/modules/muse2api/accounts/{acc['id']}")
+    assert removed.status_code == 200
+    assert len(client.get("/api/studio/modules/muse2api/status").json()["accounts"]) == 1
+
+
+def test_24h_update_check_zip_slip_guard_and_rollback(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    client, tmp_path = module_env
+    push_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        web_push,
+        "notify_action_event_async",
+        lambda category, *, title, body="", **_kw: push_calls.append((category, title)),
+    )
+
+    # 1. GitHub 200 OK sets update_available=True and sends one notification for this commit.
+    class _FakeResp:
+        def __init__(self, code: int, payload: Any = None, headers: dict[str, str] | None = None):
+            self.status_code = code
+            self._payload = payload
+            self.headers = headers or {}
+
+        def json(self) -> Any:
+            return self._payload
+
+    calls: list[dict[str, str]] = []
+
+    class _FakeHttpClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _FakeHttpClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def get(self, url: str, headers: dict[str, str] | None = None) -> _FakeResp:
+            calls.append({"url": url, **(headers or {})})
+            if "/tags" in url:
+                return _FakeResp(200, [{"name": "v0.7.0"}])
+            if headers and headers.get("If-None-Match") == '"etag-b"':
+                return _FakeResp(304)
+            return _FakeResp(
+                200,
+                {
+                    "sha": _COMMIT_B,
+                    "commit": {
+                        "message": "fix: adapt muse.ai attachment selector\nmore details",
+                        "committer": {"date": "2026-12-22T01:00:00Z"},
+                    },
+                },
+                headers={"etag": '"etag-b"'},
+            )
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _FakeHttpClient)
+    st = muse2api_manager.check_upstream_update(force=True)
+    assert st["update_available"] is True
+    assert st["latest_commit"] == _COMMIT_B
+    assert st["latest_tag"] == "v0.7.0"
+    assert len(push_calls) == 1
+    assert push_calls[0][0] == "module_update"
+
+    # Non-forced check inside 24h returns immediately without HTTP call.
+    prev_call_count = len(calls)
+    muse2api_manager.check_upstream_update(force=False)
+    assert len(calls) == prev_call_count
+
+    # Simulate 24h elapsed -> sends If-None-Match and receives 304 without duplicate notification.
+    muse2api_manager._save_state_updates({"last_checked_at": 1.0})
+    st_304 = muse2api_manager.check_upstream_update(force=False)
+    assert st_304["update_available"] is True
+    assert any(c.get("If-None-Match") == '"etag-b"' for c in calls)
+    assert len(push_calls) == 1
+
+    # Network exception degrades cleanly without crashing.
+    class _BrokenClient(_FakeHttpClient):
+        def get(self, url: str, headers: dict[str, str] | None = None) -> _FakeResp:
+            raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _BrokenClient)
+    st_err = muse2api_manager.check_upstream_update(force=True)
+    assert "offline" in st_err["last_check_error"]
+
+    # 2. Zip-Slip and symlink rejection.
+    traversal_zip = _make_zip({"../evil.py": b"print(1)"})
+    with pytest.raises(StudioHttpError) as exc_zip:
+        muse2api_manager._safe_extract_github_zip(traversal_zip, tmp_path / "ext_bad1")
+    assert exc_zip.value.code == "INVALID_ARCHIVE"
+
+    symlink_zip = _make_zip({"root/src/muse2api/app.py": b""}, symlink_name="root/link")
+    with pytest.raises(StudioHttpError) as exc_sym:
+        muse2api_manager._safe_extract_github_zip(symlink_zip, tmp_path / "ext_bad2")
+    assert exc_sym.value.code == "INVALID_ARCHIVE"
+
+    # 3. Valid update + auto-rollback when new version fails startup /healthz + manual rollback.
+    monkeypatch.setattr(muse2api_manager, "_DRIVER_OVERRIDE", "mock")
+    monkeypatch.setattr(muse2api_manager, "_verify_commit_on_upstream", lambda sha: sha)
+    zip_a = _make_zip(
+        {
+            f"muse2api-{_COMMIT_A}/src/muse2api/__init__.py": b'__version__ = "0.6.0"\n',
+            f"muse2api-{_COMMIT_A}/src/muse2api/app.py": b"def create_app(): pass\n",
+        }
+    )
+    zip_b = _make_zip(
+        {
+            f"muse2api-{_COMMIT_B}/src/muse2api/__init__.py": b'__version__ = "0.7.0"\n',
+            f"muse2api-{_COMMIT_B}/src/muse2api/app.py": b"def create_app(): pass\n",
+        }
+    )
+    current_zip = {"data": zip_a}
+    monkeypatch.setattr(muse2api_manager, "_download_github_zipball", lambda _sha: current_zip["data"])
+    monkeypatch.setattr(muse2api_manager, "start_subprocess", lambda **_kw: True)
+
+    installed_a = muse2api_manager.install_or_update_source(_COMMIT_A)
+    assert installed_a["installed_commit"] == _COMMIT_A
+    assert installed_a["installed_version"] == "0.6.0"
+
+    # Now update to broken commit B where startup fails -> automatic rollback to commit A.
+    current_zip["data"] = zip_b
+    attempts = {"count": 0}
+
+    def _fail_first_start(**_kw: Any) -> bool:
+        attempts["count"] += 1
+        return attempts["count"] > 1
+
+    monkeypatch.setattr(muse2api_manager, "start_subprocess", _fail_first_start)
+    with pytest.raises(StudioHttpError) as exc_rb:
+        muse2api_manager.install_or_update_source(_COMMIT_B)
+    assert exc_rb.value.code == "MODULE_UPDATE_ROLLED_BACK"
+    assert muse2api_manager.get_module_status()["installed_commit"] == _COMMIT_A
+
+    # Healthy update to B followed by manual rollback to A.
+    monkeypatch.setattr(muse2api_manager, "start_subprocess", lambda **_kw: True)
+    installed_b = muse2api_manager.install_or_update_source(_COMMIT_B)
+    assert installed_b["installed_commit"] == _COMMIT_B
+    assert installed_b["has_previous_version"] is True
+
+    rolled = muse2api_manager.rollback_source()
+    assert rolled["installed_commit"] == _COMMIT_A
+    assert rolled["installed_version"] == "0.6.0"
+
+
+def test_security_boundaries_and_mcp_module_control(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    client, _ = module_env
+    mcp_tok = client.post("/api/studio/auth/tokens", json={"name": "Agent", "kind": "mcp"}).json()["raw_token"]
+    wrk_tok = client.post("/api/studio/auth/tokens", json={"name": "Worker", "kind": "worker"}).json()["raw_token"]
+
+    # Add an account while logged in as human owner.
+    acc_res = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "owner-acc", "cookies": {"hatch_sess": "v1", "hatch_native_auth_device": "v2"}},
+    )
+    acc_id = acc_res.json()["account"]["id"]
+    client.post("/api/studio/auth/logout")
+
+    # Worker token must be rejected on all module endpoints.
+    assert (
+        client.get(
+            "/api/studio/modules/muse2api/status",
+            headers={"Authorization": f"Bearer {wrk_tok}"},
+        ).status_code
+        == 403
+    )
+
+    # MCP token MUST be blocked on raw cookie add & delete.
+    mcp_headers = {"Authorization": f"Bearer {mcp_tok}"}
+    assert (
+        client.post(
+            "/api/studio/modules/muse2api/accounts",
+            headers=mcp_headers,
+            json={"label": "x", "cookies": {"hatch_sess": "z"}},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(
+            f"/api/studio/modules/muse2api/accounts/{acc_id}",
+            headers=mcp_headers,
+        ).status_code
+        == 403
+    )
+
+    # MCP agent CAN inspect status, toggle enable/disable, check update, update, and rollback via /mcp.
+    monkeypatch.setattr(
+        muse2api_manager,
+        "check_upstream_update",
+        lambda force=False: muse2api_manager._save_state_updates(
+            {"latest_commit": _COMMIT_B, "update_available": True}
+        )
+        and muse2api_manager.get_module_status(),
+    )
+    init = client.post(
+        "/mcp",
+        headers=mcp_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test"}},
+        },
+    )
+    assert init.status_code == 200
+    mcp_sid = init.headers["Mcp-Session-Id"]
+    rpc_headers = {**mcp_headers, "Mcp-Session-Id": mcp_sid}
+
+    check_res = client.post(
+        "/mcp",
+        headers=rpc_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "studio_manage_module", "arguments": {"action": "check_update"}},
+        },
+    )
+    assert check_res.status_code == 200
+    check_result = check_res.json()["result"]
+    assert check_result["isError"] is False
+    structured = json.loads(check_result["content"][0]["text"])
+    assert structured["update_available"] is True
+
+    status_res = client.post(
+        "/mcp",
+        headers=rpc_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "studio_get_status", "arguments": {}},
+        },
+    )
+    assert status_res.status_code == 200
+    status_result = json.loads(status_res.json()["result"]["content"][0]["text"])
+    assert status_result["modules"]["muse2api"]["update_available"] is True
+
+    dis_res = client.post(
+        "/mcp",
+        headers=rpc_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "studio_manage_module", "arguments": {"action": "disable"}},
+        },
+    )
+    assert dis_res.status_code == 200
+    assert json.loads(dis_res.json()["result"]["content"][0]["text"])["enabled"] is False
+
+
+def test_flow_image_hybrid_video_llm_and_zero_quota_cost(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    client, _ = module_env
+    # Mark source installed + test mock readiness.
+    cur = muse2api_manager._current_dir()
+    (cur / "src" / "muse2api").mkdir(parents=True, exist_ok=True)
+    (cur / "src" / "muse2api" / "app.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(muse2api_manager, "_DRIVER_OVERRIDE", "mock")
+    monkeypatch.setattr(muse2api_manager, "ensure_running_for_request", lambda: muse2api_manager._load_state())
+    clear_catalog_cache()
+
+    # LLM catalog includes muse2api when ready and test-llm routes through muse2api.
+    cats = client.get("/api/studio/catalogs").json()
+    assert any(p["provider_id"] == "muse2api" for p in cats["llm_providers"])
+
+    png_b64 = base64.b64encode(_png_bytes((15, 90, 180))).decode("ascii")
+    submitted_payloads: list[dict[str, Any]] = []
+    poll_counts = {"video": 0}
+    fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 128
+
+    class _LoopbackMockClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _LoopbackMockClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: Any):
+            body = kwargs.get("json") or {}
+            submitted_payloads.append({"url": url, "json": body})
+            if url.endswith("/v1/chat/completions"):
+                return httpx.Response(
+                    200,
+                    json={"choices": [{"message": {"content": "OK"}}]},
+                )
+            if url.endswith("/v1/images/generations"):
+                return httpx.Response(200, json={"id": "img_t1", "status": "queued"})
+            if url.endswith("/v1/videos"):
+                return httpx.Response(200, json={"id": "vid_t1", "status": "queued"})
+            return httpx.Response(200, json={"cancelled": True})
+
+        def get(self, url: str, **kwargs: Any):
+            if url.endswith("/v1/images/generations/img_t1"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "img_t1",
+                        "status": "succeeded",
+                        "result": {"data": [{"url": "http://127.0.0.1:23264/v1/media/img_1122334455667788.png"}]},
+                    },
+                )
+            if url.endswith("/v1/media/img_1122334455667788.png"):
+                return httpx.Response(200, content=base64.b64decode(png_b64))
+            if url.endswith("/v1/videos/vid_t1"):
+                poll_counts["video"] += 1
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "vid_t1",
+                        "status": "succeeded",
+                        "result": {"url": "http://127.0.0.1:23264/v1/media/vid_8877665544332211.mp4"},
+                    },
+                )
+            if url.endswith("/v1/media/vid_8877665544332211.mp4"):
+                return httpx.Response(200, content=fake_mp4)
+            return httpx.Response(404)
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _LoopbackMockClient)
+    monkeypatch.setattr(provider_registry.config.app, "llm_provider", "muse2api", raising=False)
+    monkeypatch.setitem(config.app, "llm_provider", "muse2api")
+    probe = client.post("/api/studio/settings/test-llm")
+    assert probe.status_code == 200
+    assert probe.json()["ok"] is True
+
+    # Create timeline then populate flow_slots via PATCH.
+    tl = client.post(
+        "/api/studio/timelines",
+        json={"name": "Muse Demo"},
+    ).json()["timeline"]
+    tid = tl["id"]
+    patch_tl = client.patch(
+        f"/api/studio/timelines/{tid}",
+        json={
+            "flow_slots": [
+                {
+                    "id": "slot_1",
+                    "slot_index": 1,
+                    "title_vi": "Cảnh mở đầu",
+                    "slug_filename": "S01_open.mp4",
+                    "voiceover_vi": "",
+                    "veo_prompt_en": "Stylized courtyard rain shot",
+                }
+            ]
+        },
+    )
+    assert patch_tl.status_code == 200
+
+    # Skip heavy ffprobe/harmonize during unit test by stubbing sync_flow_inbox.
+    monkeypatch.setattr(flow_generator.flow_bridge, "sync_flow_inbox", lambda *_a, **_kw: None)
+
+    gen_img = client.post(
+        f"/api/studio/timelines/{tid}/flow/generate",
+        json={"generator": "muse2api_image", "wait": True, "auto_synthesize_tts": False},
+    )
+    assert gen_img.status_code == 200
+    slot1 = gen_img.json()["timeline"]["flow_slots"][0]
+    assert slot1["selected_file"].endswith("_muse2api_image.png")
+
+    gen_vid = client.post(
+        f"/api/studio/timelines/{tid}/flow/generate",
+        json={
+            "generator": "muse2api_video",
+            "wait": True,
+            "force_regenerate": True,
+            "auto_synthesize_tts": False,
+        },
+    )
+    assert gen_vid.status_code == 200
+    slot1_v = gen_vid.json()["timeline"]["flow_slots"][0]
+    assert slot1_v["selected_file"].endswith("_muse2api_video.mp4")
+
+    # Hybrid I2V: video submission auto-attached the .png panel as image data URL.
+    vid_submit = next(p for p in submitted_payloads if p["url"].endswith("/v1/videos"))
+    assert str(vid_submit["json"].get("image") or "").startswith("data:image/png;base64,")
+
+    summary = gen_vid.json()["timeline"]["cost_summary"]
+    assert summary["run_count"] == 2
+    assert summary["total_cost_usd"] == 0.0
+    assert all(e["pricing_source"] == "module_quota" for e in summary["entries"])
+
+    # Verify cancel_event during video poll cancels upstream task on /admin/tasks/{id}/cancel.
+    cancel_ev = threading.Event()
+
+    class _CancelLoopbackClient(_LoopbackMockClient):
+        def get(self, url: str, **kwargs: Any):
+            if url.endswith("/v1/videos/vid_t1"):
+                cancel_ev.set()
+                return httpx.Response(200, json={"id": "vid_t1", "status": "running"})
+            return super().get(url, **kwargs)
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _CancelLoopbackClient)
+    with pytest.raises(StudioHttpError) as exc_cancel:
+        muse2api_manager.generate_video(
+            prompt="Cancel test",
+            aspect="9:16",
+            duration_sec=5,
+            start_image=None,
+            dest_path=cur / "cancelled.mp4",
+            cancel_event=cancel_ev,
+        )
+    assert exc_cancel.value.code == "GENERATION_CANCELLED"
+    assert any(p["url"].endswith("/admin/tasks/vid_t1/cancel") for p in submitted_payloads)

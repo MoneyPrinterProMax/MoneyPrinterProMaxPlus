@@ -934,6 +934,14 @@ def install_provider_registry() -> None:
             ) -> str:
                 runtime_cfg = app_config if app_config is not None else config.app
                 provider_id = str(runtime_cfg.get("llm_provider") or "").strip().lower()
+                if provider_id == "muse2api":
+                    from studio.backend.modules import muse2api_manager
+
+                    return muse2api_manager.chat_completion(
+                        prompt,
+                        model=str(runtime_cfg.get("muse2api_model_name") or ""),
+                        request_timeout=request_timeout,
+                    )
                 if provider_id.startswith("custom_llm_"):
                     return run_custom_llm(provider_id, prompt, request_timeout=request_timeout)
                 assert _ORIGINAL_LLM_GENERATE is not None

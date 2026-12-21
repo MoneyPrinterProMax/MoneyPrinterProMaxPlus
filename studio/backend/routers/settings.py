@@ -487,6 +487,12 @@ def test_llm_connection() -> dict[str, Any]:
     """Run a fast bounded connection probe against the configured LLM provider."""
     app_snapshot = config.snapshot_config_with_pending(config.app)
     provider_id = str(app_snapshot.get("llm_provider") or "moonshot").lower()
+    if provider_id == "muse2api":
+        from studio.backend.modules import muse2api_manager
+
+        return muse2api_manager.probe_chat_connection(
+            model=str(app_snapshot.get("muse2api_model_name") or ""),
+        )
     if provider_id.startswith("custom_llm_"):
         from studio.backend import provider_registry
 

@@ -570,6 +570,10 @@ export function App() {
       backendError={hasBackendError}
       isRemote={isRemote}
       onOpenConnection={handleOpenConnection}
+      onOpenModuleAlert={() => {
+        setSettingsSection("modules");
+        setActiveTab("settings");
+      }}
       onLogout={
         authStatusQuery.data?.auth_enabled && authStatusQuery.data?.authenticated
           ? () => void handleLogout()

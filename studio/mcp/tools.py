@@ -1103,10 +1103,11 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         "name": "studio_generate_flow_scenes",
         "description": (
             "Generate images (.png panels) or videos (.mp4 clips) for Flow Scene Nodes using a built-in engine "
-            "(gemini_image for character-locked @tag panels, gemini_veo, wavespeed, volcengine_seedance, "
-            "metaso_minimax, pexels) or any enabled custom_video_* provider from studio_list_catalogs(kind='video_sources'), "
-            "either parallel or chained End-Frame Relay. Switching from gemini_image to a video engine auto-uses "
-            "existing .png panels as 0% start frames (Hybrid I2V) and records USD cost_summary / generation_runs."
+            "(gemini_image / muse2api_image for character-locked @tag panels, gemini_veo, muse2api_video, "
+            "wavespeed, volcengine_seedance, metaso_minimax, pexels) or any enabled custom_video_* provider from "
+            "studio_list_catalogs(kind='video_sources'), either parallel or chained End-Frame Relay. Switching "
+            "from an image generator to a video engine auto-uses existing .png panels as 0% start frames (Hybrid I2V) "
+            "and records USD cost_summary / generation_runs."
         ),
         "inputSchema": {
             "type": "object",
@@ -1131,6 +1132,55 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "auto_synthesize_tts": {"type": "boolean", "default": True},
             },
             "required": ["timeline_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+    },
+    {
+        "name": "studio_manage_module",
+        "description": (
+            "Inspect, enable/disable, check upstream GitHub updates, update, rollback, restart, "
+            "or renew session cookies for extension modules (currently 'muse2api'). "
+            "Raw cookie upload/deletion remains restricted to the Web UI with 2FA."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "module_id": {
+                    "type": "string",
+                    "enum": ["muse2api"],
+                    "default": "muse2api",
+                },
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "status",
+                        "enable",
+                        "disable",
+                        "check_update",
+                        "update",
+                        "rollback",
+                        "restart",
+                        "renew_accounts",
+                    ],
+                    "default": "status",
+                },
+                "target_sha": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional 40-char commit SHA on www222fff/muse2api when action='update'.",
+                },
+                "account_id": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional account ID when action='renew_accounts'.",
+                },
+            },
             "additionalProperties": False,
         },
         "annotations": {
@@ -1304,6 +1354,7 @@ async def _handle_get_status(requester: StudioRequester, _args: dict[str, Any]) 
         "remote_mode": bool(bootstrap.get("remote_mode", False)),
         "r2": bootstrap.get("r2") or {},
         "workers": bootstrap.get("workers") or {},
+        "modules": bootstrap.get("modules") or {},
         "ffmpeg_ready": bool(bootstrap.get("ffmpeg_ready", False)),
         "video_codec_configured": bootstrap.get("video_codec_configured", ""),
         "video_codec_effective": bootstrap.get("video_codec_effective", ""),
@@ -2813,6 +2864,45 @@ async def _handle_export_ingredient_asset(
     return {"saved_path": str(dest), "filename": safe_name, "size_bytes": written, **meta}
 
 
+async def _handle_manage_module(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    module_id = str(args.get("module_id") or "muse2api").strip().lower()
+    if module_id != "muse2api":
+        raise McpToolError(f"Unsupported module_id: {module_id}")
+    action = str(args.get("action") or "status").strip().lower()
+    if action == "status":
+        return await requester.request_json("GET", "/api/studio/modules/muse2api/status")
+    if action in {"enable", "disable"}:
+        return await requester.request_json(
+            "PATCH",
+            "/api/studio/modules/muse2api/config",
+            json_body={"enabled": action == "enable"},
+        )
+    if action == "check_update":
+        return await requester.request_json("POST", "/api/studio/modules/muse2api/check-update")
+    if action == "update":
+        target_sha = str(args.get("target_sha") or "").strip()
+        return await requester.request_json(
+            "POST",
+            "/api/studio/modules/muse2api/update",
+            json_body={"target_sha": target_sha},
+        )
+    if action == "rollback":
+        return await requester.request_json("POST", "/api/studio/modules/muse2api/rollback")
+    if action == "restart":
+        return await requester.request_json("POST", "/api/studio/modules/muse2api/restart")
+    if action == "renew_accounts":
+        account_id = str(args.get("account_id") or "").strip()
+        path = (
+            f"/api/studio/modules/muse2api/accounts/{quote(account_id, safe='')}/renew"
+            if account_id
+            else "/api/studio/modules/muse2api/accounts/renew"
+        )
+        return await requester.request_json("POST", path)
+    raise McpToolError(f"Unsupported module action: {action}")
+
+
 async def call_tool(
     name: str,
     arguments: dict[str, Any],
@@ -2890,6 +2980,8 @@ async def call_tool(
         return await _handle_generate_flow_scenes(requester, arguments)
     if name == "studio_generate_thumbnail":
         return await _handle_generate_thumbnail(requester, arguments)
+    if name == "studio_manage_module":
+        return await _handle_manage_module(requester, arguments)
     if name == "studio_upload_local_file":
         return await _handle_upload_local_file(requester, arguments)
     if name == "studio_download_artifact":

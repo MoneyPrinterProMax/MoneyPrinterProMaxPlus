@@ -26,9 +26,11 @@ from studio.backend import (
     timeline_store,
 )
 from studio.backend.errors import StudioHttpError
+from studio.backend.modules import muse2api_manager
 
 _JOBS_LOCK = threading.Lock()
 _ACTIVE_JOBS: dict[str, threading.Event] = {}
+_IMAGE_GENERATORS = frozenset({"gemini_image", "muse2api_image"})
 
 FLOW_GENERATOR_SPECS: tuple[dict[str, Any], ...] = (
     {
@@ -54,6 +56,22 @@ FLOW_GENERATOR_SPECS: tuple[dict[str, Any], ...] = (
         "supports_start_frame": True,
         "settings_section": "llm",
         "hint_vi": "Dùng khóa Gemini API (hỗ trợ gemini-omni-1.2-flash & Veo), nhận khung đầu 0% và cuối 100%",
+    },
+    {
+        "id": "muse2api_image",
+        "label": "muse.ai Image (Module)",
+        "requires_key": True,
+        "supports_start_frame": True,
+        "settings_section": "modules",
+        "hint_vi": "Sinh ảnh khóa nhân vật qua module muse2api",
+    },
+    {
+        "id": "muse2api_video",
+        "label": "muse.ai Video (Module)",
+        "requires_key": True,
+        "supports_start_frame": True,
+        "settings_section": "modules",
+        "hint_vi": "Sinh video từ văn bản hoặc khung đầu qua module muse2api",
     },
     {
         "id": "wavespeed",
@@ -103,6 +121,8 @@ def _is_generator_configured(generator_id: str) -> bool:
         return True
     if gid in {"gemini_veo", "gemini_image"}:
         return bool(str(config.app.get("gemini_api_key") or "").strip())
+    if gid in {"muse2api_image", "muse2api_video"}:
+        return muse2api_manager.is_ready()
     if gid == "wavespeed":
         return _has_list_key("wavespeed_api_keys")
     if gid == "pexels":
@@ -593,26 +613,15 @@ def _run_gemini_omni_interaction(
     return cost_ledger.compute_gemini_omni_cost(interaction, model_id, omni_dur, resolution)
 
 
-def _run_gemini_image(
+def _compile_image_panel_request(
     *,
     tl: dict[str, Any],
     slot: dict[str, Any],
     prompt: str,
     aspect: str,
     start_image: Path | None,
-    dest_path: Path,
-    cancel_event: threading.Event,
-) -> dict[str, Any]:
-    from google import genai
-    from google.genai import types
-
-    if cancel_event.is_set():
-        raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
-
-    api_key = str(config.app.get("gemini_api_key") or "").strip()
-    if not api_key:
-        raise StudioHttpError(400, "Thiếu gemini_api_key để chạy Gemini Image", "GENERATOR_KEY_MISSING")
-
+    max_total_refs: int = 5,
+) -> tuple[str, str, list[Path]]:
     clean_aspect = aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16"
     proj_list = project_store.list_projects_payload().get("projects") or []
     proj = next((p for p in proj_list if p.get("id") == tl.get("project_id")), {})
@@ -620,19 +629,19 @@ def _run_gemini_image(
     flow_inst = str(proj.get("flow_instructions") or "").strip()[:1000]
 
     has_start = bool(start_image and start_image.is_file())
+    max_ing_refs = max(0, max_total_refs - (1 if has_start else 0))
     refs = _resolve_slot_reference_images(
         tl,
         slot,
         exclude_paths=[start_image] if has_start and start_image else (),
-        max_refs=4,
+        max_refs=max_ing_refs,
     )
 
-    contents: list[Any] = []
+    ref_paths: list[Path] = []
     prompt_lines: list[str] = []
     img_idx = 1
     if has_start and start_image is not None:
-        start_mime = mimetypes.guess_type(str(start_image))[0] or "image/png"
-        contents.append(types.Part.from_bytes(data=start_image.read_bytes(), mime_type=start_mime))
+        ref_paths.append(start_image)
         prompt_lines.append(
             f"Image {img_idx} is a scene composition and lighting continuity reference from the previous frame."
         )
@@ -641,9 +650,7 @@ def _run_gemini_image(
     if refs:
         ref_descs: list[str] = []
         for item in refs:
-            ref_path = item["path"]
-            ref_mime = mimetypes.guess_type(str(ref_path))[0] or "image/png"
-            contents.append(types.Part.from_bytes(data=ref_path.read_bytes(), mime_type=ref_mime))
+            ref_paths.append(item["path"])
             desc = f"Image {img_idx} is @{item['tag']}"
             if item.get("name") and item["name"] != item["tag"]:
                 desc += f" ({item['name']})"
@@ -669,7 +676,45 @@ def _run_gemini_image(
         f"Hard rules: full-bleed {clean_aspect} single panel edge-to-edge, zero speech bubbles, zero dialogue boxes, "
         "no text overlay, no captions, no subtitles, no logos, no watermarks."
     )
-    contents.append("\n".join(prompt_lines))
+    return clean_aspect, "\n".join(prompt_lines), ref_paths
+
+
+def _run_gemini_image(
+    *,
+    tl: dict[str, Any],
+    slot: dict[str, Any],
+    prompt: str,
+    aspect: str,
+    start_image: Path | None,
+    dest_path: Path,
+    cancel_event: threading.Event,
+) -> dict[str, Any]:
+    from google import genai
+    from google.genai import types
+
+    if cancel_event.is_set():
+        raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+
+    api_key = str(config.app.get("gemini_api_key") or "").strip()
+    if not api_key:
+        raise StudioHttpError(400, "Thiếu gemini_api_key để chạy Gemini Image", "GENERATOR_KEY_MISSING")
+
+    clean_aspect, compiled_prompt, ref_paths = _compile_image_panel_request(
+        tl=tl,
+        slot=slot,
+        prompt=prompt,
+        aspect=aspect,
+        start_image=start_image,
+        max_total_refs=5,
+    )
+    contents: list[Any] = [
+        types.Part.from_bytes(
+            data=p.read_bytes(),
+            mime_type=mimetypes.guess_type(str(p))[0] or "image/png",
+        )
+        for p in ref_paths
+    ]
+    contents.append(compiled_prompt)
 
     configured_model = str(config.app.get("gemini_image_model") or "").strip()
     candidates = [
@@ -746,6 +791,52 @@ def _run_gemini_image(
         raise StudioHttpError(502, "Ảnh sinh từ Gemini bị hỏng", "INVALID_GENERATED_IMAGE") from exc
 
     return cost_ledger.compute_gemini_image_cost(response, used_model)
+
+
+def _run_muse2api_image(
+    *,
+    tl: dict[str, Any],
+    slot: dict[str, Any],
+    prompt: str,
+    aspect: str,
+    start_image: Path | None,
+    dest_path: Path,
+    cancel_event: threading.Event,
+) -> dict[str, Any]:
+    clean_aspect, compiled_prompt, ref_paths = _compile_image_panel_request(
+        tl=tl,
+        slot=slot,
+        prompt=prompt,
+        aspect=aspect,
+        start_image=start_image,
+        max_total_refs=4,
+    )
+    return muse2api_manager.generate_image(
+        prompt=compiled_prompt,
+        aspect=clean_aspect,
+        reference_paths=ref_paths,
+        dest_path=dest_path,
+        cancel_event=cancel_event,
+    )
+
+
+def _run_muse2api_video(
+    *,
+    prompt: str,
+    duration_sec: int,
+    aspect: str,
+    start_image: Path | None,
+    dest_path: Path,
+    cancel_event: threading.Event,
+) -> dict[str, Any]:
+    return muse2api_manager.generate_video(
+        prompt=prompt,
+        aspect=aspect,
+        duration_sec=duration_sec,
+        start_image=start_image,
+        dest_path=dest_path,
+        cancel_event=cancel_event,
+    )
 
 
 def _run_gemini_veo(
@@ -931,7 +1022,7 @@ def _generate_one_slot_clip(
 
     inbox_dir = flow_bridge.flow_inbox_dir(timeline_id, create=True)
     all_ing, candidate_ing_ids = _candidate_ingredient_ids(tl, slot)
-    if generator_id == "gemini_image":
+    if generator_id in _IMAGE_GENERATORS:
         start_img = _find_asset_path_across_ingredients(
             all_ing, str(slot.get("start_asset_id") or ""), candidate_ing_ids
         ) or _resolve_chained_prev_end_frame(tl, slot, inbox_dir, execution_mode)
@@ -965,7 +1056,7 @@ def _generate_one_slot_clip(
     all_ing_refs = _resolve_slot_reference_images(tl, slot, max_refs=3) if is_veo3_ingredients else []
     use_multi_refs = is_veo3_ingredients and len(all_ing_refs) >= 2
     if (
-        generator_id != "gemini_image"
+        generator_id not in _IMAGE_GENERATORS
         and start_img
         and not use_multi_refs
         and execution_mode == "chained"
@@ -973,7 +1064,7 @@ def _generate_one_slot_clip(
     ):
         prompt = f"Continue seamlessly from the reference start frame. {prompt}"
     dur_sec = max(4, int(slot.get("recommended_flow_seconds") or 5))
-    ext = ".png" if generator_id == "gemini_image" else ".mp4"
+    ext = ".png" if generator_id in _IMAGE_GENERATORS else ".mp4"
     dest_path = flow_bridge.reserve_slot_take_path(inbox_dir, slot_index, generator_id, ext)
 
     try:
@@ -983,6 +1074,25 @@ def _generate_one_slot_clip(
                 tl=tl,
                 slot=slot,
                 prompt=prompt,
+                aspect=tl["aspect"],
+                start_image=start_img,
+                dest_path=dest_path,
+                cancel_event=cancel_event,
+            )
+        elif generator_id == "muse2api_image":
+            cost_meta = _run_muse2api_image(
+                tl=tl,
+                slot=slot,
+                prompt=prompt,
+                aspect=tl["aspect"],
+                start_image=start_img,
+                dest_path=dest_path,
+                cancel_event=cancel_event,
+            )
+        elif generator_id == "muse2api_video":
+            cost_meta = _run_muse2api_video(
+                prompt=prompt,
+                duration_sec=dur_sec,
                 aspect=tl["aspect"],
                 start_image=start_img,
                 dest_path=dest_path,
@@ -1113,9 +1223,14 @@ def start_flow_generation(
             "GENERATOR_KEY_MISSING",
         )
     if not _is_generator_configured(use_gen):
+        err_msg = (
+            muse2api_manager.unready_reason_vi()
+            if use_gen in {"muse2api_image", "muse2api_video"}
+            else f"Nguồn '{use_gen}' chưa có khóa API trong Cài đặt"
+        )
         raise StudioHttpError(
             400,
-            f"Nguồn '{use_gen}' chưa có khóa API trong Cài đặt",
+            err_msg,
             "GENERATOR_KEY_MISSING",
         )
 

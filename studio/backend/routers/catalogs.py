@@ -98,6 +98,30 @@ def _serialize_llm_providers() -> list[dict[str, Any]]:
             }
         )
     from studio.backend import provider_registry
+    from studio.backend.modules import muse2api_manager
+
+    if muse2api_manager.is_ready():
+        providers.append(
+            {
+                "provider_id": "muse2api",
+                "default_label": "muse.ai Chat (Module)",
+                "adapter": "openai_compatible",
+                "api_key_url": "",
+                "default_model": "muse-spark-1.3",
+                "default_base_url": "",
+                "model_docs_url": "",
+                "requires_api_key": False,
+                "requires_model_name": True,
+                "requires_base_url": False,
+                "show_api_key": False,
+                "show_base_url": False,
+                "extra_fields": [],
+                "endpoints": [],
+                "default_endpoint_id": "",
+                "international_endpoint_id": "",
+                "is_custom": True,
+            }
+        )
 
     for prof in provider_registry.list_provider_profiles(category="llm"):
         if not prof.get("enabled"):

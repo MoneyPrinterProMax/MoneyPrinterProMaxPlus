@@ -41,6 +41,7 @@ NOTIFICATION_CATEGORIES: tuple[dict[str, str], ...] = (
     {"id": "social_publish", "label": "Đăng & hẹn giờ kênh"},
     {"id": "flow_storyboard_tts", "label": "Đồng bộ & lồng tiếng"},
     {"id": "mcp_video_task", "label": "Tác vụ dựng từ Agent"},
+    {"id": "module_update", "label": "Cập nhật module"},
 )
 VALID_CATEGORY_IDS = frozenset(item["id"] for item in NOTIFICATION_CATEGORIES)
 

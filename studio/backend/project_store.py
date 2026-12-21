@@ -34,6 +34,8 @@ VALID_FLOW_GENERATORS = frozenset(
         "manual",
         "gemini_image",
         "gemini_veo",
+        "muse2api_image",
+        "muse2api_video",
         "wavespeed",
         "volcengine_seedance",
         "metaso_minimax",

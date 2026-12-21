@@ -54,6 +54,8 @@ export function formatCostUsageLabel(entry: CostRunEntry): string {
   }
   if (entry.pricing_source === "rate_estimate") {
     parts.push("Ước tính");
+  } else if (entry.pricing_source === "module_quota") {
+    parts.push("Quota");
   }
   return parts.join(" · ");
 }

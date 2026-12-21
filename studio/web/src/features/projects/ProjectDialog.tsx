@@ -68,7 +68,9 @@ const CHAINED_TEMPLATES = new Set(["timelapse_makeover", "shopee_ai_kol"]);
 const FALLBACK_GENERATORS: Array<{ value: FlowGeneratorId; label: string }> = [
   { value: "manual", label: "Tự tải file lên (Thủ công)" },
   { value: "gemini_image", label: "Gemini Image (Khóa nhân vật)" },
+  { value: "muse2api_image", label: "muse.ai Image (Module)" },
   { value: "gemini_veo", label: "Gemini Veo API" },
+  { value: "muse2api_video", label: "muse.ai Video (Module)" },
   { value: "wavespeed", label: "WaveSpeed AI Video" },
   { value: "volcengine_seedance", label: "Volcano Seedance" },
   { value: "metaso_minimax", label: "MiniMax Hailuo" },

@@ -42,6 +42,9 @@ export interface BootstrapInfo {
     queued_jobs: number;
     running_jobs: number;
   };
+  modules?: {
+    muse2api?: Muse2ApiBootstrapSummary;
+  };
   custom_provider_count?: never;
   active_llm_provider: string;
   active_voice_name: string;
@@ -900,6 +903,8 @@ export type FlowGeneratorId =
   | "manual"
   | "gemini_image"
   | "gemini_veo"
+  | "muse2api_image"
+  | "muse2api_video"
   | "wavespeed"
   | "volcengine_seedance"
   | "metaso_minimax"
@@ -2483,3 +2488,98 @@ export const sendTestWebPush = (endpoint = "") =>
     method: "POST",
     body: JSON.stringify({ endpoint }),
   });
+
+// --- Extension Modules (muse2api) ---
+
+export interface Muse2ApiBootstrapSummary {
+  enabled: boolean;
+  state: string;
+  ready: boolean;
+  source_installed: boolean;
+  installed_commit: string;
+  installed_version: string;
+  latest_commit: string;
+  update_available: boolean;
+  last_checked_at: number;
+  account_count: number;
+  chromium_available: boolean;
+}
+
+export interface Muse2ApiAccountSummary {
+  id: string;
+  label: string;
+  enabled: boolean;
+  status: string;
+  cookie_count: number;
+  has_required_cookies: boolean;
+  missing_cookies: string[];
+  earliest_expiry: number | null;
+  last_used_at: number;
+  last_error: string;
+  success_count: number;
+  fail_count: number;
+}
+
+export interface Muse2ApiStatusResponse {
+  module_id: string;
+  repo: string;
+  pinned_commit: string;
+  enabled: boolean;
+  state: string;
+  ready: boolean;
+  running: boolean;
+  port: number;
+  cdp_port: number;
+  check_interval_hours: number;
+  source_installed: boolean;
+  has_previous_version: boolean;
+  installed_commit: string;
+  installed_version: string;
+  previous_commit: string;
+  latest_commit: string;
+  latest_commit_date: string;
+  latest_commit_message: string;
+  latest_tag: string;
+  last_checked_at: number;
+  update_available: boolean;
+  last_check_error: string;
+  runtime_error: string;
+  chromium_available: boolean;
+  accounts: Muse2ApiAccountSummary[];
+  logs: string[];
+}
+
+export const fetchMuse2ApiStatus = () =>
+  apiRequest<Muse2ApiStatusResponse>("/api/studio/modules/muse2api/status");
+
+export const patchMuse2ApiConfig = (payload: { enabled?: boolean }) =>
+  apiRequest<Muse2ApiStatusResponse>("/api/studio/modules/muse2api/config", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+
+export const checkMuse2ApiUpdate = () =>
+  apiRequest<Muse2ApiStatusResponse>("/api/studio/modules/muse2api/check-update", {
+    method: "POST",
+  });
+
+export const addMuse2ApiAccount = (payload: { label: string; cookies: string }) =>
+  apiRequest<{ account: Muse2ApiAccountSummary; status: Muse2ApiStatusResponse }>(
+    "/api/studio/modules/muse2api/accounts",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const renewMuse2ApiAccount = (accountId: string) =>
+  apiRequest<{ results: Array<Record<string, unknown>>; status: Muse2ApiStatusResponse }>(
+    `/api/studio/modules/muse2api/accounts/${encodeURIComponent(accountId)}/renew`,
+    { method: "POST" },
+  );
+
+export const deleteMuse2ApiAccount = (accountId: string) =>
+  apiRequest<{ deleted: string; status: Muse2ApiStatusResponse }>(
+    `/api/studio/modules/muse2api/accounts/${encodeURIComponent(accountId)}`,
+    { method: "DELETE" },
+  );

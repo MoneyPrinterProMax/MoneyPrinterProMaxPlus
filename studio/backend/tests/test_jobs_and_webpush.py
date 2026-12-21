@@ -184,7 +184,8 @@ def test_notification_preferences_filter_push_dispatch(
     assert sub_resp.json()["subscription_count"] == 1
 
     cfg = client.get("/api/studio/notifications/config", headers=HEADERS).json()
-    assert len(cfg["categories"]) == 5
+    assert len(cfg["categories"]) == 6
+    assert any(cat["id"] == "module_update" for cat in cfg["categories"])
     assert cfg["preferences"]["timeline_render"] is True
 
     patch = client.patch(

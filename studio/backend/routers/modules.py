@@ -1,0 +1,102 @@
+"""Extension module management routes (muse2api toggle, 24h update check, MCP actions, cookies)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
+
+from studio.backend.modules import muse2api_manager
+from studio.backend.routers import auth as auth_router
+from studio.backend.routers.catalogs import clear_catalog_cache
+
+router = APIRouter()
+
+
+class Muse2ApiConfigPatchRequest(BaseModel):
+    enabled: bool | None = None
+
+
+class Muse2ApiUpdateRequest(BaseModel):
+    target_sha: str = Field(default="", max_length=64)
+
+
+class Muse2ApiAccountCreateRequest(BaseModel):
+    label: str = Field(default="", max_length=80)
+    cookies: dict[str, Any] | str | list[dict[str, Any]]
+
+
+@router.get("/modules/muse2api/status")
+def get_muse2api_status() -> dict[str, Any]:
+    """Return masked module runtime state, 24h update check info, and account metadata."""
+    return muse2api_manager.get_module_status()
+
+
+@router.patch("/modules/muse2api/config")
+def patch_muse2api_config(body: Muse2ApiConfigPatchRequest) -> dict[str, Any]:
+    """Enable or disable the muse2api module cleanly across restarts."""
+    if body.enabled is not None:
+        status = muse2api_manager.set_module_enabled(body.enabled)
+        clear_catalog_cache()
+        return status
+    return muse2api_manager.get_module_status()
+
+
+@router.post("/modules/muse2api/check-update")
+def check_muse2api_update() -> dict[str, Any]:
+    """Trigger an immediate GitHub commit/tag check for www222fff/muse2api."""
+    return muse2api_manager.check_upstream_update(force=True)
+
+
+@router.post("/modules/muse2api/update")
+def update_muse2api_module(body: Muse2ApiUpdateRequest | None = None) -> dict[str, Any]:
+    """Install/update muse2api from www222fff/muse2api (intended for MCP Agent invocation)."""
+    sha = body.target_sha if body else ""
+    status = muse2api_manager.install_or_update_source(sha)
+    clear_catalog_cache()
+    return status
+
+
+@router.post("/modules/muse2api/rollback")
+def rollback_muse2api_module() -> dict[str, Any]:
+    """Roll back muse2api to the previously installed commit directory."""
+    status = muse2api_manager.rollback_source()
+    clear_catalog_cache()
+    return status
+
+
+@router.post("/modules/muse2api/restart")
+def restart_muse2api_module() -> dict[str, Any]:
+    """Restart the loopback muse2api subprocess cleanly."""
+    return muse2api_manager.restart_subprocess()
+
+
+@router.post("/modules/muse2api/accounts/renew")
+def renew_all_muse2api_accounts() -> dict[str, Any]:
+    """Refresh session cookies for all configured muse.ai accounts."""
+    return muse2api_manager.renew_accounts("")
+
+
+@router.post("/modules/muse2api/accounts/{account_id}/renew")
+def renew_one_muse2api_account(account_id: str) -> dict[str, Any]:
+    """Refresh session cookies for a single muse.ai account."""
+    return muse2api_manager.renew_accounts(account_id)
+
+
+@router.post("/modules/muse2api/accounts")
+def add_muse2api_account(body: Muse2ApiAccountCreateRequest, request: Request) -> dict[str, Any]:
+    """Store a muse.ai cookie session (human browser session only; blocked for MCP/workers)."""
+    auth_router.require_human_approval_session(request)
+    account = muse2api_manager.add_account(body.label, body.cookies)
+    clear_catalog_cache()
+    return {"account": account, "status": muse2api_manager.get_module_status()}
+
+
+@router.delete("/modules/muse2api/accounts/{account_id}")
+def delete_muse2api_account(account_id: str, request: Request) -> dict[str, Any]:
+    """Remove a muse.ai cookie session (human browser session only; blocked for MCP/workers)."""
+    auth_router.require_human_approval_session(request)
+    res = muse2api_manager.delete_account(account_id)
+    clear_catalog_cache()
+    return {**res, "status": muse2api_manager.get_module_status()}

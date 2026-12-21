@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   BarChart3,
   Bot,
   Cloud,
@@ -34,6 +35,7 @@ interface StudioShellProps {
   backendError?: boolean;
   isRemote?: boolean;
   onOpenConnection?: () => void;
+  onOpenModuleAlert?: () => void;
   onLogout?: () => void;
   headerRightSlot?: ReactNode;
   children: ReactNode;
@@ -48,6 +50,7 @@ export function StudioShell({
   backendStarting = false,
   backendError = false,
   onOpenConnection,
+  onOpenModuleAlert,
   onLogout,
   headerRightSlot,
   children,
@@ -155,6 +158,21 @@ export function StudioShell({
               {VI.ffmpegMissing}
             </span>
           )}
+
+          {bootstrap?.modules?.muse2api?.enabled &&
+            bootstrap?.modules?.muse2api?.update_available &&
+            onOpenModuleAlert && (
+              <button
+                type="button"
+                title="muse2api có bản cập nhật mới"
+                aria-label="muse2api có bản cập nhật mới"
+                onClick={onOpenModuleAlert}
+                className="ui-transition inline-flex h-7 items-center gap-1 rounded-[6px] bg-warning-soft px-2 text-[11px] font-medium whitespace-nowrap text-warning-fg hover:opacity-90"
+              >
+                <AlertTriangle className="size-3 shrink-0" />
+                <span>muse2api mới</span>
+              </button>
+            )}
 
           {onOpenConnection && !backendError && (
             <button

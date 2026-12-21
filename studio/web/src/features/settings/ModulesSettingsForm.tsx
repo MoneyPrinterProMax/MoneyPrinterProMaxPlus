@@ -1,0 +1,342 @@
+import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { type FormEvent, useState } from "react";
+import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
+import { AppButton } from "../../components/ui/AppButton";
+import { AppCard } from "../../components/ui/AppCard";
+import { AppInput } from "../../components/ui/AppInput";
+import { AppTextarea } from "../../components/ui/AppTextarea";
+import { AppToggle } from "../../components/ui/AppToggle";
+import {
+  addMuse2ApiAccount,
+  checkMuse2ApiUpdate,
+  deleteMuse2ApiAccount,
+  fetchMuse2ApiStatus,
+  patchMuse2ApiConfig,
+  renewMuse2ApiAccount,
+} from "../../shared/api";
+import { formatDateTime } from "../../shared/dateTime";
+import { toast } from "../../shared/toastStore";
+
+interface ModulesSettingsFormProps {
+  serverKey?: string;
+  onSaved?: () => void;
+}
+
+function stateBadgeProps(state: string): { label: string; variant: AppBadgeVariant } {
+  if (state === "running") return { label: "Đang chạy", variant: "success" };
+  if (state === "awaiting_account") return { label: "Chờ tài khoản", variant: "warning" };
+  if (state === "missing_chromium") return { label: "Thiếu Chromium", variant: "warning" };
+  if (state === "not_installed") return { label: "Chưa tải mã", variant: "neutral" };
+  if (state === "disabled") return { label: "Đang tắt", variant: "neutral" };
+  if (state === "degraded") return { label: "Lỗi khởi động", variant: "danger" };
+  return { label: "Đang bật", variant: "default" };
+}
+
+export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSettingsFormProps) {
+  const [labelInput, setLabelInput] = useState("");
+  const [cookiesInput, setCookiesInput] = useState("");
+  const [toggling, setToggling] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [addingAccount, setAddingAccount] = useState(false);
+  const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
+
+  const statusQuery = useQuery({
+    queryKey: ["studio-module-muse2api", serverKey],
+    queryFn: fetchMuse2ApiStatus,
+  });
+
+  const status = statusQuery.data;
+  const stateMeta = stateBadgeProps(status?.state ?? (status?.enabled ? "starting" : "disabled"));
+
+  async function handleToggle(nextEnabled: boolean) {
+    setToggling(true);
+    try {
+      await patchMuse2ApiConfig({ enabled: nextEnabled });
+      await statusQuery.refetch();
+      onSaved?.();
+      toast.success(nextEnabled ? "Đã bật module muse2api" : "Đã tắt module muse2api");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể đổi trạng thái module");
+    } finally {
+      setToggling(false);
+    }
+  }
+
+  async function handleCheckUpdate() {
+    setChecking(true);
+    try {
+      const next = await checkMuse2ApiUpdate();
+      await statusQuery.refetch();
+      onSaved?.();
+      if (next.update_available) {
+        toast.info("Phát hiện bản cập nhật muse2api mới");
+      } else {
+        toast.success("Đang ở bản muse2api mới nhất");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Kiểm tra cập nhật thất bại");
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function handleAddAccount(event: FormEvent) {
+    event.preventDefault();
+    if (!cookiesInput.trim()) {
+      toast.error("Vui lòng dán cookie phiên muse.ai");
+      return;
+    }
+    setAddingAccount(true);
+    try {
+      const res = await addMuse2ApiAccount({
+        label: labelInput.trim(),
+        cookies: cookiesInput.trim(),
+      });
+      setLabelInput("");
+      setCookiesInput("");
+      await statusQuery.refetch();
+      onSaved?.();
+      if (!res.account.has_required_cookies) {
+        toast.info(`Đã lưu nhưng thiếu: ${res.account.missing_cookies.join(", ")}`);
+      } else {
+        toast.success("Đã thêm tài khoản muse.ai");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể thêm tài khoản muse.ai");
+    } finally {
+      setAddingAccount(false);
+    }
+  }
+
+  async function handleRenew(accountId: string) {
+    setBusyAccountId(accountId);
+    try {
+      await renewMuse2ApiAccount(accountId);
+      await statusQuery.refetch();
+      onSaved?.();
+      toast.success("Đã làm mới phiên tài khoản");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể làm mới phiên");
+    } finally {
+      setBusyAccountId(null);
+    }
+  }
+
+  async function handleDelete(accountId: string) {
+    setBusyAccountId(accountId);
+    try {
+      await deleteMuse2ApiAccount(accountId);
+      await statusQuery.refetch();
+      onSaved?.();
+      toast.success("Đã xóa tài khoản muse.ai");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể xóa tài khoản");
+    } finally {
+      setBusyAccountId(null);
+    }
+  }
+
+  const installedCommitShort = (status?.installed_commit || status?.pinned_commit || "").slice(
+    0,
+    7,
+  );
+  const latestCommitShort = (status?.latest_commit || "").slice(0, 7);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <header className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2 sm:px-5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h2 className="m-0 text-section font-semibold tracking-[-0.01em] text-foreground">
+            Module mở rộng
+          </h2>
+          <AppBadge size="sm" variant={stateMeta.variant} label={stateMeta.label} />
+          {status?.update_available && <AppBadge size="sm" variant="warning" label="Có bản mới" />}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <AppButton
+            size="sm"
+            variant="outline"
+            loading={checking}
+            iconLeft={<RefreshCw className="size-3.5" />}
+            onClick={() => void handleCheckUpdate()}
+          >
+            Kiểm tra mới
+          </AppButton>
+          <div className="flex items-center gap-2 pl-1 text-xs">
+            <span className="font-medium text-muted-foreground">Bật module</span>
+            <AppToggle
+              aria-label="Bật module muse2api"
+              checked={status?.enabled ?? true}
+              disabled={toggling || statusQuery.isLoading}
+              onChange={(next) => void handleToggle(next)}
+            />
+          </div>
+        </div>
+      </header>
+
+      <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-3.5 sm:p-4">
+        {status?.update_available && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-[10px] border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs text-warning-fg"
+          >
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold">
+                muse2api có bản mới ({latestCommitShort || status.latest_tag})
+              </div>
+              <p className="m-0 mt-0.5 text-foreground/90">
+                Hiện tại {installedCommitShort || "mặc định"} -{" "}
+                {status.latest_commit_message || "Cập nhật từ upstream"}. Yêu cầu Agent cập nhật qua
+                MCP.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {(status?.runtime_error || status?.last_check_error) && (
+          <div className="rounded-[10px] border border-destructive/40 bg-destructive-soft px-3.5 py-2.5 text-xs text-destructive-fg">
+            {status.runtime_error || status.last_check_error}
+          </div>
+        )}
+
+        <AppCard
+          title="muse2api · muse.ai"
+          subtitle="Tự kiểm tra nguồn GitHub mỗi 24 giờ qua ETag"
+          noPadding
+        >
+          <div className="divide-y divide-border text-xs">
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <span className="text-muted-foreground">Phiên bản nguồn</span>
+              <span className="font-mono text-foreground tabular-nums">
+                {status?.source_installed
+                  ? `${status.installed_version || "custom"} · ${installedCommitShort}`
+                  : `Chờ kích hoạt (pin ${installedCommitShort})`}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <span className="text-muted-foreground">Kiểm tra gần nhất</span>
+              <span className="text-foreground tabular-nums">
+                {status?.last_checked_at ? formatDateTime(status.last_checked_at) : "Chưa kiểm tra"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <span className="text-muted-foreground">Trình duyệt Chromium</span>
+              <AppBadge
+                size="sm"
+                variant={status?.chromium_available ? "success" : "warning"}
+                label={status?.chromium_available ? "Sẵn sàng" : "Chưa cài"}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <span className="text-muted-foreground">Cổng nội bộ</span>
+              <span className="font-mono text-muted-foreground tabular-nums">
+                127.0.0.1:{status?.port ?? 23264} · CDP {status?.cdp_port ?? 23265}
+              </span>
+            </div>
+          </div>
+        </AppCard>
+
+        <AppCard
+          title="Tài khoản muse.ai"
+          subtitle="Dán cookie phiên để dùng ảnh, video và chat miễn phí"
+        >
+          <div className="flex flex-col gap-3">
+            {(status?.accounts ?? []).length > 0 && (
+              <div className="divide-y divide-border overflow-hidden rounded-[8px] border border-border">
+                {(status?.accounts ?? []).map((acc) => (
+                  <div
+                    key={acc.id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate font-medium text-foreground">
+                          {acc.label || acc.id}
+                        </span>
+                        <AppBadge
+                          size="sm"
+                          variant={
+                            acc.status === "active"
+                              ? "success"
+                              : acc.status === "cooling"
+                                ? "warning"
+                                : "danger"
+                          }
+                          label={acc.status}
+                        />
+                        {!acc.has_required_cookies && (
+                          <AppBadge
+                            size="sm"
+                            variant="warning"
+                            label={`Thiếu ${acc.missing_cookies.join(", ")}`}
+                          />
+                        )}
+                      </div>
+                      <span className="mt-0.5 block text-[11px] text-muted-foreground tabular-nums">
+                        {acc.cookie_count} cookie
+                        {acc.earliest_expiry ? ` · Hạn ${formatDateTime(acc.earliest_expiry)}` : ""}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <AppButton
+                        size="sm"
+                        variant="ghost"
+                        loading={busyAccountId === acc.id}
+                        iconLeft={<RefreshCw className="size-3.5" />}
+                        onClick={() => void handleRenew(acc.id)}
+                      >
+                        Làm mới
+                      </AppButton>
+                      <AppButton
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Xóa ${acc.label || acc.id}`}
+                        disabled={busyAccountId === acc.id}
+                        iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
+                        onClick={() => void handleDelete(acc.id)}
+                      >
+                        Xóa
+                      </AppButton>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleAddAccount(e)} className="flex flex-col gap-2.5">
+              <AppInput
+                size="sm"
+                label="Nhãn tài khoản"
+                placeholder="muse-main"
+                value={labelInput}
+                onChange={setLabelInput}
+              />
+              <AppTextarea
+                label="Cookie phiên"
+                rows={3}
+                placeholder="hatch_sess=...; hatch_native_auth_device=..."
+                value={cookiesInput}
+                onChange={setCookiesInput}
+              />
+              <div className="flex justify-end">
+                <AppButton
+                  type="submit"
+                  size="sm"
+                  variant="primary"
+                  loading={addingAccount}
+                  iconLeft={<Plus className="size-3.5" />}
+                >
+                  Thêm tài khoản
+                </AppButton>
+              </div>
+            </form>
+          </div>
+        </AppCard>
+      </div>
+    </div>
+  );
+}

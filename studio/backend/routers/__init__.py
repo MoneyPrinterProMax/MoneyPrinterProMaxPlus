@@ -9,6 +9,7 @@ from studio.backend.routers import (
     bootstrap,
     catalogs,
     jobs,
+    modules,
     notifications,
     projects,
     providers,
@@ -25,6 +26,7 @@ studio_router.include_router(auth.router)
 studio_router.include_router(bootstrap.router)
 studio_router.include_router(catalogs.router)
 studio_router.include_router(jobs.router)
+studio_router.include_router(modules.router)
 studio_router.include_router(notifications.router)
 studio_router.include_router(projects.router)
 studio_router.include_router(providers.router)

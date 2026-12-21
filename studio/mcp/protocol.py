@@ -30,7 +30,8 @@ _SERVER_INSTRUCTIONS = (
     "(including scheduled_at ISO-8601 with timezone when proposing a publish slot) so the user "
     "approves and schedules in 1 click in Studio Web UI, or call studio_schedule_approved_publish "
     "after human approval (native +15m..+28d queue, one-time media-bound approval). "
-    "Read numeric-only channel metrics via studio_get_social_analytics."
+    "Read numeric-only channel metrics via studio_get_social_analytics. "
+    "Inspect extension module alerts in studio_get_status.modules and maintain muse2api via studio_manage_module."
 )
 
 _TOOL_SUMMARY_VI: dict[str, str] = {
@@ -64,6 +65,7 @@ _TOOL_SUMMARY_VI: dict[str, str] = {
     "studio_sync_flow_inbox": "Quét và tự ghép clip Google Flow",
     "studio_generate_flow_scenes": "Sinh video AI cho các Node phân cảnh",
     "studio_generate_thumbnail": "Cập nhật hoặc sinh ảnh bìa Timeline",
+    "studio_manage_module": "Quản lý module mở rộng",
     "studio_upload_local_file": "Tải tệp từ máy lên Studio",
     "studio_download_artifact": "Tải video thành phẩm về máy",
     "studio_export_ingredient_asset": "Xuất ảnh gốc ra máy để chỉnh sửa",
@@ -128,7 +130,7 @@ def summarize_tool_activity(
         entity_id = task_id
     elif "media" in tool_name or "upload" in tool_name:
         entity_type = "media"
-    elif "settings" in tool_name:
+    elif "settings" in tool_name or "module" in tool_name:
         entity_type = "settings"
 
     detail = (

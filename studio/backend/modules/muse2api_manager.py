@@ -1,0 +1,1569 @@
+"""Supervisor, 24h GitHub upstream checker, account cookie store, and loopback client for muse2api."""
+
+from __future__ import annotations
+
+import atexit
+import base64
+import collections
+import io
+import json
+import logging
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import httpx
+from PIL import Image, UnidentifiedImageError
+
+from app import paths
+from studio.backend import cost_ledger, db, security, web_push
+from studio.backend.errors import StudioHttpError
+
+logger = logging.getLogger(__name__)
+
+MODULE_ID = "muse2api"
+UPSTREAM_REPO = "www222fff/muse2api"
+DEFAULT_PINNED_COMMIT = "c975324ad7e649c0e6bc068b7a57bd48f82bf932"
+CHECK_INTERVAL_SECONDS = 24 * 3600
+
+MUSE2API_HOST = "127.0.0.1"
+MUSE2API_PORT = 23264
+MUSE2API_CDP_PORT = 23265
+MUSE2API_BASE_URL = f"http://{MUSE2API_HOST}:{MUSE2API_PORT}"
+
+_KV_NAMESPACE = "modules"
+_KV_DOC_KEY = "muse2api"
+_REQUIRED_SESSION_COOKIES = ("hatch_sess", "hatch_native_auth_device")
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_SAFE_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SAFE_MEDIA_VIDEO_RE = re.compile(r"^vid_[0-9a-f]{16}\.(mp4|webm|mov)$", re.IGNORECASE)
+_SAFE_MEDIA_IMAGE_RE = re.compile(r"^img_[0-9a-f]{16}\.(png|jpg|jpeg|webp)$", re.IGNORECASE)
+_VERSION_RE = re.compile(r'^__version__\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
+_MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
+_MAX_EXTRACTED_BYTES = 60 * 1024 * 1024
+_MAX_ARCHIVE_FILES = 1000
+_MAX_RESTART_FAILURES = 3
+
+_STATE_LOCK = threading.RLock()
+_ACCOUNTS_LOCK = threading.RLock()
+_PROC_LOCK = threading.RLock()
+_LOGS_LOCK = threading.Lock()
+_UPDATE_LOCK = threading.Lock()
+_DAEMON_LOCK = threading.Lock()
+
+_PROC: subprocess.Popen[str] | None = None
+_LOG_LINES: collections.deque[str] = collections.deque(maxlen=150)
+_DAEMON_THREAD: threading.Thread | None = None
+_STOP_EVENT = threading.Event()
+_RUNTIME_ERROR = ""
+_RESTART_FAILURES = 0
+_NEXT_RESTART_AT = 0.0
+_DRIVER_OVERRIDE = ""  # Test-only hook; production always runs "browser".
+_ATEXIT_REGISTERED = False
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _module_root() -> Path:
+    root = (paths.storage_root() / "modules" / MODULE_ID).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            root.chmod(0o700)
+        except OSError:
+            pass
+    return root
+
+
+def _current_dir() -> Path:
+    return _module_root() / "current"
+
+
+def _previous_dir() -> Path:
+    return _module_root() / "previous"
+
+
+def _data_dir() -> Path:
+    d = _module_root() / "data"
+    d.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            d.chmod(0o700)
+        except OSError:
+            pass
+    return d
+
+
+def _accounts_file() -> Path:
+    return _data_dir() / "accounts.json"
+
+
+def _browser_profile_dir() -> Path:
+    d = _data_dir() / "browser-profile"
+    d.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            d.chmod(0o700)
+        except OSError:
+            pass
+    return d
+
+
+def _is_source_installed(directory: Path) -> bool:
+    return (directory / "src" / "muse2api" / "app.py").is_file()
+
+
+def _read_installed_version(directory: Path) -> str:
+    init_file = directory / "src" / "muse2api" / "__init__.py"
+    if not init_file.is_file():
+        return ""
+    try:
+        m = _VERSION_RE.search(init_file.read_text(encoding="utf-8", errors="ignore"))
+        return m.group(1).strip()[:32] if m else ""
+    except OSError:
+        return ""
+
+
+def detect_chromium_path() -> str:
+    """Locate Chrome/Chromium/Edge binary without booting a browser process."""
+    configured = os.environ.get("MUSE2API_CHROMIUM_PATH", "").strip()
+    candidates: list[str] = [configured] if configured else []
+    candidates.extend(
+        [
+            "chromium",
+            "chromium-browser",
+            "google-chrome",
+            "google-chrome-stable",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/usr/bin/google-chrome",
+            "/snap/bin/chromium",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ]
+    )
+    if sys.platform == "win32":
+        for env_key in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
+            base = os.environ.get(env_key, "").strip()
+            if base:
+                candidates.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+                candidates.append(str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
+                candidates.append(str(Path(base) / "Chromium" / "Application" / "chrome.exe"))
+
+    for cand in candidates:
+        if not cand:
+            continue
+        p = Path(cand)
+        if p.is_file():
+            return str(p)
+        found = shutil.which(cand)
+        if found:
+            return found
+    return ""
+
+
+def _default_state() -> dict[str, Any]:
+    return {
+        "enabled": True,
+        "check_interval_hours": 24,
+        "installed_commit": "",
+        "installed_version": "",
+        "previous_commit": "",
+        "latest_commit": "",
+        "latest_commit_date": "",
+        "latest_commit_message": "",
+        "latest_tag": "",
+        "github_etag": "",
+        "last_checked_at": 0.0,
+        "update_available": False,
+        "last_notified_commit": "",
+        "last_check_error": "",
+        "api_key_enc": security.encrypt_secret(secrets.token_urlsafe(32)),
+        "admin_key_enc": security.encrypt_secret(secrets.token_urlsafe(32)),
+    }
+
+
+def _load_state() -> dict[str, Any]:
+    with _STATE_LOCK:
+        stored = db.kv_get(_KV_NAMESPACE, _KV_DOC_KEY)
+        if not isinstance(stored, dict):
+            state = _default_state()
+            db.kv_set(_KV_NAMESPACE, _KV_DOC_KEY, state)
+            return dict(state)
+
+        state = dict(stored)
+        changed = False
+        defaults = _default_state()
+        for key, val in defaults.items():
+            if key not in state:
+                state[key] = val
+                changed = True
+        for key in ("api_key_enc", "admin_key_enc"):
+            try:
+                if not security.decrypt_secret(str(state.get(key) or "")):
+                    raise ValueError("empty")
+            except Exception:
+                state[key] = security.encrypt_secret(secrets.token_urlsafe(32))
+                changed = True
+        if changed:
+            db.kv_set(_KV_NAMESPACE, _KV_DOC_KEY, state)
+        return state
+
+
+def _save_state_updates(updates: dict[str, Any]) -> dict[str, Any]:
+    with _STATE_LOCK:
+        state = _load_state()
+        state.update(updates)
+        db.kv_set(_KV_NAMESPACE, _KV_DOC_KEY, state)
+        return dict(state)
+
+
+def _get_keys(state: dict[str, Any] | None = None) -> tuple[str, str]:
+    st = state or _load_state()
+    api_key = security.decrypt_secret(str(st["api_key_enc"]))
+    admin_key = security.decrypt_secret(str(st["admin_key_enc"]))
+    return api_key, admin_key
+
+
+def _append_log(line: str) -> None:
+    clean = str(line or "").rstrip("\r\n")
+    if not clean:
+        return
+    try:
+        api_key, admin_key = _get_keys()
+        for secret in (api_key, admin_key):
+            if secret:
+                clean = clean.replace(secret, "[REDACTED]")
+    except Exception:
+        pass
+    clean = re.sub(
+        r"(hatch_sess|hatch_native_auth_device|hatch_gw|hatch_vml)=[^;\s\"']+",
+        r"\1=[REDACTED]",
+        clean,
+    )
+    with _LOGS_LOCK:
+        _LOG_LINES.append(clean[:400])
+
+
+def _read_accounts_unlocked() -> list[dict[str, Any]]:
+    path = _accounts_file()
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return [dict(item) for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _write_accounts_unlocked(accounts: list[dict[str, Any]]) -> None:
+    path = _accounts_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(accounts, ensure_ascii=False, indent=2)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".accounts.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        if os.name != "nt":
+            try:
+                tmp_path.chmod(0o600)
+            except OSError:
+                pass
+        tmp_path.replace(path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _parse_cookie_input(raw_cookies: Any) -> tuple[dict[str, str], dict[str, int]]:
+    value = raw_cookies
+    if isinstance(value, str):
+        trimmed = value.strip()
+        if not trimmed:
+            raise StudioHttpError(400, "Cookie không được để trống", "INVALID_COOKIES")
+        if trimmed[0] in {"{", "["}:
+            try:
+                value = json.loads(trimmed)
+            except ValueError as exc:
+                raise StudioHttpError(400, f"JSON cookie không hợp lệ: {exc}", "INVALID_COOKIES") from exc
+
+    cookies: dict[str, str] = {}
+    expires: dict[str, int] = {}
+    if isinstance(value, dict):
+        for k, v in value.items():
+            name = str(k or "").strip()
+            val = str(v or "").strip()
+            if name and val:
+                cookies[name] = val
+    elif isinstance(value, list):
+        for idx, item in enumerate(value):
+            if not isinstance(item, dict) or not item.get("name"):
+                raise StudioHttpError(
+                    400, f"Mục cookie thứ {idx + 1} thiếu 'name'", "INVALID_COOKIES"
+                )
+            name = str(item["name"]).strip()
+            val = str(item.get("value") or "").strip()
+            if not name or not val:
+                continue
+            cookies[name] = val
+            exp = item.get("expirationDate") or item.get("expires")
+            if exp is not None and exp != "":
+                try:
+                    expires[name] = int(float(exp))
+                except (TypeError, ValueError) as exc:
+                    raise StudioHttpError(
+                        400, f"Hạn cookie thứ {idx + 1} không hợp lệ", "INVALID_COOKIES"
+                    ) from exc
+    elif isinstance(value, str):
+        for part in value.split(";"):
+            seg = part.strip()
+            if "=" not in seg:
+                continue
+            name, _, val = seg.partition("=")
+            clean_name = name.strip()
+            clean_val = val.strip()
+            if clean_name and clean_val:
+                cookies[clean_name] = clean_val
+    else:
+        raise StudioHttpError(
+            400,
+            "Cookie phải là chuỗi Cookie header, JSON object hoặc mảng Cookie-Editor",
+            "INVALID_COOKIES",
+        )
+
+    if not cookies:
+        raise StudioHttpError(400, "Không tìm thấy cặp cookie hợp lệ nào", "INVALID_COOKIES")
+    return cookies, expires
+
+
+def _summarize_account(acc: dict[str, Any], *, from_disk_cookies: dict[str, Any] | None = None) -> dict[str, Any]:
+    raw_cookies = from_disk_cookies if from_disk_cookies is not None else (acc.get("cookies") or {})
+    cookie_keys = set(raw_cookies.keys()) if isinstance(raw_cookies, dict) else set()
+    missing = [name for name in _REQUIRED_SESSION_COOKIES if name not in cookie_keys]
+    raw_exp = acc.get("cookie_expires") or {}
+    exp_vals = [
+        int(v)
+        for v in raw_exp.values()
+        if isinstance(v, (int, float)) and int(v) > 0
+    ] if isinstance(raw_exp, dict) else []
+    earliest_expiry = min(exp_vals) if exp_vals else None
+    return {
+        "id": str(acc.get("id") or ""),
+        "label": str(acc.get("label") or ""),
+        "enabled": bool(acc.get("enabled", True)),
+        "status": str(acc.get("status") or "active"),
+        "cookie_count": len(cookie_keys),
+        "has_required_cookies": len(missing) == 0,
+        "missing_cookies": missing,
+        "earliest_expiry": earliest_expiry,
+        "last_used_at": float(acc.get("last_used_at") or 0.0),
+        "last_error": str(acc.get("last_error") or ""),
+        "success_count": int(acc.get("success_count") or 0),
+        "fail_count": int(acc.get("fail_count") or 0),
+    }
+
+
+def list_accounts_public() -> list[dict[str, Any]]:
+    """Return masked account metadata (never exposing raw or partial cookie values)."""
+    if is_subprocess_running():
+        try:
+            _, admin_key = _get_keys()
+            with httpx.Client(timeout=3.0) as client:
+                resp = client.get(
+                    f"{MUSE2API_BASE_URL}/admin/accounts",
+                    headers={"Authorization": f"Bearer {admin_key}"},
+                )
+            if resp.status_code == 200:
+                data = resp.json().get("data") or []
+                if isinstance(data, list):
+                    return [_summarize_account(item) for item in data if isinstance(item, dict)]
+        except Exception:
+            pass
+    with _ACCOUNTS_LOCK:
+        return [_summarize_account(acc) for acc in _read_accounts_unlocked()]
+
+
+def _enabled_account_count() -> int:
+    with _ACCOUNTS_LOCK:
+        return sum(
+            1
+            for acc in _read_accounts_unlocked()
+            if bool(acc.get("enabled", True)) and str(acc.get("status") or "active") != "invalid"
+        )
+
+
+def _pipe_reader(pipe: Any) -> None:
+    try:
+        for line in iter(pipe.readline, ""):
+            if not line:
+                break
+            _append_log(line)
+    except Exception:
+        pass
+    finally:
+        try:
+            pipe.close()
+        except Exception:
+            pass
+
+
+def _is_proc_alive(proc: subprocess.Popen[str] | None) -> bool:
+    return proc is not None and proc.poll() is None
+
+
+def is_subprocess_running() -> bool:
+    with _PROC_LOCK:
+        return _is_proc_alive(_PROC)
+
+
+def _healthz_ok(timeout: float = 1.5) -> bool:
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.get(f"{MUSE2API_BASE_URL}/healthz")
+            return resp.status_code == 200 and bool(resp.json().get("ok"))
+    except Exception:
+        return False
+
+
+def _cleanup_orphan_chromium() -> None:
+    """Kill lingering headless Chromium bound to muse2api's profile or CDP port on Linux."""
+    profile_str = str(_browser_profile_dir())
+    cdp_flag = f"--remote-debugging-port={MUSE2API_CDP_PORT}"
+    if os.name == "nt" or not Path("/proc").is_dir():
+        return
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        cmd = raw.replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+        if profile_str in cmd or cdp_flag in cmd:
+            pid = int(entry.name)
+            if pid != os.getpid():
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+
+
+def stop_subprocess() -> None:
+    """Gracefully stop muse2api subprocess and any child Chromium processes."""
+    global _PROC
+    with _PROC_LOCK:
+        proc = _PROC
+        _PROC = None
+    if proc is None:
+        return
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=6.0)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                try:
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5.0,
+                        check=False,
+                    )
+                except Exception:
+                    proc.kill()
+            else:
+                proc.kill()
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                pass
+    _cleanup_orphan_chromium()
+    _append_log("[manager] Stopped muse2api subprocess")
+
+
+def _can_start_subprocess(state: dict[str, Any]) -> tuple[bool, str]:
+    if not state.get("enabled", True):
+        return False, "disabled"
+    if not _is_source_installed(_current_dir()):
+        return False, "not_installed"
+    if _DRIVER_OVERRIDE == "mock":
+        return True, ""
+    if not detect_chromium_path():
+        return False, "missing_chromium"
+    if _enabled_account_count() == 0:
+        return False, "awaiting_account"
+    return True, ""
+
+
+def _build_subprocess_env(state: dict[str, Any]) -> dict[str, str]:
+    api_key, admin_key = _get_keys(state)
+    current_src = str(_current_dir() / "src")
+    env = os.environ.copy()
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{current_src}{os.pathsep}{existing_pp}" if existing_pp else current_src
+    env["MUSE2API_HOST"] = MUSE2API_HOST
+    env["MUSE2API_PORT"] = str(MUSE2API_PORT)
+    env["MUSE2API_CDP_PORT"] = str(MUSE2API_CDP_PORT)
+    env["MUSE2API_DRIVER"] = _DRIVER_OVERRIDE or "browser"
+    env["MUSE2API_DATA_DIR"] = str(_data_dir())
+    env["MUSE2API_BROWSER_PROFILE_DIR"] = str(_browser_profile_dir())
+    env["MUSE2API_API_KEY"] = api_key
+    env["MUSE2API_ADMIN_KEY"] = admin_key
+    env["MUSE2API_WARM_THREADS"] = "0"
+    env["MUSE2API_ACCOUNT_MAX_CONCURRENCY"] = "2"
+    env["MUSE2API_MEDIA_RETENTION_DAYS"] = "3"
+    env["MUSE2API_REQUEST_LOG_RETENTION_DAYS"] = "7"
+    env["PYTHONUNBUFFERED"] = "1"
+    chromium = detect_chromium_path()
+    if chromium:
+        env["MUSE2API_CHROMIUM_PATH"] = chromium
+    return env
+
+
+def start_subprocess(*, wait_healthy: bool = True, timeout: float = 20.0) -> bool:
+    """Spawn loopback muse2api uvicorn process if prerequisites are satisfied."""
+    global _PROC, _RUNTIME_ERROR, _RESTART_FAILURES
+    state = _load_state()
+    can_start, reason = _can_start_subprocess(state)
+    if not can_start:
+        return False
+
+    with _PROC_LOCK:
+        if _is_proc_alive(_PROC):
+            return True
+        _cleanup_orphan_chromium()
+        cmd = [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "muse2api.app:create_app",
+            "--factory",
+            "--host",
+            MUSE2API_HOST,
+            "--port",
+            str(MUSE2API_PORT),
+            "--log-level",
+            "info",
+        ]
+        env = _build_subprocess_env(state)
+        kwargs: dict[str, Any] = {
+            "cwd": str(_module_root()),
+            "env": env,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **kwargs)
+        _PROC = proc
+        if proc.stdout is not None:
+            threading.Thread(
+                target=_pipe_reader,
+                args=(proc.stdout,),
+                name="muse2api-logs",
+                daemon=True,
+            ).start()
+        _append_log(f"[manager] Started muse2api PID={proc.pid} on {MUSE2API_BASE_URL}")
+
+    if not wait_healthy:
+        return True
+
+    deadline = time.monotonic() + max(2.0, timeout)
+    while time.monotonic() < deadline:
+        if not _is_proc_alive(proc):
+            _RUNTIME_ERROR = f"muse2api exited prematurely (code {proc.returncode})"
+            stop_subprocess()
+            return False
+        if _healthz_ok(timeout=1.5):
+            _RUNTIME_ERROR = ""
+            _RESTART_FAILURES = 0
+            return True
+        time.sleep(0.35)
+
+    _RUNTIME_ERROR = "muse2api /healthz timed out"
+    stop_subprocess()
+    return False
+
+
+def reconcile_runtime(*, wait_healthy: bool = False) -> None:
+    """Ensure subprocess matches enabled state and lazy-start conditions."""
+    state = _load_state()
+    can_start, _ = _can_start_subprocess(state)
+    if not can_start:
+        stop_subprocess()
+        return
+    if not is_subprocess_running():
+        start_subprocess(wait_healthy=wait_healthy)
+
+
+def _bootstrap_pinned_source_if_needed() -> None:
+    """Fetch pinned source if enabled, source is missing, and Chromium + accounts are ready."""
+    state = _load_state()
+    if not state.get("enabled", True) or _is_source_installed(_current_dir()):
+        return
+    if _DRIVER_OVERRIDE != "mock" and (not detect_chromium_path() or _enabled_account_count() == 0):
+        return
+    try:
+        install_or_update_source(DEFAULT_PINNED_COMMIT)
+    except Exception as exc:
+        logger.warning("muse2api initial pinned fetch skipped: %s", exc)
+
+
+def _resolve_runtime_state(state: dict[str, Any]) -> str:
+    if not state.get("enabled", True):
+        return "disabled"
+    if _RUNTIME_ERROR:
+        return "degraded"
+    if is_subprocess_running():
+        return "running"
+    if not _is_source_installed(_current_dir()):
+        return "not_installed"
+    if _DRIVER_OVERRIDE != "mock":
+        if not detect_chromium_path():
+            return "missing_chromium"
+        if _enabled_account_count() == 0:
+            return "awaiting_account"
+    return "starting" if _RESTART_FAILURES == 0 else "degraded"
+
+
+def _compute_update_available(installed_commit: str, latest_commit: str) -> bool:
+    if not latest_commit:
+        return False
+    baseline = installed_commit or DEFAULT_PINNED_COMMIT
+    return latest_commit != baseline
+
+
+def check_upstream_update(*, force: bool = False) -> dict[str, Any]:
+    """Check GitHub www222fff/muse2api main commit SHA (once per 24h via ETag 304) and alert."""
+    state = _load_state()
+    now = _now()
+    if not force and state.get("last_checked_at", 0.0) > 0 and (now - float(state["last_checked_at"])) < CHECK_INTERVAL_SECONDS:
+        return get_module_status()
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "MoneyPrinterProMaxPlus-Studio/1.0",
+    }
+    etag = str(state.get("github_etag") or "").strip()
+    if etag and not force:
+        headers["If-None-Match"] = etag
+
+    url = f"https://api.github.com/repos/{UPSTREAM_REPO}/commits/main"
+    try:
+        with httpx.Client(timeout=10.0, follow_redirects=False) as client:
+            resp = client.get(url, headers=headers)
+            if resp.status_code == 304:
+                _save_state_updates({"last_checked_at": now, "last_check_error": ""})
+                return get_module_status()
+            if resp.status_code >= 400:
+                _save_state_updates(
+                    {
+                        "last_checked_at": now,
+                        "last_check_error": f"GitHub HTTP {resp.status_code}",
+                    }
+                )
+                return get_module_status()
+            payload = resp.json()
+            sha = str(payload.get("sha") or "").strip().lower()
+            if not _SHA_RE.match(sha):
+                raise ValueError("Invalid commit SHA from GitHub API")
+            commit_obj = payload.get("commit") or {}
+            committer = commit_obj.get("committer") or commit_obj.get("author") or {}
+            commit_date = str(committer.get("date") or "")[:40]
+            raw_msg = str(commit_obj.get("message") or "").splitlines()[0] if commit_obj.get("message") else ""
+            commit_msg = raw_msg.strip()[:160]
+            new_etag = str(resp.headers.get("etag") or "").strip()[:120]
+
+            latest_tag = str(state.get("latest_tag") or "")
+            try:
+                tag_resp = client.get(
+                    f"https://api.github.com/repos/{UPSTREAM_REPO}/tags?per_page=5",
+                    headers={"Accept": "application/vnd.github+json", "User-Agent": "MoneyPrinterProMaxPlus-Studio/1.0"},
+                )
+                if tag_resp.status_code == 200:
+                    tags = tag_resp.json()
+                    if isinstance(tags, list) and tags and isinstance(tags[0], dict):
+                        latest_tag = str(tags[0].get("name") or "")[:40]
+            except Exception:
+                pass
+    except Exception as exc:
+        logger.warning("muse2api upstream check failed: %s", exc)
+        _save_state_updates({"last_checked_at": now, "last_check_error": str(exc)[:180]})
+        return get_module_status()
+
+    installed_commit = str(state.get("installed_commit") or "")
+    update_available = _compute_update_available(installed_commit, sha)
+    should_notify = (
+        update_available
+        and bool(state.get("enabled", True))
+        and sha != str(state.get("last_notified_commit") or "")
+    )
+    updates: dict[str, Any] = {
+        "latest_commit": sha,
+        "latest_commit_date": commit_date,
+        "latest_commit_message": commit_msg,
+        "latest_tag": latest_tag,
+        "github_etag": new_etag,
+        "last_checked_at": now,
+        "update_available": update_available,
+        "last_check_error": "",
+    }
+    if should_notify:
+        updates["last_notified_commit"] = sha
+    _save_state_updates(updates)
+
+    if should_notify:
+        try:
+            web_push.notify_action_event_async(
+                "module_update",
+                title="muse2api có bản cập nhật mới",
+                body=f"Commit {sha[:7]}: {commit_msg[:80]}",
+                url="/?tab=settings",
+                tag=f"muse2api-update-{sha[:7]}",
+            )
+        except Exception:
+            pass
+    return get_module_status()
+
+
+def _safe_extract_github_zip(archive_bytes: bytes, dest_dir: Path) -> None:
+    if len(archive_bytes) > _MAX_ARCHIVE_BYTES:
+        raise StudioHttpError(502, "Archive muse2api vượt giới hạn 25 MB", "INVALID_ARCHIVE")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_root = dest_dir.resolve()
+    total_size = 0
+
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
+        infos = zf.infolist()
+        if len(infos) > _MAX_ARCHIVE_FILES:
+            raise StudioHttpError(502, "Archive muse2api có quá nhiều tệp", "INVALID_ARCHIVE")
+
+        top_prefixes = {
+            info.filename.split("/", 1)[0]
+            for info in infos
+            if info.filename and not info.filename.startswith("/")
+        }
+        strip_prefix = next(iter(top_prefixes)) + "/" if len(top_prefixes) == 1 else ""
+
+        for info in infos:
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise StudioHttpError(502, "Archive chứa symlink không hợp lệ", "INVALID_ARCHIVE")
+
+            raw_name = info.filename.replace("\\", "/")
+            if raw_name.startswith("/") or ".." in Path(raw_name).parts:
+                raise StudioHttpError(502, "Archive chứa đường dẫn Zip-Slip", "INVALID_ARCHIVE")
+
+            rel = raw_name[len(strip_prefix) :] if strip_prefix and raw_name.startswith(strip_prefix) else raw_name
+            rel = rel.lstrip("/")
+            if not rel:
+                continue
+            target = (dest_root / rel).resolve()
+            if not target.is_relative_to(dest_root):
+                raise StudioHttpError(502, "Archive vượt phạm vi thư mục đích", "INVALID_ARCHIVE")
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+
+            total_size += int(info.file_size or 0)
+            if total_size > _MAX_EXTRACTED_BYTES:
+                raise StudioHttpError(502, "Dung lượng giải nén vượt giới hạn", "INVALID_ARCHIVE")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, target.open("wb") as out:
+                shutil.copyfileobj(src, out, length=65536)
+
+
+def _download_github_zipball(sha: str) -> bytes:
+    zip_url = f"https://codeload.github.com/{UPSTREAM_REPO}/zip/{sha}"
+    buf = io.BytesIO()
+    with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+        with client.stream(
+            "GET",
+            zip_url,
+            headers={"User-Agent": "MoneyPrinterProMaxPlus-Studio/1.0"},
+        ) as resp:
+            if resp.status_code >= 400:
+                raise StudioHttpError(
+                    502, f"Tải mã nguồn muse2api thất bại (HTTP {resp.status_code})", "UPSTREAM_DOWNLOAD_FAILED"
+                )
+            for chunk in resp.iter_bytes(65536):
+                if buf.tell() + len(chunk) > _MAX_ARCHIVE_BYTES:
+                    raise StudioHttpError(502, "Archive muse2api vượt giới hạn 25 MB", "INVALID_ARCHIVE")
+                buf.write(chunk)
+    return buf.getvalue()
+
+
+def _verify_commit_on_upstream(sha: str) -> str:
+    clean = str(sha or "").strip().lower()
+    if not _SHA_RE.match(clean):
+        raise StudioHttpError(400, "target_sha phải là chuỗi SHA-1 gồm 40 ký tự hex", "INVALID_COMMIT_SHA")
+    url = f"https://api.github.com/repos/{UPSTREAM_REPO}/commits/{clean}"
+    with httpx.Client(timeout=10.0, follow_redirects=False) as client:
+        resp = client.get(
+            url,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "MoneyPrinterProMaxPlus-Studio/1.0"},
+        )
+    if resp.status_code >= 400:
+        raise StudioHttpError(400, f"Commit {clean[:12]} không tồn tại trên {UPSTREAM_REPO}", "INVALID_COMMIT_SHA")
+    return clean
+
+
+def install_or_update_source(target_sha: str = "") -> dict[str, Any]:
+    """Download verified www222fff/muse2api archive, swap atomically, and rollback if /healthz fails."""
+    global _RUNTIME_ERROR
+    with _UPDATE_LOCK:
+        state = _load_state()
+        if target_sha.strip():
+            sha = _verify_commit_on_upstream(target_sha)
+        else:
+            checked = check_upstream_update(force=True)
+            sha = str(checked.get("latest_commit") or "").strip() or DEFAULT_PINNED_COMMIT
+
+        archive_bytes = _download_github_zipball(sha)
+        root = _module_root()
+        staging = Path(tempfile.mkdtemp(dir=root, prefix=".staging-"))
+        try:
+            _safe_extract_github_zip(archive_bytes, staging)
+            if not _is_source_installed(staging):
+                raise StudioHttpError(
+                    502, "Mã nguồn muse2api tải về thiếu src/muse2api/app.py", "INVALID_ARCHIVE"
+                )
+            version = _read_installed_version(staging)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+
+        was_running = is_subprocess_running()
+        stop_subprocess()
+
+        current = _current_dir()
+        previous = _previous_dir()
+        old_commit = str(state.get("installed_commit") or "")
+        old_version = str(state.get("installed_version") or "")
+        had_current = _is_source_installed(current)
+
+        if had_current:
+            shutil.rmtree(previous, ignore_errors=True)
+            current.replace(previous)
+        else:
+            shutil.rmtree(current, ignore_errors=True)
+
+        staging.replace(current)
+        latest = str(_load_state().get("latest_commit") or sha)
+        _save_state_updates(
+            {
+                "installed_commit": sha,
+                "installed_version": version,
+                "previous_commit": old_commit if had_current else str(state.get("previous_commit") or ""),
+                "update_available": _compute_update_available(sha, latest),
+                "last_check_error": "",
+            }
+        )
+
+        fresh_state = _load_state()
+        can_start, _ = _can_start_subprocess(fresh_state)
+        if can_start or was_running:
+            ok = start_subprocess(wait_healthy=True, timeout=20.0)
+            if not ok and had_current and _is_source_installed(previous):
+                stop_subprocess()
+                shutil.rmtree(current, ignore_errors=True)
+                previous.replace(current)
+                _save_state_updates(
+                    {
+                        "installed_commit": old_commit,
+                        "installed_version": old_version,
+                        "update_available": _compute_update_available(old_commit, latest),
+                    }
+                )
+                start_subprocess(wait_healthy=True, timeout=20.0)
+                raise StudioHttpError(
+                    502,
+                    "Bản cập nhật muse2api lỗi khởi động, đã tự rollback về bản trước",
+                    "MODULE_UPDATE_ROLLED_BACK",
+                )
+        _RUNTIME_ERROR = ""
+        _append_log(f"[manager] Installed muse2api commit={sha[:12]} version={version or '?'}")
+        return get_module_status()
+
+
+def rollback_source() -> dict[str, Any]:
+    """Swap current/ and previous/ back cleanly and restart subprocess if active."""
+    global _RUNTIME_ERROR
+    with _UPDATE_LOCK:
+        current = _current_dir()
+        previous = _previous_dir()
+        if not _is_source_installed(previous):
+            raise StudioHttpError(400, "Không có phiên bản trước để rollback", "NO_PREVIOUS_VERSION")
+
+        state = _load_state()
+        cur_commit = str(state.get("installed_commit") or "")
+        prev_commit = str(state.get("previous_commit") or "")
+        stop_subprocess()
+
+        tmp_swap = _module_root() / f".swap-{uuid.uuid4().hex[:8]}"
+        had_current = current.exists()
+        if had_current:
+            current.replace(tmp_swap)
+        previous.replace(current)
+        if had_current:
+            tmp_swap.replace(previous)
+
+        restored_ver = _read_installed_version(current)
+        latest = str(state.get("latest_commit") or "")
+        _save_state_updates(
+            {
+                "installed_commit": prev_commit,
+                "installed_version": restored_ver,
+                "previous_commit": cur_commit,
+                "update_available": _compute_update_available(prev_commit, latest),
+            }
+        )
+        _RUNTIME_ERROR = ""
+        reconcile_runtime(wait_healthy=True)
+        _append_log(f"[manager] Rolled back muse2api to commit={prev_commit[:12] or 'previous'}")
+        return get_module_status()
+
+
+def set_module_enabled(enabled: bool) -> dict[str, Any]:
+    """Enable or disable the muse2api module cleanly across restarts."""
+    global _RUNTIME_ERROR
+    clean = bool(enabled)
+    _save_state_updates({"enabled": clean})
+    if not clean:
+        stop_subprocess()
+        _RUNTIME_ERROR = ""
+    else:
+        _bootstrap_pinned_source_if_needed()
+        reconcile_runtime(wait_healthy=True)
+    return get_module_status()
+
+
+def restart_subprocess() -> dict[str, Any]:
+    """Restart the loopback muse2api subprocess."""
+    global _RUNTIME_ERROR, _RESTART_FAILURES
+    stop_subprocess()
+    _RUNTIME_ERROR = ""
+    _RESTART_FAILURES = 0
+    _bootstrap_pinned_source_if_needed()
+    state = _load_state()
+    can_start, _ = _can_start_subprocess(state)
+    if can_start:
+        start_subprocess(wait_healthy=True, timeout=20.0)
+    return get_module_status()
+
+
+def add_account(label: str, raw_cookies: Any) -> dict[str, Any]:
+    """Add or update a muse.ai session cookie account (returns masked summary only)."""
+    cookies, expires = _parse_cookie_input(raw_cookies)
+    clean_label = str(label or "").strip()[:80] or "muse.ai"
+    account_doc = {
+        "id": f"acc_{uuid.uuid4().hex[:10]}",
+        "label": clean_label,
+        "enabled": True,
+        "status": "active",
+        "cookies": cookies,
+        "cookie_expires": expires,
+        "created_at": _now(),
+        "last_used_at": 0.0,
+        "cooldown_until": 0.0,
+        "last_error": None,
+        "success_count": 0,
+        "fail_count": 0,
+        "meta": {},
+    }
+
+    if is_subprocess_running():
+        _, admin_key = _get_keys()
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.post(
+                f"{MUSE2API_BASE_URL}/admin/accounts",
+                headers={"Authorization": f"Bearer {admin_key}"},
+                json={
+                    "label": clean_label,
+                    "cookies": cookies,
+                    "cookie_expires": expires,
+                    "enabled": True,
+                },
+            )
+        if resp.status_code >= 400:
+            raise StudioHttpError(502, "Không thể thêm tài khoản vào muse2api", "MUSE2API_ACCOUNT_FAILED")
+        body = resp.json()
+        summary = _summarize_account(body.get("account") or {}, from_disk_cookies=cookies)
+        summary["missing_cookies"] = list(body.get("missing_cookies") or summary["missing_cookies"])
+        return summary
+
+    with _ACCOUNTS_LOCK:
+        accounts = _read_accounts_unlocked()
+        accounts.append(account_doc)
+        _write_accounts_unlocked(accounts)
+
+    state = _load_state()
+    if state.get("enabled", True):
+        if not _is_source_installed(_current_dir()) and not os.environ.get("PYTEST_CURRENT_TEST"):
+            _bootstrap_pinned_source_if_needed()
+        reconcile_runtime(wait_healthy=False)
+    return _summarize_account(account_doc)
+
+
+def _validate_account_id(account_id: str) -> str:
+    clean = str(account_id or "").strip()
+    if not _SAFE_ACCOUNT_ID_RE.match(clean):
+        raise StudioHttpError(400, "account_id không hợp lệ", "INVALID_ACCOUNT_ID")
+    return clean
+
+
+def delete_account(account_id: str) -> dict[str, Any]:
+    """Delete a muse.ai account and stop headless Chromium when no active accounts remain."""
+    clean_id = _validate_account_id(account_id)
+
+    if is_subprocess_running():
+        _, admin_key = _get_keys()
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.delete(
+                f"{MUSE2API_BASE_URL}/admin/accounts/{clean_id}",
+                headers={"Authorization": f"Bearer {admin_key}"},
+            )
+        if resp.status_code == 404:
+            raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
+        if resp.status_code >= 400:
+            raise StudioHttpError(502, "Không thể xóa tài khoản trên muse2api", "MUSE2API_ACCOUNT_FAILED")
+        if _enabled_account_count() == 0:
+            stop_subprocess()
+        return {"deleted": clean_id}
+
+    with _ACCOUNTS_LOCK:
+        accounts = _read_accounts_unlocked()
+        kept = [acc for acc in accounts if str(acc.get("id") or "") != clean_id]
+        if len(kept) == len(accounts):
+            raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
+        _write_accounts_unlocked(kept)
+
+    if _enabled_account_count() == 0:
+        stop_subprocess()
+    return {"deleted": clean_id}
+
+
+def renew_accounts(account_id: str = "") -> dict[str, Any]:
+    """Ask running muse2api (or lazy-start it) to refresh account session cookies."""
+    state = _load_state()
+    if not state.get("enabled", True):
+        raise StudioHttpError(400, "Module muse2api đang tắt", "MODULE_DISABLED")
+    if not is_subprocess_running():
+        can_start, reason = _can_start_subprocess(state)
+        if not can_start:
+            raise StudioHttpError(
+                400,
+                unready_reason_vi(reason),
+                "MODULE_NOT_READY",
+            )
+        if not start_subprocess(wait_healthy=True, timeout=20.0):
+            raise StudioHttpError(502, "Không thể khởi động muse2api để làm mới phiên", "MODULE_START_FAILED")
+
+    clean_id = _validate_account_id(account_id) if str(account_id or "").strip() else ""
+    targets = (
+        [clean_id]
+        if clean_id
+        else [_validate_account_id(str(a["id"])) for a in list_accounts_public() if a.get("id")]
+    )
+    if not targets:
+        raise StudioHttpError(400, "Chưa có tài khoản muse.ai nào để làm mới", "NO_ACCOUNTS")
+
+    _, admin_key = _get_keys(state)
+    results: list[dict[str, Any]] = []
+    with httpx.Client(timeout=45.0) as client:
+        for aid in targets:
+            resp = client.post(
+                f"{MUSE2API_BASE_URL}/admin/accounts/{aid}/renew",
+                headers={"Authorization": f"Bearer {admin_key}"},
+            )
+            if resp.status_code == 404:
+                raise StudioHttpError(404, f"Không tìm thấy tài khoản '{aid}'", "ACCOUNT_NOT_FOUND")
+            if resp.status_code >= 400:
+                results.append({"account_id": aid, "ok": False, "error": f"HTTP {resp.status_code}"})
+            else:
+                body = resp.json() if resp.content else {}
+                if not isinstance(body, dict):
+                    body = {}
+                results.append(
+                    {
+                        "account_id": aid,
+                        "ok": bool(body.get("ok", True)),
+                        "error": str(body.get("error") or ""),
+                    }
+                )
+    return {"results": results, "status": get_module_status()}
+
+
+def is_enabled() -> bool:
+    return bool(_load_state().get("enabled", True))
+
+
+def is_ready() -> bool:
+    state = _load_state()
+    if not state.get("enabled", True):
+        return False
+    if is_subprocess_running():
+        return True
+    if _DRIVER_OVERRIDE == "mock" and _is_source_installed(_current_dir()):
+        return True
+    return bool(detect_chromium_path()) and _enabled_account_count() >= 1
+
+
+def unready_reason_vi(reason: str = "") -> str:
+    code = reason
+    if not code:
+        state = _load_state()
+        _, code = _can_start_subprocess(state)
+    if code == "disabled":
+        return "Module muse2api đang tắt trong Cài đặt -> Module"
+    if code == "missing_chromium":
+        return "Máy chủ chưa cài Chromium/Chrome để chạy driver muse2api"
+    if code == "awaiting_account":
+        return "Chưa thêm cookie tài khoản muse.ai trong Cài đặt -> Module"
+    if code == "not_installed":
+        return "Chưa tải mã nguồn muse2api (Agent có thể chạy cập nhật qua MCP)"
+    return "Module muse2api chưa sẵn sàng"
+
+
+def ensure_running_for_request() -> dict[str, Any]:
+    """Lazy-start (and bootstrap pinned source once if needed) before serving generation/chat."""
+    state = _load_state()
+    if not state.get("enabled", True):
+        raise StudioHttpError(400, unready_reason_vi("disabled"), "GENERATOR_KEY_MISSING")
+    if _DRIVER_OVERRIDE != "mock":
+        if not detect_chromium_path():
+            raise StudioHttpError(400, unready_reason_vi("missing_chromium"), "GENERATOR_KEY_MISSING")
+        if _enabled_account_count() == 0:
+            raise StudioHttpError(400, unready_reason_vi("awaiting_account"), "GENERATOR_KEY_MISSING")
+
+    if not _is_source_installed(_current_dir()):
+        install_or_update_source(DEFAULT_PINNED_COMMIT)
+        state = _load_state()
+
+    if is_subprocess_running() or start_subprocess(wait_healthy=True, timeout=20.0):
+        return state
+    raise StudioHttpError(502, _RUNTIME_ERROR or "Không thể khởi động module muse2api", "MUSE2API_UNAVAILABLE")
+
+
+def get_bootstrap_summary() -> dict[str, Any]:
+    """Fast cached summary for GET /api/studio/bootstrap (never blocks on network or subprocess spawn)."""
+    state = _load_state()
+    cur_dir = _current_dir()
+    installed_commit = str(state.get("installed_commit") or "")
+    latest_commit = str(state.get("latest_commit") or "")
+    return {
+        "enabled": bool(state.get("enabled", True)),
+        "state": _resolve_runtime_state(state),
+        "ready": is_ready(),
+        "source_installed": _is_source_installed(cur_dir),
+        "installed_commit": installed_commit,
+        "installed_version": str(state.get("installed_version") or _read_installed_version(cur_dir)),
+        "latest_commit": latest_commit,
+        "update_available": bool(state.get("update_available", False))
+        or _compute_update_available(installed_commit, latest_commit),
+        "last_checked_at": float(state.get("last_checked_at") or 0.0),
+        "account_count": _enabled_account_count(),
+        "chromium_available": bool(detect_chromium_path()),
+    }
+
+
+def get_module_status() -> dict[str, Any]:
+    """Full masked status for Settings -> Module and MCP tool studio_manage_module."""
+    state = _load_state()
+    cur_dir = _current_dir()
+    prev_dir = _previous_dir()
+    installed_commit = str(state.get("installed_commit") or "")
+    latest_commit = str(state.get("latest_commit") or "")
+    chromium_path = detect_chromium_path()
+    with _LOGS_LOCK:
+        logs = list(_LOG_LINES)
+    return {
+        "module_id": MODULE_ID,
+        "repo": UPSTREAM_REPO,
+        "pinned_commit": DEFAULT_PINNED_COMMIT,
+        "enabled": bool(state.get("enabled", True)),
+        "state": _resolve_runtime_state(state),
+        "ready": is_ready(),
+        "running": is_subprocess_running(),
+        "port": MUSE2API_PORT,
+        "cdp_port": MUSE2API_CDP_PORT,
+        "check_interval_hours": int(state.get("check_interval_hours") or 24),
+        "source_installed": _is_source_installed(cur_dir),
+        "has_previous_version": _is_source_installed(prev_dir),
+        "installed_commit": installed_commit,
+        "installed_version": str(state.get("installed_version") or _read_installed_version(cur_dir)),
+        "previous_commit": str(state.get("previous_commit") or ""),
+        "latest_commit": latest_commit,
+        "latest_commit_date": str(state.get("latest_commit_date") or ""),
+        "latest_commit_message": str(state.get("latest_commit_message") or ""),
+        "latest_tag": str(state.get("latest_tag") or ""),
+        "last_checked_at": float(state.get("last_checked_at") or 0.0),
+        "update_available": bool(state.get("update_available", False))
+        or _compute_update_available(installed_commit, latest_commit),
+        "last_check_error": str(state.get("last_check_error") or ""),
+        "runtime_error": _RUNTIME_ERROR,
+        "chromium_available": bool(chromium_path),
+        "accounts": list_accounts_public(),
+        "logs": logs,
+    }
+
+
+def _file_to_data_url(path: Path) -> str:
+    mime = mimetypes.guess_type(str(path))[0] or "image/png"
+    b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def _download_loopback_media(media_url: str, *, regex: re.Pattern[str]) -> bytes:
+    parsed = httpx.URL(str(media_url or "").strip())
+    name = Path(parsed.path).name
+    if not regex.match(name):
+        raise StudioHttpError(502, f"Tên tệp media muse2api không hợp lệ: {name}", "INVALID_MUSE2API_MEDIA")
+    with httpx.Client(timeout=120.0) as client:
+        resp = client.get(f"{MUSE2API_BASE_URL}/v1/media/{name}")
+    if resp.status_code >= 400 or not resp.content:
+        raise StudioHttpError(502, "Không tải được media từ muse2api", "EMPTY_GENERATED_MEDIA")
+    return resp.content
+
+
+def _submit_and_poll_task(
+    *,
+    submit_path: str,
+    poll_prefix: str,
+    payload: dict[str, Any],
+    api_key: str,
+    admin_key: str,
+    cancel_event: threading.Event,
+    timeout_sec: float,
+    kind_label: str,
+) -> dict[str, Any]:
+    with httpx.Client(timeout=30.0) as client:
+        submit_resp = client.post(
+            f"{MUSE2API_BASE_URL}{submit_path}",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=payload,
+        )
+        if submit_resp.status_code >= 400:
+            detail = ""
+            try:
+                detail = str((submit_resp.json().get("error") or {}).get("message") or submit_resp.text)
+            except Exception:
+                detail = submit_resp.text
+            raise StudioHttpError(
+                502,
+                f"muse2api {kind_label} lỗi ({submit_resp.status_code}): {detail[:160]}",
+                f"MUSE2API_{kind_label.upper()}_FAILED",
+            )
+        task_id = str(submit_resp.json().get("id") or "").strip()
+        if not task_id:
+            raise StudioHttpError(
+                502, f"muse2api không trả về task_id {kind_label}", f"MUSE2API_{kind_label.upper()}_FAILED"
+            )
+
+        deadline = time.monotonic() + timeout_sec
+        while True:
+            if cancel_event.is_set():
+                try:
+                    client.post(
+                        f"{MUSE2API_BASE_URL}/admin/tasks/{task_id}/cancel",
+                        headers={"Authorization": f"Bearer {admin_key}"},
+                        timeout=5.0,
+                    )
+                except Exception:
+                    pass
+                raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+            if time.monotonic() > deadline:
+                raise StudioHttpError(504, f"muse2api {kind_label} quá thời gian chờ", "GENERATOR_TIMEOUT")
+
+            poll_resp = client.get(
+                f"{MUSE2API_BASE_URL}{poll_prefix}/{task_id}",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=15.0,
+            )
+            if poll_resp.status_code >= 400:
+                raise StudioHttpError(
+                    502,
+                    f"muse2api poll {kind_label} lỗi ({poll_resp.status_code})",
+                    f"MUSE2API_{kind_label.upper()}_FAILED",
+                )
+            task_view = poll_resp.json()
+            status = str(task_view.get("status") or "").lower()
+            if status == "succeeded":
+                return dict(task_view.get("result") or {})
+            if status in {"failed", "cancelled"}:
+                err_obj = task_view.get("error") or {}
+                err_msg = (
+                    err_obj.get("message")
+                    if isinstance(err_obj, dict)
+                    else str(err_obj)
+                ) or status
+                raise StudioHttpError(
+                    502,
+                    f"muse2api {kind_label} thất bại: {str(err_msg)[:180]}",
+                    f"MUSE2API_{kind_label.upper()}_FAILED",
+                )
+            time.sleep(1.5)
+
+
+def generate_image(
+    *,
+    prompt: str,
+    aspect: str,
+    reference_paths: list[Path],
+    dest_path: Path,
+    cancel_event: threading.Event,
+) -> dict[str, Any]:
+    """Generate a single storyboard image via async loopback muse2api and save verified PNG."""
+    if cancel_event.is_set():
+        raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+    state = ensure_running_for_request()
+    api_key, admin_key = _get_keys(state)
+    refs = [_file_to_data_url(p) for p in reference_paths[:4] if p.is_file()]
+    payload: dict[str, Any] = {
+        "model": "muse-image",
+        "prompt": prompt,
+        "size": aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16",
+        "n": 1,
+        "response_format": "url",
+        "async": True,
+    }
+    if refs:
+        payload["image"] = refs
+
+    result = _submit_and_poll_task(
+        submit_path="/v1/images/generations",
+        poll_prefix="/v1/images/generations",
+        payload=payload,
+        api_key=api_key,
+        admin_key=admin_key,
+        cancel_event=cancel_event,
+        timeout_sec=260.0,
+        kind_label="image",
+    )
+    data_items = result.get("data") or []
+    if not data_items or not isinstance(data_items[0], dict):
+        raise StudioHttpError(502, "muse2api không trả về ảnh", "EMPTY_GENERATED_IMAGE")
+    item = data_items[0]
+    if item.get("b64_json"):
+        img_bytes = base64.b64decode(str(item["b64_json"]))
+    elif item.get("url"):
+        img_bytes = _download_loopback_media(str(item["url"]), regex=_SAFE_MEDIA_IMAGE_RE)
+    else:
+        raise StudioHttpError(502, "muse2api không trả về dữ liệu ảnh", "EMPTY_GENERATED_IMAGE")
+
+    try:
+        with Image.open(io.BytesIO(img_bytes)) as opened:
+            w, h = opened.size
+            if w < 1 or h < 1:
+                raise ValueError("empty dimensions")
+            out_img = opened.convert("RGBA") if "A" in opened.getbands() else opened.convert("RGB")
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            out_img.save(dest_path, format="PNG")
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise StudioHttpError(502, f"Ảnh từ muse2api không hợp lệ: {exc}", "INVALID_GENERATED_IMAGE") from exc
+
+    return cost_ledger.compute_muse2api_cost("image", "muse-image")
+
+
+def generate_video(
+    *,
+    prompt: str,
+    aspect: str,
+    duration_sec: int,
+    start_image: Path | None,
+    dest_path: Path,
+    cancel_event: threading.Event,
+) -> dict[str, Any]:
+    """Generate a clip asynchronously via loopback muse2api with cancellation propagation."""
+    if cancel_event.is_set():
+        raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+    state = ensure_running_for_request()
+    api_key, admin_key = _get_keys(state)
+    clean_dur = max(4, min(60, int(duration_sec or 5)))
+    payload: dict[str, Any] = {
+        "model": "muse-video",
+        "prompt": prompt,
+        "size": aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16",
+        "duration": clean_dur,
+    }
+    if start_image is not None and start_image.is_file():
+        payload["image"] = _file_to_data_url(start_image)
+
+    result = _submit_and_poll_task(
+        submit_path="/v1/videos",
+        poll_prefix="/v1/videos",
+        payload=payload,
+        api_key=api_key,
+        admin_key=admin_key,
+        cancel_event=cancel_event,
+        timeout_sec=620.0,
+        kind_label="video",
+    )
+    media_bytes = _download_loopback_media(
+        str(result.get("url") or ""), regex=_SAFE_MEDIA_VIDEO_RE
+    )
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest_path.with_suffix(".part")
+    tmp.write_bytes(media_bytes)
+    tmp.replace(dest_path)
+
+    return cost_ledger.compute_muse2api_cost("video", "muse-video", float(clean_dur))
+
+
+def chat_completion(prompt: str, *, model: str = "", request_timeout: float | None = None) -> str:
+    """Execute a synchronous chat completion against loopback muse2api."""
+    state = ensure_running_for_request()
+    api_key, _ = _get_keys(state)
+    timeout = float(request_timeout or 180.0)
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.post(
+            f"{MUSE2API_BASE_URL}/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": model.strip() or "muse-spark-1.3",
+                "messages": [{"role": "user", "content": prompt}],
+                "stream": False,
+            },
+        )
+    if resp.status_code >= 400:
+        raise StudioHttpError(502, f"muse2api chat lỗi ({resp.status_code})", "MUSE2API_CHAT_FAILED")
+    choices = resp.json().get("choices") or []
+    msg = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
+    return str(msg.get("content") or "").strip()
+
+
+def probe_chat_connection(model: str = "") -> dict[str, Any]:
+    """Quick bounded probe for Settings -> Test LLM connection when llm_provider == 'muse2api'."""
+    t0 = time.monotonic()
+    used_model = model.strip() or "muse-spark-1.3"
+    try:
+        state = _load_state()
+        if not state.get("enabled", True):
+            return {
+                "ok": False,
+                "provider": "muse2api",
+                "model": used_model,
+                "latency_ms": 0,
+                "message": unready_reason_vi("disabled"),
+            }
+        reply = chat_completion("Reply with OK", model=used_model, request_timeout=45.0)
+        elapsed = round((time.monotonic() - t0) * 1000)
+        return {
+            "ok": bool(reply),
+            "provider": "muse2api",
+            "model": used_model,
+            "latency_ms": elapsed,
+            "message": "OK" if reply else "muse2api returned empty reply",
+        }
+    except Exception as exc:
+        elapsed = round((time.monotonic() - t0) * 1000)
+        msg = getattr(exc, "message", None) or str(exc)
+        return {
+            "ok": False,
+            "provider": "muse2api",
+            "model": used_model,
+            "latency_ms": elapsed,
+            "message": str(msg)[:200],
+        }
+
+
+def _daemon_loop() -> None:
+    global _RUNTIME_ERROR, _RESTART_FAILURES, _NEXT_RESTART_AT
+    # Delay slightly on boot so uvicorn binds main gateway port first.
+    if _STOP_EVENT.wait(3.0):
+        return
+    try:
+        if is_enabled():
+            _bootstrap_pinned_source_if_needed()
+            reconcile_runtime(wait_healthy=False)
+    except Exception as exc:
+        logger.warning("muse2api daemon boot step failed: %s", exc)
+
+    while not _STOP_EVENT.is_set():
+        try:
+            state = _load_state()
+            if state.get("enabled", True):
+                now = _now()
+                if now - float(state.get("last_checked_at") or 0.0) >= CHECK_INTERVAL_SECONDS:
+                    check_upstream_update(force=False)
+                can_start, _ = _can_start_subprocess(state)
+                if can_start and not is_subprocess_running():
+                    if _RESTART_FAILURES < _MAX_RESTART_FAILURES and now >= _NEXT_RESTART_AT:
+                        if start_subprocess(wait_healthy=True, timeout=20.0):
+                            _RESTART_FAILURES = 0
+                            _NEXT_RESTART_AT = 0.0
+                        else:
+                            _RESTART_FAILURES += 1
+                            backoff = min(300.0, 5.0 * (2 ** (_RESTART_FAILURES - 1)))
+                            _NEXT_RESTART_AT = _now() + backoff
+                            if _RESTART_FAILURES >= _MAX_RESTART_FAILURES:
+                                _RUNTIME_ERROR = (
+                                    "muse2api tự khởi động thất bại nhiều lần; thử Restart trong Cài đặt"
+                                )
+        except Exception as exc:
+            logger.warning("muse2api supervisor loop error: %s", exc)
+        if _STOP_EVENT.wait(30.0):
+            break
+
+
+def install_muse2api_module() -> None:
+    """Initialize state/DB keys once and start the 24h checker + lazy supervisor daemon."""
+    global _DAEMON_THREAD, _ATEXIT_REGISTERED
+    _load_state()
+    if not _ATEXIT_REGISTERED:
+        atexit.register(shutdown_muse2api_module)
+        _ATEXIT_REGISTERED = True
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("STUDIO_DISABLE_MODULE_DAEMON") == "1":
+        return
+    with _DAEMON_LOCK:
+        if _DAEMON_THREAD is not None and _DAEMON_THREAD.is_alive():
+            return
+        _STOP_EVENT.clear()
+        _DAEMON_THREAD = threading.Thread(
+            target=_daemon_loop,
+            name="muse2api-supervisor",
+            daemon=True,
+        )
+        _DAEMON_THREAD.start()
+
+
+def shutdown_muse2api_module() -> None:
+    """Signal supervisor thread to exit and terminate subprocess cleanly."""
+    _STOP_EVENT.set()
+    stop_subprocess()
+
+
+def _reset_for_tests() -> None:
+    """Reset module globals between isolated pytest runs."""
+    global _RUNTIME_ERROR, _RESTART_FAILURES, _NEXT_RESTART_AT, _DRIVER_OVERRIDE
+    _STOP_EVENT.set()
+    stop_subprocess()
+    with _LOGS_LOCK:
+        _LOG_LINES.clear()
+    _RUNTIME_ERROR = ""
+    _RESTART_FAILURES = 0
+    _NEXT_RESTART_AT = 0.0
+    _DRIVER_OVERRIDE = ""
+    _STOP_EVENT.clear()

@@ -153,7 +153,17 @@ export function FlowSettingsSidebar({
             label: "Gemini Image (Khóa nhân vật)",
             configured: false,
           },
+          {
+            id: "muse2api_image" as FlowGeneratorId,
+            label: "muse.ai Image (Module)",
+            configured: false,
+          },
           { id: "gemini_veo" as FlowGeneratorId, label: "Gemini Veo API", configured: false },
+          {
+            id: "muse2api_video" as FlowGeneratorId,
+            label: "muse.ai Video (Module)",
+            configured: false,
+          },
           { id: "wavespeed" as FlowGeneratorId, label: "WaveSpeed AI", configured: false },
         ];
 
@@ -303,7 +313,11 @@ export function FlowSettingsSidebar({
             >
               {generatorOptions.map((g) => (
                 <option key={g.id} value={g.id}>
-                  {g.configured ? g.label : `${g.label} (thiếu key)`}
+                  {g.configured
+                    ? g.label
+                    : "settings_section" in g && g.settings_section === "modules"
+                      ? `${g.label} (chưa bật)`
+                      : `${g.label} (thiếu key)`}
                 </option>
               ))}
             </select>
@@ -342,7 +356,7 @@ export function FlowSettingsSidebar({
                 title={
                   generatorHasKey
                     ? "Tự sinh cảnh còn thiếu"
-                    : "Nguồn này chưa nhập API key trong Cài đặt"
+                    : "Nguồn này chưa cấu hình đầy đủ trong Cài đặt"
                 }
                 iconLeft={<Play className="size-3.5" />}
                 onClick={onRunFlowGeneration}

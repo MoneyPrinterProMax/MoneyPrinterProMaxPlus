@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   Bell,
+  Blocks,
   Bot,
   Cpu,
   Globe,
@@ -29,6 +30,7 @@ import { SecurityMfaForm } from "../auth/SecurityMfaForm";
 import { CustomProvidersForm } from "./CustomProvidersForm";
 import { LlmProviderForm } from "./LlmProviderForm";
 import { McpAgentCard } from "./McpAgentCard";
+import { ModulesSettingsForm } from "./ModulesSettingsForm";
 import { PushNotificationsForm } from "./PushNotificationsForm";
 import { SocialAccountsForm } from "./SocialAccountsForm";
 import { StorageSystemForm } from "./StorageSystemForm";
@@ -38,6 +40,7 @@ export type SettingsSection =
   | "llm"
   | "tts"
   | "providers"
+  | "modules"
   | "social"
   | "notifications"
   | "mcp"
@@ -177,6 +180,22 @@ export function SettingsPage({
   const customProviderCount =
     customProvidersQuery.data?.providers?.length ?? bootstrap?.custom_provider_count ?? 0;
 
+  const museModule = bootstrap?.modules?.muse2api;
+  const modulesPill = museModule?.update_available
+    ? "Bản mới"
+    : museModule?.enabled === false
+      ? "Tắt"
+      : museModule?.ready
+        ? "Sẵn"
+        : "Chờ";
+  const modulesBadgeVariant: AppBadgeVariant = museModule?.update_available
+    ? "warning"
+    : museModule?.enabled === false
+      ? "neutral"
+      : museModule?.ready
+        ? "success"
+        : "neutral";
+
   const systemCodec = shortCodecTag(
     bootstrap?.video_codec_effective ||
       String(settingsQuery.data?.sections.app?.video_codec ?? "libx264"),
@@ -210,6 +229,14 @@ export function SettingsPage({
       icon: <Globe className="size-3.5 shrink-0" />,
       badge: String(customProviderCount),
       badgeVariant: customProviderCount > 0 ? "success" : "neutral",
+    },
+    {
+      key: "modules",
+      label: "Module",
+      icon: <Blocks className="size-3.5 shrink-0" />,
+      badge: modulesPill,
+      badgeVariant: modulesBadgeVariant,
+      dot: Boolean(museModule?.enabled && museModule?.ready && !museModule?.update_available),
     },
     {
       key: "social",
@@ -385,6 +412,9 @@ export function SettingsPage({
         )}
         {section === "providers" && (
           <CustomProvidersForm serverKey={serverId} onSaved={handleSaved} />
+        )}
+        {section === "modules" && (
+          <ModulesSettingsForm serverKey={serverId} onSaved={onSettingsChanged} />
         )}
         {section === "social" && (
           <SocialAccountsForm
