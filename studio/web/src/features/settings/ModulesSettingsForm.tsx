@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Copy, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -12,6 +12,7 @@ import {
   checkMuse2ApiUpdate,
   deleteMuse2ApiAccount,
   fetchMuse2ApiStatus,
+  type Muse2ApiStatusResponse,
   patchMuse2ApiConfig,
   renewMuse2ApiAccount,
   selectMuse2ApiAccount,
@@ -34,12 +35,28 @@ function stateBadgeProps(state: string): { label: string; variant: AppBadgeVaria
   return { label: "Đang bật", variant: "default" };
 }
 
+export function buildMuse2ApiUpdatePrompt(status: Muse2ApiStatusResponse): string {
+  const currentSha =
+    (status.installed_commit || status.pinned_commit || "").slice(0, 7) || "mặc định";
+  const targetSha = status.latest_commit.trim();
+  const targetShort = targetSha.slice(0, 7) || status.latest_tag || "mới nhất";
+  const msgPart = status.latest_commit_message ? ` (${status.latest_commit_message})` : "";
+  const shaArg = targetSha ? `, target_sha: "${targetSha}"` : "";
+  return [
+    `Hãy cập nhật module muse2api của MoneyPrinterProMaxPlus từ ${currentSha} lên ${targetShort}${msgPart} qua MCP tool studio_manage_module:`,
+    `1. Gọi studio_manage_module({ action: "status" }) để kiểm tra trạng thái hiện tại.`,
+    `2. Gọi studio_manage_module({ action: "update"${shaArg} }) để tải bản mới, kiểm tra /healthz và tự rollback nếu lỗi khởi động.`,
+    `3. Gọi lại studio_manage_module({ action: "status" }) xác nhận installed_commit đã lên ${targetShort} và báo kết quả.`,
+  ].join("\n");
+}
+
 export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSettingsFormProps) {
   const [labelInput, setLabelInput] = useState("");
   const [cookiesInput, setCookiesInput] = useState("");
   const [activateOverride, setActivateOverride] = useState<boolean | null>(null);
   const [toggling, setToggling] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [copiedUpdatePrompt, setCopiedUpdatePrompt] = useState(false);
   const [addingAccount, setAddingAccount] = useState(false);
   const [busyAction, setBusyAction] = useState<{
     id: string;
@@ -85,6 +102,18 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
       toast.error(err instanceof Error ? err.message : "Kiểm tra cập nhật thất bại");
     } finally {
       setChecking(false);
+    }
+  }
+
+  async function handleCopyUpdatePrompt() {
+    if (!status) return;
+    try {
+      await navigator.clipboard.writeText(buildMuse2ApiUpdatePrompt(status));
+      setCopiedUpdatePrompt(true);
+      window.setTimeout(() => setCopiedUpdatePrompt(false), 1_500);
+      toast.success("Đã chép prompt cập nhật muse2api");
+    } catch {
+      toast.error("Không thể sao chép vào clipboard");
     }
   }
 
@@ -229,19 +258,34 @@ export function ModulesSettingsForm({ serverKey = "local", onSaved }: ModulesSet
         {status?.update_available && (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-[10px] border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs text-warning-fg"
+            className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs text-warning-fg"
           >
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-            <div className="min-w-0 flex-1">
-              <div className="font-semibold">
-                muse2api có bản mới ({latestCommitShort || status.latest_tag})
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold">
+                  muse2api có bản mới ({latestCommitShort || status.latest_tag})
+                </div>
+                <p className="m-0 mt-0.5 text-foreground/90">
+                  Hiện tại{" "}
+                  {status.installed_commit
+                    ? status.installed_commit.slice(0, 7)
+                    : `pin ${installedCommitShort}`}{" "}
+                  - {status.latest_commit_message || "Cập nhật từ upstream"}. Yêu cầu Agent cập nhật
+                  qua MCP.
+                </p>
               </div>
-              <p className="m-0 mt-0.5 text-foreground/90">
-                Hiện tại {installedCommitShort || "mặc định"} -{" "}
-                {status.latest_commit_message || "Cập nhật từ upstream"}. Yêu cầu Agent cập nhật qua
-                MCP.
-              </p>
             </div>
+            <AppButton
+              size="sm"
+              variant="outline"
+              iconLeft={
+                copiedUpdatePrompt ? <Check className="size-3.5" /> : <Copy className="size-3.5" />
+              }
+              onClick={() => void handleCopyUpdatePrompt()}
+            >
+              {copiedUpdatePrompt ? "Đã chép" : "Copy Prompt"}
+            </AppButton>
           </div>
         )}
 

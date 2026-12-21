@@ -878,3 +878,13 @@ def test_running_cookie_metadata_transient_cooldown_bulk_renew_and_size_guard(
     assert any(url.endswith(f"/admin/accounts/{acc_a['id']}/renew") for url in admin_calls)
     assert any(url.endswith(f"/admin/accounts/{acc_a['id']}/reset") for url in admin_calls)
     assert not any(acc_b["id"] in url for url in admin_calls)
+
+    # 5. Stale persisted update_available=True self-heals when latest_commit matches DEFAULT_PINNED_COMMIT.
+    stale_doc = dict(db.kv_get("modules", "muse2api") or {})
+    stale_doc["installed_commit"] = ""
+    stale_doc["latest_commit"] = muse2api_manager.DEFAULT_PINNED_COMMIT
+    stale_doc["update_available"] = True
+    db.kv_set("modules", "muse2api", stale_doc)
+    assert muse2api_manager.get_module_status()["update_available"] is False
+    assert muse2api_manager.get_bootstrap_summary()["update_available"] is False
+    assert (db.kv_get("modules", "muse2api") or {}).get("update_available") is False

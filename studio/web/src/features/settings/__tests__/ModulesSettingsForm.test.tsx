@@ -93,6 +93,11 @@ describe("ModulesSettingsForm", () => {
       status: BASE_STATUS,
     });
 
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
     const onSaved = vi.fn();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -105,6 +110,13 @@ describe("ModulesSettingsForm", () => {
     expect(screen.getByText(/Yêu cầu Agent cập nhật qua MCP/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Cập nhật ngay/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: /Tự cập nhật/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy Prompt" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0]?.[0]).toContain("studio_manage_module");
+    expect(writeText.mock.calls[0]?.[0]).toContain('action: "update"');
+    expect(writeText.mock.calls[0]?.[0]).toContain(BASE_STATUS.latest_commit);
+    expect(screen.getByRole("button", { name: "Đã chép" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("switch", { name: "Bật module muse2api" }));
     await waitFor(() => expect(toggleSpy).toHaveBeenCalledWith({ enabled: false }));

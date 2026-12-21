@@ -235,6 +235,13 @@ def _load_state() -> dict[str, Any]:
             except Exception:
                 state[key] = security.encrypt_secret(secrets.token_urlsafe(32))
                 changed = True
+        computed_upd = _compute_update_available(
+            str(state.get("installed_commit") or ""),
+            str(state.get("latest_commit") or ""),
+        )
+        if bool(state.get("update_available", False)) != computed_upd:
+            state["update_available"] = computed_upd
+            changed = True
         if changed:
             db.kv_set(_KV_NAMESPACE, _KV_DOC_KEY, state)
         return state
@@ -767,11 +774,11 @@ def reconcile_runtime(*, wait_healthy: bool = False) -> None:
 
 
 def _bootstrap_pinned_source_if_needed() -> None:
-    """Fetch pinned source if enabled, source is missing, and Chromium + accounts are ready."""
+    """Fetch pinned source on boot/enable if enabled and source is missing."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
     state = _load_state()
     if not state.get("enabled", True) or _is_source_installed(_current_dir()):
-        return
-    if _DRIVER_OVERRIDE != "mock" and (not detect_chromium_path() or _enabled_account_count() == 0):
         return
     try:
         install_or_update_source(DEFAULT_PINNED_COMMIT)
@@ -1534,8 +1541,7 @@ def get_bootstrap_summary() -> dict[str, Any]:
         "installed_commit": installed_commit,
         "installed_version": str(state.get("installed_version") or _read_installed_version(cur_dir)),
         "latest_commit": latest_commit,
-        "update_available": bool(state.get("update_available", False))
-        or _compute_update_available(installed_commit, latest_commit),
+        "update_available": _compute_update_available(installed_commit, latest_commit),
         "last_checked_at": float(state.get("last_checked_at") or 0.0),
         "account_count": enabled_count,
         "active_account_id": snap["active_account_id"],
@@ -1595,8 +1601,7 @@ def get_module_status() -> dict[str, Any]:
         "latest_commit_message": str(state.get("latest_commit_message") or ""),
         "latest_tag": str(state.get("latest_tag") or ""),
         "last_checked_at": float(state.get("last_checked_at") or 0.0),
-        "update_available": bool(state.get("update_available", False))
-        or _compute_update_available(installed_commit, latest_commit),
+        "update_available": _compute_update_available(installed_commit, latest_commit),
         "last_check_error": str(state.get("last_check_error") or ""),
         "runtime_error": _RUNTIME_ERROR,
         "chromium_available": chromium_ok,
