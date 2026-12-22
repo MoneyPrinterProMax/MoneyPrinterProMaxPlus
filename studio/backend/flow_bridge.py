@@ -327,7 +327,7 @@ def normalize_inbox_directory(inbox_dir: Path) -> list[Path]:
     for entry in sorted(inbox_dir.iterdir(), key=lambda p: p.name.lower()):
         if not entry.is_file():
             continue
-        if entry.name.startswith(".") or entry.name.upper() == "SHOTLIST.MD":
+        if entry.name.startswith(".") or ".tmp." in entry.name.lower() or entry.suffix.lower() == ".tmp" or entry.name.upper() == "SHOTLIST.MD":
             continue
         if entry.suffix.lower() not in supported:
             continue

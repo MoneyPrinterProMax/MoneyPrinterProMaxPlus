@@ -1932,7 +1932,7 @@ def render_puppet_2d_slot(
     char_emotions, char_outfits, char_head_props, char_entered = _initial_actor_state()
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_out = dest_path.with_suffix(".tmp.mp4")
+    tmp_out = dest_path.with_name(f".{dest_path.stem}.tmp{dest_path.suffix}")
     sfx_wav_path: Path = audio_info["sfx_wav_path"]
 
     enc_args = _resolve_ffmpeg_encoder(ffmpeg_bin)

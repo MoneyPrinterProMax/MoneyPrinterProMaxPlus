@@ -739,6 +739,13 @@ def test_puppet_2d_parallel_force_regen_picks_take02_and_avoids_v1_audio_double(
     assert gen2.status_code == 200
     tl2 = gen2.json()["timeline"]
     assert len(tl2["flow_slots"]) == 3
+    inbox = flow_bridge.flow_inbox_dir(tid)
+    # In-flight FFmpeg temp files must never be picked up by normalize_inbox_directory
+    (inbox / "S01_take03_puppet_2d.tmp.mp4").write_bytes(b"partial")
+    (inbox / ".S01_take03_puppet_2d.tmp.mp4").write_bytes(b"partial")
+    scanned_names = {p.name for p in flow_bridge.normalize_inbox_directory(inbox)}
+    assert "S01_take03_puppet_2d.tmp.mp4" not in scanned_names
+    assert ".S01_take03_puppet_2d.tmp.mp4" not in scanned_names
     for idx, slot in enumerate(tl2["flow_slots"], start=1):
         assert slot["status"] == "matched"
         assert slot["selected_file"] == f"S{idx:02d}_take02_puppet_2d.mp4"

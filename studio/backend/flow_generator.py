@@ -1444,8 +1444,6 @@ def _generate_one_slot_clip(
                 for idx_item, item in enumerate(latest_tl["flow_slots"]):
                     if int(item["slot_index"]) == slot_index:
                         item["selected_file"] = dest_path.name
-                        item["status"] = "matched"
-                        item["status_note"] = ""
                         if isinstance(puppet_slot_patch, dict):
                             item.update(puppet_slot_patch)
                             latest_tl["flow_slots"][idx_item] = timeline_store._normalize_flow_slot(
@@ -1461,6 +1459,18 @@ def _generate_one_slot_clip(
                 auto_harmonize=True,
                 auto_synthesize_tts=auto_synthesize_tts,
             )
+
+            # Flip status to matched only after sync_flow_inbox finishes rebuilding V1/A1/T1.
+            with timeline_store._timeline_lock(timeline_id):
+                latest_tl = timeline_store._read_timeline_locked(timeline_id)
+                for item in latest_tl["flow_slots"]:
+                    if int(item["slot_index"]) == slot_index:
+                        if item.get("status") not in {"matched", "duration_short"}:
+                            item["status"] = "matched"
+                            item["status_note"] = ""
+                        break
+                latest_tl["updated_at"] = time.time()
+                timeline_store._write_timeline_locked(timeline_id, latest_tl)
     except Exception as exc:
         raw_msg = getattr(exc, "message", None)
         msg = str(raw_msg if raw_msg else exc).strip()[:240]
