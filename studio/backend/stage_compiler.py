@@ -55,7 +55,36 @@ VALID_STAGE_SFX = frozenset(
 VALID_STAGE_CAMERAS = frozenset(
     {"wide", "focus_speaker", "close_reaction", "impact_shake"}
 )
+VALID_STAGE_OUTFITS = frozenset(
+    {
+        "default",
+        "suit_male",
+        "dress_female",
+        "gown_luxury",
+        "casual_male",
+        "office_female",
+        "matriarch",
+        "guard_doctor",
+        "delivery_apron",
+        "ancient_robe",
+        "prison_stripes",
+    }
+)
+VALID_STAGE_PROPS = frozenset(
+    {
+        "none",
+        "tea_cup",
+        "contract",
+        "black_card",
+        "cash_stack",
+        "phone",
+        "mic",
+        "crown",
+        "bandage",
+    }
+)
 VALID_STAGE_SIDES = frozenset({"left", "center", "right"})
+_PROP_TAG_RE = re.compile(r"^[a-z0-9_]{2,32}$")
 
 _SCENE_HEADER_RE = re.compile(
     r"^(?:#{1,4}\s*)?(?:cảnh|phan\s*canh|scene|chương|chuong|hồi|hoi|ep\s*\d+)\s*(\d+)?\s*[:.\-\]]?\s*(.*)$",
@@ -116,6 +145,14 @@ def normalize_stage_line(raw: dict[str, Any], idx: int = 0) -> dict[str, Any] | 
     if side not in VALID_STAGE_SIDES:
         side = default_side
 
+    outfit = str(raw.get("outfit") or "default").strip().lower()
+    if outfit not in VALID_STAGE_OUTFITS:
+        outfit = "default"
+
+    prop = str(raw.get("prop") or "none").strip().lstrip("@").lower()
+    if prop not in VALID_STAGE_PROPS and not _PROP_TAG_RE.fullmatch(prop):
+        prop = "none"
+
     try:
         pause_after = float(raw.get("pause_after") if raw.get("pause_after") is not None else 0.18)
     except (TypeError, ValueError):
@@ -130,19 +167,29 @@ def normalize_stage_line(raw: dict[str, Any], idx: int = 0) -> dict[str, Any] | 
         "vfx": vfx,
         "sfx": sfx,
         "camera": camera,
+        "outfit": outfit,
+        "prop": prop,
         "text": text,
         "pause_after": pause_after,
     }
 
 
-def infer_stage_cues(text: str, stage_hint: str = "", *, is_narrator: bool = False) -> dict[str, str]:
-    """Infer 2D emotion, action, VFX, SFX, and camera from text and stage hints at $0 AI cost."""
+def infer_stage_cues(
+    text: str,
+    stage_hint: str = "",
+    *,
+    is_narrator: bool = False,
+    prop_aliases: list[tuple[str, str]] | None = None,
+) -> dict[str, str]:
+    """Infer 2D emotion, action, VFX, SFX, camera, outfit, and prop from text and stage hints at $0 AI cost."""
     combined = _fold_text(f"{stage_hint} {text}")
     emotion = "neutral"
     action = "idle"
     vfx = "none"
     sfx = "none"
     camera = "wide" if is_narrator else "focus_speaker"
+    outfit = "default"
+    prop = "none"
 
     if any(k in combined for k in ("slap_strike", "bofetada", "bat tai", "an tat", "tat thang", "tat vao", "tat han", "tat co")):
         emotion, action, vfx, sfx, camera = "angry", "slap_strike", "slap_mark", "slap", "impact_shake"
@@ -182,26 +229,55 @@ def infer_stage_cues(text: str, stage_hint: str = "", *, is_narrator: bool = Fal
     elif any(k in combined for k in ("chi tay", "chi mat", "point")):
         action = "point"
 
-    # Parse explicit stage directives inside hints like "(angry, sfx:slap, enter_right)"
+    if not is_narrator:
+        for prop_key, keywords in (
+            ("tea_cup", ("chen tra", "ly tra", "ly ruou", "chen canh", "hat nuoc")),
+            ("contract", ("don ly hon", "giay tu hon", "hop dong", "xet nghiem", "giay kham")),
+            ("black_card", ("the den", "the ngan hang", "quet the")),
+            ("cash_stack", ("xap tien", "coc tien", "so do", "vali tien")),
+            ("phone", ("dien thoai", "ghi am", "livestream")),
+            ("mic", ("micro", "hop bao")),
+            ("crown", ("vuong mien", "dang co")),
+            ("bandage", ("bang dau", "quan bang", "bang gac")),
+        ):
+            if any(k in combined for k in keywords):
+                prop = prop_key
+                break
+        if prop_aliases:
+            for alias, ptag in prop_aliases:
+                if alias in combined:
+                    prop = ptag
+                    break
+
+    known_prop_tags = {ptag for _, ptag in (prop_aliases or [])}
+
+    # Parse explicit stage directives inside hints like "(angry, outfit:gown_luxury, prop:tea_cup, sfx:slap)"
     for token in re.split(r"[,;/|]+", _fold_text(stage_hint)):
         tok = token.strip()
         if not tok:
             continue
         if ":" in tok:
             key, val = [p.strip() for p in tok.split(":", 1)]
-            if key == "emo" or key == "emotion":
+            if key in {"emo", "emotion"}:
                 if val in VALID_STAGE_EMOTIONS:
                     emotion = val
-            elif key == "act" or key == "action":
+            elif key in {"act", "action"}:
                 if val in VALID_STAGE_ACTIONS:
                     action = val
             elif key == "vfx" and val in VALID_STAGE_VFX:
                 vfx = val
             elif key == "sfx" and val in VALID_STAGE_SFX:
                 sfx = val
-            elif key == "cam" or key == "camera":
+            elif key in {"cam", "camera"}:
                 if val in VALID_STAGE_CAMERAS:
                     camera = val
+            elif key in {"outfit", "body", "trang_phuc"}:
+                if val in VALID_STAGE_OUTFITS:
+                    outfit = val
+            elif key in {"prop", "dao_cu", "item"}:
+                clean_p = val.lstrip("@")
+                if clean_p in VALID_STAGE_PROPS or _PROP_TAG_RE.fullmatch(clean_p):
+                    prop = clean_p
             continue
         if tok in VALID_STAGE_EMOTIONS:
             emotion = tok
@@ -213,6 +289,12 @@ def infer_stage_cues(text: str, stage_hint: str = "", *, is_narrator: bool = Fal
             sfx = tok
         elif tok in VALID_STAGE_CAMERAS:
             camera = tok
+        elif tok in VALID_STAGE_OUTFITS and tok != "default":
+            outfit = tok
+        elif tok in VALID_STAGE_PROPS and tok != "none":
+            prop = tok
+        elif tok.startswith("@") and tok[1:] in known_prop_tags:
+            prop = tok[1:]
 
     return {
         "emotion": emotion,
@@ -220,15 +302,18 @@ def infer_stage_cues(text: str, stage_hint: str = "", *, is_narrator: bool = Fal
         "vfx": vfx,
         "sfx": sfx,
         "camera": camera,
+        "outfit": outfit,
+        "prop": prop,
     }
 
 
 def _build_ingredient_matchers(
     ingredients: list[dict[str, Any]],
-) -> tuple[dict[str, dict[str, Any]], list[tuple[str, str]], list[tuple[str, str]]]:
+) -> tuple[dict[str, dict[str, Any]], list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]]]:
     by_tag: dict[str, dict[str, Any]] = {}
     char_aliases: list[tuple[str, str]] = []
     loc_aliases: list[tuple[str, str]] = []
+    prop_aliases: list[tuple[str, str]] = []
     for ing in ingredients or []:
         if not isinstance(ing, dict):
             continue
@@ -242,14 +327,19 @@ def _build_ingredient_matchers(
         if name:
             aliases.add(_fold_text(name))
             # Also support short honorific or given name >= 3 chars if unambiguous later
-        target_list = char_aliases if kind == "character" else (loc_aliases if kind == "location" else None)
+        target_list = (
+            char_aliases
+            if kind == "character"
+            else (loc_aliases if kind == "location" else (prop_aliases if kind == "product" else None))
+        )
         if target_list is not None:
             for al in aliases:
                 if len(al) >= 2:
                     target_list.append((al, tag))
     char_aliases.sort(key=lambda pair: -len(pair[0]))
     loc_aliases.sort(key=lambda pair: -len(pair[0]))
-    return by_tag, char_aliases, loc_aliases
+    prop_aliases.sort(key=lambda pair: -len(pair[0]))
+    return by_tag, char_aliases, loc_aliases, prop_aliases
 
 
 def _match_speaker_tag(
@@ -284,6 +374,7 @@ def _parse_raw_lines_to_beats(
     by_tag: dict[str, dict[str, Any]],
     char_aliases: list[tuple[str, str]],
     loc_aliases: list[tuple[str, str]],
+    prop_aliases: list[tuple[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Split raw story/screenplay text into preliminary scene buckets with unplaced stage beats."""
     clean = str(text or "").replace("\r\n", "\n").strip()
@@ -332,7 +423,9 @@ def _parse_raw_lines_to_beats(
             spk = _match_speaker_tag(m_at.group(1), by_tag, char_aliases)
             hint = m_at.group(2) or ""
             spoken = m_at.group(3).strip()
-            cues = infer_stage_cues(spoken, hint, is_narrator=(spk == "narrator"))
+            cues = infer_stage_cues(
+                spoken, hint, is_narrator=(spk == "narrator"), prop_aliases=prop_aliases
+            )
             current_beats.append({"speaker": spk, "text": spoken, **cues})
             if spk != "narrator":
                 last_speaker = spk
@@ -348,7 +441,12 @@ def _parse_raw_lines_to_beats(
             spk = _match_speaker_tag(prefix, by_tag, char_aliases)
             # Only treat `X: Y` as dialogue if X looks like a name (<= 5 words)
             if len(prefix.split()) <= 5:
-                cues = infer_stage_cues(spoken, f"{prefix} {hint}", is_narrator=(spk == "narrator"))
+                cues = infer_stage_cues(
+                    spoken,
+                    f"{prefix} {hint}",
+                    is_narrator=(spk == "narrator"),
+                    prop_aliases=prop_aliases,
+                )
                 current_beats.append({"speaker": spk, "text": spoken, **cues})
                 if spk != "narrator":
                     last_speaker = spk
@@ -379,7 +477,9 @@ def _parse_raw_lines_to_beats(
                 spk = matched_in_pre or line_speaker or "narrator"
                 if spk == "narrator" and char_aliases:
                     spk = char_aliases[0][1]
-                cues = infer_stage_cues(spoken, pre, is_narrator=(spk == "narrator"))
+                cues = infer_stage_cues(
+                    spoken, pre, is_narrator=(spk == "narrator"), prop_aliases=prop_aliases
+                )
                 current_beats.append({"speaker": spk, "text": spoken, **cues})
                 if spk != "narrator":
                     last_speaker = spk
@@ -404,7 +504,9 @@ def _parse_raw_lines_to_beats(
                     last_speaker = spk
                 else:
                     spk = "narrator"
-                cues = infer_stage_cues(spoken, "", is_narrator=(spk == "narrator"))
+                cues = infer_stage_cues(
+                    spoken, "", is_narrator=(spk == "narrator"), prop_aliases=prop_aliases
+                )
                 current_beats.append({"speaker": spk, "text": spoken, **cues})
             else:
                 # Split long prose paragraphs into concise beats (~2 sentences max)
@@ -535,6 +637,9 @@ def _finalize_stage_slot(
         norm = normalize_stage_line({**raw_b, "speaker": spk, "side": side}, b_idx)
         if norm:
             stage_lines.append(norm)
+            p_tag = str(norm.get("prop") or "")
+            if p_tag in by_tag and by_tag[p_tag].get("kind") == "product" and p_tag not in tags_seen:
+                tags_seen.append(p_tag)
 
     if loc_tag and loc_tag not in tags_seen:
         tags_seen.append(loc_tag)
@@ -584,8 +689,8 @@ def parse_story_deterministic(
     target_scene_count: int | None = None,
 ) -> list[dict[str, Any]]:
     """Parse explicit screenplays or long stories into structured 2D stage slots at $0 AI cost."""
-    by_tag, char_aliases, loc_aliases = _build_ingredient_matchers(ingredients)
-    buckets = _parse_raw_lines_to_beats(text, by_tag, char_aliases, loc_aliases)
+    by_tag, char_aliases, loc_aliases, prop_aliases = _build_ingredient_matchers(ingredients)
+    buckets = _parse_raw_lines_to_beats(text, by_tag, char_aliases, loc_aliases, prop_aliases)
     if not buckets:
         return []
     balanced = _rebalance_scene_buckets(buckets, target_scene_count)
@@ -662,6 +767,11 @@ def _compile_chunk_with_llm(
         for ing in ingredients
         if ing.get("kind") == "location" and ing.get("tag")
     ]
+    product_lines = [
+        f"- @{ing['tag']}: {ing.get('name', '')}"
+        for ing in ingredients
+        if ing.get("kind") == "product" and ing.get("tag")
+    ]
     prompt = "\n".join(
         [
             "Convert this story excerpt into a JSON array of 2D animated story scenes.",
@@ -670,16 +780,20 @@ def _compile_chunk_with_llm(
             *(char_lines or ["- narrator: Dẫn chuyện"]),
             "Available location @tags (put best match in `location_tag` or omit):",
             *(loc_lines or ["- none"]),
+            "Available custom prop @tags (use exact tag without @ in `prop` when relevant):",
+            *(product_lines or ["- none"]),
             "",
             f"Allowed `emotion`: {sorted(VALID_STAGE_EMOTIONS)}",
             f"Allowed `action`: {sorted(VALID_STAGE_ACTIONS)}",
             f"Allowed `vfx`: {sorted(VALID_STAGE_VFX)}",
             f"Allowed `sfx`: {sorted(VALID_STAGE_SFX)}",
             f"Allowed `camera`: {sorted(VALID_STAGE_CAMERAS)}",
+            f"Allowed `outfit`: {sorted(VALID_STAGE_OUTFITS)}",
+            f"Allowed `prop`: {sorted(VALID_STAGE_PROPS)} or any custom product tag above",
             "",
             "Output ONLY valid JSON array: "
             '[{"title_vi": "...", "location_tag": "...", "stage_lines": '
-            '[{"speaker": "...", "emotion": "...", "action": "...", "vfx": "...", "sfx": "...", "camera": "...", "text": "..."}]}]',
+            '[{"speaker": "...", "emotion": "...", "action": "...", "vfx": "...", "sfx": "...", "camera": "...", "outfit": "default", "prop": "none", "text": "..."}]}]',
             "",
             "Story excerpt:",
             chunk_text,
@@ -709,7 +823,7 @@ def compile_story_to_stage_slots(
             clean, ingredients, target_scene_count=target_scene_count
         )
 
-    by_tag, char_aliases, loc_aliases = _build_ingredient_matchers(ingredients)
+    by_tag, char_aliases, loc_aliases, prop_aliases = _build_ingredient_matchers(ingredients)
     chunks = _chunk_long_text(clean)
     all_buckets: list[dict[str, Any]] = []
     per_chunk_target = (
@@ -745,7 +859,7 @@ def compile_story_to_stage_slots(
                     )
         else:
             llm_ok = False  # Don't hammer failing LLM across remaining chunks
-            all_buckets.extend(_parse_raw_lines_to_beats(chunk, by_tag, char_aliases, loc_aliases))
+            all_buckets.extend(_parse_raw_lines_to_beats(chunk, by_tag, char_aliases, loc_aliases, prop_aliases))
 
     if not all_buckets:
         return parse_story_deterministic(
@@ -785,6 +899,8 @@ def ensure_slot_stage_lines(
                 "vfx": "none",
                 "sfx": "none",
                 "camera": "wide",
+                "outfit": "default",
+                "prop": "none",
                 "text": str(slot.get("title_vi") or f"Scene {slot.get('slot_index', 1)}"),
                 "pause_after": 0.2,
             }
@@ -798,7 +914,12 @@ def ensure_slot_stage_lines(
         if ing.get("kind") == "character"
         and (not slot_tags or str(ing.get("tag") or "").lower() in slot_tags)
     ]
-    parsed = parse_story_deterministic(fallback_text, slot_chars or ingredients, target_scene_count=1)
+    slot_ings = (
+        slot_chars + [ing for ing in (ingredients or []) if ing.get("kind") in {"location", "product"}]
+        if slot_chars
+        else ingredients
+    )
+    parsed = parse_story_deterministic(fallback_text, slot_ings, target_scene_count=1)
     if parsed and parsed[0].get("stage_lines"):
         lines = parsed[0]["stage_lines"]
         # If narration ended up empty of characters when slot explicitly names a character, cast the anchor!

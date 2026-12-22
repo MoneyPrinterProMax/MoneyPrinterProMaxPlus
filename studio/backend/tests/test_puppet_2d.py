@@ -361,3 +361,123 @@ def test_long_timeline_renderer_batches_v1_and_premixes_a1(puppet_env, tmp_path:
     out_probe = continuity.probe_media_file(out_video)
     assert out_probe["has_audio"] is True
     assert out_probe["duration"] >= cursor * 0.9
+
+
+def test_stage_compiler_outfits_and_props_inference():
+    ings = [
+        {"id": "ing_a", "tag": "lieu_nhu_yen", "name": "Liễu Như Yên", "kind": "character"},
+        {"id": "ing_b", "tag": "tong_tai", "name": "Tổng Tài", "kind": "character"},
+        {"id": "ing_p", "tag": "ngoc_boi", "name": "Ngọc bội gia truyền", "kind": "product"},
+    ]
+    script = "\n".join(
+        [
+            "Cảnh 1: Lật kèo tại gia tộc",
+            "@lieu_nhu_yen (smirk, outfit:gown_luxury, prop:tea_cup): Chén trà này anh tự uống đi.",
+            "@lieu_nhu_yen (angry): Ký vào đơn ly hôn này ngay!",
+            "@lieu_nhu_yen (happy): Đội chiếc vương miện nữ vương lên nào.",
+            "@tong_tai (kneel, outfit:prison_stripes): Đây là ngọc bội gia truyền thật sao!",
+        ]
+    )
+    compiled = stage_compiler.compile_story_to_stage_slots(script, ings, use_llm=False)
+    assert len(compiled) == 1
+    lines = compiled[0]["stage_lines"]
+    assert lines[0]["outfit"] == "gown_luxury"
+    assert lines[0]["prop"] == "tea_cup"
+    assert lines[1]["prop"] == "contract"
+    assert lines[2]["prop"] == "crown"
+    assert lines[3]["outfit"] == "prison_stripes"
+    assert lines[3]["prop"] == "ngoc_boi"
+    assert "ngoc_boi" in compiled[0]["ingredient_tags"]
+
+
+def test_puppet_2d_renders_outfit_transitions_and_custom_prop(puppet_env):
+    if not utils.get_ffmpeg_binary():
+        pytest.skip("FFmpeg binary missing in test environment")
+    client, _ = puppet_env
+
+    proj = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={"name": "Liễu Như Yên Đổi Đồ", "template_id": "puppet_2d"},
+    ).json()["project"]
+    char1 = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={
+            "name": "Liễu Như Yên",
+            "tag": "lieu_nhu_yen",
+            "kind": "character",
+            "scope": "project",
+            "project_id": proj["id"],
+            "puppet_rig": {"body_preset": "delivery_apron", "facing": "right"},
+        },
+    ).json()["ingredient"]
+    char2 = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={
+            "name": "Tổng Tài",
+            "tag": "tong_tai",
+            "kind": "character",
+            "scope": "project",
+            "project_id": proj["id"],
+            "puppet_rig": {"body_preset": "suit_male", "facing": "left"},
+        },
+    ).json()["ingredient"]
+    prod = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={
+            "name": "Ngọc bội gia truyền",
+            "tag": "ngoc_boi",
+            "kind": "product",
+            "scope": "project",
+            "project_id": proj["id"],
+        },
+    ).json()["ingredient"]
+    client.post(
+        f"/api/studio/ingredients/{prod['id']}/assets",
+        headers=HEADERS,
+        files={"file": ("ngoc_boi.png", _make_character_head_png(bg_color=(255, 255, 255)), "image/png")},
+    )
+
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": proj["id"], "name": "Tập 2 Đổi đồ", "aspect": "16:9"},
+    ).json()["timeline"]
+    tid = tl["id"]
+
+    sb = client.post(
+        f"/api/studio/timelines/{tid}/flow/storyboard",
+        headers=HEADERS,
+        json={
+            "idea": "\n".join(
+                [
+                    "@narrator: Mở màn gia đấu",
+                    "@lieu_nhu_yen (angry, outfit:delivery_apron, prop:tea_cup): Ly trà này cô tự uống đi!",
+                    "@lieu_nhu_yen (smirk, outfit:gown_luxury, prop:crown): Giờ tôi tiếp quản tập đoàn.",
+                    "@lieu_nhu_yen (smirk, outfit:gown_luxury, prop:@ngoc_boi): Đây là ngọc bội thật.",
+                    "@tong_tai (kneel, outfit:prison_stripes): Xin lỗi tôi biết sai rồi!",
+                ]
+            ),
+            "scene_count": 1,
+            "ingredient_ids": [char1["id"], char2["id"], prod["id"]],
+            "auto_synthesize_tts": False,
+            "use_llm": False,
+        },
+    )
+    assert sb.status_code == 200
+    gen = client.post(
+        f"/api/studio/timelines/{tid}/flow/generate",
+        headers=HEADERS,
+        json={"generator": "puppet_2d", "slot_indices": [1], "wait": True, "auto_synthesize_tts": False},
+    )
+    assert gen.status_code == 200
+    out_tl = gen.json()["timeline"]
+    assert out_tl["flow_slots"][0]["status"] == "matched"
+    assert out_tl["cost_summary"]["total_cost_usd"] == 0.0
+    mp4_path = continuity.resolve_timeline_media_file(tid, "inbox", out_tl["flow_slots"][0]["selected_file"])
+    probed = continuity.probe_media_file(mp4_path)
+    assert probed["has_audio"] is True
+    assert probed["duration"] > 2.0

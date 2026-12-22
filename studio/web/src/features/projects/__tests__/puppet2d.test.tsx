@@ -10,6 +10,7 @@ import type {
 import * as api from "../../../shared/api";
 import * as tauri from "../../../shared/tauri";
 import { CanvasEditorPage } from "../../canvas/CanvasEditorPage";
+import { FlowNodeCanvas } from "../../canvas/FlowNodeCanvas";
 import { IngredientDialog } from "../../ingredients/IngredientDialog";
 
 const PUPPET_PROJECT: StudioProject = {
@@ -275,5 +276,63 @@ describe("Hoạt hình 2D workflow", () => {
       HTMLDialogElement.prototype.close = origClose;
       vi.restoreAllMocks();
     }
+  });
+
+  it("edits per-line outfit and product prop in FlowNodeCanvas inspector", async () => {
+    const productProp: StudioIngredient = {
+      ...PUPPET_CHAR,
+      id: "ing_prop",
+      tag: "ngoc_boi",
+      name: "Ngọc bội",
+      kind: "product",
+      puppet_rig: undefined,
+      reference_assets: [],
+    };
+    const onPatchSlots = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <FlowNodeCanvas
+        timeline={PUPPET_TIMELINE}
+        project={PUPPET_PROJECT}
+        ingredients={[PUPPET_CHAR, productProp]}
+        selectedIngredientIds={["ing_lny", "ing_prop"]}
+        backendInfo={null}
+        generatorId="puppet_2d"
+        generatorHasKey={true}
+        executionMode="parallel"
+        onPatchSlots={onPatchSlots}
+        onUploadSlotFile={vi.fn().mockResolvedValue(undefined)}
+        onGenerateSlot={vi.fn().mockResolvedValue(undefined)}
+        onCancelGeneration={vi.fn().mockResolvedValue(undefined)}
+        onSwapTake={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const editBtns = screen.getAllByRole("button", { name: "Chỉnh sửa S01" });
+    expect(editBtns[0]).toBeDefined();
+    if (editBtns[0]) fireEvent.click(editBtns[0]);
+
+    const outfitSel = await screen.findByLabelText("Trang phục dòng 1");
+    const propSel = screen.getByLabelText("Đạo cụ dòng 1");
+    expect(screen.getByRole("option", { name: "@ngoc_boi" })).toBeInTheDocument();
+
+    fireEvent.change(outfitSel, { target: { value: "gown_luxury" } });
+    fireEvent.change(propSel, { target: { value: "ngoc_boi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu cảnh" }));
+
+    await waitFor(() => {
+      expect(onPatchSlots).toHaveBeenCalledWith([
+        expect.objectContaining({
+          slot_index: 1,
+          stage_lines: [
+            expect.objectContaining({
+              speaker: "lieu_nhu_yen",
+              outfit: "gown_luxury",
+              prop: "ngoc_boi",
+            }),
+          ],
+        }),
+      ]);
+    });
   });
 });

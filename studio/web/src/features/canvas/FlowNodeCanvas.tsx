@@ -35,6 +35,8 @@ import {
   type StageAction,
   type StageEmotion,
   type StageLine,
+  type StageOutfit,
+  type StageProp,
   type StageSfx,
   type StudioIngredient,
   type StudioProject,
@@ -138,6 +140,32 @@ const PANEL_MOTION_OPTIONS: ReadonlyArray<{ value: SlotPanelMotion; label: strin
 const PANEL_MOTION_LABEL = new Map<string, string>(
   PANEL_MOTION_OPTIONS.map((o) => [o.value, o.label]),
 );
+
+const STAGE_OUTFIT_OPTIONS: ReadonlyArray<{ value: StageOutfit; label: string }> = [
+  { value: "default", label: "Đồ mặc định" },
+  { value: "suit_male", label: "Vest nam" },
+  { value: "casual_male", label: "Áo thun nam" },
+  { value: "dress_female", label: "Váy nữ" },
+  { value: "gown_luxury", label: "Đầm dạ hội" },
+  { value: "office_female", label: "Công sở nữ" },
+  { value: "matriarch", label: "Phu nhân" },
+  { value: "guard_doctor", label: "Blouse / Vệ sĩ" },
+  { value: "delivery_apron", label: "Tạp dề / Shipper" },
+  { value: "ancient_robe", label: "Áo cổ trang" },
+  { value: "prison_stripes", label: "Áo tù nhân" },
+];
+
+const STAGE_PROP_OPTIONS: ReadonlyArray<{ value: StageProp; label: string }> = [
+  { value: "none", label: "Không đạo cụ" },
+  { value: "tea_cup", label: "Chén trà / rượu" },
+  { value: "contract", label: "Đơn / hợp đồng" },
+  { value: "black_card", label: "Thẻ đen VIP" },
+  { value: "cash_stack", label: "Xấp tiền / sổ" },
+  { value: "phone", label: "Điện thoại" },
+  { value: "mic", label: "Micro họp báo" },
+  { value: "crown", label: "Vương miện" },
+  { value: "bandage", label: "Băng quấn đầu" },
+];
 
 function resolveSlotMotionLabel(slot: TimelineFlowSlot, v1Motion?: string): string {
   const pm = (slot.panel_motion ?? "").trim().toLowerCase();
@@ -304,6 +332,8 @@ export function FlowNodeCanvas({
     setEditStageRows(
       (selectedSlot.stage_lines ?? []).map((ln, idx) => ({
         ...ln,
+        outfit: ln.outfit ?? "default",
+        prop: ln.prop ?? "none",
         _uid: `seed-${timeline.id}-${selectedSlot.slot_index}-${idx}-${ln.speaker}`,
       })),
     );
@@ -1521,6 +1551,8 @@ export function FlowNodeCanvas({
                             vfx: "none",
                             sfx: "none",
                             camera: "focus_speaker",
+                            outfit: "default",
+                            prop: "none",
                             text: "",
                           },
                         ])
@@ -1641,6 +1673,55 @@ export function FlowNodeCanvas({
                             <option value="phone_ring">Chuông đt</option>
                             <option value="crowd_gasp">Ồ lên</option>
                             <option value="footsteps">Bước chân</option>
+                          </select>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          <select
+                            aria-label={`Trang phục dòng ${lIdx + 1}`}
+                            value={line.outfit ?? "default"}
+                            onChange={(e) =>
+                              setEditStageRows((prev) =>
+                                prev.map((it) =>
+                                  it._uid === line._uid
+                                    ? { ...it, outfit: e.target.value as StageOutfit }
+                                    : it,
+                                ),
+                              )
+                            }
+                            className="h-7 rounded border border-input bg-input-bg px-1 text-[10px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                          >
+                            {STAGE_OUTFIT_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            aria-label={`Đạo cụ dòng ${lIdx + 1}`}
+                            value={line.prop ?? "none"}
+                            onChange={(e) =>
+                              setEditStageRows((prev) =>
+                                prev.map((it) =>
+                                  it._uid === line._uid
+                                    ? { ...it, prop: e.target.value as StageProp }
+                                    : it,
+                                ),
+                              )
+                            }
+                            className="h-7 rounded border border-input bg-input-bg px-1 text-[10px] text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none"
+                          >
+                            {STAGE_PROP_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                            {ingredients
+                              .filter((i) => i.kind === "product")
+                              .map((i) => (
+                                <option key={i.id} value={i.tag}>
+                                  @{i.tag}
+                                </option>
+                              ))}
                           </select>
                         </div>
                         <textarea

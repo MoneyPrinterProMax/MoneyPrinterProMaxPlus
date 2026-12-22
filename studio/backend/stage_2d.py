@@ -92,7 +92,49 @@ _BODY_PALETTES: dict[str, dict[str, Any]] = {
         "skirt": False,
         "tie": False,
     },
+    "gown_luxury": {
+        "torso": (124, 24, 68, 255),
+        "shirt": (252, 226, 214, 255),
+        "accent": (245, 194, 66, 255),
+        "pants": (248, 212, 194, 255),
+        "sleeve": (248, 212, 194, 255),
+        "shoe": (212, 165, 48, 255),
+        "skirt": True,
+        "tie": False,
+    },
+    "delivery_apron": {
+        "torso": (100, 116, 139, 255),
+        "shirt": (226, 232, 240, 255),
+        "accent": (234, 179, 8, 255),
+        "pants": (51, 65, 85, 255),
+        "sleeve": (100, 116, 139, 255),
+        "shoe": (71, 85, 105, 255),
+        "skirt": False,
+        "tie": False,
+    },
+    "ancient_robe": {
+        "torso": (232, 240, 236, 255),
+        "shirt": (186, 218, 206, 255),
+        "accent": (212, 165, 48, 255),
+        "pants": (196, 214, 208, 255),
+        "sleeve": (232, 240, 236, 255),
+        "shoe": (42, 48, 56, 255),
+        "skirt": True,
+        "tie": False,
+    },
+    "prison_stripes": {
+        "torso": (232, 236, 242, 255),
+        "shirt": (203, 213, 225, 255),
+        "accent": (71, 85, 105, 255),
+        "pants": (218, 224, 232, 255),
+        "sleeve": (232, 236, 242, 255),
+        "shoe": (51, 65, 85, 255),
+        "skirt": False,
+        "tie": False,
+    },
 }
+
+_HEAD_PROPS = frozenset({"crown", "bandage"})
 
 _SKIN_TONE = (252, 219, 198, 255)
 _EMOTION_ALIASES: dict[str, tuple[str, ...]] = {
@@ -422,6 +464,8 @@ def prepare_stage_slot_audio(
                 "vfx": "none",
                 "sfx": "none",
                 "camera": "wide",
+                "outfit": "default",
+                "prop": "none",
                 "text": "",
                 "start_frame": 0,
                 "speak_end_frame": 30,
@@ -553,6 +597,19 @@ def _build_default_cartoon_head(tag: str, head_w: int) -> Image.Image:
     return im
 
 
+def _dim_rgba(img: Image.Image, factor: float = 0.84) -> Image.Image:
+    r, g, b, a = img.split()
+    rgb = ImageEnhance.Brightness(Image.merge("RGB", (r, g, b))).enhance(factor)
+    rr, gg, bb = rgb.split()
+    return Image.merge("RGBA", (rr, gg, bb, a))
+
+
+def _dim_col(col: tuple[int, int, int, int], dimmed: bool) -> tuple[int, int, int, int]:
+    if not dimmed:
+        return col
+    return (int(col[0] * 0.84), int(col[1] * 0.84), int(col[2] * 0.84), col[3])
+
+
 class _ActorAssets:
     """Cached head/sprite variants for one character in the 2D stage scene."""
 
@@ -632,10 +689,7 @@ class _ActorAssets:
         cached = self._dim_cache.get(key)
         if cached is not None:
             return cached
-        r, g, b, a = img.split()
-        rgb = ImageEnhance.Brightness(Image.merge("RGB", (r, g, b))).enhance(0.84)
-        rr, gg, bb = rgb.split()
-        out = Image.merge("RGBA", (rr, gg, bb, a))
+        out = _dim_rgba(img)
         self._dim_cache[key] = out
         return out
 
@@ -834,6 +888,131 @@ def _draw_vfx_overlay(
             d.line((x1, y1, x2, y2), fill=(255, 255, 255, 200), width=3)
 
 
+def _draw_head_prop(
+    d: ImageDraw.ImageDraw,
+    prop_name: str,
+    head_cx: float,
+    head_top: float,
+    head_w: int,
+    head_h: int,
+    dimmed: bool,
+) -> None:
+    if prop_name == "crown":
+        cw = max(24, int(head_w * 0.44))
+        ch = max(14, int(head_w * 0.22))
+        x0 = int(round(head_cx - cw * 0.5))
+        y1 = int(round(head_top + 6))
+        y0 = y1 - ch
+        pts = [
+            (x0, y1),
+            (x0 - 2, y0 + int(ch * 0.2)),
+            (x0 + int(cw * 0.25), y0 + int(ch * 0.55)),
+            (int(round(head_cx)), y0),
+            (x0 + int(cw * 0.75), y0 + int(ch * 0.55)),
+            (x0 + cw + 2, y0 + int(ch * 0.2)),
+            (x0 + cw, y1),
+        ]
+        d.polygon(pts, fill=_dim_col((245, 194, 66, 255), dimmed), outline=_INK, width=2)
+        gem_r = max(3, cw // 10)
+        d.ellipse(
+            (int(head_cx - gem_r), y1 - gem_r * 3, int(head_cx + gem_r), y1 - gem_r),
+            fill=_dim_col((220, 38, 38, 255), dimmed),
+            outline=_INK,
+            width=1,
+        )
+    elif prop_name == "bandage":
+        bw = max(28, int(head_w * 0.72))
+        bh = max(10, int(head_h * 0.16))
+        bx1 = int(round(head_cx - bw * 0.5))
+        by1 = int(round(head_top + head_h * 0.16))
+        d.rectangle((bx1, by1, bx1 + bw, by1 + bh), fill=_dim_col((248, 250, 252, 255), dimmed), outline=_INK, width=2)
+        d.line((bx1 + 4, by1 + bh // 2, bx1 + bw - 4, by1 + bh // 2), fill=_dim_col((203, 213, 225, 255), dimmed), width=2)
+        spot_r = max(3, bh // 3)
+        d.ellipse(
+            (bx1 + int(bw * 0.68), by1 + 2, bx1 + int(bw * 0.68) + spot_r * 2, by1 + 2 + spot_r * 2),
+            fill=_dim_col((220, 38, 38, 235), dimmed),
+        )
+
+
+def _draw_hand_prop(
+    canvas: Image.Image,
+    d: ImageDraw.ImageDraw,
+    prop_name: str,
+    hand_xy: tuple[float, float],
+    body_h: int,
+    dir_sign: float,
+    dimmed: bool,
+    prop_sprites: dict[tuple[str, str], Image.Image] | None = None,
+) -> None:
+    if not prop_name or prop_name == "none":
+        return
+    face_key = "right" if dir_sign > 0 else "left"
+    if prop_sprites and (prop_name, face_key) in prop_sprites:
+        spr = prop_sprites[(prop_name, face_key)]
+        if dimmed:
+            spr = _dim_rgba(spr)
+        px = int(round(hand_xy[0] + dir_sign * body_h * 0.03 - spr.width * 0.5))
+        py = int(round(hand_xy[1] - spr.height * 0.65))
+        canvas.alpha_composite(
+            spr,
+            dest=(max(-spr.width, min(canvas.width, px)), max(-spr.height, min(canvas.height, py))),
+        )
+        return
+
+    hx = int(round(hand_xy[0] + dir_sign * body_h * 0.035))
+    hy = int(round(hand_xy[1]))
+    s = max(14, int(round(body_h * 0.085)))
+
+    if prop_name == "tea_cup":
+        d.ellipse((hx - s, hy, hx + s, hy + max(6, s // 2)), fill=_dim_col((226, 232, 240, 255), dimmed), outline=_INK, width=2)
+        cw = int(s * 0.72)
+        ch = int(s * 0.65)
+        d.polygon(
+            [(hx - cw, hy - ch), (hx + cw, hy - ch), (hx + int(cw * 0.72), hy + 2), (hx - int(cw * 0.72), hy + 2)],
+            fill=_dim_col((248, 250, 252, 255), dimmed),
+            outline=_INK,
+            width=2,
+        )
+        d.ellipse((hx - cw + 2, hy - ch - 3, hx + cw - 2, hy - ch + 4), fill=_dim_col((110, 62, 28, 255), dimmed), outline=_INK, width=1)
+    elif prop_name == "contract":
+        pw = int(s * 0.9)
+        ph = int(s * 1.25)
+        x1, y1 = hx - pw // 2, hy - ph
+        d.rectangle((x1, y1, x1 + pw, y1 + ph), fill=_dim_col((248, 250, 252, 255), dimmed), outline=_INK, width=2)
+        for row in range(3):
+            ly = y1 + int(ph * (0.24 + row * 0.2))
+            d.line((x1 + 4, ly, x1 + pw - 4, ly), fill=_INK, width=2)
+        sr = max(3, pw // 5)
+        d.ellipse((x1 + pw - sr * 2 - 3, y1 + ph - sr * 2 - 3, x1 + pw - 3, y1 + ph - 3), fill=_dim_col((220, 38, 38, 255), dimmed))
+    elif prop_name == "black_card":
+        cw, ch = int(s * 1.15), int(s * 0.76)
+        x1, y1 = hx - cw // 2, hy - ch
+        d.rectangle((x1, y1, x1 + cw, y1 + ch), fill=_dim_col((24, 28, 38, 255), dimmed), outline=_dim_col((245, 194, 66, 255), dimmed), width=2)
+        d.rectangle((x1 + 4, y1 + 4, x1 + 4 + max(5, cw // 4), y1 + 4 + max(4, ch // 4)), fill=_dim_col((245, 194, 66, 255), dimmed))
+    elif prop_name == "cash_stack":
+        cw, ch = int(s * 1.2), int(s * 0.65)
+        x1, y1 = hx - cw // 2, hy - ch
+        d.rectangle((x1 + 3, y1 + 4, x1 + cw + 3, y1 + ch + 4), fill=_dim_col((22, 118, 64, 255), dimmed), outline=_INK, width=2)
+        d.rectangle((x1, y1, x1 + cw, y1 + ch), fill=_dim_col((34, 160, 88, 255), dimmed), outline=_INK, width=2)
+        bx1 = hx - max(4, cw // 6)
+        d.rectangle((bx1, y1, bx1 + max(8, cw // 3), y1 + ch), fill=_dim_col((252, 243, 214, 255), dimmed), outline=_INK, width=1)
+    elif prop_name == "phone":
+        pw, ph = int(s * 0.62), int(s * 1.1)
+        x1, y1 = hx - pw // 2, hy - ph
+        d.rectangle((x1, y1, x1 + pw, y1 + ph), fill=_dim_col((24, 28, 38, 255), dimmed), outline=_INK, width=2)
+        d.rectangle((x1 + 3, y1 + 4, x1 + pw - 3, y1 + ph - 5), fill=_dim_col((125, 211, 252, 255), dimmed))
+    elif prop_name == "mic":
+        mw = max(6, s // 3)
+        d.polygon(
+            [(hx - mw, hy - int(s * 0.7)), (hx + mw, hy - int(s * 0.7)), (hx + max(3, mw // 2), hy + 4), (hx - max(3, mw // 2), hy + 4)],
+            fill=_dim_col((30, 41, 59, 255), dimmed),
+            outline=_INK,
+            width=2,
+        )
+        mr = max(6, int(s * 0.45))
+        d.ellipse((hx - mr, hy - int(s * 0.7) - mr, hx + mr, hy - int(s * 0.7) + mr // 2), fill=_dim_col((148, 163, 184, 255), dimmed), outline=_INK, width=2)
+
+
 def _draw_puppet_actor(
     canvas: Image.Image,
     actor: _ActorAssets,
@@ -849,6 +1028,10 @@ def _draw_puppet_actor(
     rel_sec: float,
     local_phase: float,
     hit_recoil: float,
+    outfit: str = "default",
+    hand_prop: str = "none",
+    head_prop: str = "none",
+    prop_sprites: dict[tuple[str, str], Image.Image] | None = None,
 ) -> tuple[float, float, int]:
     """Draw one articulated 2D puppet body + swapped head onto canvas. Returns (head_cx, head_top, head_w)."""
     d = ImageDraw.Draw(canvas)
@@ -904,9 +1087,27 @@ def _draw_puppet_actor(
         canvas.alpha_composite(spr, dest=(max(-sw, min(canvas.width, paste_x)), max(-sh, min(canvas.height, paste_y))))
         if mouth_level > 0 and not used_open_asset:
             _draw_mouth_overlay(d, draw_cx, paste_y + sh * 0.28, int(sw * 0.52), mouth_level, face_dir)
+        if head_prop in _HEAD_PROPS:
+            _draw_head_prop(d, head_prop, draw_cx, float(paste_y), int(sw * 0.55), int(sh * 0.24), dimmed)
+        if hand_prop != "none":
+            _draw_hand_prop(
+                canvas,
+                d,
+                hand_prop,
+                (draw_cx + dir_sign * sw * 0.28, paste_y + sh * 0.52),
+                body_h,
+                dir_sign,
+                dimmed,
+                prop_sprites,
+            )
         return draw_cx, float(paste_y), int(sw * 0.55)
 
-    pal = dict(_BODY_PALETTES.get(actor.body_preset, _BODY_PALETTES["suit_male"]))
+    active_body = (
+        outfit
+        if outfit and outfit != "default" and outfit in _BODY_PALETTES
+        else actor.body_preset
+    )
+    pal = dict(_BODY_PALETTES.get(active_body, _BODY_PALETTES["suit_male"]))
     if dimmed:
         for k in ("torso", "shirt", "accent", "pants", "sleeve", "shoe"):
             c = pal[k]
@@ -961,6 +1162,39 @@ def _draw_puppet_actor(
     ]
     d.polygon(torso_poly, fill=pal["torso"], outline=_INK, width=3)
 
+    if active_body == "prison_stripes":
+        for frac in (0.28, 0.54, 0.80):
+            sy_line = int(shoulder_y + torso_h * frac)
+            span_w = tw_top + (tw_bot - tw_top) * frac - 4
+            d.line((int(draw_cx - span_w), sy_line, int(draw_cx + span_w), sy_line), fill=pal["accent"], width=max(5, int(torso_h * 0.08)))
+        tag_x = int(draw_cx - tw_top * 0.55)
+        tag_y = int(shoulder_y + torso_h * 0.22)
+        d.rectangle((tag_x, tag_y, tag_x + max(18, int(tw_top * 0.5)), tag_y + max(10, int(torso_h * 0.14))), fill=pal["shirt"], outline=_INK, width=1)
+    elif active_body == "delivery_apron":
+        ap_w = tw_top * 0.74
+        ap_bot = tw_bot * 0.78
+        d.polygon(
+            [
+                (int(draw_cx - ap_w), int(shoulder_y + torso_h * 0.22)),
+                (int(draw_cx + ap_w), int(shoulder_y + torso_h * 0.22)),
+                (int(draw_cx + ap_bot), int(hip_y + 6)),
+                (int(draw_cx - ap_bot), int(hip_y + 6)),
+            ],
+            fill=pal["accent"],
+            outline=_INK,
+            width=2,
+        )
+        d.line((int(draw_cx - tw_top * 0.9), int(shoulder_y + torso_h * 0.62), int(draw_cx + tw_top * 0.9), int(shoulder_y + torso_h * 0.62)), fill=_INK, width=3)
+    elif active_body == "gown_luxury":
+        belt_y = int(shoulder_y + torso_h * 0.66)
+        d.line((int(draw_cx - tw_top * 0.9), belt_y, int(draw_cx + tw_top * 0.9), belt_y), fill=pal["accent"], width=max(5, int(torso_h * 0.08)))
+        px, py = int(draw_cx), int(shoulder_y + torso_h * 0.28)
+        d.polygon([(px, py - 6), (px + 6, py), (px, py + 7), (px - 6, py)], fill=pal["accent"], outline=_INK, width=1)
+    elif active_body == "ancient_robe":
+        sash_y = int(shoulder_y + torso_h * 0.62)
+        d.rectangle((int(draw_cx - tw_top * 0.95), sash_y - 4, int(draw_cx + tw_top * 0.95), sash_y + 5), fill=pal["accent"], outline=_INK, width=2)
+        d.line((int(draw_cx - tw_top * 0.35), int(shoulder_y), int(draw_cx + tw_top * 0.35), int(shoulder_y + torso_h * 0.56)), fill=_INK, width=3)
+
     # Shirt V collar + optional tie
     collar_pts = [
         (int(draw_cx - tw_top * 0.38), int(shoulder_y)),
@@ -993,10 +1227,16 @@ def _draw_puppet_actor(
         if mouth_level > 0 and not used_open_asset:
             _draw_mouth_overlay(d, draw_cx, hy + rh * 0.77, hw, mouth_level, face_dir)
         actual_head_w = hw
+        head_top = float(hy)
+        actual_head_h = rh
     else:
         actual_head_w = actor.head_w
+        actual_head_h = int(actor.head_w * 0.9)
 
-    # Front expressive arm (pointing, talking, or slap strike swing)
+    if head_prop in _HEAD_PROPS:
+        _draw_head_prop(d, head_prop, draw_cx, head_top, actual_head_w, actual_head_h, dimmed)
+
+    # Front expressive arm (pointing, talking, prop-holding, or slap strike swing)
     sh_front_x = draw_cx + dir_sign * body_h * 0.11
     sh_front_y = shoulder_y + 12
     if arm_pose == "slap":
@@ -1015,19 +1255,27 @@ def _draw_puppet_actor(
         el_front = (sh_front_x + dir_sign * body_h * 0.14, sh_front_y + 10)
         ha_front = (sh_front_x + dir_sign * body_h * 0.26, sh_front_y - 12)
     elif arm_pose == "talk":
+        amp = 5.0 if hand_prop != "none" else 14.0
         gesture = math.sin(local_phase * 8.0)
         el_front = (sh_front_x + dir_sign * body_h * 0.08, sh_front_y + torso_h * 0.32)
-        ha_front = (el_front[0] + dir_sign * body_h * 0.18, el_front[1] - 18 + gesture * 14.0)
+        ha_front = (el_front[0] + dir_sign * body_h * 0.18, el_front[1] - 18 + gesture * amp)
     elif arm_pose == "walk":
         swing = math.sin(walk_phase) * 32.0
         el_front = (sh_front_x + swing * 0.4, sh_front_y + torso_h * 0.42)
         ha_front = (el_front[0] + swing, el_front[1] + torso_h * 0.32)
+    elif hand_prop != "none":
+        # Keep prop held forward steadily between syllables so it never jerks down to the hip
+        el_front = (sh_front_x + dir_sign * body_h * 0.09, sh_front_y + torso_h * 0.31)
+        ha_front = (el_front[0] + dir_sign * body_h * 0.18, el_front[1] - 16)
     else:
         el_front = (sh_front_x + dir_sign * 8, sh_front_y + torso_h * 0.44)
         ha_front = (el_front[0] - dir_sign * 4, el_front[1] + torso_h * 0.34)
 
     _draw_thick_limb(d, (sh_front_x, sh_front_y), el_front, arm_w, pal["sleeve"])
     _draw_thick_limb(d, el_front, ha_front, arm_w - 1, _SKIN_TONE)
+
+    if hand_prop != "none":
+        _draw_hand_prop(canvas, d, hand_prop, ha_front, body_h, dir_sign, dimmed, prop_sprites)
 
     return draw_cx, float(head_top), actual_head_w
 
@@ -1114,6 +1362,28 @@ def render_puppet_2d_slot(
         for tag in cast_sides
     }
 
+    needed_props = {
+        str(ln.get("prop") or "none").strip().lstrip("@").lower()
+        for ln in stage_lines
+    } - {"", "none"}
+    prop_sprites: dict[tuple[str, str], Image.Image] = {}
+    prop_target_w = max(34, int(round(body_h * 0.19)))
+    for ing in ingredients:
+        if ing.get("kind") != "product":
+            continue
+        ptag = str(ing.get("tag") or "").strip().lower()
+        if ptag not in needed_props or not ing.get("reference_assets"):
+            continue
+        try:
+            _, _, ppath = project_store.resolve_ingredient_asset_file(ing["id"])
+            p_raw, _ = _prepare_head_rgba(ppath, prop_target_w)
+            p_facing = str((ing.get("puppet_rig") or {}).get("facing") or "right").strip().lower()
+            p_right = ImageOps.mirror(p_raw) if p_facing == "left" else p_raw
+            prop_sprites[(ptag, "right")] = p_right
+            prop_sprites[(ptag, "left")] = ImageOps.mirror(p_right)
+        except Exception:
+            continue
+
     has_any_gloom = any(ln.get("vfx") == "dark_gloom" for ln in stage_lines)
     base_bg = _build_stage_backdrop(stage_w, stage_h, slot, ingredients, has_any_gloom)
     line_windows = audio_info["line_windows"]
@@ -1124,14 +1394,29 @@ def render_puppet_2d_slot(
         "right": stage_w * 0.72,
         "center": stage_w * 0.50,
     }
-    char_emotions: dict[str, str] = {tag: "neutral" for tag in cast_sides}
-    char_entered: dict[str, bool] = {}
-    for tag in cast_sides:
-        # Visible from start unless their very first line is enter_left / enter_right
-        first_action = next(
-            (ln.get("action") for ln in line_windows if ln.get("speaker") == tag), "idle"
-        )
-        char_entered[tag] = first_action not in {"enter_left", "enter_right"}
+
+    def _initial_actor_state() -> (
+        tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, bool]]
+    ):
+        emos = {tag: "neutral" for tag in cast_sides}
+        outfits: dict[str, str] = {}
+        heads: dict[str, str] = {}
+        entered: dict[str, bool] = {}
+        for tag in cast_sides:
+            first_ln = next((ln for ln in line_windows if ln.get("speaker") == tag), None)
+            init_out = str((first_ln or {}).get("outfit") or "default")
+            outfits[tag] = (
+                init_out
+                if init_out != "default" and init_out in _BODY_PALETTES
+                else actors[tag].body_preset
+            )
+            init_prop = str((first_ln or {}).get("prop") or "none")
+            heads[tag] = init_prop if init_prop in _HEAD_PROPS else "none"
+            first_action = str((first_ln or {}).get("action") or "idle")
+            entered[tag] = first_action not in {"enter_left", "enter_right"}
+        return emos, outfits, heads, entered
+
+    char_emotions, char_outfits, char_head_props, char_entered = _initial_actor_state()
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = dest_path.with_suffix(".tmp.mp4")
@@ -1156,6 +1441,12 @@ def render_puppet_2d_slot(
                     if spk != "narrator":
                         char_emotions[spk] = str(w.get("emotion") or "neutral")
                         char_entered[spk] = True
+                        w_outfit = str(w.get("outfit") or "default")
+                        if w_outfit != "default" and w_outfit in _BODY_PALETTES:
+                            char_outfits[spk] = w_outfit
+                        w_prop = str(w.get("prop") or "none")
+                        if w_prop in _HEAD_PROPS:
+                            char_head_props[spk] = w_prop
                 return i, w
         return len(line_windows) - 1, line_windows[-1]
 
@@ -1245,6 +1536,12 @@ def render_puppet_2d_slot(
                 hit_recoil = max(0.0, 1.0 - (rel_sec - 0.20) / 0.45)
                 c_emo = "shock"
 
+            win_prop = str(win.get("prop") or "none")
+            c_hand_prop = (
+                win_prop
+                if (tag == speaker and win_prop != "none" and win_prop not in _HEAD_PROPS)
+                else "none"
+            )
             h_cx, h_top, h_w = _draw_puppet_actor(
                 canvas,
                 actors[tag],
@@ -1259,6 +1556,10 @@ def render_puppet_2d_slot(
                 rel_sec=rel_sec,
                 local_phase=f_idx / _FPS,
                 hit_recoil=hit_recoil,
+                outfit=char_outfits.get(tag, actors[tag].body_preset),
+                hand_prop=c_hand_prop,
+                head_prop=char_head_props.get(tag, "none"),
+                prop_sprites=prop_sprites,
             )
             head_anchors[tag] = (h_cx, h_top, h_w)
 
@@ -1324,7 +1625,8 @@ def render_puppet_2d_slot(
             with contextlib.suppress(OSError):
                 tmp_out.unlink(missing_ok=True)
             last_window_idx = -1
-            char_emotions = {tag: "neutral" for tag in cast_sides}
+            frame_cache.clear()
+            char_emotions, char_outfits, char_head_props, char_entered = _initial_actor_state()
             cmd = [
                 ffmpeg_bin,
                 "-y",

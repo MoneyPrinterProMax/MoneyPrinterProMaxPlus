@@ -74,9 +74,13 @@ const BODY_PRESET_OPTIONS: DropdownOption<PuppetBodyPreset>[] = [
   { value: "suit_male", label: "Vest nam" },
   { value: "casual_male", label: "Áo thun nam" },
   { value: "dress_female", label: "Váy nữ" },
+  { value: "gown_luxury", label: "Đầm dạ hội" },
   { value: "office_female", label: "Công sở nữ" },
   { value: "matriarch", label: "Phu nhân" },
   { value: "guard_doctor", label: "Blouse / Vệ sĩ" },
+  { value: "delivery_apron", label: "Tạp dề / Shipper" },
+  { value: "ancient_robe", label: "Áo cổ trang" },
+  { value: "prison_stripes", label: "Áo tù nhân" },
   { value: "full_sprite", label: "Ảnh nguyên người" },
 ];
 
