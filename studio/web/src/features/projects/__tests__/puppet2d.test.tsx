@@ -159,6 +159,17 @@ describe("Hoạt hình 2D workflow", () => {
       ingredient: PUPPET_CHAR,
       asset: PUPPET_CHAR.reference_assets[0] as api.IngredientAsset,
     });
+    const patchAssetSpy = vi.spyOn(api, "patchIngredientAsset").mockResolvedValue({
+      ingredient: {
+        ...PUPPET_CHAR,
+        reference_assets: [
+          {
+            ...(PUPPET_CHAR.reference_assets[0] as api.IngredientAsset),
+            stage_label: "part:torso",
+          },
+        ],
+      },
+    });
 
     try {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -176,6 +187,14 @@ describe("Hoạt hình 2D workflow", () => {
 
       expect(screen.getByText("Kiểu thân 2D")).toBeInTheDocument();
       expect(screen.getByText("Hướng mặt ảnh")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "part:upper_arm" })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "part:torso" }));
+      await waitFor(() => {
+        expect(patchAssetSpy).toHaveBeenCalledWith("ing_lny", "asset_head_1", {
+          stage_label: "part:torso",
+        });
+      });
 
       fireEvent.click(screen.getByRole("button", { name: "Tách nền head.png" }));
       await waitFor(() => {

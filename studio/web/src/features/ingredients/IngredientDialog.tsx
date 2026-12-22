@@ -90,6 +90,14 @@ const FACING_OPTIONS: DropdownOption<"right" | "left">[] = [
 ];
 
 const STAGE_LABEL_PRESETS = ["neutral", "angry", "smirk", "cry", "shock"] as const;
+const PART_LABEL_PRESETS = [
+  "preview",
+  "part:torso",
+  "part:upper_arm",
+  "part:forearm",
+  "part:thigh",
+  "part:shin",
+] as const;
 
 export function IngredientDialog({
   open,
@@ -213,7 +221,7 @@ export function IngredientDialog({
     if (files.length === 0) return;
 
     if (!ingredient) {
-      const remainingSlots = Math.max(0, 12 - pendingImagesRef.current.length);
+      const remainingSlots = Math.max(0, 16 - pendingImagesRef.current.length);
       if (remainingSlots <= 0) return;
       const added = files.slice(0, remainingSlots).map((file, idx) => ({
         id: `pick-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
@@ -228,7 +236,7 @@ export function IngredientDialog({
     try {
       let latest = ingredient;
       for (const file of files) {
-        if (latest.reference_assets.length >= 12) break;
+        if (latest.reference_assets.length >= 16) break;
         const res = await uploadIngredientAsset(latest.id, file);
         latest = res.ingredient;
       }
@@ -646,7 +654,7 @@ export function IngredientDialog({
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-label font-medium text-muted-foreground">
-                Ảnh tham chiếu (tối đa 12 trạng thái)
+                Ảnh tham chiếu (tối đa 16 trạng thái)
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 <AppDropdown<TimelineAspect>
@@ -676,7 +684,7 @@ export function IngredientDialog({
                 >
                   {copiedPrompt ? "Đã chép" : "Copy Prompt"}
                 </AppButton>
-                {assets.length + pendingImages.length < 12 && (
+                {assets.length + pendingImages.length < 16 && (
                   <label
                     className={[
                       "ui-transition inline-flex h-[var(--ctrl-sm-h)] items-center gap-1 rounded-ctrl-sm border border-border bg-secondary px-2.5 text-ctrl-sm font-medium text-foreground hover:bg-secondary-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/30",
@@ -769,12 +777,30 @@ export function IngredientDialog({
                               <button
                                 key={preset}
                                 type="button"
+                                aria-pressed={asset.stage_label === preset}
                                 disabled={busy}
                                 onClick={() => void handleUpdateStageLabel(asset.id, preset)}
                                 className={[
                                   "ui-transition min-h-6 rounded-full px-2 py-0.5 text-[10px] font-medium focus-visible:ring-2 focus-visible:ring-ring/40 focus:outline-none md:min-h-5 md:px-1.5",
                                   asset.stage_label === preset
                                     ? "bg-primary text-primary-foreground"
+                                    : "bg-muted text-muted-foreground hover:text-foreground",
+                                ].join(" ")}
+                              >
+                                {preset}
+                              </button>
+                            ))}
+                            {PART_LABEL_PRESETS.map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                aria-pressed={asset.stage_label === preset}
+                                disabled={busy}
+                                onClick={() => void handleUpdateStageLabel(asset.id, preset)}
+                                className={[
+                                  "ui-transition min-h-6 rounded-full px-2 py-0.5 text-[10px] font-medium focus-visible:ring-2 focus-visible:ring-ring/40 focus:outline-none md:min-h-5 md:px-1.5",
+                                  asset.stage_label === preset
+                                    ? "bg-accent text-accent-foreground"
                                     : "bg-muted text-muted-foreground hover:text-foreground",
                                 ].join(" ")}
                               >

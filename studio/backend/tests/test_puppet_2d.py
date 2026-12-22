@@ -481,3 +481,182 @@ def test_puppet_2d_renders_outfit_transitions_and_custom_prop(puppet_env):
     probed = continuity.probe_media_file(mp4_path)
     assert probed["has_audio"] is True
     assert probed["duration"] > 2.0
+
+
+def _make_part_png(
+    w: int,
+    h: int,
+    fill: tuple[int, int, int, int],
+    *,
+    shape: str = "limb",
+) -> bytes:
+    """Create a transparent RGBA Spine2D body-part sprite for automated rig attachment tests."""
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    if shape == "torso":
+        d.rectangle((24, 16, w - 24, h - 16), fill=fill, outline=(20, 24, 34, 255), width=4)
+    elif shape == "shin":
+        d.rectangle((w // 2 - 22, 12, w // 2 + 22, h - 42), fill=fill, outline=(20, 24, 34, 255), width=3)
+        d.rectangle((w // 2 - 22, h - 46, w - 12, h - 10), fill=fill, outline=(20, 24, 34, 255), width=3)
+    else:
+        d.rounded_rectangle((w // 2 - 24, 10, w // 2 + 24, h - 10), radius=14, fill=fill, outline=(20, 24, 34, 255), width=3)
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_puppet_2d_spine_bone_parts_and_preview_skip(puppet_env, tmp_path: Path):
+    client, _ = puppet_env
+    proj = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={"name": "Spine2D Rig Test", "template_id": "puppet_2d"},
+    ).json()["project"]
+
+    ing = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={
+            "name": "Linh Chi",
+            "tag": "linh_chi",
+            "kind": "character",
+            "scope": "project",
+            "project_id": proj["id"],
+            "puppet_rig": {"body_preset": "dress_female", "facing": "right"},
+        },
+    ).json()["ingredient"]
+
+    # Primary poster 'preview' must NOT pollute head emotion slots; add 2 heads + 5 parts + 1 alt torso
+    client.post(
+        f"/api/studio/ingredients/{ing['id']}/assets?stage_label=preview&make_primary=true",
+        headers=HEADERS,
+        files={"file": ("preview.png", _make_part_png(600, 800, (220, 20, 60, 255), shape="torso"), "image/png")},
+    )
+    client.post(
+        f"/api/studio/ingredients/{ing['id']}/assets?stage_label=neutral&make_primary=false",
+        headers=HEADERS,
+        files={"file": ("neutral.png", _make_character_head_png(bg_color=(255, 255, 255)), "image/png")},
+    )
+    client.post(
+        f"/api/studio/ingredients/{ing['id']}/assets?stage_label=angry&make_primary=false",
+        headers=HEADERS,
+        files={"file": ("angry.png", _make_character_head_png(bg_color=(255, 255, 255)), "image/png")},
+    )
+    torso_blue = (36, 98, 224, 255)
+    torso_gold = (232, 182, 42, 255)
+    fore_cyan = (14, 184, 212, 255)
+    part_specs = [
+        ("part:torso", _make_part_png(220, 340, torso_blue, shape="torso")),
+        ("part:torso:gown_luxury", _make_part_png(220, 340, torso_gold, shape="torso")),
+        ("part:upper_arm", _make_part_png(120, 220, (34, 180, 92, 255))),
+        ("part:forearm", _make_part_png(120, 240, fore_cyan)),
+        ("part:thigh", _make_part_png(140, 260, (142, 68, 224, 255))),
+        ("part:shin", _make_part_png(180, 280, (236, 118, 34, 255), shape="shin")),
+    ]
+    for slabel, payload in part_specs:
+        res = client.post(
+            f"/api/studio/ingredients/{ing['id']}/assets?stage_label={slabel}&make_primary=false",
+            headers=HEADERS,
+            files={"file": (f"{slabel.replace(':', '_')}.png", payload, "image/png")},
+        )
+        assert res.status_code == 200
+        ing = res.json()["ingredient"]
+
+    actor = stage_2d._ActorAssets("linh_chi", ing, target_head_w=120, body_h=360)
+    assert actor.has_bone_parts is True
+    assert actor.has_torso_variant("gown_luxury") is True
+    assert ("neutral", False) in actor.heads_right
+    assert ("angry", False) in actor.heads_right
+    # Verify 'preview' poster (600x800 red torso) did not overwrite the neutral circular head
+    neutral_head, _ = actor.get_head("neutral", 0, "right", dimmed=False)
+    assert neutral_head is not None
+    assert neutral_head.getpixel((neutral_head.width // 2, neutral_head.height // 2))[:3] != (220, 20, 60)
+
+    for slot_name in ("torso", "upper_arm", "forearm", "thigh", "shin"):
+        assert actor.get_part(slot_name, "right") is not None
+
+    # Verify full_sprite tall aspect fix preserves >2.5 ratio
+    tall_path = tmp_path / "tall_sprite.png"
+    tall_img = Image.new("RGBA", (300, 900), (0, 0, 0, 0))
+    ImageDraw.Draw(tall_img).rectangle((70, 20, 230, 880), fill=(80, 140, 220, 255))
+    tall_img.save(tall_path)
+    tall_spr, _ = stage_2d._prepare_head_rgba(tall_path, 200, max_aspect=3.2)
+    assert tall_spr.height / max(1, tall_spr.width) > 2.5
+
+    # Render pointing & outfit-swap frames and confirm distinct part pixels landed cleanly
+    canvas_def = Image.new("RGBA", (720, 1280), (0, 0, 0, 0))
+    stage_2d._draw_puppet_actor(
+        canvas_def,
+        actor,
+        cx=300.0,
+        foot_y=1120.0,
+        face_dir="right",
+        emotion="angry",
+        mouth_level=1,
+        action="point",
+        dimmed=False,
+        body_h=380,
+        rel_sec=0.3,
+        local_phase=0.5,
+        hit_recoil=0.0,
+        outfit="default",
+    )
+    arr_def = stage_2d.np.asarray(canvas_def)
+    blue_mask = (arr_def[:, :, 0] < 60) & (arr_def[:, :, 1] > 75) & (arr_def[:, :, 2] > 190) & (arr_def[:, :, 3] > 200)
+    cyan_right_mask = (arr_def[:, 330:, 0] < 40) & (arr_def[:, 330:, 1] > 155) & (arr_def[:, 330:, 2] > 185) & (arr_def[:, 330:, 3] > 200)
+    assert int(blue_mask.sum()) > 1500
+    assert int(cyan_right_mask.sum()) > 300
+
+    canvas_gold = Image.new("RGBA", (720, 1280), (0, 0, 0, 0))
+    stage_2d._draw_puppet_actor(
+        canvas_gold,
+        actor,
+        cx=300.0,
+        foot_y=1120.0,
+        face_dir="right",
+        emotion="neutral",
+        mouth_level=0,
+        action="idle",
+        dimmed=False,
+        body_h=380,
+        rel_sec=0.2,
+        local_phase=0.4,
+        hit_recoil=0.0,
+        outfit="gown_luxury",
+    )
+    arr_gold = stage_2d.np.asarray(canvas_gold)
+    gold_mask = (arr_gold[:, :, 0] > 200) & (arr_gold[:, :, 1] > 150) & (arr_gold[:, :, 2] < 70) & (arr_gold[:, :, 3] > 200)
+    assert int(gold_mask.sum()) > 1500
+
+    if not utils.get_ffmpeg_binary():
+        return
+
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": proj["id"], "name": "Spine2D Ep", "aspect": "9:16"},
+    ).json()["timeline"]
+    client.post(
+        f"/api/studio/timelines/{tl['id']}/flow/storyboard",
+        headers=HEADERS,
+        json={
+            "idea": (
+                "@linh_chi (angry, point): Anh nhầm rồi!\n"
+                "@linh_chi (neutral, slap_strike, outfit:gown_luxury): Bước ra khỏi đây!"
+            ),
+            "scene_count": 1,
+            "ingredient_ids": [ing["id"]],
+            "auto_synthesize_tts": False,
+            "use_llm": False,
+        },
+    )
+    gen = client.post(
+        f"/api/studio/timelines/{tl['id']}/flow/generate",
+        headers=HEADERS,
+        json={"generator": "puppet_2d", "slot_indices": [1], "wait": True, "auto_synthesize_tts": False},
+    )
+    assert gen.status_code == 200
+    out_tl = gen.json()["timeline"]
+    assert out_tl["flow_slots"][0]["status"] == "matched"
+    assert out_tl["flow_slots"][0]["selected_file"].endswith("_puppet_2d.mp4")
+    assert out_tl["cost_summary"]["total_cost_usd"] == 0.0

@@ -519,7 +519,7 @@ def _match_emotion_key(stage_label: str) -> tuple[str, bool]:
     return "neutral", is_open
 
 
-def _prepare_head_rgba(path: Path, target_w: int) -> tuple[Image.Image, bool]:
+def _prepare_head_rgba(path: Path, target_w: int, *, max_aspect: float = 1.55) -> tuple[Image.Image, bool]:
     """Load an uploaded character image cleanly as RGBA, removing uniform backgrounds or applying comic oval framing."""
     with Image.open(path) as opened:
         opened.load()
@@ -555,11 +555,147 @@ def _prepare_head_rgba(path: Path, target_w: int) -> tuple[Image.Image, bool]:
             has_native_cutout = False
 
     cw, ch = cleaned.size
-    aspect_limit = max(0.65, min(1.55, ch / max(1, cw)))
+    aspect_limit = max(0.65, min(max_aspect, ch / max(1, cw)))
     out_w = max(48, target_w)
     out_h = max(48, int(round(out_w * aspect_limit)))
     resized = cleaned.resize((out_w, out_h), Image.Resampling.LANCZOS)
     return resized, has_native_cutout
+
+
+_PART_PREFIXES = ("part:", "bone:")
+_PART_ALIASES: dict[str, tuple[str, ...]] = {
+    "torso": ("torso", "than", "ao"),
+    "upper_arm": ("upper_arm", "bap_tay"),
+    "forearm": ("forearm", "lower_arm", "cang_tay"),
+    "thigh": ("thigh", "upper_leg", "dui"),
+    "shin": ("shin", "lower_leg", "calf", "chan"),
+}
+
+
+def _parse_part_stage_label(stage_label: str) -> tuple[str, str] | None:
+    folded = stage_compiler._fold_text(stage_label)
+    if not folded:
+        return None
+    if folded in {"preview", "rig_preview", "poster"}:
+        return ("preview", "")
+    body = folded
+    for pref in _PART_PREFIXES:
+        if body.startswith(pref):
+            body = body[len(pref) :].strip()
+            break
+    if ":" in body:
+        head_part, sub = body.split(":", 1)
+        head_part = head_part.strip()
+        sub = sub.strip()
+        if head_part in _PART_ALIASES["torso"] and sub in stage_compiler.VALID_STAGE_OUTFITS:
+            return ("torso", sub)
+    for slot, aliases in _PART_ALIASES.items():
+        if body in aliases:
+            return ("torso", "default") if slot == "torso" else (slot, "")
+    return None
+
+
+def _band_mid_x(alpha_mask: np.ndarray, f0: float, f1: float) -> float:
+    h, w = alpha_mask.shape
+    r0 = max(0, min(h - 1, int(h * f0)))
+    r1 = max(r0 + 1, min(h, int(h * f1)))
+    xs = np.where(alpha_mask[r0:r1, :])[1]
+    return float(xs.min() + xs.max()) * 0.5 if xs.size else w * 0.5
+
+
+def _prepare_part_rgba(
+    path: Path, slot: str
+) -> tuple[Image.Image, tuple[float, float], tuple[float, float]]:
+    """Load a Spine2D modular body-part sprite as trimmed RGBA with top/bottom bone pivots."""
+    with Image.open(path) as opened:
+        opened.load()
+        img = ImageOps.exif_transpose(opened).convert("RGBA")
+
+    w, h = img.size
+    alpha = np.asarray(img, dtype=np.uint8)[:, :, 3]
+    corners_transparent = (
+        min(int(alpha[0, 0]), int(alpha[0, w - 1]), int(alpha[h - 1, 0]), int(alpha[h - 1, w - 1])) < 128
+    )
+    if corners_transparent:
+        bbox = img.getbbox()
+        cleaned = img.crop(bbox) if bbox else img
+    else:
+        cleaned = project_store.remove_background_rgba(img, "auto", trim_transparent=True)
+
+    cw, ch = cleaned.size
+    mask = np.asarray(cleaned, dtype=np.uint8)[:, :, 3] > 32
+    if slot == "upper_arm":
+        ax, ay = _band_mid_x(mask, 0.08, 0.26), ch * 0.11
+        bx, by = _band_mid_x(mask, 0.76, 0.94), ch * 0.86
+    elif slot == "forearm":
+        ax, ay = _band_mid_x(mask, 0.05, 0.22), ch * 0.12
+        bx, by = _band_mid_x(mask, 0.70, 0.88), ch * 0.86
+    elif slot == "thigh":
+        ax, ay = _band_mid_x(mask, 0.06, 0.24), ch * 0.14
+        bx, by = _band_mid_x(mask, 0.76, 0.94), ch * 0.86
+    elif slot == "shin":
+        ax, ay = _band_mid_x(mask, 0.04, 0.20), ch * 0.10
+        bx, by = _band_mid_x(mask, 0.65, 0.82), ch * 0.94
+    else:
+        ax, ay = cw * 0.5, ch * 0.04
+        bx, by = cw * 0.5, ch * 0.96
+    return cleaned, (ax, ay), (bx, by)
+
+
+def _mirror_part(
+    part: tuple[Image.Image, tuple[float, float], tuple[float, float]],
+) -> tuple[Image.Image, tuple[float, float], tuple[float, float]]:
+    img, (ax, ay), (bx, by) = part
+    return ImageOps.mirror(img), (img.width - ax, ay), (img.width - bx, by)
+
+
+def _composite_clipped(canvas: Image.Image, layer: Image.Image, dx: int, dy: int) -> None:
+    if dx >= canvas.width or dy >= canvas.height or dx + layer.width <= 0 or dy + layer.height <= 0:
+        return
+    sx0 = max(0, -dx)
+    sy0 = max(0, -dy)
+    px0 = max(0, dx)
+    py0 = max(0, dy)
+    cw = min(layer.width - sx0, canvas.width - px0)
+    ch = min(layer.height - sy0, canvas.height - py0)
+    if cw > 0 and ch > 0:
+        canvas.alpha_composite(layer, dest=(px0, py0), source=(sx0, sy0, sx0 + cw, sy0 + ch))
+
+
+def _paste_bone_sprite(
+    canvas: Image.Image,
+    part: tuple[Image.Image, tuple[float, float], tuple[float, float]],
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    ref_len: float,
+) -> None:
+    """Scale, rotate, and anchor one modular bone sprite onto segment p0 -> p1 with fixed thickness."""
+    spr, (ax, ay), (bx, by) = part
+    x0, y0 = p0
+    x1, y1 = p1
+    dx, dy = x1 - x0, y1 - y0
+    bone_len = math.hypot(dx, dy)
+    if bone_len < 2.0 or ref_len < 2.0:
+        return
+    u0x, u0y = bx - ax, by - ay
+    rest_v = max(1.0, abs(u0y))
+    sx = ref_len / rest_v
+    rem_sq = max(4.0, bone_len * bone_len - (u0x * sx) ** 2)
+    sy = math.sqrt(rem_sq) / rest_v
+    rw = max(8, int(round(spr.width * sx)))
+    rh = max(8, int(round(spr.height * sy)))
+    resized = spr.resize((rw, rh), Image.Resampling.BICUBIC)
+    ux = u0x * (rw / max(1, spr.width))
+    uy = u0y * (rh / max(1, spr.height))
+    theta = math.atan2(-dy, dx) - math.atan2(-uy, ux)
+    rot = resized.rotate(math.degrees(theta), resample=Image.Resampling.BICUBIC, expand=True)
+    rot_w, rot_h = rot.size
+    dax = ax * (rw / max(1, spr.width)) - rw * 0.5
+    day = ay * (rh / max(1, spr.height)) - rh * 0.5
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    arx = rot_w * 0.5 + dax * cos_t + day * sin_t
+    ary = rot_h * 0.5 - dax * sin_t + day * cos_t
+    _composite_clipped(canvas, rot, int(round(x0 - arx)), int(round(y0 - ary)))
 
 
 def _build_default_cartoon_head(tag: str, head_w: int) -> Image.Image:
@@ -627,6 +763,11 @@ class _ActorAssets:
         self.heads_left: dict[tuple[str, bool], Image.Image] = {}
         self.sprites_right: dict[str, Image.Image] = {}
         self.sprites_left: dict[str, Image.Image] = {}
+        self.parts_right: dict[str, tuple[Image.Image, tuple[float, float], tuple[float, float]]] = {}
+        self.parts_left: dict[str, tuple[Image.Image, tuple[float, float], tuple[float, float]]] = {}
+        self.torsos_right: dict[str, tuple[Image.Image, tuple[float, float], tuple[float, float]]] = {}
+        self.torsos_left: dict[str, tuple[Image.Image, tuple[float, float], tuple[float, float]]] = {}
+        self.preview_head_fallback: Image.Image | None = None
         self.has_open_variant: set[str] = set()
 
         iid = str((ing or {}).get("id") or "")
@@ -640,14 +781,43 @@ class _ActorAssets:
                     _, _, fpath = project_store.resolve_ingredient_asset_file(iid, aid)
                 except StudioHttpError:
                     continue
-                emo, is_open = _match_emotion_key(str(asset.get("stage_label") or ""))
+                stage_label = str(asset.get("stage_label") or "")
+                emo, is_open = _match_emotion_key(stage_label)
                 if self.is_full_sprite:
-                    spr, _ = _prepare_head_rgba(fpath, int(round(body_h * 0.72)))
+                    spr, _ = _prepare_head_rgba(fpath, int(round(body_h * 0.72)), max_aspect=3.2)
+                    max_spr_h = max(48, int(round(body_h * 1.08)))
+                    if spr.height > max_spr_h:
+                        scale = (body_h * 1.05) / max(1, spr.height)
+                        spr = spr.resize(
+                            (max(48, int(round(spr.width * scale))), max(48, int(round(spr.height * scale)))),
+                            Image.Resampling.LANCZOS,
+                        )
                     spr_r = ImageOps.mirror(spr) if self.facing == "left" else spr
                     spr_l = ImageOps.mirror(spr_r)
                     self.sprites_right.setdefault(emo, spr_r)
                     self.sprites_left.setdefault(emo, spr_l)
                 else:
+                    parsed_part = _parse_part_stage_label(stage_label)
+                    if parsed_part is not None:
+                        part_slot, part_sub = parsed_part
+                        if part_slot == "preview":
+                            if self.preview_head_fallback is None:
+                                self.preview_head_fallback, _ = _prepare_head_rgba(fpath, self.head_w)
+                            continue
+                        part_raw = _prepare_part_rgba(fpath, part_slot)
+                        part_r = _mirror_part(part_raw) if self.facing == "left" else part_raw
+                        part_l = _mirror_part(part_r)
+                        if part_slot == "torso":
+                            outfit_key = part_sub or "default"
+                            self.torsos_right.setdefault(outfit_key, part_r)
+                            self.torsos_left.setdefault(outfit_key, part_l)
+                            if outfit_key == self.body_preset:
+                                self.torsos_right.setdefault("default", part_r)
+                                self.torsos_left.setdefault("default", part_l)
+                        else:
+                            self.parts_right.setdefault(part_slot, part_r)
+                            self.parts_left.setdefault(part_slot, part_l)
+                        continue
                     head_raw, _ = _prepare_head_rgba(fpath, self.head_w)
                     head_r = ImageOps.mirror(head_raw) if self.facing == "left" else head_raw
                     head_l = ImageOps.mirror(head_r)
@@ -657,11 +827,19 @@ class _ActorAssets:
                         self.has_open_variant.add(emo)
 
         if not self.is_full_sprite and not self.heads_right:
-            fallback = _build_default_cartoon_head(tag, self.head_w)
-            self.heads_right[("neutral", False)] = fallback
-            self.heads_left[("neutral", False)] = ImageOps.mirror(fallback)
+            fallback = (
+                self.preview_head_fallback
+                if self.preview_head_fallback is not None
+                else _build_default_cartoon_head(tag, self.head_w)
+            )
+            fb_r = ImageOps.mirror(fallback) if (self.preview_head_fallback is not None and self.facing == "left") else fallback
+            self.heads_right[("neutral", False)] = fb_r
+            self.heads_left[("neutral", False)] = ImageOps.mirror(fb_r)
 
+        self.has_bone_parts = bool(self.torsos_right or self.parts_right)
         self._dim_cache: dict[tuple[str, str, bool], Image.Image] = {}
+        self._part_dim_cache: dict[tuple[str, str, str, float], Image.Image] = {}
+        self._torso_render_cache: dict[tuple[str, str, float, int, int], Image.Image] = {}
 
     def get_head(self, emotion: str, mouth_level: int, face_dir: str, *, dimmed: bool) -> tuple[Image.Image | None, bool]:
         """Return (image, uses_dedicated_open_asset)."""
@@ -692,6 +870,74 @@ class _ActorAssets:
         out = _dim_rgba(img)
         self._dim_cache[key] = out
         return out
+
+    def has_torso_variant(self, outfit: str) -> bool:
+        return outfit in self.torsos_right
+
+    def get_part(
+        self,
+        slot: str,
+        face_dir: str,
+        *,
+        dimmed_factor: float = 1.0,
+        outfit: str = "default",
+    ) -> tuple[Image.Image, tuple[float, float], tuple[float, float]] | None:
+        if slot == "torso":
+            pool = self.torsos_right if face_dir == "right" else self.torsos_left
+            entry = (
+                pool.get(outfit)
+                or pool.get("default")
+                or pool.get(self.body_preset)
+                or next(iter(pool.values()), None)
+            )
+            sub_key = outfit
+        else:
+            pool = self.parts_right if face_dir == "right" else self.parts_left
+            entry = pool.get(slot)
+            sub_key = ""
+        if entry is None:
+            return None
+        img, p_a, p_b = entry
+        if dimmed_factor >= 0.999:
+            return entry
+        cache_key = (slot, sub_key, face_dir, round(dimmed_factor, 3))
+        dim_img = self._part_dim_cache.get(cache_key)
+        if dim_img is None:
+            dim_img = _dim_rgba(img, factor=dimmed_factor)
+            self._part_dim_cache[cache_key] = dim_img
+        return dim_img, p_a, p_b
+
+    def get_rendered_torso(
+        self,
+        outfit_key: str,
+        face_dir: str,
+        *,
+        dimmed_factor: float,
+        body_h: int,
+        torso_h: float,
+        leg_h: float,
+    ) -> Image.Image | None:
+        key = (outfit_key, face_dir, round(dimmed_factor, 3), int(round(torso_h)), int(round(leg_h)))
+        cached = self._torso_render_cache.get(key)
+        if cached is not None:
+            return cached
+        torso_part = self.get_part("torso", face_dir, dimmed_factor=dimmed_factor, outfit=outfit_key)
+        if torso_part is None:
+            return None
+        tspr, _, _ = torso_part
+        t_mask = np.asarray(tspr, dtype=np.uint8)[:, :, 3] > 32
+        sh_xs = np.where(
+            t_mask[int(tspr.height * 0.10) : max(int(tspr.height * 0.10) + 1, int(tspr.height * 0.28)), :]
+        )[1]
+        sh_ratio = (float(sh_xs.max() - sh_xs.min() + 1) / max(1, tspr.width)) if sh_xs.size else 0.85
+        t_aspect = tspr.height / max(1, tspr.width)
+        target_tw = int(round(max(body_h * 0.34, min(body_h * 0.54, (body_h * 0.34) / max(0.55, sh_ratio)))))
+        target_th = int(round(min(torso_h + leg_h * 0.72, max(torso_h * 1.18, target_tw * t_aspect))))
+        if t_aspect > 0.7:
+            target_tw = max(16, int(round(target_th / t_aspect)))
+        resized_t = tspr.resize((max(16, target_tw), max(16, target_th)), Image.Resampling.LANCZOS)
+        self._torso_render_cache[key] = resized_t
+        return resized_t
 
 
 def _build_stage_backdrop(
@@ -1013,6 +1259,52 @@ def _draw_hand_prop(
         d.ellipse((hx - mr, hy - int(s * 0.7) - mr, hx + mr, hy - int(s * 0.7) + mr // 2), fill=_dim_col((148, 163, 184, 255), dimmed), outline=_INK, width=2)
 
 
+def _scale_rgba(col: tuple[int, int, int, int], factor: float) -> tuple[int, int, int, int]:
+    if factor >= 0.999:
+        return col
+    return (int(col[0] * factor), int(col[1] * factor), int(col[2] * factor), col[3])
+
+
+def _near_arm_fk_angles(
+    arm_pose: str, hand_prop: str, rel_sec: float, local_phase: float, walk_phase: float
+) -> tuple[float, float]:
+    """Return (upper_deg, fore_deg) FK angles where 0=down, +90=forward along facing."""
+    if arm_pose == "slap":
+        swing_t = min(1.0, max(0.0, rel_sec / 0.22))
+        return -42.0 + swing_t * 130.0, -18.0 + swing_t * 114.0
+    if arm_pose == "point":
+        return 76.0, 92.0 + math.sin(local_phase * 8.0) * 3.5
+    if arm_pose == "angry":
+        return 44.0, 132.0 + math.sin(local_phase * 14.0) * 6.0
+    if arm_pose == "beg":
+        return 34.0, 108.0
+    if arm_pose == "tremble":
+        return -8.0 + math.sin(local_phase * 32.0) * 5.0, 26.0
+    if arm_pose == "talk":
+        amp = 4.0 if hand_prop != "none" else 11.0
+        return 22.0, 80.0 + math.sin(local_phase * 8.0) * amp
+    if arm_pose == "walk":
+        sw = math.sin(walk_phase) * 28.0
+        return sw, sw + 18.0
+    if hand_prop != "none":
+        return 24.0, 84.0
+    return -12.0, 2.0
+
+
+def _arm_joint_targets(
+    shoulder: tuple[float, float],
+    deg1: float,
+    deg2: float,
+    dir_sign: float,
+    l_upper: float,
+    l_fore: float,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    t1, t2 = math.radians(deg1), math.radians(deg2)
+    elbow = (shoulder[0] + dir_sign * l_upper * math.sin(t1), shoulder[1] + l_upper * math.cos(t1))
+    hand = (elbow[0] + dir_sign * l_fore * math.sin(t2), elbow[1] + l_fore * math.cos(t2))
+    return elbow, hand
+
+
 def _draw_puppet_actor(
     canvas: Image.Image,
     actor: _ActorAssets,
@@ -1122,7 +1414,142 @@ def _draw_puppet_actor(
     limb_w = max(14, int(body_h * 0.068))
     arm_w = max(12, int(body_h * 0.052))
 
-    # Legs
+    explicit_override = bool(
+        outfit and outfit != "default" and outfit != actor.body_preset and outfit in _BODY_PALETTES
+    )
+    use_bone_rig = actor.has_bone_parts and (not explicit_override or actor.has_torso_variant(outfit))
+    if use_bone_rig:
+        base_f = 0.84 if dimmed else 1.0
+        back_f = round(base_f * 0.88, 3)
+        l_thigh = body_h * 0.27
+        l_shin = body_h * 0.29
+        l_upper = body_h * 0.215
+        l_fore = body_h * 0.245
+        stride = math.sin(walk_phase) * body_h * 0.14 if walk_phase else 0.0
+        knee_bend = crouch * 0.85
+
+        # Legs: far leg (+1) drawn behind near leg (-1)
+        for sign, st, depth_f in ((1, stride, back_f), (-1, -stride, base_f)):
+            hx = draw_cx + dir_sign * body_h * 0.018 + sign * dir_sign * body_h * 0.046
+            hip_joint_y = hip_y + torso_h * 0.04
+            ky = (hip_joint_y + draw_foot_y) * 0.5 + knee_bend * 0.15
+            kx = hx + st * 0.5 + dir_sign * (knee_bend * 0.30 + abs(st) * 0.08)
+            fx = hx + st
+            fy = draw_foot_y
+            thigh_part = actor.get_part("thigh", face_dir, dimmed_factor=depth_f)
+            if thigh_part is not None:
+                _paste_bone_sprite(canvas, thigh_part, (hx, hip_joint_y), (kx, ky), l_thigh)
+            else:
+                _draw_thick_limb(d, (hx, hip_joint_y), (kx, ky), limb_w, _scale_rgba(pal["pants"], depth_f))
+            shin_part = actor.get_part("shin", face_dir, dimmed_factor=depth_f)
+            if shin_part is not None:
+                _paste_bone_sprite(canvas, shin_part, (kx, ky), (fx, fy), l_shin)
+            else:
+                _draw_thick_limb(d, (kx, ky), (fx, fy - 4), max(11, limb_w - 2), _scale_rgba(pal["pants"], depth_f))
+                shoe_l = max(16, int(body_h * 0.07))
+                d.ellipse(
+                    (
+                        int(fx - shoe_l * 0.45),
+                        int(fy - 12),
+                        int(fx + shoe_l * 0.75 * dir_sign + (shoe_l * 0.45 if dir_sign < 0 else 0)),
+                        int(fy + 5),
+                    ),
+                    fill=_scale_rgba(pal["shoe"], depth_f),
+                    outline=_INK,
+                    width=2,
+                )
+
+        # Far arm (drawn behind torso)
+        sh_far = (draw_cx + dir_sign * body_h * 0.105, shoulder_y + torso_h * 0.135)
+        deg1_far = -math.sin(walk_phase) * 26.0 if walk_phase else 10.0
+        el_far, ha_far = _arm_joint_targets(sh_far, deg1_far, deg1_far + 6.0, dir_sign, l_upper, l_fore)
+        upper_far = actor.get_part("upper_arm", face_dir, dimmed_factor=back_f)
+        fore_far = actor.get_part("forearm", face_dir, dimmed_factor=back_f)
+        if upper_far is not None:
+            _paste_bone_sprite(canvas, upper_far, sh_far, el_far, l_upper)
+        else:
+            _draw_thick_limb(d, sh_far, el_far, arm_w, _scale_rgba(pal["sleeve"], back_f))
+        if fore_far is not None:
+            _paste_bone_sprite(canvas, fore_far, el_far, ha_far, l_fore)
+        else:
+            _draw_thick_limb(d, el_far, ha_far, arm_w - 2, _scale_rgba(_SKIN_TONE, back_f))
+
+        # Subtle un-outlined center neck bridge behind both torso collar & chin
+        nk_r = max(6, int(body_h * 0.022))
+        d.rectangle(
+            (int(draw_cx - nk_r), int(neck_y), int(draw_cx + nk_r), int(shoulder_y + torso_h * 0.10)),
+            fill=_dim_col(_SKIN_TONE, dimmed),
+        )
+        resized_t = actor.get_rendered_torso(
+            outfit if explicit_override else "default",
+            face_dir,
+            dimmed_factor=base_f,
+            body_h=body_h,
+            torso_h=torso_h,
+            leg_h=leg_h,
+        )
+        if resized_t is not None:
+            _composite_clipped(
+                canvas,
+                resized_t,
+                int(round(draw_cx - resized_t.width * 0.5)),
+                int(round(shoulder_y - torso_h * 0.06)),
+            )
+        else:
+            tw_top = body_h * 0.165
+            tw_bot = body_h * (0.25 if pal["skirt"] else 0.145)
+            d.polygon(
+                [
+                    (int(draw_cx - tw_top), int(shoulder_y)),
+                    (int(draw_cx + tw_top), int(shoulder_y)),
+                    (int(draw_cx + tw_bot), int(hip_y + (26 if pal["skirt"] else 8))),
+                    (int(draw_cx - tw_bot), int(hip_y + (26 if pal["skirt"] else 8))),
+                ],
+                fill=pal["torso"],
+                outline=_INK,
+                width=3,
+            )
+
+        # Head seated cleanly onto collar (donghua cel faces already depict expressive mouths)
+        head_top = neck_y - (head_img.height * 0.72 if head_img else actor.head_w * 0.75)
+        if head_img is not None:
+            hw, hh = head_img.size
+            rot = head_img.rotate(head_tilt, resample=Image.Resampling.BICUBIC, expand=True) if abs(head_tilt) > 0.8 else head_img
+            rw, rh = rot.size
+            hx = int(round(draw_cx - rw / 2))
+            hy = int(round(neck_y - hh * 0.72 - (rh - hh) / 2))
+            _composite_clipped(canvas, rot, hx, hy)
+            actual_head_w = hw
+            head_top = float(hy)
+            actual_head_h = rh
+        else:
+            actual_head_w = actor.head_w
+            actual_head_h = int(actor.head_w * 0.9)
+
+        if head_prop in _HEAD_PROPS:
+            _draw_head_prop(d, head_prop, draw_cx, head_top, actual_head_w, actual_head_h, dimmed)
+
+        # Near expressive arm (drawn in front of torso)
+        sh_near = (draw_cx - dir_sign * body_h * 0.118, shoulder_y + torso_h * 0.135)
+        deg1_n, deg2_n = _near_arm_fk_angles(arm_pose, hand_prop, rel_sec, local_phase, walk_phase)
+        el_near, ha_near = _arm_joint_targets(sh_near, deg1_n, deg2_n, dir_sign, l_upper, l_fore)
+        upper_near = actor.get_part("upper_arm", face_dir, dimmed_factor=base_f)
+        fore_near = actor.get_part("forearm", face_dir, dimmed_factor=base_f)
+        if upper_near is not None:
+            _paste_bone_sprite(canvas, upper_near, sh_near, el_near, l_upper)
+        else:
+            _draw_thick_limb(d, sh_near, el_near, arm_w, pal["sleeve"])
+        if fore_near is not None:
+            _paste_bone_sprite(canvas, fore_near, el_near, ha_near, l_fore)
+        else:
+            _draw_thick_limb(d, el_near, ha_near, arm_w - 1, _SKIN_TONE)
+
+        if hand_prop != "none":
+            _draw_hand_prop(canvas, d, hand_prop, ha_near, body_h, dir_sign, dimmed, prop_sprites)
+
+        return draw_cx, float(head_top), actual_head_w
+
+    # Procedural articulated polygon legs (fallback when no bone sprites uploaded)
     stride = math.sin(walk_phase) * body_h * 0.14 if walk_phase else 0.0
     knee_bend = crouch * 0.85
     for sign, st in ((-1, -stride), (1, stride)):

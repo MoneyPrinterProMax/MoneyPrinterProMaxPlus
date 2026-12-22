@@ -772,7 +772,10 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                         "2D puppet rig settings for characters: body_preset "
                         "(suit_male, dress_female, gown_luxury, casual_male, office_female, "
                         "matriarch, guard_doctor, delivery_apron, ancient_robe, prison_stripes, full_sprite), "
-                        "facing (right, left), head_scale (0.6..1.6)."
+                        "facing (right, left), head_scale (0.6..1.6). "
+                        "Upload Spine2D modular bone parts with stage_label values: preview (primary rig poster), "
+                        "part:torso (or part:torso:<outfit>), part:upper_arm, part:forearm, part:thigh, part:shin, "
+                        "alongside head expression assets (neutral, angry, smirk, cry, shock)."
                     ),
                 },
                 "from_material": {
@@ -827,7 +830,14 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "match_asset_id": {"type": "string", "default": ""},
                 "match_ingredient_id": {"type": "string", "default": ""},
                 "match_strength": {"type": "number", "minimum": 0.1, "maximum": 1.0},
-                "stage_label": {"type": "string"},
+                "stage_label": {
+                    "type": "string",
+                    "description": (
+                        "Stage slot tag: head expression (neutral, angry, smirk, cry, shock), "
+                        "rig poster (preview), or Spine2D bone part (part:torso, part:torso:<outfit>, "
+                        "part:upper_arm, part:forearm, part:thigh, part:shin)."
+                    ),
+                },
                 "make_primary": {"type": "boolean"},
                 "replace": {"type": "boolean", "default": True},
                 "keep_history": {"type": "boolean", "default": True},
@@ -897,7 +907,15 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 "at_sec": {"type": "number", "minimum": 0.0},
                 "output_name": {"type": "string", "default": ""},
                 "ingredient_id": {"type": "string", "default": ""},
-                "stage_label": {"type": "string", "default": ""},
+                "stage_label": {
+                    "type": "string",
+                    "default": "",
+                    "description": (
+                        "Stage slot tag: head expression (neutral, angry, smirk, cry, shock), "
+                        "rig poster (preview), or Spine2D bone part (part:torso, part:torso:<outfit>, "
+                        "part:upper_arm, part:forearm, part:thigh, part:shin)."
+                    ),
+                },
             },
             "additionalProperties": False,
         },
@@ -1274,7 +1292,15 @@ _LOCAL_FILE_TOOLS: list[dict[str, Any]] = [
                     "default": "",
                     "description": "Required when kind='ingredient_asset'.",
                 },
-                "stage_label": {"type": "string", "default": ""},
+                "stage_label": {
+                    "type": "string",
+                    "default": "",
+                    "description": (
+                        "Stage slot tag: head expression (neutral, angry, smirk, cry, shock), "
+                        "rig poster (preview), or Spine2D bone part (part:torso, part:torso:<outfit>, "
+                        "part:upper_arm, part:forearm, part:thigh, part:shin)."
+                    ),
+                },
                 "replace_asset_id": {"type": "string", "default": ""},
                 "make_primary": {"type": "boolean", "default": True},
                 "keep_history": {"type": "boolean", "default": True},
