@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import base64
+import json
 import os
 import platform
 import socket
@@ -11,8 +14,10 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from websockets.asyncio.client import connect as ws_connect
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -178,32 +183,266 @@ def _execute_claimed_job(client: httpx.Client, worker_id: str, job: dict[str, An
     _report_complete_with_retry(client, job_id, complete_payload)
 
 
-def run_worker_loop(*, gateway_url: str, token: str, worker_id: str, poll_seconds: float = 5.0) -> None:
+def _gateway_ws_tunnel_url(gateway_url: str) -> str:
+    parsed = urlsplit(gateway_url.strip().rstrip("/"))
+    scheme = "wss" if parsed.scheme == "https" else "ws"
+    base_path = parsed.path.rstrip("/")
+    return urlunsplit((scheme, parsed.netloc, f"{base_path}/api/studio/worker/muse2api-tunnel", "", ""))
+
+
+async def _handle_worker_control_path(
+    path: str,
+    json_body: Any,
+) -> tuple[int, dict[str, str], bytes]:
+    from studio.backend.modules import muse2api_manager
+
+    body = json_body if isinstance(json_body, dict) else {}
+    if path == "/__worker__/status":
+        info = await asyncio.to_thread(muse2api_manager.get_worker_runtime_info)
+    elif path == "/__worker__/sync":
+        info = await asyncio.to_thread(muse2api_manager.apply_worker_sync_payload, body)
+    elif path == "/__worker__/update":
+        sha = str(body.get("target_sha") or "").strip()
+        await asyncio.to_thread(muse2api_manager.install_or_update_source, sha)
+        info = await asyncio.to_thread(muse2api_manager.get_worker_runtime_info)
+    elif path == "/__worker__/rollback":
+        await asyncio.to_thread(muse2api_manager.rollback_source)
+        info = await asyncio.to_thread(muse2api_manager.get_worker_runtime_info)
+    elif path == "/__worker__/restart":
+        await asyncio.to_thread(muse2api_manager.restart_subprocess)
+        info = await asyncio.to_thread(muse2api_manager.get_worker_runtime_info)
+    else:
+        return 404, {"content-type": "application/json"}, json.dumps(
+            {"error": {"code": "NOT_FOUND", "message": f"Unknown control route: {path}"}}
+        ).encode("utf-8")
+    raw = json.dumps({"ok": True, "info": info}, ensure_ascii=False).encode("utf-8")
+    return 200, {"content-type": "application/json"}, raw
+
+
+async def _handle_tunnel_request_frame(
+    ws: Any,
+    local_http: httpx.AsyncClient,
+    send_lock: asyncio.Lock,
+    frame: dict[str, Any],
+) -> None:
+    from studio.backend.modules import muse2api_manager, muse2api_tunnel
+
+    req_id = str(frame.get("req_id") or "")
+    if not req_id:
+        return
+    method = str(frame.get("method") or "GET").upper()
+    path = str(frame.get("path") or "/")
+    params = frame.get("params") if isinstance(frame.get("params"), dict) else None
+    headers = frame.get("headers") if isinstance(frame.get("headers"), dict) else None
+    json_body = frame.get("json")
+
+    try:
+        clean_path = muse2api_tunnel.validate_tunnel_path(path)
+        if clean_path.startswith("/__worker__/"):
+            status, resp_headers, raw = await _handle_worker_control_path(clean_path, json_body)
+        else:
+            req_kwargs: dict[str, Any] = {}
+            if params:
+                req_kwargs["params"] = params
+            if headers:
+                req_kwargs["headers"] = {str(k): str(v) for k, v in headers.items()}
+            if json_body is not None and method not in {"GET", "HEAD", "DELETE"}:
+                req_kwargs["json"] = json_body
+            resp = await local_http.request(
+                method,
+                f"{muse2api_manager.MUSE2API_BASE_URL}{clean_path}",
+                **req_kwargs,
+            )
+            status = resp.status_code
+            resp_headers = {
+                k: v
+                for k, v in resp.headers.items()
+                if k.lower() in {"content-type", "cache-control"}
+            }
+            raw = resp.content
+        out = {
+            "type": "http_response",
+            "req_id": req_id,
+            "status": status,
+            "headers": resp_headers,
+            "body_b64": base64.b64encode(raw).decode("ascii") if raw else "",
+        }
+    except Exception as exc:
+        err_msg = str(getattr(exc, "message", exc) or type(exc).__name__)[:400]
+        out = {"type": "http_error", "req_id": req_id, "error": err_msg}
+
+    async with send_lock:
+        await ws.send(json.dumps(out, ensure_ascii=False))
+
+
+async def _serve_muse2api_tunnel_once(
+    *,
+    ws_url: str,
+    headers: dict[str, str],
+    worker_id: str,
+    hostname: str,
+    stop_event: threading.Event,
+) -> None:
+    from studio.backend.modules import muse2api_manager
+
+    os.environ["MUSE2API_EXECUTION_TARGET"] = "local"
+    os.environ["STUDIO_FORCE_LOCAL_MUSE2API"] = "1"
+    os.environ["STUDIO_DISABLE_MODULE_DAEMON"] = "1"
+    async with ws_connect(
+        ws_url,
+        additional_headers=headers,
+        max_size=134_217_728,
+        ping_interval=20,
+        ping_timeout=20,
+        open_timeout=20,
+    ) as ws:
+        send_lock = asyncio.Lock()
+        init_info = await asyncio.to_thread(muse2api_manager.get_worker_runtime_info)
+        async with send_lock:
+            await ws.send(
+                json.dumps(
+                    {
+                        "type": "hello",
+                        "worker_id": worker_id,
+                        "hostname": hostname,
+                        "info": init_info,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        # trust_env=False keeps loopback 127.0.0.1:23264 calls direct even if system proxy env is set.
+        async with httpx.AsyncClient(timeout=660.0, trust_env=False) as local_http:
+            tasks: set[asyncio.Task[Any]] = set()
+
+            async def _status_ticker() -> None:
+                while not stop_event.is_set():
+                    await asyncio.sleep(20.0)
+                    info_now = await asyncio.to_thread(muse2api_manager.get_worker_runtime_info)
+                    async with send_lock:
+                        await ws.send(
+                            json.dumps(
+                                {"type": "status_report", "info": info_now},
+                                ensure_ascii=False,
+                            )
+                        )
+
+            ticker = asyncio.create_task(_status_ticker())
+            try:
+                async for raw in ws:
+                    if stop_event.is_set():
+                        break
+                    try:
+                        frame = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(frame, dict):
+                        continue
+                    if frame.get("type") == "http_request":
+                        t = asyncio.create_task(
+                            _handle_tunnel_request_frame(ws, local_http, send_lock, frame)
+                        )
+                        tasks.add(t)
+                        t.add_done_callback(tasks.discard)
+            finally:
+                ticker.cancel()
+                for t in list(tasks):
+                    t.cancel()
+
+
+def run_muse2api_tunnel_loop(
+    *,
+    gateway_url: str,
+    token: str,
+    worker_id: str,
+    stop_event: threading.Event | None = None,
+) -> None:
+    """Keep an outbound WebSocket tunnel connected to Gateway for local muse2api + Chromium."""
+    stopper = stop_event or threading.Event()
+    ws_url = _gateway_ws_tunnel_url(gateway_url)
+    headers = {"Authorization": f"Bearer {token.strip()}"} if token.strip() else {}
+    hostname = platform.node() or socket.gethostname() or "windows-worker"
+    backoff = 2.0
+    while not stopper.is_set():
+        try:
+            asyncio.run(
+                _serve_muse2api_tunnel_once(
+                    ws_url=ws_url,
+                    headers=headers,
+                    worker_id=worker_id,
+                    hostname=hostname,
+                    stop_event=stopper,
+                )
+            )
+            backoff = 2.0
+        except Exception as exc:
+            print(f"[mppmp-worker] muse2api tunnel disconnected: {exc}", file=sys.stderr, flush=True)
+            backoff = min(15.0, backoff * 1.5)
+        if stopper.wait(backoff):
+            break
+
+
+def run_worker_loop(
+    *,
+    gateway_url: str,
+    token: str,
+    worker_id: str,
+    poll_seconds: float = 5.0,
+    enable_muse2api_tunnel: bool = True,
+) -> None:
     """Continuously heartbeat and claim queued heavy-render jobs from VPS Gateway."""
     headers = {"Authorization": f"Bearer {token.strip()}"} if token.strip() else {}
     hostname = platform.node() or socket.gethostname() or "windows-worker"
-    with httpx.Client(base_url=gateway_url.rstrip("/"), headers=headers, timeout=30.0) as client:
-        while True:
+    stop_event = threading.Event()
+    if enable_muse2api_tunnel:
+        threading.Thread(
+            target=run_muse2api_tunnel_loop,
+            kwargs={
+                "gateway_url": gateway_url,
+                "token": token,
+                "worker_id": worker_id,
+                "stop_event": stop_event,
+            },
+            name="muse2api-tunnel-client",
+            daemon=True,
+        ).start()
+    try:
+        with httpx.Client(base_url=gateway_url.rstrip("/"), headers=headers, timeout=30.0) as client:
+            while True:
+                try:
+                    _api_call(
+                        client,
+                        "POST",
+                        "/api/studio/worker/heartbeat",
+                        {
+                            "worker_id": worker_id,
+                            "hostname": hostname,
+                            "capabilities": {
+                                "platform": sys.platform,
+                                "hw_codec": True,
+                                "muse2api": enable_muse2api_tunnel,
+                            },
+                            "status": "online",
+                        },
+                    )
+                    claimed = _api_call(
+                        client, "POST", "/api/studio/worker/jobs/claim", {"worker_id": worker_id}
+                    )
+                    job = (claimed or {}).get("job")
+                    if isinstance(job, dict):
+                        _execute_claimed_job(client, worker_id, job)
+                        continue
+                except Exception as exc:
+                    print(f"[mppmp-worker] poll error: {exc}", file=sys.stderr, flush=True)
+                time.sleep(max(2.0, poll_seconds))
+    finally:
+        stop_event.set()
+        if enable_muse2api_tunnel:
             try:
-                _api_call(
-                    client,
-                    "POST",
-                    "/api/studio/worker/heartbeat",
-                    {
-                        "worker_id": worker_id,
-                        "hostname": hostname,
-                        "capabilities": {"platform": sys.platform, "hw_codec": True},
-                        "status": "online",
-                    },
-                )
-                claimed = _api_call(client, "POST", "/api/studio/worker/jobs/claim", {"worker_id": worker_id})
-                job = (claimed or {}).get("job")
-                if isinstance(job, dict):
-                    _execute_claimed_job(client, worker_id, job)
-                    continue
-            except Exception as exc:
-                print(f"[mppmp-worker] poll error: {exc}", file=sys.stderr, flush=True)
-            time.sleep(max(2.0, poll_seconds))
+                from studio.backend.modules import muse2api_manager
+
+                muse2api_manager.stop_subprocess()
+            except Exception:
+                pass
 
 
 def main() -> None:
@@ -212,12 +451,19 @@ def main() -> None:
     parser.add_argument("--token", default=os.environ.get("STUDIO_WORKER_TOKEN", ""))
     parser.add_argument("--worker-id", default=os.environ.get("STUDIO_WORKER_ID", platform.node() or "win-worker-1"))
     parser.add_argument("--poll-seconds", type=float, default=5.0)
+    parser.add_argument(
+        "--no-muse2api",
+        action="store_true",
+        default=os.environ.get("STUDIO_WORKER_MUSE2API", "1").strip() == "0",
+        help="Disable the local muse2api + Chromium WebSocket tunnel.",
+    )
     args = parser.parse_args()
     run_worker_loop(
         gateway_url=args.gateway_url,
         token=args.token,
         worker_id=args.worker_id,
         poll_seconds=args.poll_seconds,
+        enable_muse2api_tunnel=not args.no_muse2api,
     )
 
 

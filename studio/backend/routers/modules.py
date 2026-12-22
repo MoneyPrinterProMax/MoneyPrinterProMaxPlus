@@ -16,6 +16,7 @@ router = APIRouter()
 
 class Muse2ApiConfigPatchRequest(BaseModel):
     enabled: bool | None = None
+    execution_target: str | None = Field(default=None, max_length=16)
 
 
 class Muse2ApiUpdateRequest(BaseModel):
@@ -61,12 +62,13 @@ def get_muse2api_status() -> dict[str, Any]:
 
 @router.patch("/modules/muse2api/config")
 def patch_muse2api_config(body: Muse2ApiConfigPatchRequest) -> dict[str, Any]:
-    """Enable or disable the muse2api module cleanly across restarts."""
-    if body.enabled is not None:
-        status = muse2api_manager.set_module_enabled(body.enabled)
-        clear_catalog_cache()
-        return status
-    return muse2api_manager.get_module_status()
+    """Enable/disable or switch execution target ('local' | 'worker') for muse2api."""
+    status = muse2api_manager.patch_config(
+        enabled=body.enabled,
+        execution_target=body.execution_target,
+    )
+    clear_catalog_cache()
+    return status
 
 
 @router.post("/modules/muse2api/check-update")

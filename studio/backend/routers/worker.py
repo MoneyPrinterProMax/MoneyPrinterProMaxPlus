@@ -7,13 +7,14 @@ import time
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, WebSocket
 from pydantic import BaseModel, Field
 
 from app.services import state as sm
 from studio.backend import db, project_store, r2_storage, timeline_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.log_buffer import log_buffer
+from studio.backend.modules import muse2api_tunnel
 
 router = APIRouter()
 
@@ -451,3 +452,9 @@ def complete_worker_job(job_id: str, body: WorkerCompleteRequest) -> dict[str, A
             )
             log_buffer.append(task_id, "ERROR", f"Worker báo lỗi: {body.error.strip()}")
     return {"ok": True, "status": final_status, "task_id": task_id}
+
+
+@router.websocket("/worker/muse2api-tunnel")
+async def muse2api_worker_tunnel_ws(websocket: WebSocket) -> None:
+    """Accept authenticated outbound Worker WebSocket tunnel for remote muse2api execution."""
+    await muse2api_tunnel.handle_worker_tunnel_ws(websocket)

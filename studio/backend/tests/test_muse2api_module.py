@@ -616,7 +616,8 @@ def test_single_active_account_switch_and_explicit_quota_alerts(
     assert env["MUSE2API_ACCOUNT_MAX_CONCURRENCY"] == "1"
     assert env["MUSE2API_BROWSER_SITE_ISOLATION"] == "false"
     dockerfile = (Path(__file__).resolve().parents[2] / "deploy" / "Dockerfile.gateway").read_text("utf-8")
-    assert "ARG INSTALL_CHROMIUM=1" in dockerfile
+    assert "ARG INSTALL_CHROMIUM=0" in dockerfile
+    assert "MUSE2API_EXECUTION_TARGET=worker" in dockerfile
 
     push_calls: list[tuple[str, str, str]] = []
     monkeypatch.setattr(
@@ -1095,4 +1096,246 @@ def test_muse2api_video_compiles_at_tags_to_image1_and_flattens_rgba(
     raw_bytes = base64.b64decode(data_url.split(",", 1)[1])
     with Image.open(io.BytesIO(raw_bytes)) as out_img:
         assert out_img.mode == "RGB"
+
+
+def test_worker_tunnel_offload_end_to_end(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    from starlette.websockets import WebSocketDisconnect
+
+    from studio.backend import worker_agent
+    from studio.backend.modules import muse2api_tunnel
+
+    client, tmp_path = module_env
+    cur = muse2api_manager._current_dir()
+    (cur / "src" / "muse2api").mkdir(parents=True, exist_ok=True)
+    (cur / "src" / "muse2api" / "app.py").write_text("", encoding="utf-8")
+
+    # Save an account while in local mode and create MCP + Worker tokens.
+    added = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "hma-acc", "cookies": {"hatch_sess": "tok-a", "hatch_native_auth_device": "dev-a"}},
+    )
+    assert added.status_code == 200
+    acc_id = added.json()["account"]["id"]
+    mcp_tok = client.post("/api/studio/auth/tokens", json={"name": "Agent", "kind": "mcp"}).json()["raw_token"]
+    wrk_tok = client.post("/api/studio/auth/tokens", json={"name": "HMA-PC", "kind": "worker"}).json()["raw_token"]
+
+    # Switch muse2api execution_target to 'worker' -> waiting for worker while ready stays False.
+    patched = client.patch("/api/studio/modules/muse2api/config", json={"execution_target": "worker"})
+    assert patched.status_code == 200
+    st_wait = patched.json()
+    assert st_wait["execution_target"] == "worker"
+    assert st_wait["worker_connected"] is False
+    assert st_wait["state"] == "awaiting_worker"
+    assert st_wait["ready"] is False
+    assert st_wait["accounts"][0]["id"] == acc_id
+
+    # Invalid execution_target must be rejected cleanly.
+    bad_patch = client.patch("/api/studio/modules/muse2api/config", json={"execution_target": "invalid"})
+    assert bad_patch.status_code == 400
+    assert bad_patch.json()["code"] == "INVALID_EXECUTION_TARGET"
+
+    # Reject tunnel path traversal before accepting any frame.
+    with pytest.raises(StudioHttpError):
+        muse2api_tunnel.validate_tunnel_path("/../../etc/passwd")
+
+    # Unauthenticated and MCP-scoped tokens must be rejected at WebSocket handshake.
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/api/studio/worker/muse2api-tunnel"):
+            pass
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(
+            "/api/studio/worker/muse2api-tunnel",
+            headers={"Authorization": f"Bearer {mcp_tok}"},
+        ):
+            pass
+
+    # Simulate an isolated Worker PC handling /__worker__/sync + /v1/* + /admin/* over the WebSocket tunnel.
+    assert worker_agent._gateway_ws_tunnel_url("https://mppmp.pegacorn.dev") == (
+        "wss://mppmp.pegacorn.dev/api/studio/worker/muse2api-tunnel"
+    )
+    worker_state: dict[str, Any] = {"synced": None, "calls": []}
+    png_b64 = base64.b64encode(_png_bytes((20, 140, 220))).decode("ascii")
+    fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+    with client.websocket_connect(
+        "/api/studio/worker/muse2api-tunnel",
+        headers={"Authorization": f"Bearer {wrk_tok}"},
+    ) as ws:
+        ws.send_json(
+            {
+                "type": "hello",
+                "worker_id": "win-hma-1",
+                "hostname": "HMA-WIN11",
+                "info": {
+                    "source_installed": True,
+                    "has_previous_version": False,
+                    "installed_commit": muse2api_manager.DEFAULT_PINNED_COMMIT,
+                    "installed_version": "0.6.0",
+                    "chromium_available": True,
+                    "running": False,
+                    "runtime_error": "",
+                    "logs": [],
+                },
+            }
+        )
+
+        # Background thread responds to Gateway requests on this WebSocket just like worker_agent.py does.
+        stop_responder = threading.Event()
+
+        def _worker_pump() -> None:
+            while not stop_responder.is_set():
+                try:
+                    req = ws.receive_json()
+                except Exception:
+                    break
+                if not isinstance(req, dict) or req.get("type") != "http_request":
+                    continue
+                req_id = req["req_id"]
+                path = req["path"]
+                method = req["method"]
+                body = req.get("json")
+                worker_state["calls"].append((method, path))
+                status = 200
+                payload_bytes = b"{}"
+                if path == "/__worker__/sync":
+                    worker_state["synced"] = body
+                    payload_bytes = json.dumps(
+                        {
+                            "ok": True,
+                            "info": {
+                                "source_installed": True,
+                                "has_previous_version": False,
+                                "installed_commit": muse2api_manager.DEFAULT_PINNED_COMMIT,
+                                "installed_version": "0.6.0",
+                                "chromium_available": True,
+                                "running": True,
+                                "runtime_error": "",
+                                "logs": ["[worker] muse2api online via HMA"],
+                            },
+                        }
+                    ).encode("utf-8")
+                elif path == "/admin/accounts":
+                    payload_bytes = json.dumps(
+                        {
+                            "data": [
+                                {
+                                    "id": acc_id,
+                                    "label": "hma-acc",
+                                    "enabled": True,
+                                    "status": "active",
+                                    "meta": {
+                                        "quota": {
+                                            "plan": "Free",
+                                            "weekly_used_pct": 12.0,
+                                            "found": True,
+                                            "checked_at": 1766360000.0,
+                                        }
+                                    },
+                                }
+                            ]
+                        }
+                    ).encode("utf-8")
+                elif path == f"/admin/accounts/{acc_id}/quota":
+                    payload_bytes = json.dumps(
+                        {
+                            "account_id": acc_id,
+                            "quota": {"plan": "Free", "weekly_used_pct": 12.0, "found": True, "checked_at": 1766360000.0},
+                        }
+                    ).encode("utf-8")
+                elif path == f"/admin/accounts/{acc_id}/reset":
+                    payload_bytes = json.dumps({"status": "active"}).encode("utf-8")
+                elif path == "/v1/chat/completions":
+                    payload_bytes = json.dumps(
+                        {"choices": [{"message": {"content": "OK_FROM_HMA_WORKER"}}]}
+                    ).encode("utf-8")
+                elif path == "/v1/images/generations" and method == "POST":
+                    payload_bytes = json.dumps({"id": "img_w1", "status": "queued"}).encode("utf-8")
+                elif path == "/v1/images/generations/img_w1":
+                    payload_bytes = json.dumps(
+                        {
+                            "id": "img_w1",
+                            "status": "succeeded",
+                            "result": {"data": [{"url": "http://127.0.0.1:23264/v1/media/img_0011223344556677.png"}]},
+                        }
+                    ).encode("utf-8")
+                elif path == "/v1/media/img_0011223344556677.png":
+                    payload_bytes = base64.b64decode(png_b64)
+                elif path == "/v1/videos" and method == "POST":
+                    payload_bytes = json.dumps({"id": "vid_w1", "status": "queued"}).encode("utf-8")
+                elif path == "/v1/videos/vid_w1":
+                    payload_bytes = json.dumps(
+                        {
+                            "id": "vid_w1",
+                            "status": "succeeded",
+                            "result": {"url": "http://127.0.0.1:23264/v1/media/vid_0011223344556677.mp4"},
+                        }
+                    ).encode("utf-8")
+                elif path == "/v1/media/vid_0011223344556677.mp4":
+                    payload_bytes = fake_mp4
+                ws.send_json(
+                    {
+                        "type": "http_response",
+                        "req_id": req_id,
+                        "status": status,
+                        "headers": {"content-type": "application/json"},
+                        "body_b64": base64.b64encode(payload_bytes).decode("ascii"),
+                    }
+                )
+
+        pump = threading.Thread(target=_worker_pump, daemon=True)
+        pump.start()
+        try:
+            # Wait briefly for initial _on_worker_tunnel_connected sync to deliver accounts + keys.
+            import time
+
+            deadline = time.monotonic() + 3.0
+            while worker_state["synced"] is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert worker_state["synced"] is not None
+            assert worker_state["synced"]["accounts"][0]["cookies"]["hatch_sess"] == "tok-a"
+
+            # Gateway never started a local subprocess on VPS.
+            assert muse2api_manager.is_subprocess_running() is False
+
+            st_live = client.get("/api/studio/modules/muse2api/status").json()
+            assert st_live["worker_connected"] is True
+            assert st_live["worker_hostname"] == "HMA-WIN11"
+            assert st_live["running"] is True
+            assert st_live["ready"] is True
+            assert st_live["state"] == "running"
+
+            # Ensure test_account, chat_completion, generate_image, and generate_video all traverse tunnel.
+            test_res = client.post(f"/api/studio/modules/muse2api/accounts/{acc_id}/test")
+            assert test_res.status_code == 200
+            assert test_res.json()["ok"] is True
+            assert test_res.json()["quota"]["used_pct"] == 12.0
+
+            reply = muse2api_manager.chat_completion("Say OK")
+            assert reply == "OK_FROM_HMA_WORKER"
+
+            img_out = tmp_path / "worker_img.png"
+            muse2api_manager.generate_image(
+                prompt="Courtyard sunset",
+                aspect="9:16",
+                reference_paths=[],
+                dest_path=img_out,
+                cancel_event=threading.Event(),
+            )
+            assert img_out.is_file() and img_out.stat().st_size > 0
+
+            vid_out = tmp_path / "worker_vid.mp4"
+            muse2api_manager.generate_video(
+                prompt="Animate shot",
+                aspect="9:16",
+                duration_sec=5,
+                start_image=img_out,
+                dest_path=vid_out,
+                cancel_event=threading.Event(),
+            )
+            assert vid_out.read_bytes() == fake_mp4
+            assert muse2api_manager.is_subprocess_running() is False
+        finally:
+            stop_responder.set()
 

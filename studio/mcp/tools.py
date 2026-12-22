@@ -1249,6 +1249,11 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "maximum": 4,
                     "description": "Max parallel slots (1-4; keep 2 for Bronze $1 trial) when configuring 'wavespeed'.",
                 },
+                "execution_target": {
+                    "type": "string",
+                    "enum": ["local", "worker"],
+                    "description": "Where muse2api runs Chromium ('local' on gateway host or 'worker' over connected PC tunnel) when module_id='muse2api' and action='configure'.",
+                },
             },
             "additionalProperties": False,
         },
@@ -2962,6 +2967,15 @@ async def _handle_manage_module(
             json_body={"enabled": action == "enable"},
         )
     if action == "configure":
+        if module_id == "muse2api":
+            target = str(args.get("execution_target") or "").strip().lower()
+            if not target:
+                raise McpToolError("Provide execution_target ('local' or 'worker') when configuring 'muse2api'")
+            return await requester.request_json(
+                "PATCH",
+                f"{base}/config",
+                json_body={"execution_target": target},
+            )
         if module_id != "wavespeed":
             raise McpToolError(f"Action 'configure' is not supported for module '{module_id}'")
         patch_body: dict[str, Any] = {}

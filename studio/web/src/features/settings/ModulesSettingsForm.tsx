@@ -27,6 +27,7 @@ import {
   deleteWaveSpeedAccount,
   fetchMuse2ApiStatus,
   fetchWaveSpeedStatus,
+  type Muse2ApiExecutionTarget,
   type Muse2ApiStatusResponse,
   patchMuse2ApiConfig,
   patchWaveSpeedConfig,
@@ -61,6 +62,7 @@ const SELECT_CLS =
 
 function museStateBadge(state: string): { label: string; variant: AppBadgeVariant } {
   if (state === "running") return { label: "Đang chạy", variant: "success" };
+  if (state === "awaiting_worker") return { label: "Chờ Worker", variant: "warning" };
   if (state === "awaiting_account") return { label: "Chờ tài khoản", variant: "warning" };
   if (state === "missing_chromium") return { label: "Thiếu Chromium", variant: "warning" };
   if (state === "not_installed") return { label: "Chưa tải mã", variant: "neutral" };
@@ -126,6 +128,7 @@ export function ModulesSettingsForm({
   const [cookiesInput, setCookiesInput] = useState("");
   const [activateOverride, setActivateOverride] = useState<boolean | null>(null);
   const [toggling, setToggling] = useState(false);
+  const [savingTarget, setSavingTarget] = useState(false);
   const [checking, setChecking] = useState(false);
   const [copiedUpdatePrompt, setCopiedUpdatePrompt] = useState(false);
   const [addingAccount, setAddingAccount] = useState(false);
@@ -311,6 +314,22 @@ export function ModulesSettingsForm({
       toast.error(err instanceof Error ? err.message : "Không thể đổi trạng thái module");
     } finally {
       setToggling(false);
+    }
+  }
+
+  async function handleMuseTargetChange(nextTarget: Muse2ApiExecutionTarget) {
+    setSavingTarget(true);
+    try {
+      await patchMuse2ApiConfig({ execution_target: nextTarget });
+      await museQuery.refetch();
+      onSaved?.();
+      toast.success(
+        nextTarget === "worker" ? "Đã chuyển muse2api sang máy Worker" : "Đã chuyển về máy chủ",
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể đổi nơi chạy module");
+    } finally {
+      setSavingTarget(false);
     }
   }
 
@@ -971,6 +990,35 @@ export function ModulesSettingsForm({
                 noPadding
               >
                 <div className="divide-y divide-border text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+                    <span className="text-muted-foreground">Nơi chạy Chromium</span>
+                    <select
+                      aria-label="Nơi chạy muse2api"
+                      value={museStatus?.execution_target ?? "local"}
+                      disabled={savingTarget || museQuery.isLoading}
+                      onChange={(e) =>
+                        void handleMuseTargetChange(e.target.value as Muse2ApiExecutionTarget)
+                      }
+                      className={`${SELECT_CLS} max-w-[200px]`}
+                    >
+                      <option value="local">Máy chủ hiện tại</option>
+                      <option value="worker">Máy Worker cá nhân</option>
+                    </select>
+                  </div>
+                  {(museStatus?.execution_target ?? "local") === "worker" && (
+                    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                      <span className="text-muted-foreground">Kết nối Worker</span>
+                      <AppBadge
+                        size="sm"
+                        variant={museStatus?.worker_connected ? "success" : "warning"}
+                        label={
+                          museStatus?.worker_connected
+                            ? `Đã nối · ${museStatus.worker_hostname || museStatus.worker_id || "Worker"}`
+                            : "Chưa kết nối"
+                        }
+                      />
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                     <span className="text-muted-foreground">Phiên bản nguồn</span>
                     <span className="font-mono text-foreground tabular-nums">
@@ -998,6 +1046,7 @@ export function ModulesSettingsForm({
                   <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                     <span className="text-muted-foreground">Cổng nội bộ</span>
                     <span className="font-mono text-muted-foreground tabular-nums">
+                      {(museStatus?.execution_target ?? "local") === "worker" ? "Worker · " : ""}
                       127.0.0.1:{museStatus?.port ?? 23264} · CDP {museStatus?.cdp_port ?? 23265}
                     </span>
                   </div>

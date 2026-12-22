@@ -12,6 +12,7 @@ services:
       MPT_HOME: /data
       STUDIO_ENV: production
       STUDIO_ROLE: gateway
+      MUSE2API_EXECUTION_TARGET: ${MUSE2API_EXECUTION_TARGET:-worker}
       STUDIO_REQUIRE_AUTH: ${STUDIO_REQUIRE_AUTH:-1}
       STUDIO_COOKIE_SECURE: ${STUDIO_COOKIE_SECURE:-true}
       STUDIO_DB_PATH: /data/studio.db

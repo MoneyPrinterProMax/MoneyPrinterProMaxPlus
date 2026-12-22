@@ -175,4 +175,5 @@ Mô hình tách 2 node: **VPS Gateway** (`STUDIO_ROLE=gateway`) chạy 24/7 ph�
    $env:STUDIO_WORKER_TOKEN = "mppm_wrk_..."
    uv run --python 3.12 python studio/backend/worker_agent.py
    ```
+   Hoặc cấu hình `STUDIO_GATEWAY_URL` và `STUDIO_WORKER_TOKEN` trong `studio\.env` rồi chạy 1-click `.\start-worker.bat`. Khi chạy cùng VPN (HMA Split-Tunneling cho `python.exe` + Chrome/Edge phụ hoặc VPN toàn máy), Worker tự mở tunnel `/api/studio/worker/muse2api-tunnel` để điều phối `muse2api` + Chromium qua IP máy Windows thay vì chạy trên VPS.
 

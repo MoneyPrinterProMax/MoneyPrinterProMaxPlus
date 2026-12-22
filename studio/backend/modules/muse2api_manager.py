@@ -24,12 +24,14 @@ import zipfile
 from pathlib import Path
 from typing import Any, NoReturn
 
+import hashlib
 import httpx
 from PIL import Image, UnidentifiedImageError
 
 from app import paths
 from studio.backend import cost_ledger, db, security, web_push
 from studio.backend.errors import StudioHttpError
+from studio.backend.modules import muse2api_tunnel
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +44,7 @@ MUSE2API_HOST = "127.0.0.1"
 MUSE2API_PORT = 23264
 MUSE2API_CDP_PORT = 23265
 MUSE2API_BASE_URL = f"http://{MUSE2API_HOST}:{MUSE2API_PORT}"
+VALID_EXECUTION_TARGETS = ("local", "worker")
 
 _KV_NAMESPACE = "modules"
 _KV_DOC_KEY = "muse2api"
@@ -77,6 +80,8 @@ _NEXT_RESTART_AT = 0.0
 _CHROMIUM_CACHE: tuple[float, str, str] = (0.0, "", "")
 _DRIVER_OVERRIDE = ""  # Test-only hook; production always runs "browser".
 _ATEXIT_REGISTERED = False
+_WORKER_RUNTIME_KEYS: tuple[str, str] | None = None
+_WORKER_LAST_SYNC_SIG: str = ""
 
 
 def _now() -> float:
@@ -192,9 +197,124 @@ def detect_chromium_path() -> str:
     return resolved
 
 
+def get_execution_target(state: dict[str, Any] | None = None) -> str:
+    if os.environ.get("STUDIO_FORCE_LOCAL_MUSE2API", "").strip() == "1":
+        return "local"
+    env_raw = os.environ.get("MUSE2API_EXECUTION_TARGET", "").strip().lower()
+    st = state if state is not None else _load_state()
+    stored = str(st.get("execution_target") or "").strip().lower()
+    if stored in VALID_EXECUTION_TARGETS:
+        return stored
+    return env_raw if env_raw in VALID_EXECUTION_TARGETS else "local"
+
+
+def set_worker_runtime_keys(api_key: str, admin_key: str) -> None:
+    """Temporarily bind Gateway-issued keys inside the local Worker process."""
+    global _WORKER_RUNTIME_KEYS
+    clean_api = str(api_key or "").strip()
+    clean_admin = str(admin_key or "").strip()
+    _WORKER_RUNTIME_KEYS = (clean_api, clean_admin) if (clean_api and clean_admin) else None
+
+
+class _TunnelHttpClient:
+    """Drop-in subset of httpx.Client routing loopback muse2api requests over Worker WebSocket."""
+
+    def __init__(self, timeout: float = 30.0) -> None:
+        self._timeout = float(timeout)
+
+    def __enter__(self) -> _TunnelHttpClient:
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        return None
+
+    @staticmethod
+    def _to_path(url: str) -> str:
+        text = str(url or "").strip()
+        if text.startswith(MUSE2API_BASE_URL):
+            return text[len(MUSE2API_BASE_URL) :] or "/"
+        parsed = httpx.URL(text)
+        return parsed.path or "/"
+
+    def get(
+        self,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> httpx.Response:
+        return muse2api_tunnel.hub.request_over_tunnel(
+            "GET",
+            self._to_path(url),
+            params=params,
+            headers=headers,
+            timeout=self._timeout if timeout is None else float(timeout),
+        )
+
+    def post(
+        self,
+        url: str,
+        *,
+        json: Any = None,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> httpx.Response:
+        return muse2api_tunnel.hub.request_over_tunnel(
+            "POST",
+            self._to_path(url),
+            params=params,
+            headers=headers,
+            json_body=json,
+            timeout=self._timeout if timeout is None else float(timeout),
+        )
+
+    def patch(
+        self,
+        url: str,
+        *,
+        json: Any = None,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> httpx.Response:
+        return muse2api_tunnel.hub.request_over_tunnel(
+            "PATCH",
+            self._to_path(url),
+            params=params,
+            headers=headers,
+            json_body=json,
+            timeout=self._timeout if timeout is None else float(timeout),
+        )
+
+    def delete(
+        self,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> httpx.Response:
+        return muse2api_tunnel.hub.request_over_tunnel(
+            "DELETE",
+            self._to_path(url),
+            params=params,
+            headers=headers,
+            timeout=self._timeout if timeout is None else float(timeout),
+        )
+
+
+def _http_client(timeout: float, *, state: dict[str, Any] | None = None) -> Any:
+    if get_execution_target(state) == "worker":
+        return _TunnelHttpClient(timeout=timeout)
+    return httpx.Client(timeout=timeout)
+
+
 def _default_state() -> dict[str, Any]:
     return {
         "enabled": True,
+        "execution_target": "",
         "check_interval_hours": 24,
         "installed_commit": "",
         "installed_version": "",
@@ -261,6 +381,8 @@ def _save_state_updates(updates: dict[str, Any]) -> dict[str, Any]:
 
 def _get_keys(state: dict[str, Any] | None = None) -> tuple[str, str]:
     st = state or _load_state()
+    if _WORKER_RUNTIME_KEYS is not None and get_execution_target(st) == "local":
+        return _WORKER_RUNTIME_KEYS
     api_key = security.decrypt_secret(str(st["api_key_enc"]))
     admin_key = security.decrypt_secret(str(st["admin_key_enc"]))
     return api_key, admin_key
@@ -522,11 +644,17 @@ def list_accounts_public(
 ) -> list[dict[str, Any]]:
     """Return masked account metadata (never exposing raw or partial cookie values)."""
     cur_state = state or _load_state()
-    running = is_subprocess_running()
+    target = get_execution_target(cur_state)
+    tunnel = muse2api_tunnel.hub.get_tunnel_snapshot() if target == "worker" else {"connected": False, "remote_info": {}}
+    running = (
+        bool(tunnel["connected"] and (tunnel.get("remote_info") or {}).get("running"))
+        if target == "worker"
+        else is_subprocess_running()
+    )
     if not prefer_disk and running:
         try:
             _, admin_key = _get_keys(cur_state)
-            with httpx.Client(timeout=3.0) as client:
+            with _http_client(5.0 if target == "worker" else 3.0, state=cur_state) as client:
                 resp = client.get(
                     f"{MUSE2API_BASE_URL}/admin/accounts",
                     headers={"Authorization": f"Bearer {admin_key}"},
@@ -565,8 +693,8 @@ def _total_account_count() -> int:
         return len(_read_accounts_unlocked())
 
 
-def _enabled_account_count() -> int:
-    running = is_subprocess_running()
+def _enabled_account_count(*, prefer_local: bool = False) -> int:
+    running = False if prefer_local else is_subprocess_running()
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
         if _normalize_single_active(accounts) and not running:
@@ -726,6 +854,13 @@ def _build_subprocess_env(state: dict[str, Any]) -> dict[str, str]:
     env["MUSE2API_MEDIA_RETENTION_DAYS"] = "3"
     env["MUSE2API_REQUEST_LOG_RETENTION_DAYS"] = "7"
     env["PYTHONUNBUFFERED"] = "1"
+    proxy_url = os.environ.get("MUSE2API_PROXY", "").strip()
+    if proxy_url:
+        env["MUSE2API_BROWSER_PROXY"] = proxy_url
+        env["HTTP_PROXY"] = proxy_url
+        env["HTTPS_PROXY"] = proxy_url
+        existing_no_proxy = env.get("NO_PROXY", "").strip()
+        env["NO_PROXY"] = f"127.0.0.1,localhost,{existing_no_proxy}".strip(",")
     chromium = detect_chromium_path()
     if chromium:
         env["MUSE2API_CHROMIUM_PATH"] = chromium
@@ -809,6 +944,14 @@ def start_subprocess(*, wait_healthy: bool = True, timeout: float = 20.0, allow_
 def reconcile_runtime(*, wait_healthy: bool = False) -> None:
     """Ensure subprocess matches enabled state and lazy-start conditions."""
     state = _load_state()
+    if get_execution_target(state) == "worker":
+        stop_subprocess()
+        if muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
+            try:
+                sync_worker_accounts_and_config(state=state, start_if_ready=bool(state.get("enabled", True)))
+            except Exception as exc:
+                logger.debug("Worker reconcile sync skipped: %s", exc)
+        return
     can_start, _ = _can_start_subprocess(state)
     if not can_start:
         stop_subprocess()
@@ -822,12 +965,191 @@ def _bootstrap_pinned_source_if_needed() -> None:
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return
     state = _load_state()
+    if get_execution_target(state) == "worker":
+        return
     if not state.get("enabled", True) or _is_source_installed(_current_dir()):
         return
     try:
         install_or_update_source(DEFAULT_PINNED_COMMIT)
     except Exception as exc:
         logger.warning("muse2api initial pinned fetch skipped: %s", exc)
+
+
+def _sync_payload(
+    state: dict[str, Any],
+    *,
+    start_if_ready: bool = True,
+    allow_standby: bool = False,
+) -> dict[str, Any]:
+    api_key, admin_key = _get_keys(state)
+    with _ACCOUNTS_LOCK:
+        accounts = _read_accounts_unlocked()
+        if _normalize_single_active(accounts):
+            _write_accounts_unlocked(accounts)
+    return {
+        "enabled": bool(state.get("enabled", True)),
+        "pinned_commit": str(state.get("installed_commit") or "") or DEFAULT_PINNED_COMMIT,
+        "api_key": api_key,
+        "admin_key": admin_key,
+        "accounts": accounts,
+        "start_if_ready": bool(start_if_ready),
+        "allow_standby": bool(allow_standby),
+    }
+
+
+def _accounts_sig(payload: dict[str, Any]) -> str:
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def sync_worker_accounts_and_config(
+    *,
+    state: dict[str, Any] | None = None,
+    start_if_ready: bool = True,
+    allow_standby: bool = False,
+    force: bool = True,
+    timeout: float = 25.0,
+) -> dict[str, Any]:
+    """Push Gateway-encrypted keys, enabled flag, and canonical accounts to the connected Worker."""
+    global _WORKER_LAST_SYNC_SIG
+    cur_state = state or _load_state()
+    if get_execution_target(cur_state) != "worker":
+        return {}
+    snap_before = muse2api_tunnel.hub.get_tunnel_snapshot()
+    if not snap_before["connected"]:
+        raise StudioHttpError(503, unready_reason_vi("awaiting_worker"), "WORKER_OFFLINE")
+    payload = _sync_payload(
+        cur_state,
+        start_if_ready=start_if_ready,
+        allow_standby=allow_standby,
+    )
+    sig = f"{snap_before['session_id']}:{_accounts_sig(payload)}"
+    if not force and sig == _WORKER_LAST_SYNC_SIG:
+        remote_info = dict(snap_before.get("remote_info") or {})
+        if remote_info.get("running") or not start_if_ready:
+            return remote_info
+
+    try:
+        resp = muse2api_tunnel.hub.request_over_tunnel(
+            "POST",
+            "/__worker__/sync",
+            json_body=payload,
+            timeout=timeout,
+        )
+    except httpx.HTTPError as exc:
+        raise StudioHttpError(503, f"Không kết nối được Worker muse2api: {exc}", "WORKER_OFFLINE") from exc
+
+    if resp.status_code >= 400:
+        _, detail = _parse_upstream_error(resp)
+        raise StudioHttpError(502, f"Worker đồng bộ muse2api thất bại: {detail[:180]}", "MUSE2API_UNAVAILABLE")
+
+    data = resp.json() if resp.content else {}
+    if not isinstance(data, dict):
+        data = {}
+    info = data.get("info") if isinstance(data.get("info"), dict) else {}
+    snap = muse2api_tunnel.hub.get_tunnel_snapshot()
+    if info and snap.get("connected"):
+        # Keep gateway state synced with Worker's installed commit/version when available.
+        updates: dict[str, Any] = {}
+        w_commit = str(info.get("installed_commit") or "").strip()
+        w_ver = str(info.get("installed_version") or "").strip()
+        w_prev = str(info.get("previous_commit") or "").strip()
+        if w_commit and w_commit != str(cur_state.get("installed_commit") or ""):
+            updates["installed_commit"] = w_commit
+            updates["update_available"] = _compute_update_available(
+                w_commit, str(cur_state.get("latest_commit") or "")
+            )
+        if w_ver and w_ver != str(cur_state.get("installed_version") or ""):
+            updates["installed_version"] = w_ver
+        if w_prev and w_prev != str(cur_state.get("previous_commit") or ""):
+            updates["previous_commit"] = w_prev
+        if updates:
+            _save_state_updates(updates)
+        with muse2api_tunnel.hub._lock:
+            if muse2api_tunnel.hub._session is not None:
+                muse2api_tunnel.hub._session.remote_info.update(info)
+                muse2api_tunnel.hub._session.last_seen_at = time.time()
+    _WORKER_LAST_SYNC_SIG = sig
+    return info
+
+
+def apply_worker_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Worker-side handler for /__worker__/sync: persist Gateway config/accounts & start local runtime."""
+    global _RUNTIME_ERROR, _RESTART_FAILURES
+    set_worker_runtime_keys(str(payload.get("api_key") or ""), str(payload.get("admin_key") or ""))
+    enabled = bool(payload.get("enabled", True))
+    pinned_commit = str(payload.get("pinned_commit") or DEFAULT_PINNED_COMMIT).strip() or DEFAULT_PINNED_COMMIT
+    raw_accounts = payload.get("accounts")
+    accounts = [dict(a) for a in raw_accounts if isinstance(a, dict)] if isinstance(raw_accounts, list) else []
+    _normalize_single_active(accounts)
+
+    running_now = is_subprocess_running()
+    with _ACCOUNTS_LOCK:
+        old_accounts = _read_accounts_unlocked()
+        old_hash = _accounts_sig({"accounts": old_accounts})
+        new_hash = _accounts_sig({"accounts": accounts})
+        _write_accounts_unlocked(accounts)
+
+    _save_state_updates({"enabled": enabled})
+
+    if not enabled:
+        stop_subprocess()
+        _RUNTIME_ERROR = ""
+        return get_worker_runtime_info()
+
+    if not _is_source_installed(_current_dir()) and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            install_or_update_source(pinned_commit)
+        except Exception as exc:
+            _RUNTIME_ERROR = str(getattr(exc, "message", exc))[:200]
+            return get_worker_runtime_info()
+
+    if running_now and old_hash != new_hash:
+        stop_subprocess()
+
+    start_if_ready = bool(payload.get("start_if_ready", True))
+    allow_standby = bool(payload.get("allow_standby", False))
+    if start_if_ready and not is_subprocess_running():
+        can_start, _ = _can_start_subprocess(_load_state(), allow_standby=allow_standby)
+        if can_start:
+            _RUNTIME_ERROR = ""
+            _RESTART_FAILURES = 0
+            start_subprocess(wait_healthy=True, timeout=25.0, allow_standby=allow_standby)
+    return get_worker_runtime_info()
+
+
+def get_worker_runtime_info() -> dict[str, Any]:
+    """Compact runtime snapshot emitted by the Worker node to Gateway over the tunnel."""
+    state = _load_state()
+    cur_dir = _current_dir()
+    prev_dir = _previous_dir()
+    with _LOGS_LOCK:
+        logs = list(_LOG_LINES)
+    return {
+        "source_installed": _is_source_installed(cur_dir),
+        "has_previous_version": _is_source_installed(prev_dir),
+        "installed_commit": str(state.get("installed_commit") or ""),
+        "installed_version": str(state.get("installed_version") or _read_installed_version(cur_dir)),
+        "previous_commit": str(state.get("previous_commit") or ""),
+        "chromium_available": bool(detect_chromium_path()),
+        "running": is_subprocess_running(),
+        "runtime_error": _RUNTIME_ERROR,
+        "logs": logs,
+    }
+
+
+def _on_worker_tunnel_connected(_session_id: str) -> None:
+    try:
+        state = _load_state()
+        if get_execution_target(state) == "worker":
+            sync_worker_accounts_and_config(
+                state=state,
+                start_if_ready=bool(state.get("enabled", True)),
+                force=True,
+                timeout=60.0,
+            )
+    except Exception as exc:
+        logger.warning("Initial muse2api worker sync skipped: %s", exc)
 
 
 def _resolve_runtime_state(
@@ -837,10 +1159,32 @@ def _resolve_runtime_state(
     enabled_accounts: int | None = None,
     running: bool | None = None,
     source_installed: bool | None = None,
+    execution_target: str | None = None,
+    worker_connected: bool | None = None,
+    runtime_error: str | None = None,
 ) -> str:
     if not state.get("enabled", True):
         return "disabled"
-    if _RUNTIME_ERROR:
+    target = execution_target or get_execution_target(state)
+    acct_count = _enabled_account_count(prefer_local=(target == "worker")) if enabled_accounts is None else enabled_accounts
+    if target == "worker":
+        w_conn = muse2api_tunnel.hub.get_tunnel_snapshot()["connected"] if worker_connected is None else worker_connected
+        if acct_count == 0:
+            return "awaiting_account"
+        if not w_conn:
+            return "awaiting_worker"
+        err = _RUNTIME_ERROR if runtime_error is None else runtime_error
+        if err:
+            return "degraded"
+        if running:
+            return "running"
+        if not source_installed:
+            return "not_installed"
+        if _DRIVER_OVERRIDE != "mock" and not chromium_ok:
+            return "missing_chromium"
+        return "starting"
+    err = _RUNTIME_ERROR if runtime_error is None else runtime_error
+    if err:
         return "degraded"
     if is_subprocess_running() if running is None else running:
         return "running"
@@ -849,7 +1193,7 @@ def _resolve_runtime_state(
     if _DRIVER_OVERRIDE != "mock":
         if not (bool(detect_chromium_path()) if chromium_ok is None else chromium_ok):
             return "missing_chromium"
-        if (_enabled_account_count() if enabled_accounts is None else enabled_accounts) == 0:
+        if acct_count == 0:
             return "awaiting_account"
     return "starting" if _RESTART_FAILURES == 0 else "degraded"
 
@@ -1047,6 +1391,38 @@ def install_or_update_source(target_sha: str = "") -> dict[str, Any]:
             checked = check_upstream_update(force=True)
             sha = str(checked.get("latest_commit") or "").strip() or DEFAULT_PINNED_COMMIT
 
+        if get_execution_target(state) == "worker":
+            try:
+                resp = muse2api_tunnel.hub.request_over_tunnel(
+                    "POST",
+                    "/__worker__/update",
+                    json_body={"target_sha": sha},
+                    timeout=120.0,
+                )
+            except httpx.HTTPError as exc:
+                raise StudioHttpError(503, unready_reason_vi("awaiting_worker"), "WORKER_OFFLINE") from exc
+            if resp.status_code >= 400:
+                code, detail = _parse_upstream_error(resp)
+                raise StudioHttpError(resp.status_code, detail or "Cập nhật muse2api trên Worker thất bại", code or "MODULE_UPDATE_FAILED")
+            info = (resp.json() or {}).get("info") if resp.content else {}
+            if isinstance(info, dict) and info:
+                with muse2api_tunnel.hub._lock:
+                    if muse2api_tunnel.hub._session is not None:
+                        muse2api_tunnel.hub._session.remote_info.update(info)
+                latest = str(_load_state().get("latest_commit") or sha)
+                _save_state_updates(
+                    {
+                        "installed_commit": str(info.get("installed_commit") or sha),
+                        "installed_version": str(info.get("installed_version") or ""),
+                        "previous_commit": str(info.get("previous_commit") or ""),
+                        "update_available": _compute_update_available(
+                            str(info.get("installed_commit") or sha), latest
+                        ),
+                        "last_check_error": "",
+                    }
+                )
+            return get_module_status()
+
         archive_bytes = _download_github_zipball(sha)
         root = _module_root()
         staging = Path(tempfile.mkdtemp(dir=root, prefix=".staging-"))
@@ -1118,12 +1494,39 @@ def rollback_source() -> dict[str, Any]:
     """Swap current/ and previous/ back cleanly and restart subprocess if active."""
     global _RUNTIME_ERROR
     with _UPDATE_LOCK:
+        state = _load_state()
+        if get_execution_target(state) == "worker":
+            try:
+                resp = muse2api_tunnel.hub.request_over_tunnel(
+                    "POST", "/__worker__/rollback", timeout=90.0
+                )
+            except httpx.HTTPError as exc:
+                raise StudioHttpError(503, unready_reason_vi("awaiting_worker"), "WORKER_OFFLINE") from exc
+            if resp.status_code >= 400:
+                code, detail = _parse_upstream_error(resp)
+                raise StudioHttpError(resp.status_code, detail or "Rollback trên Worker thất bại", code or "MODULE_ROLLBACK_FAILED")
+            info = (resp.json() or {}).get("info") if resp.content else {}
+            if isinstance(info, dict) and info:
+                with muse2api_tunnel.hub._lock:
+                    if muse2api_tunnel.hub._session is not None:
+                        muse2api_tunnel.hub._session.remote_info.update(info)
+                prev_c = str(info.get("installed_commit") or "")
+                latest = str(state.get("latest_commit") or "")
+                _save_state_updates(
+                    {
+                        "installed_commit": prev_c,
+                        "installed_version": str(info.get("installed_version") or ""),
+                        "previous_commit": str(info.get("previous_commit") or ""),
+                        "update_available": _compute_update_available(prev_c, latest),
+                    }
+                )
+            return get_module_status()
+
         current = _current_dir()
         previous = _previous_dir()
         if not _is_source_installed(previous):
             raise StudioHttpError(400, "Không có phiên bản trước để rollback", "NO_PREVIOUS_VERSION")
 
-        state = _load_state()
         cur_commit = str(state.get("installed_commit") or "")
         prev_commit = str(state.get("previous_commit") or "")
         stop_subprocess()
@@ -1152,28 +1555,83 @@ def rollback_source() -> dict[str, Any]:
         return get_module_status()
 
 
-def set_module_enabled(enabled: bool) -> dict[str, Any]:
-    """Enable or disable the muse2api module cleanly across restarts."""
-    global _RUNTIME_ERROR
-    clean = bool(enabled)
-    _save_state_updates({"enabled": clean})
-    if not clean:
+def patch_config(
+    *,
+    enabled: bool | None = None,
+    execution_target: str | None = None,
+) -> dict[str, Any]:
+    """Update enabled flag and/or execution_target ('local' | 'worker') cleanly."""
+    global _RUNTIME_ERROR, _RESTART_FAILURES
+    updates: dict[str, Any] = {}
+    if execution_target is not None:
+        clean_target = str(execution_target or "").strip().lower()
+        if clean_target not in VALID_EXECUTION_TARGETS:
+            raise StudioHttpError(
+                400,
+                "Nơi chạy muse2api phải là 'local' hoặc 'worker'",
+                "INVALID_EXECUTION_TARGET",
+            )
+        updates["execution_target"] = clean_target
+    if enabled is not None:
+        updates["enabled"] = bool(enabled)
+    if updates:
+        _save_state_updates(updates)
+
+    state = _load_state()
+    if not state.get("enabled", True):
         stop_subprocess()
         _RUNTIME_ERROR = ""
+        if get_execution_target(state) == "worker" and muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
+            try:
+                sync_worker_accounts_and_config(state=state, start_if_ready=False, force=True)
+            except Exception:
+                pass
+        return get_module_status()
+
+    if get_execution_target(state) == "worker":
+        stop_subprocess()
+        _RUNTIME_ERROR = ""
+        _RESTART_FAILURES = 0
+        if muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
+            try:
+                sync_worker_accounts_and_config(state=state, start_if_ready=True, force=True)
+            except Exception as exc:
+                logger.debug("Worker config sync skipped: %s", exc)
     else:
         _bootstrap_pinned_source_if_needed()
         reconcile_runtime(wait_healthy=True)
     return get_module_status()
 
 
+def set_module_enabled(enabled: bool) -> dict[str, Any]:
+    """Enable or disable the muse2api module cleanly across restarts."""
+    return patch_config(enabled=bool(enabled))
+
+
 def restart_subprocess() -> dict[str, Any]:
-    """Restart the loopback muse2api subprocess."""
+    """Restart the loopback muse2api subprocess (or remote Worker runtime)."""
     global _RUNTIME_ERROR, _RESTART_FAILURES
+    state = _load_state()
+    if get_execution_target(state) == "worker":
+        try:
+            resp = muse2api_tunnel.hub.request_over_tunnel(
+                "POST", "/__worker__/restart", timeout=45.0
+            )
+        except httpx.HTTPError as exc:
+            raise StudioHttpError(503, unready_reason_vi("awaiting_worker"), "WORKER_OFFLINE") from exc
+        if resp.status_code >= 400:
+            code, detail = _parse_upstream_error(resp)
+            raise StudioHttpError(resp.status_code, detail or "Khởi động lại trên Worker thất bại", code or "MUSE2API_UNAVAILABLE")
+        info = (resp.json() or {}).get("info") if resp.content else {}
+        if isinstance(info, dict) and info:
+            with muse2api_tunnel.hub._lock:
+                if muse2api_tunnel.hub._session is not None:
+                    muse2api_tunnel.hub._session.remote_info.update(info)
+        return get_module_status()
     stop_subprocess()
     _RUNTIME_ERROR = ""
     _RESTART_FAILURES = 0
     _bootstrap_pinned_source_if_needed()
-    state = _load_state()
     can_start, _ = _can_start_subprocess(state)
     if can_start:
         start_subprocess(wait_healthy=True, timeout=20.0)
@@ -1254,10 +1712,18 @@ def _raise_if_quota_exhausted(status_code: int, code: str, detail: str) -> None:
 
 
 def _maybe_boot_after_account_change(state: dict[str, Any]) -> None:
-    if state.get("enabled", True):
-        if not _is_source_installed(_current_dir()) and not os.environ.get("PYTEST_CURRENT_TEST"):
-            _bootstrap_pinned_source_if_needed()
-        reconcile_runtime(wait_healthy=False)
+    if not state.get("enabled", True):
+        return
+    if get_execution_target(state) == "worker":
+        if muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
+            try:
+                sync_worker_accounts_and_config(state=state, start_if_ready=True, force=True)
+            except Exception as exc:
+                logger.debug("Worker account sync skipped: %s", exc)
+        return
+    if not _is_source_installed(_current_dir()) and not os.environ.get("PYTEST_CURRENT_TEST"):
+        _bootstrap_pinned_source_if_needed()
+    reconcile_runtime(wait_healthy=False)
 
 
 def add_account(label: str, raw_cookies: Any, *, activate: bool | None = None) -> dict[str, Any]:
@@ -1287,9 +1753,23 @@ def add_account(label: str, raw_cookies: Any, *, activate: bool | None = None) -
         "meta": {},
     }
 
+    if get_execution_target(state) == "worker":
+        with _ACCOUNTS_LOCK:
+            accounts = _read_accounts_unlocked()
+            if use_activate:
+                for item in accounts:
+                    item["enabled"] = False
+            accounts.append(account_doc)
+            _write_accounts_unlocked(accounts)
+        if use_activate:
+            _clear_quota_exhausted()
+        fresh_state = _load_state()
+        _maybe_boot_after_account_change(fresh_state)
+        return _summarize_account(account_doc, state=fresh_state)
+
     if is_subprocess_running():
         _, admin_key = _get_keys(state)
-        with httpx.Client(timeout=10.0) as client:
+        with _http_client(10.0, state=state) as client:
             resp = client.post(
                 f"{MUSE2API_BASE_URL}/admin/accounts",
                 headers={"Authorization": f"Bearer {admin_key}"},
@@ -1343,9 +1823,20 @@ def select_account(account_id: str) -> dict[str, Any]:
     clean_id = _validate_account_id(account_id)
     state = _load_state()
 
-    if is_subprocess_running():
+    if get_execution_target(state) == "worker":
+        with _ACCOUNTS_LOCK:
+            accounts = _read_accounts_unlocked()
+            target = next((acc for acc in accounts if str(acc.get("id") or "") == clean_id), None)
+            if target is None:
+                raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
+            _normalize_single_active(accounts, preferred_id=clean_id)
+            target["status"] = "active"
+            target["cooldown_until"] = 0.0
+            target["last_error"] = None
+            _write_accounts_unlocked(accounts)
+    elif is_subprocess_running():
         _, admin_key = _get_keys(state)
-        with httpx.Client(timeout=10.0) as client:
+        with _http_client(10.0, state=state) as client:
             list_resp = client.get(
                 f"{MUSE2API_BASE_URL}/admin/accounts",
                 headers={"Authorization": f"Bearer {admin_key}"},
@@ -1402,9 +1893,29 @@ def delete_account(account_id: str) -> dict[str, Any]:
     clean_id = _validate_account_id(account_id)
     state = _load_state()
 
+    if get_execution_target(state) == "worker":
+        with _ACCOUNTS_LOCK:
+            accounts = _read_accounts_unlocked()
+            kept = [acc for acc in accounts if str(acc.get("id") or "") != clean_id]
+            if len(kept) == len(accounts):
+                raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
+            _write_accounts_unlocked(kept)
+        if str(state.get("quota_exhausted_account_id") or "") == clean_id:
+            _clear_quota_exhausted()
+        if muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
+            try:
+                sync_worker_accounts_and_config(
+                    state=state,
+                    start_if_ready=_enabled_account_count(prefer_local=True) > 0,
+                    force=True,
+                )
+            except Exception as exc:
+                logger.debug("Worker account delete sync skipped: %s", exc)
+        return {"deleted": clean_id}
+
     if is_subprocess_running():
         _, admin_key = _get_keys(state)
-        with httpx.Client(timeout=10.0) as client:
+        with _http_client(10.0, state=state) as client:
             resp = client.delete(
                 f"{MUSE2API_BASE_URL}/admin/accounts/{clean_id}",
                 headers={"Authorization": f"Bearer {admin_key}"},
@@ -1434,6 +1945,24 @@ def _ensure_subprocess_for_account_op(
     allow_standby: bool,
     start_err_msg: str,
 ) -> None:
+    if get_execution_target(state) == "worker":
+        total = _total_account_count()
+        enabled_cnt = _enabled_account_count(prefer_local=True)
+        if (allow_standby and total == 0) or (not allow_standby and enabled_cnt == 0):
+            raise StudioHttpError(400, unready_reason_vi("awaiting_account"), "MODULE_NOT_READY")
+        info = sync_worker_accounts_and_config(
+            state=state,
+            start_if_ready=True,
+            allow_standby=allow_standby,
+            force=False,
+            timeout=60.0,
+        )
+        if _DRIVER_OVERRIDE != "mock" and info and not info.get("chromium_available"):
+            raise StudioHttpError(400, unready_reason_vi("missing_chromium"), "MODULE_NOT_READY")
+        if not info.get("running"):
+            err = str(info.get("runtime_error") or start_err_msg)
+            raise StudioHttpError(502, err, "MODULE_START_FAILED")
+        return
     if is_subprocess_running():
         return
     if not _is_source_installed(_current_dir()) and not os.environ.get("PYTEST_CURRENT_TEST"):
@@ -1445,7 +1974,7 @@ def _ensure_subprocess_for_account_op(
         raise StudioHttpError(502, _RUNTIME_ERROR or start_err_msg, "MODULE_START_FAILED")
 
 
-def _release_standby_context(client: httpx.Client, admin_key: str, account_id: str) -> None:
+def _release_standby_context(client: Any, admin_key: str, account_id: str) -> None:
     """Toggle enabled True->False so upstream BrowserDriver releases temporary standby context/tabs."""
     headers = {"Authorization": f"Bearer {admin_key}"}
     client.patch(f"{MUSE2API_BASE_URL}/admin/accounts/{account_id}", headers=headers, json={"enabled": True})
@@ -1479,9 +2008,10 @@ def renew_accounts(account_id: str = "") -> dict[str, Any]:
             )
 
     _, admin_key = _get_keys(state)
+    is_worker = get_execution_target(state) == "worker"
     active_set = set(active_ids)
     results: list[dict[str, Any]] = []
-    with httpx.Client(timeout=45.0) as client:
+    with _http_client(45.0, state=state) as client:
         try:
             for aid in targets:
                 resp = client.post(
@@ -1512,7 +2042,13 @@ def renew_accounts(account_id: str = "") -> dict[str, Any]:
                         }
                     )
         finally:
-            if _enabled_account_count() == 0:
+            if is_worker:
+                if _enabled_account_count(prefer_local=True) == 0:
+                    try:
+                        sync_worker_accounts_and_config(state=state, start_if_ready=False, force=True)
+                    except Exception:
+                        pass
+            elif _enabled_account_count() == 0:
                 stop_subprocess()
     quota_id = str(_load_state().get("quota_exhausted_account_id") or "")
     if quota_id and any(r["ok"] and r["account_id"] == quota_id for r in results):
@@ -1554,7 +2090,9 @@ def test_account(account_id: str = "") -> dict[str, Any]:
     quota: dict[str, Any] | None = None
     msg = ""
 
-    with httpx.Client(timeout=65.0) as client:
+    with _http_client(65.0, state=state) as client:
+        is_worker = get_execution_target(state) == "worker"
+        running_flag = True if is_worker else is_subprocess_running()
         try:
             try:
                 resp = client.get(
@@ -1599,7 +2137,7 @@ def test_account(account_id: str = "") -> dict[str, Any]:
                             )
                         msg = f"Đăng nhập '{label}' hợp lệ nhưng đã hết quota ({pct:g}%)"
                     else:
-                        if was_active and is_subprocess_running():
+                        if was_active and running_flag:
                             try:
                                 client.post(
                                     f"{MUSE2API_BASE_URL}/admin/accounts/{clean_id}/reset",
@@ -1619,12 +2157,18 @@ def test_account(account_id: str = "") -> dict[str, Any]:
                         else:
                             msg = f"Tài khoản '{label}' đăng nhập muse.ai hợp lệ"
         finally:
-            if not was_active and is_subprocess_running():
+            if not was_active and running_flag:
                 try:
                     _release_standby_context(client, admin_key, clean_id)
                 except Exception:
                     pass
-            if _enabled_account_count() == 0:
+            if is_worker:
+                if _enabled_account_count(prefer_local=True) == 0:
+                    try:
+                        sync_worker_accounts_and_config(state=state, start_if_ready=False, force=True)
+                    except Exception:
+                        pass
+            elif _enabled_account_count() == 0:
                 stop_subprocess()
 
     return {
@@ -1646,6 +2190,14 @@ def is_ready() -> bool:
     state = _load_state()
     if not state.get("enabled", True):
         return False
+    if get_execution_target(state) == "worker":
+        tunnel = muse2api_tunnel.hub.get_tunnel_snapshot()
+        if not tunnel["connected"] or _enabled_account_count(prefer_local=True) == 0:
+            return False
+        info = tunnel.get("remote_info") or {}
+        if info.get("running"):
+            return True
+        return _DRIVER_OVERRIDE == "mock" or bool(info.get("chromium_available"))
     if is_subprocess_running():
         return True
     if _DRIVER_OVERRIDE == "mock" and _is_source_installed(_current_dir()):
@@ -1657,10 +2209,28 @@ def unready_reason_vi(reason: str = "") -> str:
     code = reason
     if not code:
         state = _load_state()
-        _, code = _can_start_subprocess(state)
+        if get_execution_target(state) == "worker":
+            tunnel = muse2api_tunnel.hub.get_tunnel_snapshot()
+            info = tunnel.get("remote_info") or {}
+            code = _resolve_runtime_state(
+                state,
+                chromium_ok=bool(info.get("chromium_available")),
+                enabled_accounts=_enabled_account_count(prefer_local=True),
+                running=bool(info.get("running")),
+                source_installed=bool(info.get("source_installed")),
+                execution_target="worker",
+                worker_connected=bool(tunnel["connected"]),
+                runtime_error=str(info.get("runtime_error") or ""),
+            )
+        else:
+            _, code = _can_start_subprocess(state)
     if code == "disabled":
         return "Module muse2api đang tắt trong Cài đặt -> Module"
+    if code == "awaiting_worker":
+        return "Chưa có máy Worker kết nối cho muse2api (bật HMA và chạy start-worker.bat trên máy cá nhân)"
     if code == "missing_chromium":
+        if get_execution_target() == "worker":
+            return "Máy Worker chưa cài Chrome/Edge/Chromium để chạy muse2api"
         return "Máy chủ chưa cài Chromium/Chrome để chạy driver muse2api"
     if code == "awaiting_account":
         if _total_account_count() > 0:
@@ -1676,6 +2246,25 @@ def ensure_running_for_request() -> dict[str, Any]:
     state = _load_state()
     if not state.get("enabled", True):
         raise StudioHttpError(400, unready_reason_vi("disabled"), "GENERATOR_KEY_MISSING")
+    if get_execution_target(state) == "worker":
+        if _enabled_account_count(prefer_local=True) == 0:
+            raise StudioHttpError(400, unready_reason_vi("awaiting_account"), "GENERATOR_KEY_MISSING")
+        info = sync_worker_accounts_and_config(
+            state=state,
+            start_if_ready=True,
+            allow_standby=False,
+            force=False,
+            timeout=60.0,
+        )
+        if _DRIVER_OVERRIDE != "mock" and info and not info.get("chromium_available"):
+            raise StudioHttpError(400, unready_reason_vi("missing_chromium"), "GENERATOR_KEY_MISSING")
+        if not info.get("running"):
+            raise StudioHttpError(
+                502,
+                str(info.get("runtime_error") or "Worker chưa khởi động được muse2api"),
+                "MUSE2API_UNAVAILABLE",
+            )
+        return _load_state()
     if _DRIVER_OVERRIDE != "mock":
         if not detect_chromium_path():
             raise StudioHttpError(400, unready_reason_vi("missing_chromium"), "GENERATOR_KEY_MISSING")
@@ -1694,34 +2283,69 @@ def ensure_running_for_request() -> dict[str, Any]:
 def get_bootstrap_summary() -> dict[str, Any]:
     """Fast cached summary for GET /api/studio/bootstrap (never blocks on network or subprocess spawn)."""
     state = _load_state()
+    target = get_execution_target(state)
+    tunnel = (
+        muse2api_tunnel.hub.get_tunnel_snapshot()
+        if target == "worker"
+        else {"connected": False, "worker_id": "", "hostname": "", "remote_info": {}}
+    )
+    remote_info = tunnel.get("remote_info") or {}
     cur_dir = _current_dir()
-    source_installed = _is_source_installed(cur_dir)
-    running = is_subprocess_running()
-    chromium_ok = bool(detect_chromium_path())
-    installed_commit = str(state.get("installed_commit") or "")
+    if target == "worker":
+        source_installed = bool(remote_info.get("source_installed")) if tunnel["connected"] else False
+        running = bool(tunnel["connected"] and remote_info.get("running"))
+        chromium_ok = bool(remote_info.get("chromium_available")) if tunnel["connected"] else False
+    else:
+        source_installed = _is_source_installed(cur_dir)
+        running = is_subprocess_running()
+        chromium_ok = bool(detect_chromium_path())
+    installed_commit = str(
+        (remote_info.get("installed_commit") if target == "worker" and tunnel["connected"] else "")
+        or state.get("installed_commit")
+        or ""
+    )
     latest_commit = str(state.get("latest_commit") or "")
     snap = _account_summary_snapshot(state, prefer_disk=True)
     enabled_count = sum(
         1 for a in snap["accounts"] if a.get("is_active") and str(a.get("status") or "active") != "invalid"
     )
-    ready = bool(state.get("enabled", True)) and (
-        running
-        or (_DRIVER_OVERRIDE == "mock" and source_installed)
-        or (chromium_ok and enabled_count >= 1)
-    )
+    if target == "worker":
+        ready = (
+            bool(state.get("enabled", True))
+            and bool(tunnel["connected"])
+            and enabled_count >= 1
+            and (running or _DRIVER_OVERRIDE == "mock" or chromium_ok)
+        )
+    else:
+        ready = bool(state.get("enabled", True)) and (
+            running
+            or (_DRIVER_OVERRIDE == "mock" and source_installed)
+            or (chromium_ok and enabled_count >= 1)
+        )
     return {
         "enabled": bool(state.get("enabled", True)),
+        "execution_target": target,
+        "worker_connected": bool(tunnel["connected"]),
+        "worker_id": str(tunnel["worker_id"]),
+        "worker_hostname": str(tunnel["hostname"]),
         "state": _resolve_runtime_state(
             state,
             chromium_ok=chromium_ok,
             enabled_accounts=enabled_count,
             running=running,
             source_installed=source_installed,
+            execution_target=target,
+            worker_connected=bool(tunnel["connected"]),
+            runtime_error=str(remote_info.get("runtime_error") or "") if target == "worker" else None,
         ),
         "ready": ready,
         "source_installed": source_installed,
         "installed_commit": installed_commit,
-        "installed_version": str(state.get("installed_version") or _read_installed_version(cur_dir)),
+        "installed_version": str(
+            (remote_info.get("installed_version") if target == "worker" and tunnel["connected"] else "")
+            or state.get("installed_version")
+            or _read_installed_version(cur_dir)
+        ),
         "latest_commit": latest_commit,
         "update_available": _compute_update_available(installed_commit, latest_commit),
         "last_checked_at": float(state.get("last_checked_at") or 0.0),
@@ -1738,35 +2362,71 @@ def get_bootstrap_summary() -> dict[str, Any]:
 def get_module_status() -> dict[str, Any]:
     """Full masked status for Settings -> Module and MCP tool studio_manage_module."""
     state = _load_state()
+    target = get_execution_target(state)
+    tunnel = (
+        muse2api_tunnel.hub.get_tunnel_snapshot()
+        if target == "worker"
+        else {"connected": False, "worker_id": "", "hostname": "", "remote_info": {}}
+    )
+    remote_info = tunnel.get("remote_info") or {}
     cur_dir = _current_dir()
     prev_dir = _previous_dir()
-    source_installed = _is_source_installed(cur_dir)
-    running = is_subprocess_running()
-    installed_commit = str(state.get("installed_commit") or "")
+    if target == "worker":
+        source_installed = bool(remote_info.get("source_installed")) if tunnel["connected"] else False
+        has_previous = bool(remote_info.get("has_previous_version")) if tunnel["connected"] else False
+        running = bool(tunnel["connected"] and remote_info.get("running"))
+        chromium_ok = bool(remote_info.get("chromium_available")) if tunnel["connected"] else False
+        runtime_error = str(remote_info.get("runtime_error") or "") if tunnel["connected"] else ""
+        logs = [str(x) for x in (remote_info.get("logs") or [])] if tunnel["connected"] else []
+    else:
+        source_installed = _is_source_installed(cur_dir)
+        has_previous = _is_source_installed(prev_dir)
+        running = is_subprocess_running()
+        chromium_ok = bool(detect_chromium_path())
+        runtime_error = _RUNTIME_ERROR
+        with _LOGS_LOCK:
+            logs = list(_LOG_LINES)
+    installed_commit = str(
+        (remote_info.get("installed_commit") if target == "worker" and tunnel["connected"] else "")
+        or state.get("installed_commit")
+        or ""
+    )
     latest_commit = str(state.get("latest_commit") or "")
-    chromium_ok = bool(detect_chromium_path())
     snap = _account_summary_snapshot(state, prefer_disk=False)
     enabled_count = sum(
         1 for a in snap["accounts"] if a.get("is_active") and str(a.get("status") or "active") != "invalid"
     )
-    ready = bool(state.get("enabled", True)) and (
-        running
-        or (_DRIVER_OVERRIDE == "mock" and source_installed)
-        or (chromium_ok and enabled_count >= 1)
-    )
-    with _LOGS_LOCK:
-        logs = list(_LOG_LINES)
+    if target == "worker":
+        ready = (
+            bool(state.get("enabled", True))
+            and bool(tunnel["connected"])
+            and enabled_count >= 1
+            and (running or _DRIVER_OVERRIDE == "mock" or chromium_ok)
+        )
+    else:
+        ready = bool(state.get("enabled", True)) and (
+            running
+            or (_DRIVER_OVERRIDE == "mock" and source_installed)
+            or (chromium_ok and enabled_count >= 1)
+        )
     return {
         "module_id": MODULE_ID,
         "repo": UPSTREAM_REPO,
         "pinned_commit": DEFAULT_PINNED_COMMIT,
         "enabled": bool(state.get("enabled", True)),
+        "execution_target": target,
+        "worker_connected": bool(tunnel["connected"]),
+        "worker_id": str(tunnel["worker_id"]),
+        "worker_hostname": str(tunnel["hostname"]),
         "state": _resolve_runtime_state(
             state,
             chromium_ok=chromium_ok,
             enabled_accounts=enabled_count,
             running=running,
             source_installed=source_installed,
+            execution_target=target,
+            worker_connected=bool(tunnel["connected"]),
+            runtime_error=runtime_error,
         ),
         "ready": ready,
         "running": running,
@@ -1774,10 +2434,18 @@ def get_module_status() -> dict[str, Any]:
         "cdp_port": MUSE2API_CDP_PORT,
         "check_interval_hours": int(state.get("check_interval_hours") or 24),
         "source_installed": source_installed,
-        "has_previous_version": _is_source_installed(prev_dir),
+        "has_previous_version": has_previous,
         "installed_commit": installed_commit,
-        "installed_version": str(state.get("installed_version") or _read_installed_version(cur_dir)),
-        "previous_commit": str(state.get("previous_commit") or ""),
+        "installed_version": str(
+            (remote_info.get("installed_version") if target == "worker" and tunnel["connected"] else "")
+            or state.get("installed_version")
+            or _read_installed_version(cur_dir)
+        ),
+        "previous_commit": str(
+            (remote_info.get("previous_commit") if target == "worker" and tunnel["connected"] else "")
+            or state.get("previous_commit")
+            or ""
+        ),
         "latest_commit": latest_commit,
         "latest_commit_date": str(state.get("latest_commit_date") or ""),
         "latest_commit_message": str(state.get("latest_commit_message") or ""),
@@ -1785,7 +2453,7 @@ def get_module_status() -> dict[str, Any]:
         "last_checked_at": float(state.get("last_checked_at") or 0.0),
         "update_available": _compute_update_available(installed_commit, latest_commit),
         "last_check_error": str(state.get("last_check_error") or ""),
-        "runtime_error": _RUNTIME_ERROR,
+        "runtime_error": runtime_error,
         "chromium_available": chromium_ok,
         "active_account_id": snap["active_account_id"],
         "active_account_label": snap["active_account_label"],
@@ -1828,7 +2496,7 @@ def _download_loopback_media(media_url: str, *, regex: re.Pattern[str]) -> bytes
     name = Path(parsed.path).name
     if not regex.match(name):
         raise StudioHttpError(502, f"Tên tệp media muse2api không hợp lệ: {name}", "INVALID_MUSE2API_MEDIA")
-    with httpx.Client(timeout=120.0) as client:
+    with _http_client(120.0) as client:
         resp = client.get(f"{MUSE2API_BASE_URL}/v1/media/{name}")
     if resp.status_code >= 400 or not resp.content:
         raise StudioHttpError(502, "Không tải được media từ muse2api", "EMPTY_GENERATED_MEDIA")
@@ -1856,7 +2524,7 @@ def _submit_and_poll_task(
     timeout_sec: float,
     kind_label: str,
 ) -> dict[str, Any]:
-    with httpx.Client(timeout=30.0) as client:
+    with _http_client(30.0) as client:
         submit_resp = client.post(
             f"{MUSE2API_BASE_URL}{submit_path}",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -2034,7 +2702,7 @@ def chat_completion(prompt: str, *, model: str = "", request_timeout: float | No
     state = ensure_running_for_request()
     api_key, _ = _get_keys(state)
     timeout = float(request_timeout or 180.0)
-    with httpx.Client(timeout=timeout) as client:
+    with _http_client(timeout, state=state) as client:
         resp = client.post(
             f"{MUSE2API_BASE_URL}/v1/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -2108,20 +2776,23 @@ def _daemon_loop() -> None:
                 now = _now()
                 if now - float(state.get("last_checked_at") or 0.0) >= CHECK_INTERVAL_SECONDS:
                     check_upstream_update(force=False)
-                can_start, _ = _can_start_subprocess(state)
-                if can_start and not is_subprocess_running():
-                    if _RESTART_FAILURES < _MAX_RESTART_FAILURES and now >= _NEXT_RESTART_AT:
-                        if start_subprocess(wait_healthy=True, timeout=20.0):
-                            _RESTART_FAILURES = 0
-                            _NEXT_RESTART_AT = 0.0
-                        else:
-                            _RESTART_FAILURES += 1
-                            backoff = min(300.0, 5.0 * (2 ** (_RESTART_FAILURES - 1)))
-                            _NEXT_RESTART_AT = _now() + backoff
-                            if _RESTART_FAILURES >= _MAX_RESTART_FAILURES:
-                                _RUNTIME_ERROR = (
-                                    "muse2api tự khởi động thất bại nhiều lần; thử Restart trong Cài đặt"
-                                )
+                if get_execution_target(state) != "worker":
+                    can_start, _ = _can_start_subprocess(state)
+                    if can_start and not is_subprocess_running():
+                        if _RESTART_FAILURES < _MAX_RESTART_FAILURES and now >= _NEXT_RESTART_AT:
+                            if start_subprocess(wait_healthy=True, timeout=20.0):
+                                _RESTART_FAILURES = 0
+                                _NEXT_RESTART_AT = 0.0
+                            else:
+                                _RESTART_FAILURES += 1
+                                backoff = min(300.0, 5.0 * (2 ** (_RESTART_FAILURES - 1)))
+                                _NEXT_RESTART_AT = _now() + backoff
+                                if _RESTART_FAILURES >= _MAX_RESTART_FAILURES:
+                                    _RUNTIME_ERROR = (
+                                        "muse2api tự khởi động thất bại nhiều lần; thử Restart trong Cài đặt"
+                                    )
+                elif is_subprocess_running():
+                    stop_subprocess()
         except Exception as exc:
             logger.warning("muse2api supervisor loop error: %s", exc)
         if _STOP_EVENT.wait(30.0):
@@ -2132,6 +2803,7 @@ def install_muse2api_module() -> None:
     """Initialize state/DB keys once and start the 24h checker + lazy supervisor daemon."""
     global _DAEMON_THREAD, _ATEXIT_REGISTERED
     _load_state()
+    muse2api_tunnel.hub.set_on_connected(_on_worker_tunnel_connected)
     if not _ATEXIT_REGISTERED:
         atexit.register(shutdown_muse2api_module)
         _ATEXIT_REGISTERED = True
@@ -2157,9 +2829,11 @@ def shutdown_muse2api_module() -> None:
 
 def _reset_for_tests() -> None:
     """Reset module globals between isolated pytest runs."""
-    global _RUNTIME_ERROR, _RESTART_FAILURES, _NEXT_RESTART_AT, _CHROMIUM_CACHE, _DRIVER_OVERRIDE
+    global _RUNTIME_ERROR, _RESTART_FAILURES, _NEXT_RESTART_AT, _CHROMIUM_CACHE, _DRIVER_OVERRIDE, _WORKER_RUNTIME_KEYS, _WORKER_LAST_SYNC_SIG
     _STOP_EVENT.set()
     stop_subprocess()
+    muse2api_tunnel.hub.reset_for_tests()
+    muse2api_tunnel.hub.set_on_connected(None)
     with _LOGS_LOCK:
         _LOG_LINES.clear()
     _RUNTIME_ERROR = ""
@@ -2167,4 +2841,6 @@ def _reset_for_tests() -> None:
     _NEXT_RESTART_AT = 0.0
     _CHROMIUM_CACHE = (0.0, "", "")
     _DRIVER_OVERRIDE = ""
+    _WORKER_RUNTIME_KEYS = None
+    _WORKER_LAST_SYNC_SIG = ""
     _STOP_EVENT.clear()

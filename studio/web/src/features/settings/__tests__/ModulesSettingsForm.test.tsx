@@ -222,6 +222,39 @@ describe("ModulesSettingsForm", () => {
     await waitFor(() => expect(delSpy).toHaveBeenCalledWith("acc_1"));
   });
 
+  it("switches muse2api Chromium execution target to remote Worker and shows tunnel badge", async () => {
+    const workerStatus: api.Muse2ApiStatusResponse = {
+      ...BASE_STATUS,
+      execution_target: "worker",
+      worker_connected: false,
+      state: "awaiting_worker",
+      running: false,
+      chromium_available: false,
+      update_available: false,
+    };
+    vi.spyOn(api, "fetchMuse2ApiStatus").mockResolvedValue(workerStatus);
+    const patchSpy = vi.spyOn(api, "patchMuse2ApiConfig").mockResolvedValue({
+      ...workerStatus,
+      execution_target: "local",
+      state: "awaiting_account",
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ModulesSettingsForm serverKey="local" defaultModule="muse2api" onSaved={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Chờ Worker")).toBeInTheDocument();
+    expect(screen.getByText("Chưa kết nối")).toBeInTheDocument();
+    const targetSelect = screen.getByLabelText("Nơi chạy muse2api");
+    expect(targetSelect).toHaveValue("worker");
+
+    fireEvent.change(targetSelect, { target: { value: "local" } });
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith({ execution_target: "local" }));
+  });
+
   it("shows explicit quota alert banner and defaults to immediate activation when active account is exhausted", async () => {
     const quotaStatus: api.Muse2ApiStatusResponse = {
       ...BASE_STATUS,

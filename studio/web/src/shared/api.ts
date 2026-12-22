@@ -2639,8 +2639,14 @@ export const sendTestWebPush = (endpoint = "") =>
 
 // --- Extension Modules (muse2api) ---
 
+export type Muse2ApiExecutionTarget = "local" | "worker";
+
 export interface Muse2ApiBootstrapSummary {
   enabled: boolean;
+  execution_target?: Muse2ApiExecutionTarget;
+  worker_connected?: boolean;
+  worker_id?: string;
+  worker_hostname?: string;
   state: string;
   ready: boolean;
   source_installed: boolean;
@@ -2701,6 +2707,10 @@ export interface Muse2ApiStatusResponse {
   repo: string;
   pinned_commit: string;
   enabled: boolean;
+  execution_target?: Muse2ApiExecutionTarget;
+  worker_connected?: boolean;
+  worker_id?: string;
+  worker_hostname?: string;
   state: string;
   ready: boolean;
   running: boolean;
@@ -2733,7 +2743,10 @@ export interface Muse2ApiStatusResponse {
 export const fetchMuse2ApiStatus = () =>
   apiRequest<Muse2ApiStatusResponse>("/api/studio/modules/muse2api/status");
 
-export const patchMuse2ApiConfig = (payload: { enabled?: boolean }) =>
+export const patchMuse2ApiConfig = (payload: {
+  enabled?: boolean;
+  execution_target?: Muse2ApiExecutionTarget;
+}) =>
   apiRequest<Muse2ApiStatusResponse>("/api/studio/modules/muse2api/config", {
     method: "PATCH",
     body: JSON.stringify(payload),

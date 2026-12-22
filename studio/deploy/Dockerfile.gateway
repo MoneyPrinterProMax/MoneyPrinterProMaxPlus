@@ -15,7 +15,7 @@ WORKDIR /app
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.12 /uv /usr/local/bin/uv
 
-ARG INSTALL_CHROMIUM=1
+ARG INSTALL_CHROMIUM=0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -42,6 +42,7 @@ ENV MPT_HOME=/data \
     PYTHONPATH=/app \
     STUDIO_ENV=production \
     STUDIO_ROLE=gateway \
+    MUSE2API_EXECUTION_TARGET=worker \
     STUDIO_REQUIRE_AUTH=1 \
     STUDIO_DB_PATH=/data/studio.db \
     PYTHONUNBUFFERED=1

@@ -1,0 +1,353 @@
+"""Authenticated reverse WebSocket tunnel routing muse2api requests from VPS Gateway to a Worker PC."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+from collections.abc import Callable
+import concurrent.futures
+import logging
+import os
+import secrets
+import threading
+import time
+import uuid
+from typing import Any
+
+import httpx
+from fastapi import WebSocket, WebSocketDisconnect
+
+from studio.backend.errors import StudioHttpError
+
+logger = logging.getLogger(__name__)
+
+_MAX_TUNNEL_BODY_BYTES = 128 * 1024 * 1024
+_ALLOWED_TUNNEL_PREFIXES = ("/v1/", "/admin/", "/__worker__/")
+
+
+def validate_tunnel_path(path: str) -> str:
+    """Restrict forwarded paths to muse2api REST routes or /__worker__/ control calls."""
+    raw = str(path or "").strip()
+    if (
+        not raw
+        or not raw.startswith("/")
+        or "\\" in raw
+        or "://" in raw
+        or ".." in raw.split("/")
+    ):
+        raise StudioHttpError(400, f"Đường dẫn tunnel không hợp lệ: {raw[:80]}", "INVALID_TUNNEL_PATH")
+    if raw == "/healthz" or raw.startswith(_ALLOWED_TUNNEL_PREFIXES):
+        return raw
+    raise StudioHttpError(400, f"Đường dẫn tunnel không được phép: {raw[:80]}", "INVALID_TUNNEL_PATH")
+
+
+def _extract_ws_bearer(websocket: WebSocket) -> str:
+    provided = websocket.headers.get("x-studio-token", "").strip()
+    if provided:
+        return provided
+    auth = websocket.headers.get("authorization", "").strip()
+    if len(auth) >= 7 and auth[:7].lower() == "bearer ":
+        return auth[7:].strip()
+    return ""
+
+
+def authenticate_worker_websocket(websocket: WebSocket) -> tuple[bool, str]:
+    """Enforce Gateway worker authentication directly on WebSocket upgrades."""
+    from studio.backend.routers import auth as auth_router
+
+    provided = _extract_ws_bearer(websocket)
+    expected_session = os.environ.get("STUDIO_SESSION_TOKEN", "").strip()
+    worker_env_token = os.environ.get("STUDIO_WORKER_TOKEN", "").strip()
+
+    if provided and expected_session and secrets.compare_digest(
+        provided.encode("utf-8"), expected_session.encode("utf-8")
+    ):
+        return True, "session_token"
+
+    if provided and worker_env_token and secrets.compare_digest(
+        provided.encode("utf-8"), worker_env_token.encode("utf-8")
+    ):
+        return True, "worker"
+
+    if provided:
+        token_user = auth_router.authenticate_api_token(provided)
+        if token_user is None:
+            return False, "INVALID_TOKEN"
+        if str(token_user.get("token_kind") or "") != "worker":
+            return False, "FORBIDDEN_TOKEN_SCOPE"
+        if token_user.get("must_change_password"):
+            return False, "PASSWORD_CHANGE_REQUIRED"
+        enforce_2fa = os.environ.get("STUDIO_ENFORCE_2FA", "").strip() == "1"
+        has_mfa = bool(token_user.get("totp_enabled_at")) or int(token_user.get("passkey_count") or 0) > 0
+        if (enforce_2fa or token_user.get("two_factor_required")) and not has_mfa:
+            return False, "TWO_FACTOR_SETUP_REQUIRED"
+        return True, "worker"
+
+    require_auth = (
+        bool(expected_session)
+        or auth_router.user_count() > 0
+        or os.environ.get("STUDIO_REQUIRE_AUTH", "").strip() == "1"
+    )
+    if require_auth:
+        return False, "UNAUTHORIZED"
+    return True, "loopback"
+
+
+class _TunnelSession:
+    def __init__(
+        self,
+        *,
+        session_id: str,
+        worker_id: str,
+        hostname: str,
+        websocket: WebSocket,
+        loop: asyncio.AbstractEventLoop,
+        remote_info: dict[str, Any],
+    ) -> None:
+        self.session_id = session_id
+        self.worker_id = worker_id
+        self.hostname = hostname
+        self.websocket = websocket
+        self.loop = loop
+        now = time.time()
+        self.connected_at = now
+        self.last_seen_at = now
+        self.remote_info = dict(remote_info)
+        self.pending: dict[str, concurrent.futures.Future[httpx.Response]] = {}
+        self.send_lock = asyncio.Lock()
+
+    async def send_frame(self, frame: dict[str, Any]) -> None:
+        async with self.send_lock:
+            await self.websocket.send_json(frame)
+
+
+class Muse2ApiWorkerTunnelHub:
+    """Thread-safe registry bridging synchronous backend callers to the live Worker WebSocket."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._session: _TunnelSession | None = None
+        self._on_connected: Callable[[str], None] | None = None
+
+    def set_on_connected(self, cb: Callable[[str], None] | None) -> None:
+        with self._lock:
+            self._on_connected = cb
+
+    def get_tunnel_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            sess = self._session
+            if sess is None:
+                return {
+                    "connected": False,
+                    "session_id": "",
+                    "worker_id": "",
+                    "hostname": "",
+                    "connected_at": 0.0,
+                    "last_seen_at": 0.0,
+                    "remote_info": {},
+                }
+            return {
+                "connected": True,
+                "session_id": sess.session_id,
+                "worker_id": sess.worker_id,
+                "hostname": sess.hostname,
+                "connected_at": sess.connected_at,
+                "last_seen_at": sess.last_seen_at,
+                "remote_info": dict(sess.remote_info),
+            }
+
+    def register_session(self, session: _TunnelSession) -> _TunnelSession | None:
+        with self._lock:
+            previous = self._session
+            self._session = session
+            return previous
+
+    def unregister_session(self, session_id: str, reason: str = "Worker tunnel disconnected") -> None:
+        with self._lock:
+            sess = self._session
+            if sess is None or sess.session_id != session_id:
+                return
+            self._session = None
+            pending_items = list(sess.pending.values())
+            sess.pending.clear()
+        for fut in pending_items:
+            if not fut.done():
+                fut.set_exception(httpx.ConnectError(reason))
+
+    def update_remote_info(self, session_id: str, info: dict[str, Any] | None) -> None:
+        if not isinstance(info, dict):
+            return
+        with self._lock:
+            sess = self._session
+            if sess is not None and sess.session_id == session_id:
+                sess.last_seen_at = time.time()
+                sess.remote_info.update(info)
+
+    def resolve_response(self, session_id: str, frame: dict[str, Any]) -> None:
+        req_id = str(frame.get("req_id") or "")
+        if not req_id:
+            return
+        with self._lock:
+            sess = self._session
+            if sess is None or sess.session_id != session_id:
+                return
+            sess.last_seen_at = time.time()
+            fut = sess.pending.pop(req_id, None)
+        if fut is None or fut.done():
+            return
+
+        if frame.get("type") == "http_error":
+            err_msg = str(frame.get("error") or "Worker tunnel request error")
+            fut.set_exception(httpx.ConnectError(err_msg))
+            return
+
+        try:
+            raw_b64 = str(frame.get("body_b64") or "")
+            raw_bytes = base64.b64decode(raw_b64, validate=True) if raw_b64 else b""
+            if len(raw_bytes) > _MAX_TUNNEL_BODY_BYTES:
+                raise ValueError("Worker response exceeds 128 MB limit")
+            status = int(frame.get("status") or 502)
+            raw_headers = frame.get("headers") if isinstance(frame.get("headers"), dict) else {}
+            safe_headers = {str(k): str(v) for k, v in raw_headers.items()}
+            resp = httpx.Response(status_code=status, headers=safe_headers, content=raw_bytes)
+            fut.set_result(resp)
+        except (ValueError, binascii.Error) as exc:
+            fut.set_exception(httpx.ConnectError(f"Invalid response payload from worker: {exc}"))
+
+    def request_over_tunnel(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        json_body: Any = None,
+        timeout: float = 30.0,
+    ) -> httpx.Response:
+        clean_path = validate_tunnel_path(path)
+        with self._lock:
+            sess = self._session
+            if sess is None:
+                raise httpx.ConnectError("No muse2api worker tunnel connected")
+            req_id = uuid.uuid4().hex
+            fut: concurrent.futures.Future[httpx.Response] = concurrent.futures.Future()
+            sess.pending[req_id] = fut
+            loop = sess.loop
+
+        frame = {
+            "type": "http_request",
+            "req_id": req_id,
+            "method": method.upper(),
+            "path": clean_path,
+            "params": {k: v for k, v in (params or {}).items() if v is not None},
+            "headers": dict(headers or {}),
+            "json": json_body,
+        }
+        try:
+            send_fut = asyncio.run_coroutine_threadsafe(sess.send_frame(frame), loop)
+            send_fut.result(timeout=min(10.0, max(2.0, float(timeout))))
+            return fut.result(timeout=max(1.0, float(timeout)))
+        except concurrent.futures.TimeoutError as exc:
+            raise httpx.ReadTimeout(f"Worker tunnel timed out on {method.upper()} {clean_path}") from exc
+        except httpx.HTTPError:
+            raise
+        except Exception as exc:
+            raise httpx.ConnectError(f"Worker tunnel send failed: {exc}") from exc
+        finally:
+            with self._lock:
+                if self._session is sess:
+                    sess.pending.pop(req_id, None)
+
+    def reset_for_tests(self) -> None:
+        with self._lock:
+            sess = self._session
+            self._session = None
+            pending_items = list(sess.pending.values()) if sess is not None else []
+            if sess is not None:
+                sess.pending.clear()
+        for fut in pending_items:
+            if not fut.done():
+                fut.set_exception(httpx.ConnectError("Tunnel reset for test"))
+
+
+hub = Muse2ApiWorkerTunnelHub()
+
+
+async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
+    """Authenticate Worker WebSocket connection and relay muse2api RPC frames."""
+    ok, auth_reason = authenticate_worker_websocket(websocket)
+    if not ok:
+        close_code = 4401 if auth_reason in {"UNAUTHORIZED", "INVALID_TOKEN"} else 4403
+        await websocket.close(code=close_code, reason=auth_reason)
+        return
+
+    await websocket.accept()
+    session_id = uuid.uuid4().hex[:12]
+    loop = asyncio.get_running_loop()
+
+    try:
+        hello = await asyncio.wait_for(websocket.receive_json(), timeout=15.0)
+    except Exception:
+        await websocket.close(code=4400, reason="HELLO_REQUIRED")
+        return
+
+    if not isinstance(hello, dict) or hello.get("type") != "hello":
+        await websocket.close(code=4400, reason="INVALID_HELLO")
+        return
+
+    worker_id = str(hello.get("worker_id") or f"wrk_{session_id}").strip()[:64]
+    hostname = str(hello.get("hostname") or "windows-worker").strip()[:128]
+    raw_info = hello.get("info") if isinstance(hello.get("info"), dict) else {}
+
+    session = _TunnelSession(
+        session_id=session_id,
+        worker_id=worker_id,
+        hostname=hostname,
+        websocket=websocket,
+        loop=loop,
+        remote_info=raw_info,
+    )
+    previous = hub.register_session(session)
+    if previous is not None:
+        for fut in previous.pending.values():
+            if not fut.done():
+                fut.set_exception(httpx.ConnectError("Superseded by newer worker connection"))
+        previous.pending.clear()
+        try:
+            await previous.websocket.close(code=4000, reason="SUPERSEDED")
+        except Exception:
+            pass
+
+    logger.info("Connected muse2api worker tunnel worker_id=%s hostname=%s", worker_id, hostname)
+
+    with hub._lock:
+        on_connected = hub._on_connected
+    if on_connected is not None:
+        threading.Thread(
+            target=on_connected,
+            args=(session_id,),
+            name=f"muse2api-worker-sync-{session_id[:6]}",
+            daemon=True,
+        ).start()
+
+    try:
+        while True:
+            frame = await websocket.receive_json()
+            if not isinstance(frame, dict):
+                continue
+            ftype = str(frame.get("type") or "")
+            if ftype in {"http_response", "http_error"}:
+                hub.resolve_response(session_id, frame)
+            elif ftype == "status_report":
+                hub.update_remote_info(session_id, frame.get("info"))
+            elif ftype == "ping":
+                hub.update_remote_info(session_id, frame.get("info"))
+                await session.send_frame({"type": "pong", "ts": time.time()})
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.debug("Worker tunnel %s closed with error: %s", worker_id, exc)
+    finally:
+        hub.unregister_session(session_id)
+        logger.info("Disconnected muse2api worker tunnel worker_id=%s", worker_id)
