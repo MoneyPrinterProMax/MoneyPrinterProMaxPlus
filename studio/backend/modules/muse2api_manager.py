@@ -45,6 +45,7 @@ MUSE2API_PORT = 23264
 MUSE2API_CDP_PORT = 23265
 MUSE2API_BASE_URL = f"http://{MUSE2API_HOST}:{MUSE2API_PORT}"
 VALID_EXECUTION_TARGETS = ("local", "worker")
+EXTENSION_SOURCE_DIR = Path(__file__).resolve().parents[2] / "extension" / "muse-bridge"
 
 _KV_NAMESPACE = "modules"
 _KV_DOC_KEY = "muse2api"
@@ -69,6 +70,7 @@ _PROC_LOCK = threading.RLock()
 _LOGS_LOCK = threading.Lock()
 _UPDATE_LOCK = threading.Lock()
 _DAEMON_LOCK = threading.Lock()
+_WORKER_SYNC_LOCK = threading.Lock()
 
 _PROC: subprocess.Popen[str] | None = None
 _LOG_LINES: collections.deque[str] = collections.deque(maxlen=150)
@@ -122,14 +124,15 @@ def _accounts_file() -> Path:
     return _data_dir() / "accounts.json"
 
 
-def _browser_profile_dir() -> Path:
+def _browser_profile_dir(*, create: bool = True) -> Path:
     d = _data_dir() / "browser-profile"
-    d.mkdir(parents=True, exist_ok=True)
-    if os.name != "nt":
-        try:
-            d.chmod(0o700)
-        except OSError:
-            pass
+    if create:
+        d.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            try:
+                d.chmod(0o700)
+            except OSError:
+                pass
     return d
 
 
@@ -762,7 +765,7 @@ def _healthz_ok(timeout: float = 1.5) -> bool:
 
 def _cleanup_orphan_chromium() -> None:
     """Kill lingering headless Chromium bound to muse2api's profile or CDP port on Linux."""
-    profile_str = str(_browser_profile_dir())
+    profile_str = str(_browser_profile_dir(create=False))
     cdp_flag = f"--remote-debugging-port={MUSE2API_CDP_PORT}"
     if os.name == "nt" or not Path("/proc").is_dir():
         return
@@ -1012,65 +1015,66 @@ def sync_worker_accounts_and_config(
 ) -> dict[str, Any]:
     """Push Gateway-encrypted keys, enabled flag, and canonical accounts to the connected Worker."""
     global _WORKER_LAST_SYNC_SIG
-    cur_state = state or _load_state()
-    if get_execution_target(cur_state) != "worker":
-        return {}
-    snap_before = muse2api_tunnel.hub.get_tunnel_snapshot()
-    if not snap_before["connected"]:
-        raise StudioHttpError(503, unready_reason_vi("awaiting_worker"), "WORKER_OFFLINE")
-    payload = _sync_payload(
-        cur_state,
-        start_if_ready=start_if_ready,
-        allow_standby=allow_standby,
-    )
-    sig = f"{snap_before['session_id']}:{_accounts_sig(payload)}"
-    if not force and sig == _WORKER_LAST_SYNC_SIG:
-        remote_info = dict(snap_before.get("remote_info") or {})
-        if remote_info.get("running") or not start_if_ready:
-            return remote_info
-
-    try:
-        resp = muse2api_tunnel.hub.request_over_tunnel(
-            "POST",
-            "/__worker__/sync",
-            json_body=payload,
-            timeout=timeout,
+    with _WORKER_SYNC_LOCK:
+        cur_state = state or _load_state()
+        if get_execution_target(cur_state) != "worker":
+            return {}
+        snap_before = muse2api_tunnel.hub.get_tunnel_snapshot()
+        if not snap_before["connected"]:
+            raise StudioHttpError(503, unready_reason_vi("awaiting_worker"), "WORKER_OFFLINE")
+        payload = _sync_payload(
+            cur_state,
+            start_if_ready=start_if_ready,
+            allow_standby=allow_standby,
         )
-    except httpx.HTTPError as exc:
-        raise StudioHttpError(503, f"Không kết nối được Worker muse2api: {exc}", "WORKER_OFFLINE") from exc
+        sig = f"{snap_before['session_id']}:{_accounts_sig(payload)}"
+        if not force and sig == _WORKER_LAST_SYNC_SIG:
+            remote_info = dict(snap_before.get("remote_info") or {})
+            if remote_info.get("running") or not start_if_ready:
+                return remote_info
 
-    if resp.status_code >= 400:
-        _, detail = _parse_upstream_error(resp)
-        raise StudioHttpError(502, f"Worker đồng bộ muse2api thất bại: {detail[:180]}", "MUSE2API_UNAVAILABLE")
-
-    data = resp.json() if resp.content else {}
-    if not isinstance(data, dict):
-        data = {}
-    info = data.get("info") if isinstance(data.get("info"), dict) else {}
-    snap = muse2api_tunnel.hub.get_tunnel_snapshot()
-    if info and snap.get("connected"):
-        # Keep gateway state synced with Worker's installed commit/version when available.
-        updates: dict[str, Any] = {}
-        w_commit = str(info.get("installed_commit") or "").strip()
-        w_ver = str(info.get("installed_version") or "").strip()
-        w_prev = str(info.get("previous_commit") or "").strip()
-        if w_commit and w_commit != str(cur_state.get("installed_commit") or ""):
-            updates["installed_commit"] = w_commit
-            updates["update_available"] = _compute_update_available(
-                w_commit, str(cur_state.get("latest_commit") or "")
+        try:
+            resp = muse2api_tunnel.hub.request_over_tunnel(
+                "POST",
+                "/__worker__/sync",
+                json_body=payload,
+                timeout=timeout,
             )
-        if w_ver and w_ver != str(cur_state.get("installed_version") or ""):
-            updates["installed_version"] = w_ver
-        if w_prev and w_prev != str(cur_state.get("previous_commit") or ""):
-            updates["previous_commit"] = w_prev
-        if updates:
-            _save_state_updates(updates)
-        with muse2api_tunnel.hub._lock:
-            if muse2api_tunnel.hub._session is not None:
-                muse2api_tunnel.hub._session.remote_info.update(info)
-                muse2api_tunnel.hub._session.last_seen_at = time.time()
-    _WORKER_LAST_SYNC_SIG = sig
-    return info
+        except httpx.HTTPError as exc:
+            raise StudioHttpError(503, f"Không kết nối được Worker muse2api: {exc}", "WORKER_OFFLINE") from exc
+
+        if resp.status_code >= 400:
+            _, detail = _parse_upstream_error(resp)
+            raise StudioHttpError(502, f"Worker đồng bộ muse2api thất bại: {detail[:180]}", "MUSE2API_UNAVAILABLE")
+
+        data = resp.json() if resp.content else {}
+        if not isinstance(data, dict):
+            data = {}
+        info = data.get("info") if isinstance(data.get("info"), dict) else {}
+        snap = muse2api_tunnel.hub.get_tunnel_snapshot()
+        if info and snap.get("connected"):
+            # Keep gateway state synced with Worker's installed commit/version when available.
+            updates: dict[str, Any] = {}
+            w_commit = str(info.get("installed_commit") or "").strip()
+            w_ver = str(info.get("installed_version") or "").strip()
+            w_prev = str(info.get("previous_commit") or "").strip()
+            if w_commit and w_commit != str(cur_state.get("installed_commit") or ""):
+                updates["installed_commit"] = w_commit
+                updates["update_available"] = _compute_update_available(
+                    w_commit, str(cur_state.get("latest_commit") or "")
+                )
+            if w_ver and w_ver != str(cur_state.get("installed_version") or ""):
+                updates["installed_version"] = w_ver
+            if w_prev and w_prev != str(cur_state.get("previous_commit") or ""):
+                updates["previous_commit"] = w_prev
+            if updates:
+                _save_state_updates(updates)
+            with muse2api_tunnel.hub._lock:
+                if muse2api_tunnel.hub._session is not None:
+                    muse2api_tunnel.hub._session.remote_info.update(info)
+                    muse2api_tunnel.hub._session.last_seen_at = time.time()
+        _WORKER_LAST_SYNC_SIG = sig
+        return info
 
 
 def apply_worker_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1150,6 +1154,63 @@ def _on_worker_tunnel_connected(_session_id: str) -> None:
             )
     except Exception as exc:
         logger.warning("Initial muse2api worker sync skipped: %s", exc)
+
+
+def _on_worker_browser_account(_session_id: str, frame: dict[str, Any]) -> dict[str, Any]:
+    """Auto-upsert browser-sourced muse.ai cookies pushed by the MV3 extension over the tunnel."""
+    try:
+        label = str(frame.get("label") or "Browser Extension").strip()[:80]
+        cookies = frame.get("cookies")
+        cookie_expires = frame.get("cookie_expires")
+        activate = bool(frame.get("activate", True))
+        account = upsert_browser_account(
+            label,
+            cookies,
+            cookie_expires,
+            activate=activate,
+        )
+        return {"ok": True, "account": account}
+    except StudioHttpError as exc:
+        return {"ok": False, "code": exc.code, "error": exc.message}
+    except Exception as exc:
+        logger.warning("Browser extension account sync failed: %s", exc)
+        return {"ok": False, "error": str(exc)[:200]}
+
+
+def purge_local_browser_artifacts() -> dict[str, bool]:
+    """Remove leftover local muse2api Chromium profile and cloned upstream sources while keeping accounts."""
+    global _RUNTIME_ERROR, _RESTART_FAILURES
+    stop_subprocess()
+    _cleanup_orphan_chromium()
+    removed_profile = False
+    removed_source = False
+    root = _module_root()
+    for target, is_profile in (
+        (_browser_profile_dir(create=False), True),
+        (_current_dir(), False),
+        (_previous_dir(), False),
+    ):
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+            if not target.exists():
+                if is_profile:
+                    removed_profile = True
+                else:
+                    removed_source = True
+    for pattern in (".staging-*", ".swap-*"):
+        for leftover in root.glob(pattern):
+            shutil.rmtree(leftover, ignore_errors=True)
+    _RUNTIME_ERROR = ""
+    _RESTART_FAILURES = 0
+    state = _load_state()
+    updates: dict[str, Any] = {}
+    for key in ("installed_commit", "installed_version", "previous_commit"):
+        if state.get(key):
+            updates[key] = ""
+    if updates:
+        updates["update_available"] = bool(state.get("latest_commit"))
+        _save_state_updates(updates)
+    return {"removed_profile": removed_profile, "removed_source": removed_source}
 
 
 def _resolve_runtime_state(
@@ -1563,6 +1624,7 @@ def patch_config(
     """Update enabled flag and/or execution_target ('local' | 'worker') cleanly."""
     global _RUNTIME_ERROR, _RESTART_FAILURES
     updates: dict[str, Any] = {}
+    clean_target = ""
     if execution_target is not None:
         clean_target = str(execution_target or "").strip().lower()
         if clean_target not in VALID_EXECUTION_TARGETS:
@@ -1571,11 +1633,29 @@ def patch_config(
                 "Nơi chạy muse2api phải là 'local' hoặc 'worker'",
                 "INVALID_EXECUTION_TARGET",
             )
+        if (
+            clean_target == "local"
+            and os.environ.get("MUSE2API_EXECUTION_TARGET", "").strip().lower() == "worker"
+            and _DRIVER_OVERRIDE != "mock"
+            and not detect_chromium_path()
+        ):
+            raise StudioHttpError(
+                400,
+                "Máy chủ đã gỡ Chromium, chỉ hỗ trợ chạy qua Extension hoặc Worker",
+                "LOCAL_CHROMIUM_REMOVED",
+            )
         updates["execution_target"] = clean_target
     if enabled is not None:
         updates["enabled"] = bool(enabled)
     if updates:
         _save_state_updates(updates)
+
+    if (
+        clean_target == "worker"
+        and not os.environ.get("PYTEST_CURRENT_TEST")
+        and os.environ.get("STUDIO_ROLE", "").strip().lower() == "gateway"
+    ):
+        purge_local_browser_artifacts()
 
     state = _load_state()
     if not state.get("enabled", True):
@@ -1816,6 +1896,197 @@ def add_account(label: str, raw_cookies: Any, *, activate: bool | None = None) -
     fresh_state = _load_state()
     _maybe_boot_after_account_change(fresh_state)
     return _summarize_account(account_doc, state=fresh_state)
+
+
+def upsert_browser_account(
+    label: str,
+    raw_cookies: Any,
+    raw_expires: Any = None,
+    *,
+    activate: bool = True,
+) -> dict[str, Any]:
+    """Upsert muse.ai cookies pushed by the browser extension without creating duplicates."""
+    cookies, expires = _parse_cookie_input(raw_cookies)
+    if isinstance(raw_expires, dict):
+        for k, v in raw_expires.items():
+            name = str(k or "").strip()
+            if name in cookies and isinstance(v, (int, float)) and int(v) > 0:
+                expires[name] = int(v)
+    missing = [name for name in _REQUIRED_SESSION_COOKIES if not cookies.get(name)]
+    if missing:
+        raise StudioHttpError(
+            400,
+            f"Phiên muse.ai thiếu cookie bắt buộc: {', '.join(missing)}",
+            "MISSING_REQUIRED_COOKIES",
+        )
+
+    clean_label = str(label or "").strip()[:80] or "Browser Extension"
+    dev_cookie = str(cookies.get("hatch_native_auth_device") or "").strip()
+    now = _now()
+
+    with _ACCOUNTS_LOCK:
+        accounts = _read_accounts_unlocked()
+        target = next(
+            (
+                acc
+                for acc in accounts
+                if dev_cookie
+                and isinstance(acc.get("cookies"), dict)
+                and str(acc["cookies"].get("hatch_native_auth_device") or "").strip() == dev_cookie
+            ),
+            None,
+        )
+        if target is None:
+            target = next(
+                (
+                    acc
+                    for acc in accounts
+                    if isinstance(acc.get("meta"), dict)
+                    and acc["meta"].get("source") == "extension"
+                    and (str(acc.get("label") or "").strip() == clean_label)
+                ),
+                None,
+            )
+
+        if target is None:
+            if len(accounts) >= _MAX_ACCOUNTS:
+                raise StudioHttpError(
+                    400, f"Chỉ lưu tối đa {_MAX_ACCOUNTS} tài khoản muse.ai", "MAX_ACCOUNTS_REACHED"
+                )
+            target = {
+                "id": f"acc_{uuid.uuid4().hex[:10]}",
+                "label": clean_label,
+                "enabled": False,
+                "status": "active",
+                "cookies": cookies,
+                "cookie_expires": expires,
+                "created_at": now,
+                "last_used_at": 0.0,
+                "cooldown_until": 0.0,
+                "last_error": None,
+                "success_count": 0,
+                "fail_count": 0,
+                "meta": {"source": "extension", "synced_at": now},
+            }
+            accounts.append(target)
+        else:
+            meta = dict(target.get("meta")) if isinstance(target.get("meta"), dict) else {}
+            meta["source"] = "extension"
+            meta["synced_at"] = now
+            target["label"] = clean_label
+            target["cookies"] = cookies
+            target["cookie_expires"] = expires
+            target["status"] = "active"
+            target["cooldown_until"] = 0.0
+            target["last_error"] = None
+            target["meta"] = meta
+
+        has_active = any(bool(a.get("enabled")) for a in accounts)
+        if activate or not has_active:
+            _normalize_single_active(accounts, preferred_id=str(target["id"]))
+        else:
+            _normalize_single_active(accounts)
+        _write_accounts_unlocked(accounts)
+
+    if bool(target.get("enabled")):
+        _clear_quota_exhausted()
+    fresh_state = _load_state()
+    if get_execution_target(fresh_state) == "worker" and muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
+        try:
+            sync_worker_accounts_and_config(
+                state=fresh_state,
+                start_if_ready=bool(fresh_state.get("enabled", True)),
+                force=True,
+            )
+        except Exception as exc:
+            logger.debug("Extension account sync push skipped: %s", exc)
+    return _summarize_account(target, state=fresh_state)
+
+
+def build_extension_zip_bytes(gateway_url: str = "") -> bytes:
+    """Package studio/extension/muse-bridge into an in-memory unpacked extension archive."""
+    root = EXTENSION_SOURCE_DIR
+    if not (root / "manifest.json").is_file():
+        raise StudioHttpError(404, "Không tìm thấy mã nguồn Extension trên máy chủ", "EXTENSION_NOT_FOUND")
+    clean_url = str(gateway_url or "").strip().rstrip("/")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(root.rglob("*")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            rel = path.relative_to(root)
+            if any(part.startswith(".") for part in rel.parts) or rel.suffix == ".ts":
+                continue
+            if rel.as_posix() == "default_config.json":
+                continue
+            zf.write(path, f"mppmp-muse-bridge/{rel.as_posix()}")
+        zf.writestr(
+            "mppmp-muse-bridge/default_config.json",
+            json.dumps({"gateway_url": clean_url}, indent=2),
+        )
+    return buf.getvalue()
+
+
+def gateway_origin_from_request(request: Any) -> str:
+    """Resolve public origin of the incoming Studio HTTP request cleanly behind Traefik/Cloudflare."""
+    raw_proto = (
+        request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        or str(getattr(request.url, "scheme", "https") or "https").strip().lower()
+    )
+    proto = "https" if raw_proto == "https" else "http"
+    host = (
+        request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+        or request.headers.get("host", "").strip()
+        or str(getattr(request.url, "netloc", "") or "").strip()
+    )
+    return f"{proto}://{host}".rstrip("/") if host else ""
+
+
+def issue_bridge_pairing(request: Any) -> dict[str, Any]:
+    """Ensure worker target and mint a 1-click pairing bundle for MPPMP Muse Bridge."""
+    from studio.backend.routers import auth as auth_router
+
+    gateway_url = gateway_origin_from_request(request)
+    if get_execution_target() != "worker":
+        patch_config(execution_target="worker")
+
+    if auth_router.user_count() > 0:
+        user = auth_router._require_web_session_user(request)
+        raw_token = f"mppm_wrk_{secrets.token_urlsafe(30)}"
+        token_hash = security.hash_token(raw_token)
+        now = time.time()
+        tid = f"tok_{uuid.uuid4().hex[:12]}"
+        with db.connect_db(write=True) as conn:
+            conn.execute(
+                """
+                UPDATE api_tokens SET revoked_at = ?
+                WHERE user_id = ? AND kind = 'worker' AND name = 'MPPMP Muse Bridge' AND revoked_at IS NULL
+                """,
+                (now, user["id"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO api_tokens (
+                    id, user_id, name, prefix, token_hash, kind, expires_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, 'worker', NULL, ?)
+                """,
+                (tid, user["id"], "MPPMP Muse Bridge", raw_token[:16], token_hash, now),
+            )
+    else:
+        raw_token = (
+            os.environ.get("STUDIO_WORKER_TOKEN", "").strip()
+            or os.environ.get("STUDIO_SESSION_TOKEN", "").strip()
+            or "loopback"
+        )
+
+    bundle_json = json.dumps({"u": gateway_url, "t": raw_token}, separators=(",", ":")).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(bundle_json).decode("ascii").rstrip("=")
+    return {
+        "pairing_code": f"mppm_pair_{encoded}",
+        "gateway_url": gateway_url,
+        "worker_token": raw_token,
+        "status": get_module_status(),
+    }
 
 
 def select_account(account_id: str) -> dict[str, Any]:
@@ -2227,7 +2498,7 @@ def unready_reason_vi(reason: str = "") -> str:
     if code == "disabled":
         return "Module muse2api đang tắt trong Cài đặt -> Module"
     if code == "awaiting_worker":
-        return "Chưa có máy Worker kết nối cho muse2api (bật HMA và chạy start-worker.bat trên máy cá nhân)"
+        return "Chưa kết nối Extension trình duyệt hoặc Worker cho muse2api"
     if code == "missing_chromium":
         if get_execution_target() == "worker":
             return "Máy Worker chưa cài Chrome/Edge/Chromium để chạy muse2api"
@@ -2356,6 +2627,7 @@ def get_bootstrap_summary() -> dict[str, Any]:
         "quota_exhausted": snap["quota_exhausted"],
         "quota_message": snap["quota_message"],
         "chromium_available": chromium_ok,
+        "local_chromium_available": bool(detect_chromium_path()),
     }
 
 
@@ -2455,6 +2727,7 @@ def get_module_status() -> dict[str, Any]:
         "last_check_error": str(state.get("last_check_error") or ""),
         "runtime_error": runtime_error,
         "chromium_available": chromium_ok,
+        "local_chromium_available": bool(detect_chromium_path()),
         "active_account_id": snap["active_account_id"],
         "active_account_label": snap["active_account_label"],
         "standby_account_count": snap["standby_account_count"],
@@ -2802,8 +3075,24 @@ def _daemon_loop() -> None:
 def install_muse2api_module() -> None:
     """Initialize state/DB keys once and start the 24h checker + lazy supervisor daemon."""
     global _DAEMON_THREAD, _ATEXIT_REGISTERED
-    _load_state()
+    state = _load_state()
     muse2api_tunnel.hub.set_on_connected(_on_worker_tunnel_connected)
+    muse2api_tunnel.hub.set_on_browser_account(_on_worker_browser_account)
+    if (
+        not os.environ.get("PYTEST_CURRENT_TEST")
+        and os.environ.get("STUDIO_FORCE_LOCAL_MUSE2API", "").strip() != "1"
+    ):
+        env_target = os.environ.get("MUSE2API_EXECUTION_TARGET", "").strip().lower()
+        local_chrome = bool(detect_chromium_path())
+        if env_target == "worker" and not local_chrome and state.get("execution_target") != "worker":
+            _save_state_updates({"execution_target": "worker"})
+            state = _load_state()
+        if (
+            get_execution_target(state) == "worker"
+            and os.environ.get("STUDIO_ROLE", "").strip().lower() == "gateway"
+            and not local_chrome
+        ):
+            purge_local_browser_artifacts()
     if not _ATEXIT_REGISTERED:
         atexit.register(shutdown_muse2api_module)
         _ATEXIT_REGISTERED = True
@@ -2834,6 +3123,7 @@ def _reset_for_tests() -> None:
     stop_subprocess()
     muse2api_tunnel.hub.reset_for_tests()
     muse2api_tunnel.hub.set_on_connected(None)
+    muse2api_tunnel.hub.set_on_browser_account(None)
     with _LOGS_LOCK:
         _LOG_LINES.clear()
     _RUNTIME_ERROR = ""

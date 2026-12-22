@@ -309,6 +309,7 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                     or path == "/api/studio/settings/test-llm"
                     or path.rstrip("/") in {
                         "/api/studio/modules/muse2api/accounts",
+                        "/api/studio/modules/muse2api/bridge-pairing",
                         "/api/studio/modules/wavespeed/accounts",
                     }
                     or (

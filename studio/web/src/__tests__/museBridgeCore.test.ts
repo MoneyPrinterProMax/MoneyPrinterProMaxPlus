@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildMediaPrompt,
+  buildTunnelWsUrl,
+  extractEssentialMuseCookies,
+  flattenChatMessages,
+  htmlBubbleToText,
+  makeMediaFilename,
+  normalizeGatewayUrl,
+  parsePairingInput,
+  parseUsageText,
+  pickMediaUrl,
+} from "../../../extension/muse-bridge/muse_core.js";
+
+describe("MPPMP Muse Bridge core helpers", () => {
+  it("normalizes gateway URLs and parses pairing bundles cleanly", () => {
+    expect(normalizeGatewayUrl("https://mppmp.pegacorn.dev/")).toBe("https://mppmp.pegacorn.dev");
+    expect(buildTunnelWsUrl("https://mppmp.pegacorn.dev")).toBe(
+      "wss://mppmp.pegacorn.dev/api/studio/worker/muse2api-tunnel",
+    );
+
+    const payload = Buffer.from(
+      JSON.stringify({ u: "https://mppmp.pegacorn.dev", t: "mppm_wrk_test123" }),
+    )
+      .toString("base64url")
+      .replace(/=+$/, "");
+    const parsed = parsePairingInput(`mppm_pair_${payload}`);
+    expect(parsed.gatewayUrl).toBe("https://mppmp.pegacorn.dev");
+    expect(parsed.token).toBe("mppm_wrk_test123");
+    expect(parsed.error).toBeUndefined();
+  });
+
+  it("extracts required muse.ai cookies and computes earliest login expiry", () => {
+    const res = extractEssentialMuseCookies([
+      { name: "hatch_sess", value: "s1", domain: ".muse.ai", expirationDate: 2000000000 },
+      {
+        name: "hatch_native_auth_device",
+        value: "d1",
+        domain: "muse.ai",
+        expirationDate: 1990000000,
+      },
+      { name: "other", value: "x", domain: "example.com", expirationDate: 100 },
+    ]);
+    expect(res.hasRequired).toBe(true);
+    expect(res.missing).toEqual([]);
+    expect(res.count).toBe(2);
+    expect(res.earliestExpiry).toBe(1990000000);
+  });
+
+  it("flattens single-turn and multi-turn chat prompts matching upstream rules", () => {
+    const single = flattenChatMessages([{ role: "user", content: "Say OK" }]);
+    expect(single.text).toBe("Say OK");
+
+    const multi = flattenChatMessages([
+      { role: "system", content: "Be concise" },
+      { role: "user", content: [{ type: "text", text: "Hi" }] },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Describe" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,AAA" } },
+        ],
+      },
+    ]);
+    expect(multi.text).toContain("<system_instructions>\nBe concise\n</system_instructions>");
+    expect(multi.text).toContain("[User]\nDescribe");
+    expect(multi.images).toEqual(["data:image/png;base64,AAA"]);
+  });
+
+  it("builds image/video prompts, parses usage dialogs, and selects media URLs", () => {
+    expect(buildMediaPrompt("Sunset", "image", "9:16")).toBe(
+      "Generate an image (aspect ratio 9:16): Sunset",
+    );
+    expect(buildMediaPrompt("Pan", "video", "16:9", 8)).toBe(
+      "Generate a video (aspect ratio 16:9, 8 seconds long): Pan",
+    );
+
+    const usage = parseUsageText(
+      "Usage\nFree plan\nWeekly limit resets on Oct 12\n37.5% used\nAdditional tokens\n(1.5M left)\nLanguage",
+    );
+    expect(usage).toEqual({
+      plan: "Free plan",
+      weekly_used_pct: 37.5,
+      resets_at: "Oct 12",
+      extra_left: "1.5M left",
+      found: true,
+    });
+
+    expect(htmlBubbleToText("<p>Hello <strong>world</strong></p>", "fallback")).toBe(
+      "Hello **world**",
+    );
+    expect(pickMediaUrl(["https://example.com", "blob:https://muse.ai/123"], "video")).toBe(
+      "blob:https://muse.ai/123",
+    );
+    expect(makeMediaFilename("image", "image/png")).toMatch(/^img_[0-9a-f]{16}\.png$/);
+    expect(makeMediaFilename("video", "video/mp4")).toMatch(/^vid_[0-9a-f]{16}\.mp4$/);
+  });
+});

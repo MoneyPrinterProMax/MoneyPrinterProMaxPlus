@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>MPPMP Muse Bridge</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="hdr">
+    <div class="brand">
+      <img src="icons/icon-48.png" alt="" class="logo">
+      <div>
+        <h1>MPPMP Muse Bridge</h1>
+        <p class="sub">Cầu nối muse2api trên trình duyệt</p>
+      </div>
+    </div>
+  </header>
+
+  <section class="status-grid">
+    <div class="stat-row">
+      <span class="stat-label">Kết nối máy chủ</span>
+      <span id="tunnelBadge" class="badge badge-neutral">Chưa nối</span>
+    </div>
+    <div class="stat-row">
+      <span class="stat-label">Phiên muse.ai</span>
+      <span id="museBadge" class="badge badge-neutral">Đang kiểm tra</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <label for="pairingInput" class="field-label">Mã kết nối</label>
+    <input
+      id="pairingInput"
+      type="password"
+      placeholder="Dán mppm_pair_... từ Cài đặt Studio"
+      spellcheck="false"
+      autocomplete="off"
+    >
+
+    <details id="advancedBox" class="adv">
+      <summary>Địa chỉ máy chủ</summary>
+      <label for="gatewayInput" class="field-label">URL máy chủ Studio</label>
+      <input
+        id="gatewayInput"
+        type="text"
+        placeholder="https://mppmp.pegacorn.dev"
+        spellcheck="false"
+      >
+    </details>
+
+    <div class="actions">
+      <button id="connectBtn" type="button" class="btn btn-primary">Kết nối</button>
+      <button id="disconnectBtn" type="button" class="btn btn-outline hidden">Ngắt kết nối</button>
+    </div>
+
+    <div class="actions secondary-actions">
+      <button id="syncBtn" type="button" class="btn btn-secondary">Đồng bộ muse.ai</button>
+      <button id="openMuseBtn" type="button" class="btn btn-ghost">Mở muse.ai</button>
+    </div>
+  </section>
+
+  <div id="feedbackBox" class="feedback hidden"></div>
+  <pre id="logsBox" class="logs hidden"></pre>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

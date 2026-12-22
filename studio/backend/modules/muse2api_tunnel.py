@@ -52,26 +52,26 @@ def _extract_ws_bearer(websocket: WebSocket) -> str:
     return ""
 
 
-def authenticate_worker_websocket(websocket: WebSocket) -> tuple[bool, str]:
-    """Enforce Gateway worker authentication directly on WebSocket upgrades."""
+def authenticate_worker_token(provided: str) -> tuple[bool, str]:
+    """Validate a Worker token or fallback loopback mode."""
     from studio.backend.routers import auth as auth_router
 
-    provided = _extract_ws_bearer(websocket)
+    clean = str(provided or "").strip()
     expected_session = os.environ.get("STUDIO_SESSION_TOKEN", "").strip()
     worker_env_token = os.environ.get("STUDIO_WORKER_TOKEN", "").strip()
 
-    if provided and expected_session and secrets.compare_digest(
-        provided.encode("utf-8"), expected_session.encode("utf-8")
+    if clean and expected_session and secrets.compare_digest(
+        clean.encode("utf-8"), expected_session.encode("utf-8")
     ):
         return True, "session_token"
 
-    if provided and worker_env_token and secrets.compare_digest(
-        provided.encode("utf-8"), worker_env_token.encode("utf-8")
+    if clean and worker_env_token and secrets.compare_digest(
+        clean.encode("utf-8"), worker_env_token.encode("utf-8")
     ):
         return True, "worker"
 
-    if provided:
-        token_user = auth_router.authenticate_api_token(provided)
+    if clean:
+        token_user = auth_router.authenticate_api_token(clean)
         if token_user is None:
             return False, "INVALID_TOKEN"
         if str(token_user.get("token_kind") or "") != "worker":
@@ -92,6 +92,36 @@ def authenticate_worker_websocket(websocket: WebSocket) -> tuple[bool, str]:
     if require_auth:
         return False, "UNAUTHORIZED"
     return True, "loopback"
+
+
+def authenticate_worker_websocket(websocket: WebSocket) -> tuple[bool, str]:
+    """Enforce Gateway worker authentication from HTTP WebSocket headers."""
+    return authenticate_worker_token(_extract_ws_bearer(websocket))
+
+
+def _is_extension_origin(origin: str) -> bool:
+    return origin.strip().lower().startswith(
+        ("chrome-extension://", "moz-extension://", "safari-web-extension://")
+    )
+
+
+def _is_ws_origin_allowed(websocket: WebSocket) -> bool:
+    """Allow native workers (empty Origin), browser extensions, and configured Studio origins."""
+    origin = websocket.headers.get("origin", "").strip().rstrip("/")
+    if not origin or _is_extension_origin(origin):
+        return True
+    from studio.backend import server as backend_server
+
+    allowed = {o.rstrip("/") for o in backend_server._build_allowed_origins()}
+    if "*" in allowed or origin in allowed:
+        return True
+    proto = (
+        websocket.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        or websocket.url.scheme.strip().lower()
+    )
+    http_proto = "https" if proto in {"wss", "https"} else "http"
+    host = websocket.headers.get("host", "").strip() or websocket.url.netloc
+    return bool(host and origin == f"{http_proto}://{host}".rstrip("/"))
 
 
 class _TunnelSession:
@@ -129,10 +159,17 @@ class Muse2ApiWorkerTunnelHub:
         self._lock = threading.RLock()
         self._session: _TunnelSession | None = None
         self._on_connected: Callable[[str], None] | None = None
+        self._on_browser_account: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
 
     def set_on_connected(self, cb: Callable[[str], None] | None) -> None:
         with self._lock:
             self._on_connected = cb
+
+    def set_on_browser_account(
+        self, cb: Callable[[str, dict[str, Any]], dict[str, Any]] | None
+    ) -> None:
+        with self._lock:
+            self._on_browser_account = cb
 
     def get_tunnel_snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -274,13 +311,46 @@ class Muse2ApiWorkerTunnelHub:
 hub = Muse2ApiWorkerTunnelHub()
 
 
+async def _run_browser_account_sync(
+    cb: Callable[[str, dict[str, Any]], dict[str, Any]] | None,
+    session: _TunnelSession,
+    frame: dict[str, Any],
+) -> None:
+    req_id = str(frame.get("req_id") or "")
+    if cb is None:
+        resp_payload: dict[str, Any] = {"ok": False, "error": "Sync handler unavailable"}
+    else:
+        try:
+            resp_payload = await asyncio.to_thread(cb, session.session_id, frame)
+        except Exception as exc:
+            resp_payload = {"ok": False, "error": str(getattr(exc, "message", exc))[:200]}
+    try:
+        await session.send_frame({"type": "browser_account_synced", "req_id": req_id, **resp_payload})
+    except Exception:
+        pass
+
+
 async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
-    """Authenticate Worker WebSocket connection and relay muse2api RPC frames."""
-    ok, auth_reason = authenticate_worker_websocket(websocket)
-    if not ok:
-        close_code = 4401 if auth_reason in {"UNAUTHORIZED", "INVALID_TOKEN"} else 4403
-        await websocket.close(code=close_code, reason=auth_reason)
+    """Authenticate Worker WebSocket connection (headers or first hello frame) and relay RPC frames."""
+    if not _is_ws_origin_allowed(websocket):
+        await websocket.close(code=4403, reason="FORBIDDEN_ORIGIN")
         return
+
+    header_tok = _extract_ws_bearer(websocket)
+    needs_hello_auth = False
+    if header_tok:
+        ok, auth_reason = authenticate_worker_token(header_tok)
+        if not ok:
+            close_code = 4401 if auth_reason in {"UNAUTHORIZED", "INVALID_TOKEN"} else 4403
+            await websocket.close(code=close_code, reason=auth_reason)
+            return
+    else:
+        ok_anon, reason_anon = authenticate_worker_token("")
+        if not ok_anon:
+            if not _is_extension_origin(websocket.headers.get("origin", "")):
+                await websocket.close(code=4401, reason=reason_anon)
+                return
+            needs_hello_auth = True
 
     await websocket.accept()
     session_id = uuid.uuid4().hex[:12]
@@ -295,6 +365,14 @@ async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
     if not isinstance(hello, dict) or hello.get("type") != "hello":
         await websocket.close(code=4400, reason="INVALID_HELLO")
         return
+
+    if needs_hello_auth:
+        hello_tok = str(hello.get("token") or "").strip()
+        ok, auth_reason = authenticate_worker_token(hello_tok)
+        if not ok:
+            close_code = 4401 if auth_reason in {"UNAUTHORIZED", "INVALID_TOKEN"} else 4403
+            await websocket.close(code=close_code, reason=auth_reason)
+            return
 
     worker_id = str(hello.get("worker_id") or f"wrk_{session_id}").strip()[:64]
     hostname = str(hello.get("hostname") or "windows-worker").strip()[:128]
@@ -320,9 +398,11 @@ async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
             pass
 
     logger.info("Connected muse2api worker tunnel worker_id=%s hostname=%s", worker_id, hostname)
+    await session.send_frame({"type": "hello_ack", "session_id": session_id, "ts": time.time()})
 
     with hub._lock:
         on_connected = hub._on_connected
+        on_browser_account = hub._on_browser_account
     if on_connected is not None:
         threading.Thread(
             target=on_connected,
@@ -331,6 +411,7 @@ async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
             daemon=True,
         ).start()
 
+    bg_tasks: set[asyncio.Task[Any]] = set()
     try:
         while True:
             frame = await websocket.receive_json()
@@ -341,6 +422,13 @@ async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
                 hub.resolve_response(session_id, frame)
             elif ftype == "status_report":
                 hub.update_remote_info(session_id, frame.get("info"))
+            elif ftype == "sync_browser_account":
+                # Run off-loop so initial /__worker__/sync can exchange RPC frames on this WS.
+                task = asyncio.create_task(
+                    _run_browser_account_sync(on_browser_account, session, frame)
+                )
+                bg_tasks.add(task)
+                task.add_done_callback(bg_tasks.discard)
             elif ftype == "ping":
                 hub.update_remote_info(session_id, frame.get("info"))
                 await session.send_frame({"type": "pong", "ts": time.time()})
@@ -349,5 +437,7 @@ async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
     except Exception as exc:
         logger.debug("Worker tunnel %s closed with error: %s", worker_id, exc)
     finally:
+        for task in list(bg_tasks):
+            task.cancel()
         hub.unregister_session(session_id)
         logger.info("Disconnected muse2api worker tunnel worker_id=%s", worker_id)

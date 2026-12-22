@@ -168,12 +168,13 @@ Mô hình tách 2 node: **VPS Gateway** (`STUDIO_ROLE=gateway`) chạy 24/7 ph�
    docker exec <gateway-container> uv run --python 3.12 python -m studio.backend.auth_cli reset-2fa admin
    docker exec pegacorn-mfa pnpm subject:reset mppmp <user_id> --clear-passkeys
    ```
-5. **Kết nối Windows Worker (`STUDIO_ROLE=worker`, RX 6600 / Whisper):**
-   Tạo token loại `Worker Windows` (`mppm_wrk_...`) trong `Cài đặt -> Bảo mật & 2FA`, sau đó chạy trên máy Windows:
-   ```powershell
-   $env:STUDIO_GATEWAY_URL = "https://mppmp.pegacorn.dev"
-   $env:STUDIO_WORKER_TOKEN = "mppm_wrk_..."
-   uv run --python 3.12 python studio/backend/worker_agent.py
-   ```
-   Hoặc cấu hình `STUDIO_GATEWAY_URL` và `STUDIO_WORKER_TOKEN` trong `studio\.env` rồi chạy 1-click `.\start-worker.bat`. Khi chạy cùng VPN (HMA Split-Tunneling cho `python.exe` + Chrome/Edge phụ hoặc VPN toàn máy), Worker tự mở tunnel `/api/studio/worker/muse2api-tunnel` để điều phối `muse2api` + Chromium qua IP máy Windows thay vì chạy trên VPS.
+5. **Kết nối Extension trình duyệt (`MPPMP Muse Bridge`) & Windows Worker (`STUDIO_ROLE=worker`, RX 6600 / Whisper):**
+   - Để chạy `muse2api` qua trình duyệt cá nhân (đang bật HMA VPN và đăng nhập `https://muse.ai`, VPS đã gỡ Chromium): mở `Cài đặt -> Module -> muse2api` -> tải **Extension (.zip)**, nạp unpacked trong Edge/Chrome (`Developer mode -> Load unpacked`), rồi dán **Mã kết nối** 1-click vào popup Extension.
+   - Khi cần kéo job FFmpeg RX 6600 / Whisper từ xa, tạo token loại `Worker Windows` (`mppm_wrk_...`) trong `Cài đặt -> Bảo mật & 2FA`, sau đó chạy trên máy Windows:
+     ```powershell
+     $env:STUDIO_GATEWAY_URL = "https://mppmp.pegacorn.dev"
+     $env:STUDIO_WORKER_TOKEN = "mppm_wrk_..."
+     uv run --python 3.12 python studio/backend/worker_agent.py
+     ```
+     Hoặc cấu hình `STUDIO_GATEWAY_URL` và `STUDIO_WORKER_TOKEN` trong `studio\.env` rồi chạy 1-click `.\start-worker.bat`.
 

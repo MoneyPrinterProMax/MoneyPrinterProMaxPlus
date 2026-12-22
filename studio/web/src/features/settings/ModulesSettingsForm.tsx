@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Download,
   ExternalLink,
   FlaskConical,
   KeyRound,
@@ -23,8 +24,10 @@ import {
   addMuse2ApiAccount,
   addWaveSpeedAccount,
   checkMuse2ApiUpdate,
+  createMuse2ApiBridgePairing,
   deleteMuse2ApiAccount,
   deleteWaveSpeedAccount,
+  downloadMuse2ApiExtensionZip,
   fetchMuse2ApiStatus,
   fetchWaveSpeedStatus,
   type Muse2ApiExecutionTarget,
@@ -129,6 +132,9 @@ export function ModulesSettingsForm({
   const [activateOverride, setActivateOverride] = useState<boolean | null>(null);
   const [toggling, setToggling] = useState(false);
   const [savingTarget, setSavingTarget] = useState(false);
+  const [downloadingExtension, setDownloadingExtension] = useState(false);
+  const [pairingBridge, setPairingBridge] = useState(false);
+  const [copiedPairingCode, setCopiedPairingCode] = useState(false);
   const [checking, setChecking] = useState(false);
   const [copiedUpdatePrompt, setCopiedUpdatePrompt] = useState(false);
   const [addingAccount, setAddingAccount] = useState(false);
@@ -324,12 +330,43 @@ export function ModulesSettingsForm({
       await museQuery.refetch();
       onSaved?.();
       toast.success(
-        nextTarget === "worker" ? "Đã chuyển muse2api sang máy Worker" : "Đã chuyển về máy chủ",
+        nextTarget === "worker"
+          ? "Đã chuyển muse2api sang Extension / Worker"
+          : "Đã chuyển về máy chủ",
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể đổi nơi chạy module");
     } finally {
       setSavingTarget(false);
+    }
+  }
+
+  async function handleDownloadExtensionZip() {
+    setDownloadingExtension(true);
+    try {
+      await downloadMuse2ApiExtensionZip();
+      toast.success("Đã tải mppmp-muse-bridge.zip");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tải Extension");
+    } finally {
+      setDownloadingExtension(false);
+    }
+  }
+
+  async function handleCopyBridgePairing() {
+    setPairingBridge(true);
+    try {
+      const res = await createMuse2ApiBridgePairing();
+      await navigator.clipboard.writeText(res.pairing_code);
+      setCopiedPairingCode(true);
+      window.setTimeout(() => setCopiedPairingCode(false), 1_500);
+      await museQuery.refetch();
+      onSaved?.();
+      toast.success("Đã tạo và chép mã kết nối Extension");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tạo mã kết nối");
+    } finally {
+      setPairingBridge(false);
     }
   }
 
@@ -476,6 +513,13 @@ export function ModulesSettingsForm({
   const wsActivePresetHint =
     selectedI2vPreset?.price_hint ??
     (wsDraft.i2v_model.includes("i2v-5b") ? "$0.05 / clip 5s" : "Tính phí theo giây chạy thực tế");
+
+  const isExtensionWorker =
+    (museStatus?.worker_id || "").startsWith("ext_") ||
+    (museStatus?.installed_version || "").endsWith("-ext");
+  const showLocalOption =
+    museStatus?.local_chromium_available !== false ||
+    (museStatus?.execution_target ?? "local") === "local";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -999,25 +1043,70 @@ export function ModulesSettingsForm({
                       onChange={(e) =>
                         void handleMuseTargetChange(e.target.value as Muse2ApiExecutionTarget)
                       }
-                      className={`${SELECT_CLS} max-w-[200px]`}
+                      className={`${SELECT_CLS} max-w-[220px]`}
                     >
-                      <option value="local">Máy chủ hiện tại</option>
-                      <option value="worker">Máy Worker cá nhân</option>
+                      {showLocalOption && (
+                        <option
+                          value="local"
+                          disabled={museStatus?.local_chromium_available === false}
+                        >
+                          Máy chủ hiện tại
+                        </option>
+                      )}
+                      <option value="worker">Extension / Worker</option>
                     </select>
                   </div>
                   {(museStatus?.execution_target ?? "local") === "worker" && (
-                    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                      <span className="text-muted-foreground">Kết nối Worker</span>
-                      <AppBadge
-                        size="sm"
-                        variant={museStatus?.worker_connected ? "success" : "warning"}
-                        label={
-                          museStatus?.worker_connected
-                            ? `Đã nối · ${museStatus.worker_hostname || museStatus.worker_id || "Worker"}`
-                            : "Chưa kết nối"
-                        }
-                      />
-                    </div>
+                    <>
+                      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <span className="text-muted-foreground">Kết nối Worker</span>
+                        <AppBadge
+                          size="sm"
+                          variant={museStatus?.worker_connected ? "success" : "warning"}
+                          label={
+                            museStatus?.worker_connected
+                              ? `Đã nối · ${museStatus.worker_hostname || museStatus.worker_id || "Extension"}`
+                              : "Chưa kết nối"
+                          }
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                        <div className="min-w-0 flex-1">
+                          <span className="block font-medium text-foreground">
+                            Cầu nối trình duyệt
+                          </span>
+                          <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                            Tải zip, nạp unpacked vào Edge hoặc Chrome rồi dán mã kết nối
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <AppButton
+                            size="sm"
+                            variant="outline"
+                            loading={downloadingExtension}
+                            iconLeft={<Download className="size-3.5" />}
+                            onClick={() => void handleDownloadExtensionZip()}
+                          >
+                            Tải Extension (.zip)
+                          </AppButton>
+                          <AppButton
+                            size="sm"
+                            variant="primary"
+                            loading={pairingBridge}
+                            iconLeft={
+                              copiedPairingCode ? (
+                                <Check className="size-3.5" />
+                              ) : (
+                                <Copy className="size-3.5" />
+                              )
+                            }
+                            onClick={() => void handleCopyBridgePairing()}
+                          >
+                            {copiedPairingCode ? "Đã chép mã" : "Chép mã kết nối"}
+                          </AppButton>
+                        </div>
+                      </div>
+                    </>
                   )}
                   <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                     <span className="text-muted-foreground">Phiên bản nguồn</span>
@@ -1036,20 +1125,42 @@ export function ModulesSettingsForm({
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                    <span className="text-muted-foreground">Trình duyệt Chromium</span>
+                    <span className="text-muted-foreground">
+                      {(museStatus?.execution_target ?? "local") === "worker"
+                        ? "Trình duyệt xử lý"
+                        : "Trình duyệt Chromium"}
+                    </span>
                     <AppBadge
                       size="sm"
-                      variant={museStatus?.chromium_available ? "success" : "warning"}
-                      label={museStatus?.chromium_available ? "Sẵn sàng" : "Chưa cài"}
+                      variant={
+                        (museStatus?.execution_target ?? "local") === "worker" &&
+                        !museStatus?.worker_connected
+                          ? "neutral"
+                          : museStatus?.chromium_available
+                            ? "success"
+                            : "warning"
+                      }
+                      label={
+                        (museStatus?.execution_target ?? "local") === "worker" &&
+                        !museStatus?.worker_connected
+                          ? "Chờ Extension"
+                          : isExtensionWorker && museStatus?.chromium_available
+                            ? "Extension sẵn sàng"
+                            : museStatus?.chromium_available
+                              ? "Sẵn sàng"
+                              : "Chưa cài"
+                      }
                     />
                   </div>
-                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                    <span className="text-muted-foreground">Cổng nội bộ</span>
-                    <span className="font-mono text-muted-foreground tabular-nums">
-                      {(museStatus?.execution_target ?? "local") === "worker" ? "Worker · " : ""}
-                      127.0.0.1:{museStatus?.port ?? 23264} · CDP {museStatus?.cdp_port ?? 23265}
-                    </span>
-                  </div>
+                  {!isExtensionWorker && (
+                    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                      <span className="text-muted-foreground">Cổng nội bộ</span>
+                      <span className="font-mono text-muted-foreground tabular-nums">
+                        {(museStatus?.execution_target ?? "local") === "worker" ? "Worker · " : ""}
+                        127.0.0.1:{museStatus?.port ?? 23264} · CDP {museStatus?.cdp_port ?? 23265}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </AppCard>
 

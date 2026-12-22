@@ -616,7 +616,7 @@ def test_single_active_account_switch_and_explicit_quota_alerts(
     assert env["MUSE2API_ACCOUNT_MAX_CONCURRENCY"] == "1"
     assert env["MUSE2API_BROWSER_SITE_ISOLATION"] == "false"
     dockerfile = (Path(__file__).resolve().parents[2] / "deploy" / "Dockerfile.gateway").read_text("utf-8")
-    assert "ARG INSTALL_CHROMIUM=0" in dockerfile
+    assert "chromium" not in dockerfile.lower()
     assert "MUSE2API_EXECUTION_TARGET=worker" in dockerfile
 
     push_calls: list[tuple[str, str, str]] = []
@@ -1338,4 +1338,160 @@ def test_worker_tunnel_offload_end_to_end(
             assert muse2api_manager.is_subprocess_running() is False
         finally:
             stop_responder.set()
+
+
+def test_extension_hello_auth_auto_sync_pairing_zip_and_chromium_removal(
+    module_env: tuple[TestClient, Path],
+):
+    import io
+    import zipfile
+    from starlette.websockets import WebSocketDisconnect
+
+    client, tmp_path = module_env
+
+    # 1. Verify VPS Dockerfile has no Chromium dependency and bundles studio/extension.
+    dockerfile_text = (
+        Path(__file__).resolve().parents[2] / "deploy" / "Dockerfile.gateway"
+    ).read_text(encoding="utf-8")
+    assert "chromium" not in dockerfile_text.lower()
+    assert "COPY studio/extension ./studio/extension" in dockerfile_text
+
+    # 2. Extension ZIP packaging omits TypeScript declarations and pre-fills Gateway URL.
+    zip_resp = client.get("/api/studio/modules/muse2api/extension.zip")
+    assert zip_resp.status_code == 200
+    assert "application/zip" in zip_resp.headers["content-type"]
+    with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as zf:
+        names = set(zf.namelist())
+        assert "mppmp-muse-bridge/manifest.json" in names
+        assert "mppmp-muse-bridge/service_worker.js" in names
+        assert "mppmp-muse-bridge/offscreen.js" in names
+        assert not any(n.endswith(".d.ts") for n in names)
+        default_cfg = json.loads(zf.read("mppmp-muse-bridge/default_config.json").decode("utf-8"))
+        assert default_cfg["gateway_url"].startswith("http")
+
+    # 3. 1-click pairing mints a worker token bundle and is blocked for MCP tokens.
+    mcp_tok = client.post("/api/studio/auth/tokens", json={"name": "Agent", "kind": "mcp"}).json()["raw_token"]
+    client.post("/api/studio/auth/logout")
+    mcp_pair_res = client.post(
+        "/api/studio/modules/muse2api/bridge-pairing",
+        headers={"Authorization": f"Bearer {mcp_tok}"},
+    )
+    assert mcp_pair_res.status_code == 403
+
+    login = client.post(
+        "/api/studio/auth/login",
+        json={"username": _ADMIN_USER, "password": _ADMIN_PASS},
+    )
+    assert login.status_code == 200
+    pair_res = client.post("/api/studio/modules/muse2api/bridge-pairing")
+    assert pair_res.status_code == 200
+    pair_data = pair_res.json()
+    assert pair_data["pairing_code"].startswith("mppm_pair_")
+    assert pair_data["status"]["execution_target"] == "worker"
+    b64_part = pair_data["pairing_code"].removeprefix("mppm_pair_")
+    b64_part += "=" * (-len(b64_part) % 4)
+    decoded_bundle = json.loads(base64.urlsafe_b64decode(b64_part).decode("utf-8"))
+    assert decoded_bundle["t"] == pair_data["worker_token"]
+
+    # 4. WebSocket security checks for browser extension origins & first-frame hello auth.
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(
+            "/api/studio/worker/muse2api-tunnel",
+            headers={"Origin": "https://evil.example"},
+        ):
+            pass
+
+    with client.websocket_connect(
+        "/api/studio/worker/muse2api-tunnel",
+        headers={"Origin": "chrome-extension://abcdefghijklmnop"},
+    ) as ws_bad:
+        ws_bad.send_json({"type": "hello", "token": mcp_tok, "worker_id": "ext_bad"})
+        with pytest.raises(WebSocketDisconnect):
+            ws_bad.receive_json()
+
+    # 5. Valid extension connection receives hello_ack and upserts muse.ai account without duplicates.
+    with client.websocket_connect(
+        "/api/studio/worker/muse2api-tunnel",
+        headers={"Origin": "chrome-extension://abcdefghijklmnop"},
+    ) as ws_ext:
+        ws_ext.send_json(
+            {
+                "type": "hello",
+                "token": decoded_bundle["t"],
+                "worker_id": "ext_abc123",
+                "hostname": "Chrome Extension",
+                "info": {
+                    "source_installed": True,
+                    "installed_version": "1.0.0-ext",
+                    "chromium_available": True,
+                    "running": False,
+                },
+            }
+        )
+        ack = ws_ext.receive_json()
+        assert ack["type"] == "hello_ack"
+
+        # Respond to initial /__worker__/sync triggered on connect before testing sync_browser_account.
+        first_frame = ws_ext.receive_json()
+        if first_frame.get("type") == "http_request":
+            ws_ext.send_json(
+                {
+                    "type": "http_response",
+                    "req_id": first_frame["req_id"],
+                    "status": 200,
+                    "headers": {"content-type": "application/json"},
+                    "body_b64": base64.b64encode(b'{"ok":true,"info":{"running":false}}').decode(),
+                }
+            )
+
+        for sess_tok in ("sess-1", "sess-2"):
+            ws_ext.send_json(
+                {
+                    "type": "sync_browser_account",
+                    "req_id": f"sync-{sess_tok}",
+                    "label": "Chrome Extension",
+                    "cookies": {
+                        "hatch_sess": sess_tok,
+                        "hatch_native_auth_device": "dev-fixed-1",
+                    },
+                    "cookie_expires": {"hatch_sess": 1999999999},
+                }
+            )
+            synced = None
+            for _ in range(4):
+                msg = ws_ext.receive_json()
+                if msg.get("type") == "http_request":
+                    ws_ext.send_json(
+                        {
+                            "type": "http_response",
+                            "req_id": msg["req_id"],
+                            "status": 200,
+                            "headers": {"content-type": "application/json"},
+                            "body_b64": base64.b64encode(
+                                b'{"ok":true,"info":{"running":true,"chromium_available":true}}'
+                            ).decode(),
+                        }
+                    )
+                elif msg.get("type") == "browser_account_synced":
+                    synced = msg
+                    break
+            assert synced is not None and synced["ok"] is True
+
+    accounts_after = client.get("/api/studio/modules/muse2api/status").json()["accounts"]
+    assert len(accounts_after) == 1
+    assert accounts_after[0]["label"] == "Chrome Extension"
+    assert accounts_after[0]["is_active"] is True
+
+    # 6. purge_local_browser_artifacts deletes Chromium profile + cloned sources while preserving accounts.json.
+    prof = muse2api_manager._browser_profile_dir(create=True)
+    (prof / "lockfile").write_text("x", encoding="utf-8")
+    cur_src = muse2api_manager._current_dir()
+    (cur_src / "src" / "muse2api").mkdir(parents=True, exist_ok=True)
+    purged = muse2api_manager.purge_local_browser_artifacts()
+    assert purged["removed_profile"] is True
+    assert purged["removed_source"] is True
+    assert not prof.exists()
+    assert not cur_src.exists()
+    assert muse2api_manager._accounts_file().is_file()
+
 

@@ -454,6 +454,53 @@ describe("ModulesSettingsForm", () => {
     expect(await screen.findByText("Tài khoản muse.ai")).toBeInTheDocument();
   });
 
+  it("renders browser extension download and pairing controls in worker mode", async () => {
+    vi.spyOn(api, "fetchWaveSpeedStatus").mockResolvedValue(SAMPLE_WS_STATUS);
+    vi.spyOn(api, "fetchMuse2ApiStatus").mockResolvedValue({
+      ...BASE_STATUS,
+      execution_target: "worker",
+      local_chromium_available: false,
+      worker_connected: true,
+      worker_id: "ext_abc123",
+      worker_hostname: "Chrome/Edge Extension",
+      installed_version: "1.0.0-ext",
+      update_available: false,
+      quota_exhausted: false,
+      running: true,
+      ready: true,
+      state: "running",
+    });
+    const downloadSpy = vi.spyOn(api, "downloadMuse2ApiExtensionZip").mockResolvedValue();
+    const pairSpy = vi.spyOn(api, "createMuse2ApiBridgePairing").mockResolvedValue({
+      pairing_code: "mppm_pair_test123",
+      gateway_url: "https://mppmp.pegacorn.dev",
+      worker_token: "mppm_wrk_test",
+      status: { ...BASE_STATUS, execution_target: "worker" },
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ModulesSettingsForm serverKey="local" defaultModule="muse2api" onSaved={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    const downloadBtn = await screen.findByRole("button", { name: "Tải Extension (.zip)" });
+    fireEvent.click(downloadBtn);
+    await waitFor(() => expect(downloadSpy).toHaveBeenCalledTimes(1));
+
+    const copyBtn = screen.getByRole("button", { name: "Chép mã kết nối" });
+    fireEvent.click(copyBtn);
+    await waitFor(() => expect(pairSpy).toHaveBeenCalledTimes(1));
+    expect(writeText).toHaveBeenCalledWith("mppm_pair_test123");
+    expect(screen.queryByText(/CDP 23265/)).not.toBeInTheDocument();
+  });
+
   it("removes WaveSpeed key field from TtsProviderForm and renders quick model switcher in FlowSettingsSidebar", async () => {
     render(
       <TtsProviderForm

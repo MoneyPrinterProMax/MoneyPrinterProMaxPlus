@@ -2657,6 +2657,7 @@ export interface Muse2ApiBootstrapSummary {
   last_checked_at: number;
   account_count: number;
   chromium_available: boolean;
+  local_chromium_available?: boolean;
   active_account_id?: string;
   active_account_label?: string;
   standby_account_count?: number;
@@ -2731,6 +2732,7 @@ export interface Muse2ApiStatusResponse {
   last_check_error: string;
   runtime_error: string;
   chromium_available: boolean;
+  local_chromium_available?: boolean;
   active_account_id: string;
   active_account_label: string;
   standby_account_count: number;
@@ -2793,6 +2795,43 @@ export const deleteMuse2ApiAccount = (accountId: string) =>
     `/api/studio/modules/muse2api/accounts/${encodeURIComponent(accountId)}`,
     { method: "DELETE" },
   );
+
+export interface Muse2ApiBridgePairingResponse {
+  pairing_code: string;
+  gateway_url: string;
+  worker_token: string;
+  status: Muse2ApiStatusResponse;
+}
+
+export const createMuse2ApiBridgePairing = () =>
+  apiRequest<Muse2ApiBridgePairingResponse>("/api/studio/modules/muse2api/bridge-pairing", {
+    method: "POST",
+  });
+
+export async function downloadMuse2ApiExtensionZip(): Promise<void> {
+  const backend = await getBackendInfo();
+  if (backend.isRemote && !backend.baseUrl) {
+    throw new ApiError(0, "Chưa cấu hình máy chủ backend", "BACKEND_UNCONFIGURED");
+  }
+  const base = backend.baseUrl ? backend.baseUrl.replace(/\/+$/, "") : "";
+  const response = await fetch(`${base}/api/studio/modules/muse2api/extension.zip`, {
+    credentials: "include",
+    cache: "no-store",
+    headers: buildHeaders(backend.token, false),
+  });
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "mppmp-muse-bridge.zip";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
 
 // --- Extension Modules (WaveSpeed AI) ---
 

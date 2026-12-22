@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 
 from studio.backend.modules import muse2api_manager, wavespeed_manager
@@ -69,6 +69,30 @@ def patch_muse2api_config(body: Muse2ApiConfigPatchRequest) -> dict[str, Any]:
     )
     clear_catalog_cache()
     return status
+
+
+@router.get("/modules/muse2api/extension.zip")
+def download_muse2api_extension(request: Request) -> Response:
+    """Package and download MPPMP Muse Bridge MV3 extension with pre-filled Gateway URL."""
+    gateway_url = muse2api_manager.gateway_origin_from_request(request)
+    zip_bytes = muse2api_manager.build_extension_zip_bytes(gateway_url)
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="mppmp-muse-bridge.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/modules/muse2api/bridge-pairing")
+def create_muse2api_bridge_pairing(request: Request) -> dict[str, Any]:
+    """Enable worker mode and mint a 1-click pairing bundle for MPPMP Muse Bridge (human session only)."""
+    auth_router.require_human_approval_session(request)
+    res = muse2api_manager.issue_bridge_pairing(request)
+    clear_catalog_cache()
+    return res
 
 
 @router.post("/modules/muse2api/check-update")

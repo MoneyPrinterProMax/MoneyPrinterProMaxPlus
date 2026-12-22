@@ -1,0 +1,342 @@
+/**
+ * Pure core helpers shared by the MPPMP Muse Bridge MV3 extension and unit tests.
+ */
+
+export const ESSENTIAL_MUSE_COOKIES = ["hatch_sess", "hatch_native_auth_device"];
+export const LOGIN_HINTS = ["log in", "sign in", "create an account", "use another account"];
+export const QUOTA_HINTS = ["out of credits", "usage limit", "limit reached", "token limit"];
+export const STALL_HINTS = ["Still sending", "Connecting..."];
+
+const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v)(?:$|[?#])/i;
+const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif|avif)(?:$|[?#])/i;
+const MEDIA_HOST_TOKENS = [
+  "videodelivery.net",
+  "cloudflarestream.com",
+  "cloudflarestorage.com",
+  "amazonaws.com",
+  "storage.googleapis.com",
+  "blob.core.windows.net",
+  "musecdn",
+  "cdn.muse",
+  "muse-cdn",
+];
+const MEDIA_PATH_TOKENS = ["/media/", "/download", "/dl/", "/video", "/attachment", "/files/"];
+
+export function normalizeGatewayUrl(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  s = s.replace(/^wss:\/\//i, "https://").replace(/^ws:\/\//i, "http://");
+  if (!/^https?:\/\//i.test(s)) {
+    const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(s);
+    s = (isLocal ? "http://" : "https://") + s;
+  }
+  try {
+    const parsed = new URL(s);
+    return parsed.origin.replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+export function buildTunnelWsUrl(gatewayUrl) {
+  const base = normalizeGatewayUrl(gatewayUrl);
+  if (!base) return "";
+  const wsBase = base.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://");
+  return `${wsBase}/api/studio/worker/muse2api-tunnel`;
+}
+
+function decodeBase64UrlUtf8(raw) {
+  let b64 = String(raw || "")
+    .trim()
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  while (b64.length % 4) b64 += "=";
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+export function parsePairingInput(rawInput, fallbackGatewayUrl = "") {
+  const clean = String(rawInput || "").trim();
+  const fallback = normalizeGatewayUrl(fallbackGatewayUrl);
+  if (!clean) {
+    return { gatewayUrl: fallback, token: "", isBundle: false };
+  }
+  if (clean.startsWith("mppm_pair_")) {
+    try {
+      const jsonText = decodeBase64UrlUtf8(clean.slice("mppm_pair_".length));
+      const obj = JSON.parse(jsonText);
+      const u = normalizeGatewayUrl(obj.u || obj.gateway_url || obj.gatewayUrl || fallback);
+      const t = String(obj.t || obj.worker_token || obj.token || "").trim();
+      if (!t) throw new Error("Missing token in pairing bundle");
+      return { gatewayUrl: u || fallback, token: t, isBundle: true };
+    } catch {
+      return { gatewayUrl: "", token: "", isBundle: true, error: "Mã kết nối không hợp lệ" };
+    }
+  }
+  if (clean.startsWith("{")) {
+    try {
+      const obj = JSON.parse(clean);
+      const u = normalizeGatewayUrl(obj.u || obj.gateway_url || obj.gatewayUrl || fallback);
+      const t = String(obj.t || obj.worker_token || obj.token || "").trim();
+      return { gatewayUrl: u || fallback, token: t, isBundle: true };
+    } catch {
+      return { gatewayUrl: "", token: "", isBundle: true, error: "JSON mã kết nối không hợp lệ" };
+    }
+  }
+  return { gatewayUrl: fallback, token: clean, isBundle: false };
+}
+
+export function extractEssentialMuseCookies(cookieList) {
+  const cookies = {};
+  const expires = {};
+  for (const item of Array.isArray(cookieList) ? cookieList : []) {
+    if (!item || !item.name || !item.value) continue;
+    const dom = String(item.domain || "").replace(/^\./, "").toLowerCase();
+    if (dom && dom !== "muse.ai" && !dom.endsWith(".muse.ai")) continue;
+    cookies[String(item.name)] = String(item.value);
+    const exp = Number(item.expirationDate || 0);
+    if (Number.isFinite(exp) && exp > 0) {
+      expires[String(item.name)] = Math.floor(exp);
+    }
+  }
+  const missing = ESSENTIAL_MUSE_COOKIES.filter((name) => !cookies[name]);
+  const loginExps = ESSENTIAL_MUSE_COOKIES.map((k) => expires[k]).filter((v) => v > 0);
+  const earliestExpiry = loginExps.length
+    ? Math.min(...loginExps)
+    : expires.hatch_vml || null;
+  return {
+    cookies,
+    expires,
+    count: Object.keys(cookies).length,
+    hasRequired: missing.length === 0,
+    missing,
+    earliestExpiry,
+  };
+}
+
+export function flattenChatMessages(messages) {
+  const images = [];
+  const turns = [];
+  for (const msg of Array.isArray(messages) ? messages : []) {
+    if (!msg || typeof msg !== "object") continue;
+    const role = String(msg.role || "user");
+    const content = msg.content;
+    let text = "";
+    if (typeof content === "string") {
+      text = content.trim();
+    } else if (Array.isArray(content)) {
+      const textParts = [];
+      for (const part of content) {
+        if (!part) continue;
+        if (typeof part === "string") {
+          textParts.push(part);
+          continue;
+        }
+        if (typeof part !== "object") continue;
+        const ptype = String(part.type || "");
+        if (ptype === "image_url" || ptype === "input_image") {
+          const ref = typeof part.image_url === "object" ? part.image_url?.url : part.image_url;
+          if (ref) images.push(String(ref));
+        } else if (ptype === "text" || ptype === "input_text" || ptype === "output_text") {
+          if (part.text) textParts.push(String(part.text));
+        }
+      }
+      text = textParts.filter(Boolean).join("\n").trim();
+    }
+    if (text) turns.push([role, text]);
+  }
+  if (!turns.length) return { text: "", images };
+
+  const system = turns.filter(([r]) => r === "system" || r === "developer").map(([, t]) => t);
+  const rest = turns.filter(([r]) => r !== "system" && r !== "developer");
+  const instructions = system.length
+    ? `<system_instructions>\n${system.join("\n\n")}\n</system_instructions>`
+    : "";
+  if (!rest.length) return { text: instructions, images };
+
+  let body = "";
+  if (rest.length === 1 && rest[0][0] === "user") {
+    body = rest[0][1];
+  } else {
+    const roleNames = {
+      system: "System",
+      developer: "System",
+      user: "User",
+      assistant: "Assistant",
+      tool: "Tool Result",
+    };
+    const blocks = rest.map(
+      ([r, t]) => `[${roleNames[r] || r.charAt(0).toUpperCase() + r.slice(1)}]\n${t}`,
+    );
+    blocks.push(
+      "[Instruction]\nContinue the conversation above and reply as the Assistant to the last User message. Output only the reply.",
+    );
+    body = blocks.join("\n\n");
+  }
+  return {
+    text: instructions ? `${instructions}\n\n${body}` : body,
+    images,
+  };
+}
+
+export function buildMediaPrompt(prompt, kind, size = "", duration = null) {
+  const hints = [];
+  if (size) hints.push(`aspect ratio ${size}`);
+  if (duration && Number(duration) > 0) hints.push(`${Number(duration)} seconds long`);
+  const verb = kind === "image" ? "Generate an image" : "Generate a video";
+  const suffix = hints.length ? ` (${hints.join(", ")})` : "";
+  return `${verb}${suffix}: ${String(prompt || "").trim()}`;
+}
+
+export function htmlBubbleToText(html, fallbackText = "") {
+  const raw = String(html || "").trim();
+  if (!raw) return String(fallbackText || "").trim();
+  let s = raw
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<pre[^>]*>\s*<code[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_m, code) => {
+      return `\n\`\`\`\n${decodeEntities(code.replace(/<[^>]+>/g, ""))}\n\`\`\`\n`;
+    })
+    .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_m, code) => `\`${decodeEntities(code.replace(/<[^>]+>/g, ""))}\``)
+    .replace(/<strong[^>]*>([\s\S]*?)<\/strong>/gi, "**$1**")
+    .replace(/<b[^>]*>([\s\S]*?)<\/b>/gi, "**$1**")
+    .replace(/<em[^>]*>([\s\S]*?)<\/em>/gi, "*$1*")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<li[^>]*>/gi, "\n- ")
+    .replace(/<\/(p|div|li|h[1-6]|tr|blockquote)>/gi, "\n");
+  s = decodeEntities(s.replace(/<[^>]+>/g, ""));
+  s = s.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return s || String(fallbackText || "").trim();
+}
+
+function decodeEntities(text) {
+  return String(text || "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function extractUsedPct(line) {
+  const m =
+    /(\d+(?:\.\d+)?)\s*%\s*(?:used|已用|已使用)/i.exec(line) ||
+    /已(?:使)?用\s*(\d+(?:\.\d+)?)\s*%/.exec(line);
+  if (!m) return null;
+  const val = Number(m[1]);
+  return Number.isFinite(val) && val >= 0 && val <= 100 ? val : null;
+}
+
+export function parseUsageText(text) {
+  const normalized = String(text || "").normalize("NFKC");
+  const allLines = normalized
+    .split(/\r?\n/)
+    .map((ln) => ln.trim())
+    .filter(Boolean);
+  const startIdx = allLines.findIndex((ln) => ["usage", "用量", "使用量"].includes(ln.toLowerCase()));
+  const sliced = startIdx >= 0 ? allLines.slice(startIdx + 1) : allLines;
+  const endIdx = sliced.findIndex((ln) => ["language", "语言", "語言"].includes(ln.toLowerCase()));
+  const lines = endIdx >= 0 ? sliced.slice(0, endIdx) : sliced;
+  const joined = lines.join("\n");
+
+  const plan = lines.find((ln) => /(?:\bplan\b|計劃|计划|方案)/i.test(ln)) || null;
+  const resetMatch =
+    /Weekly limit resets? on ([^\n]+)/i.exec(joined) ||
+    /(?:每(?:週|周|星期)|週|周)(?:上限|限額|限额|額度|额度)(?:會|会|將|将)?(?:於|于|在)\s*([^\n]*?)\s*(?:重設|重置)\b/.exec(
+      joined,
+    );
+  const resets_at = resetMatch ? resetMatch[1].trim() : null;
+  const extraIdx = lines.findIndex((ln) =>
+    /^(?:(?:Additional|Extra)\s+tokens|(?:額外|额外)(?:的)?(?:符元|符記|代幣|代币|令牌|憑證|凭证|tokens))/i.test(
+      ln,
+    ),
+  );
+  const mainLines = extraIdx >= 0 ? lines.slice(0, extraIdx) : lines;
+  let weekly_used_pct = null;
+  for (const ln of mainLines) {
+    const pct = extractUsedPct(ln);
+    if (pct !== null) {
+      weekly_used_pct = pct;
+      break;
+    }
+  }
+  let extra_left = null;
+  if (extraIdx >= 0) {
+    for (const ln of lines.slice(extraIdx)) {
+      const paren = /\(([^)]+)\)/.exec(ln);
+      if (paren) {
+        extra_left = paren[1].trim();
+        break;
+      }
+      if (extractUsedPct(ln) !== null) continue;
+      if (/\b\d+[A-Z]?\s+(?:tokens?|令牌|憑證|代幣)(?:\s+(?:left|remaining))?\b/i.test(ln)) {
+        extra_left = ln.trim();
+        break;
+      }
+    }
+  }
+  return {
+    plan,
+    weekly_used_pct,
+    resets_at,
+    extra_left,
+    found: weekly_used_pct !== null,
+  };
+}
+
+export function pickMediaUrl(links, kind) {
+  const extRe = kind === "video" ? VIDEO_EXT_RE : IMAGE_EXT_RE;
+  const score = (u) => {
+    const low = u.toLowerCase();
+    const path = low.split("?")[0].split("#")[0];
+    if (u.startsWith("blob:") || extRe.test(path)) return 3;
+    if (MEDIA_HOST_TOKENS.some((h) => low.includes(h))) return 2;
+    if (MEDIA_PATH_TOKENS.some((p) => low.includes(p))) return 1;
+    return 0;
+  };
+  const cands = (Array.isArray(links) ? links : [])
+    .map((u) => String(u || "").trim())
+    .filter((u) => u && !/^(mailto:|javascript:)/i.test(u));
+  cands.sort((a, b) => score(b) - score(a));
+  return cands.length && score(cands[0]) > 0 ? cands[0] : null;
+}
+
+export function extensionFromMime(kind, mime = "") {
+  const low = String(mime || "").toLowerCase();
+  if (kind === "video") {
+    if (low.includes("webm")) return "webm";
+    if (low.includes("quicktime")) return "mov";
+    return "mp4";
+  }
+  if (low.includes("jpeg") || low.includes("jpg")) return "jpg";
+  if (low.includes("webp")) return "webp";
+  return "png";
+}
+
+export function makeMediaFilename(kind, mime = "") {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const prefix = kind === "video" ? "vid" : "img";
+  return `${prefix}_${hex}.${extensionFromMime(kind, mime)}`;
+}
+
+export function uint8ArrayToBase64(bytes) {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+export function textToBase64(text) {
+  return uint8ArrayToBase64(new TextEncoder().encode(String(text || "")));
+}

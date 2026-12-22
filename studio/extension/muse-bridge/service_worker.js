@@ -1,0 +1,1114 @@
+import { saveMediaItem } from "./media_idb.js";
+import {
+  buildMediaPrompt,
+  buildTunnelWsUrl,
+  extractEssentialMuseCookies,
+  flattenChatMessages,
+  htmlBubbleToText,
+  LOGIN_HINTS,
+  makeMediaFilename,
+  normalizeGatewayUrl,
+  parsePairingInput,
+  parseUsageText,
+  pickMediaUrl,
+  QUOTA_HINTS,
+  STALL_HINTS,
+  textToBase64,
+  uint8ArrayToBase64,
+} from "./muse_core.js";
+import {
+  domAttachFile,
+  domChatState,
+  domClickQuotaEntry,
+  domClickQuotaMenuItem,
+  domClickSend,
+  domClickStop,
+  domCloseQuotaDialog,
+  domDenyApprovals,
+  domFetchAsBase64,
+  domFillText,
+  domIsFreshThread,
+  domIsInputEmpty,
+  domLastBubbleMedia,
+  domPageState,
+  domReadQuotaDialog,
+  domRenewSessionInPage,
+  domSoftNewThread,
+  domSubmitEnter,
+} from "./muse_dom.js";
+
+const STORAGE_KEYS = {
+  CONFIG: "mppmp_bridge_config",
+  TUNNEL: "mppmp_bridge_tunnel_status",
+  WORKER: "mppmp_bridge_worker_state",
+  LOGS: "mppmp_bridge_logs",
+  TAB_ID: "mppmp_bridge_muse_tab_id",
+};
+
+const MUSE_HOME_URL = "https://muse.ai/thread/new";
+const MEDIA_GRACE_MS = { image: 8_000, video: 90_000 };
+const STALL_GIVE_UP_MS = 45_000;
+const QUOTA_CACHE_MS = 30 * 60 * 1000;
+const STABLE_POLLS_DONE = 4;
+const STABLE_POLLS_FORCE = 40;
+
+let offscreenCreating = null;
+let workerState = {
+  enabled: true,
+  pinned_commit: "c975324ad7e62af2fc8f0490cedd23937a4613d2",
+  accounts: [],
+};
+let tunnelStatus = {
+  connected: false,
+  connecting: false,
+  wsUrl: "",
+  gatewayUrl: "",
+  sessionId: "",
+  lastConnectedAt: 0,
+  lastError: "",
+  manualDisconnect: false,
+};
+let recentLogs = [];
+let runtimeError = "";
+let didInitialAutoSync = false;
+
+const tasksMap = new Map();
+const quotaCache = new Map();
+let opTail = Promise.resolve();
+let activeCancelCtx = null;
+
+function appendLog(msg) {
+  const stamp = new Date().toLocaleTimeString("vi-VN", { hour12: false });
+  const line = `[${stamp}] ${msg}`;
+  recentLogs = [...recentLogs.slice(-39), line];
+  chrome.storage.local.set({ [STORAGE_KEYS.LOGS]: recentLogs }).catch(() => {});
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function loadBundledDefaultUrl() {
+  try {
+    const res = await fetch(chrome.runtime.getURL("default_config.json"));
+    if (!res.ok) return "";
+    const obj = await res.json();
+    return normalizeGatewayUrl(obj?.gateway_url || "");
+  } catch {
+    return "";
+  }
+}
+
+async function ensureConfig() {
+  const stored = await chrome.storage.local.get([
+    STORAGE_KEYS.CONFIG,
+    STORAGE_KEYS.WORKER,
+    STORAGE_KEYS.LOGS,
+    STORAGE_KEYS.TUNNEL,
+  ]);
+  if (stored[STORAGE_KEYS.WORKER]) {
+    workerState = { ...workerState, ...stored[STORAGE_KEYS.WORKER] };
+  }
+  if (Array.isArray(stored[STORAGE_KEYS.LOGS])) {
+    recentLogs = stored[STORAGE_KEYS.LOGS];
+  }
+  if (stored[STORAGE_KEYS.TUNNEL]) {
+    tunnelStatus = { ...tunnelStatus, ...stored[STORAGE_KEYS.TUNNEL] };
+  }
+  let cfg = stored[STORAGE_KEYS.CONFIG] || {};
+  let changed = false;
+  if (!cfg.workerId) {
+    const bytes = new Uint8Array(6);
+    crypto.getRandomValues(bytes);
+    cfg.workerId = `ext_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+    changed = true;
+  }
+  if (!cfg.hostname) {
+    cfg.hostname = "Chrome/Edge Extension";
+    changed = true;
+  }
+  if (!cfg.gatewayUrl) {
+    const bundledUrl = await loadBundledDefaultUrl();
+    if (bundledUrl) {
+      cfg.gatewayUrl = bundledUrl;
+      changed = true;
+    }
+  }
+  if (changed) {
+    await chrome.storage.local.set({ [STORAGE_KEYS.CONFIG]: cfg });
+  }
+  return cfg;
+}
+
+async function getMuseCookieSummary() {
+  const all = await chrome.cookies.getAll({ domain: "muse.ai" });
+  return extractEssentialMuseCookies(all);
+}
+
+function buildWorkerInfo(hasBrowserLogin = null) {
+  const accounts = Array.isArray(workerState.accounts) ? workerState.accounts : [];
+  const hasEnabled = accounts.some((a) => a && a.enabled && a.status !== "invalid");
+  const isReady = Boolean(workerState.enabled) && (hasEnabled || Boolean(hasBrowserLogin));
+  return {
+    source_installed: true,
+    has_previous_version: false,
+    installed_commit: String(workerState.pinned_commit || ""),
+    installed_version: "1.0.0-ext",
+    previous_commit: "",
+    chromium_available: true,
+    running: isReady,
+    runtime_error: runtimeError,
+    logs: recentLogs.slice(-30),
+  };
+}
+
+async function buildBootConfig() {
+  const cfg = await ensureConfig();
+  const cookies = await getMuseCookieSummary().catch(() => ({ hasRequired: false }));
+  const wsUrl = buildTunnelWsUrl(cfg.gatewayUrl || "");
+  return {
+    gatewayUrl: cfg.gatewayUrl || "",
+    wsUrl,
+    token: String(cfg.token || "").trim(),
+    workerId: cfg.workerId,
+    hostname: cfg.hostname,
+    manualDisconnect: Boolean(cfg.manualDisconnect),
+    info: buildWorkerInfo(cookies.hasRequired),
+  };
+}
+
+async function ensureOffscreenDocument() {
+  if (chrome.runtime.getContexts) {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: ["OFFSCREEN_DOCUMENT"],
+      documentUrls: [chrome.runtime.getURL("offscreen.html")],
+    });
+    if (contexts.length > 0) return;
+  }
+  if (offscreenCreating) {
+    await offscreenCreating;
+    return;
+  }
+  offscreenCreating = chrome.offscreen.createDocument({
+    url: "offscreen.html",
+    reasons: ["BLOBS"],
+    justification: "Giữ kết nối WebSocket tới máy chủ MPPMP và truyền media",
+  });
+  try {
+    await offscreenCreating;
+  } finally {
+    offscreenCreating = null;
+  }
+}
+
+async function connectTunnel() {
+  const boot = await buildBootConfig();
+  if (!boot.wsUrl || !boot.token || boot.manualDisconnect) {
+    return { ok: false, status: tunnelStatus };
+  }
+  await ensureOffscreenDocument();
+  return chrome.runtime.sendMessage({
+    target: "offscreen",
+    action: "connect",
+    config: boot,
+  });
+}
+
+async function syncBrowserCookiesToGateway(explicitLabel = "") {
+  const cookieSummary = await getMuseCookieSummary();
+  if (!cookieSummary.hasRequired) {
+    return {
+      ok: false,
+      code: "NO_MUSE_SESSION",
+      error: "Chưa đăng nhập https://muse.ai trên trình duyệt này",
+      cookieSummary,
+    };
+  }
+  const cfg = await ensureConfig();
+  await ensureOffscreenDocument();
+  const reqId = crypto.randomUUID();
+  const res = await chrome.runtime.sendMessage({
+    target: "offscreen",
+    action: "send_ws_frame",
+    frame: {
+      type: "sync_browser_account",
+      req_id: reqId,
+      label: explicitLabel || cfg.accountLabel || "Trình duyệt cá nhân",
+      cookies: cookieSummary.cookies,
+      cookie_expires: cookieSummary.expires,
+      activate: true,
+    },
+  });
+  if (res?.ok) {
+    appendLog(`Đã đồng bộ phiên muse.ai (${res.account?.label || "Extension"}) lên máy chủ`);
+  }
+  return { ...res, cookieSummary };
+}
+
+async function execMain(tabId, func, args = []) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    world: "MAIN",
+    func,
+    args,
+  });
+  return results?.[0]?.result;
+}
+
+async function findExistingMuseTab() {
+  const stored = await chrome.storage.session.get(STORAGE_KEYS.TAB_ID).catch(() => ({}));
+  const savedId = stored?.[STORAGE_KEYS.TAB_ID];
+  if (typeof savedId === "number") {
+    try {
+      const tab = await chrome.tabs.get(savedId);
+      if (tab && tab.id) return tab;
+    } catch {
+      // Closed tab.
+    }
+  }
+  const existing = await chrome.tabs.query({ url: "https://muse.ai/*" });
+  const reusable = existing.find((t) => t.id && !t.discarded);
+  if (reusable?.id) {
+    await chrome.storage.session.set({ [STORAGE_KEYS.TAB_ID]: reusable.id }).catch(() => {});
+    return reusable;
+  }
+  return null;
+}
+
+async function getOrCreateMuseTab() {
+  let tab = await findExistingMuseTab();
+  if (!tab) {
+    const win = await chrome.windows.create({
+      url: MUSE_HOME_URL,
+      type: "popup",
+      width: 980,
+      height: 720,
+      focused: false,
+    });
+    tab = win?.tabs?.[0] || null;
+    if (!tab?.id) {
+      throw new Error("Không mở được cửa sổ muse.ai trên trình duyệt");
+    }
+    await chrome.storage.session.set({ [STORAGE_KEYS.TAB_ID]: tab.id }).catch(() => {});
+  }
+  await waitUntilPageReady(tab.id, 35_000);
+  return tab.id;
+}
+
+async function waitUntilPageReady(tabId, timeoutMs = 35_000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastState = {};
+  while (Date.now() < deadline) {
+    try {
+      lastState = (await execMain(tabId, domPageState)) || {};
+      if (lastState.ready && (!lastState.path || lastState.path === "/thread/new" || lastState.path.startsWith("/thread/"))) {
+        return lastState;
+      }
+      const lowHead = String(lastState.head || "").toLowerCase();
+      if (LOGIN_HINTS.some((h) => lowHead.includes(h)) && !lastState.hasInput) {
+        const err = new Error("muse.ai yêu cầu đăng nhập lại trên trình duyệt này");
+        err.statusCode = 401;
+        err.code = "upstream_auth_error";
+        throw err;
+      }
+    } catch (err) {
+      if (err?.statusCode === 401) throw err;
+    }
+    await sleep(300);
+  }
+  const err = new Error("Trang muse.ai không phản hồi (kiểm tra HMA VPN và kết nối mạng)");
+  err.statusCode = 504;
+  err.code = "upstream_timeout";
+  throw err;
+}
+
+async function openFreshThread(tabId) {
+  let softOk = false;
+  try {
+    softOk = Boolean(await execMain(tabId, domSoftNewThread));
+  } catch {
+    softOk = false;
+  }
+  if (softOk) {
+    const deadline = Date.now() + 8_000;
+    while (Date.now() < deadline) {
+      await sleep(250);
+      if (await execMain(tabId, domIsFreshThread)) {
+        return;
+      }
+    }
+  }
+  await chrome.tabs.update(tabId, { url: MUSE_HOME_URL });
+  const navDeadline = Date.now() + 35_000;
+  let state = {};
+  while (Date.now() < navDeadline) {
+    await sleep(300);
+    try {
+      state = (await execMain(tabId, domPageState)) || {};
+      if (state.ready && state.path === "/thread/new") {
+        return;
+      }
+      const lowHead = String(state.head || "").toLowerCase();
+      if (LOGIN_HINTS.some((h) => lowHead.includes(h)) && !state.hasInput) {
+        const err = new Error("muse.ai chuyển về màn hình đăng nhập; hãy đăng nhập lại");
+        err.statusCode = 401;
+        err.code = "upstream_auth_error";
+        throw err;
+      }
+    } catch (err) {
+      if (err?.statusCode === 401) throw err;
+    }
+  }
+  const err = new Error("Không mở được phiên chat mới trên muse.ai");
+  err.statusCode = 504;
+  err.code = "upstream_timeout";
+  throw err;
+}
+
+async function resolveImageRef(ref) {
+  const s = String(ref || "").trim();
+  if (!s) return null;
+  const dataMatch = /^data:([^;,]+);base64,(.+)$/i.exec(s);
+  if (dataMatch) {
+    return { mime: dataMatch[1], b64: dataMatch[2] };
+  }
+  const resp = await fetch(s);
+  if (!resp.ok) {
+    throw new Error(`Không tải được ảnh tham chiếu (HTTP ${resp.status})`);
+  }
+  const mime = resp.headers.get("content-type") || "image/png";
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  return { mime, b64: uint8ArrayToBase64(bytes) };
+}
+
+async function attachImages(tabId, imageRefs) {
+  const loaded = [];
+  for (const ref of imageRefs) {
+    const resolved = await resolveImageRef(ref);
+    if (resolved) loaded.push(resolved);
+  }
+  for (let i = 0; i < loaded.length; i += 1) {
+    const item = loaded[i];
+    const ext = item.mime.split("/").pop().replace("jpeg", "jpg") || "png";
+    const res = await execMain(tabId, domAttachFile, [item.b64, item.mime, `input_${i}.${ext}`]);
+    if (!res?.ok) {
+      throw new Error(`Đính kèm ảnh tham chiếu thất bại: ${res?.err || "unknown"}`);
+    }
+  }
+  if (loaded.length > 0) {
+    await sleep(900);
+  }
+}
+
+async function sendPrompt(tabId, prompt) {
+  const filled = await execMain(tabId, domFillText, [prompt]);
+  if (!filled?.ok) {
+    throw new Error(`Không nhập được prompt vào muse.ai: ${filled?.err || "unknown"}`);
+  }
+  const clickDeadline = Date.now() + 5_000;
+  while (Date.now() < clickDeadline) {
+    const status = await execMain(tabId, domClickSend);
+    if (status === "clicked") return;
+    await sleep(120);
+  }
+  await execMain(tabId, domSubmitEnter);
+  await sleep(450);
+  const empty = await execMain(tabId, domIsInputEmpty);
+  if (!empty) {
+    throw new Error("Không tìm thấy nút Gửi hoặc trang chưa nhận lệnh");
+  }
+}
+
+async function readCheckedChatState(tabId) {
+  const state = (await execMain(tabId, domChatState)) || {};
+  const text = htmlBubbleToText(state.lastHtml || "", state.lastText || "");
+  state.cleanText = text;
+  const lowText = text.toLowerCase();
+  const tailLow = String(state.tail || "").toLowerCase();
+  const hit = QUOTA_HINTS.find((h) => tailLow.includes(h) && lowText.includes(h));
+  if (hit && !state.generating) {
+    const err = new Error(`Tài khoản muse.ai đã hết quota (${hit})`);
+    err.statusCode = 429;
+    err.code = "upstream_quota_exhausted";
+    throw err;
+  }
+  return state;
+}
+
+function enqueueMuseOperation(taskId, fn) {
+  const run = async () => {
+    const ctx = {
+      taskId,
+      cancelled: false,
+      tabId: null,
+    };
+    activeCancelCtx = ctx;
+    try {
+      return await fn(ctx);
+    } finally {
+      if (activeCancelCtx === ctx) {
+        activeCancelCtx = null;
+      }
+    }
+  };
+  const next = opTail.then(run, run);
+  opTail = next.catch(() => {});
+  return next;
+}
+
+async function runChatCompletion(body) {
+  const flat = flattenChatMessages(body?.messages || []);
+  if (!flat.text && !flat.images.length) {
+    const err = new Error("messages contain no text or images");
+    err.statusCode = 400;
+    throw err;
+  }
+  const replyText = await enqueueMuseOperation(null, async (ctx) => {
+    const tabId = await getOrCreateMuseTab();
+    ctx.tabId = tabId;
+    await openFreshThread(tabId);
+    const base = await readCheckedChatState(tabId);
+    await attachImages(tabId, flat.images);
+    await sendPrompt(tabId, flat.text || "Describe this image.");
+
+    const startedAt = Date.now();
+    let last = null;
+    let stable = 0;
+    let gotFirst = false;
+
+    while (true) {
+      if (ctx.cancelled) throw new Error("Đã hủy tác vụ");
+      const elapsed = Date.now() - startedAt;
+      if (elapsed > 180_000) throw new Error("muse.ai phản hồi quá thời gian chờ");
+      if (!gotFirst && elapsed > 90_000) throw new Error("muse.ai không bắt đầu trả lời");
+      await sleep(200);
+      const st = await readCheckedChatState(tabId);
+      if (st.approval) {
+        await execMain(tabId, domDenyApprovals);
+        continue;
+      }
+      const isNew = (st.agentCount || 0) > (base.agentCount || 0);
+      const text = st.cleanText || "";
+      if (!isNew || !text) {
+        if (elapsed > STALL_GIVE_UP_MS && STALL_HINTS.some((h) => (st.tail || "").includes(h))) {
+          throw new Error("Không gian làm việc muse.ai bị treo Connecting...");
+        }
+        continue;
+      }
+      gotFirst = true;
+      if (text !== last) {
+        last = text;
+        stable = 0;
+        continue;
+      }
+      stable += 1;
+      if ((!st.generating && stable >= STABLE_POLLS_DONE) || stable >= STABLE_POLLS_FORCE) {
+        return text;
+      }
+    }
+  });
+
+  const modelName = String(body?.model || "muse-spark-1.3");
+  return {
+    id: `chatcmpl-${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
+    object: "chat.completion",
+    created: Math.floor(Date.now() / 1000),
+    model: modelName,
+    choices: [
+      {
+        index: 0,
+        message: { role: "assistant", content: replyText },
+        finish_reason: "stop",
+      },
+    ],
+  };
+}
+
+async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, onProgress) {
+  const tabId = await getOrCreateMuseTab();
+  ctx.tabId = tabId;
+  await openFreshThread(tabId);
+  const base = await readCheckedChatState(tabId);
+  await attachImages(tabId, imageRefs);
+  await sendPrompt(tabId, promptText);
+
+  const baseAtts = (base.attachments || []).length;
+  let baseCount = base.agentCount || 0;
+  let denied = false;
+  let asked = false;
+  let textDoneAt = null;
+  let busy = false;
+  const startedAt = Date.now();
+  const graceMs = MEDIA_GRACE_MS[kind] || 8_000;
+
+  while (true) {
+    if (ctx.cancelled) {
+      await execMain(tabId, domClickStop).catch(() => {});
+      const err = new Error("Đã hủy tác vụ");
+      err.cancelled = true;
+      throw err;
+    }
+    const elapsed = Date.now() - startedAt;
+    if (elapsed >= timeoutMs && !(busy && elapsed < timeoutMs * 2.2)) {
+      throw new Error(`Sinh ${kind === "video" ? "video" : "ảnh"} trên muse.ai quá thời gian chờ`);
+    }
+    await sleep(600);
+    const st = await readCheckedChatState(tabId);
+    if (st.approval) {
+      await execMain(tabId, domDenyApprovals);
+      denied = true;
+      textDoneAt = null;
+      continue;
+    }
+    if (onProgress) {
+      onProgress(Math.min(95, Math.floor((elapsed / timeoutMs) * 100)));
+    }
+    const newAtts = (st.attachments || []).slice(baseAtts);
+    const fresh = newAtts.find((a) => a && a.src && a.kind === kind);
+    if (fresh) {
+      return { tabId, att: fresh };
+    }
+    const hasPending = newAtts.some((a) => a && String(a.tid || "").includes(kind));
+    busy = Boolean(st.generating) || hasPending;
+    if (hasPending) {
+      textDoneAt = null;
+      continue;
+    }
+    const text = st.cleanText || "";
+    if ((st.agentCount || 0) > baseCount && text && !st.generating) {
+      if (textDoneAt === null) {
+        textDoneAt = Date.now();
+      }
+      if (Date.now() - textDoneAt >= graceMs) {
+        if (!asked) {
+          asked = true;
+          textDoneAt = null;
+          baseCount = st.agentCount || 0;
+          await sendPrompt(
+            tabId,
+            `Please attach the final ${kind} file here in the chat${denied ? " instead of uploading it." : ", as a single attachment."}`,
+          );
+          continue;
+        }
+        const probe = (await execMain(tabId, domLastBubbleMedia)) || {};
+        const url = pickMediaUrl(probe.links || [], kind);
+        if (url) {
+          return { tabId, att: { src: url, kind, w: 0, h: 0 } };
+        }
+        throw new Error(`muse.ai chỉ trả lời chữ mà không xuất ${kind}: ${text.slice(0, 160)}`);
+      }
+    } else {
+      textDoneAt = null;
+    }
+  }
+}
+
+function launchMediaTask(kind, body) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const [oldId, oldTask] of tasksMap.entries()) {
+    if ((oldTask?.created_at || 0) < nowSec - 3600) {
+      tasksMap.delete(oldId);
+    }
+  }
+  const id = `${kind === "video" ? "vid" : "img"}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const modelName = String(body?.model || (kind === "video" ? "muse-video" : "muse-image"));
+  const task = {
+    id,
+    object: kind === "video" ? "video" : "image.task",
+    status: "queued",
+    progress: 0,
+    created_at: Math.floor(Date.now() / 1000),
+    model: modelName,
+    result: null,
+    error: null,
+    _cancelled: false,
+  };
+  tasksMap.set(id, task);
+
+  const refs = [];
+  if (kind === "image") {
+    if (Array.isArray(body?.image)) {
+      refs.push(...body.image.slice(0, 4));
+    } else if (body?.image) {
+      refs.push(body.image);
+    }
+  } else {
+    const first = body?.image || body?.input_reference;
+    if (first) refs.push(first);
+  }
+
+  const promptText = buildMediaPrompt(
+    body?.prompt || "",
+    kind,
+    body?.size || "",
+    kind === "video" ? body?.duration || body?.seconds || null : null,
+  );
+  const timeoutMs = kind === "video" ? 560_000 : 240_000;
+
+  enqueueMuseOperation(id, async (ctx) => {
+    if (task._cancelled) {
+      task.status = "cancelled";
+      return;
+    }
+    task.status = "running";
+    appendLog(`Bắt đầu ${kind === "video" ? "tạo video" : "tạo ảnh"} (${id})`);
+    try {
+      const { tabId, att } = await runMediaGeneration(
+        kind,
+        promptText,
+        refs,
+        timeoutMs,
+        ctx,
+        (pct) => {
+          task.progress = pct;
+        },
+      );
+      if (task._cancelled) {
+        task.status = "cancelled";
+        return;
+      }
+      const downloaded = await execMain(tabId, domFetchAsBase64, [att.src]);
+      if (!downloaded?.ok || !downloaded.b64) {
+        throw new Error(`Tải ${kind} từ muse.ai thất bại: ${downloaded?.err || "empty"}`);
+      }
+      const mime = downloaded.mime || (kind === "video" ? "video/mp4" : "image/png");
+      const filename = makeMediaFilename(kind, mime);
+      await saveMediaItem({ name: filename, mime, b64: downloaded.b64 });
+      const localUrl = `http://127.0.0.1:23264/v1/media/${filename}`;
+      task.progress = 100;
+      task.status = "succeeded";
+      if (kind === "image") {
+        task.result = {
+          created: Math.floor(Date.now() / 1000),
+          data: [{ url: localUrl, revised_prompt: String(body?.prompt || "") }],
+        };
+      } else {
+        task.result = {
+          url: localUrl,
+          mime,
+          width: att.w || null,
+          height: att.h || null,
+        };
+      }
+      appendLog(`Hoàn thành ${kind === "video" ? "video" : "ảnh"} (${filename})`);
+    } catch (err) {
+      if (err?.cancelled || task._cancelled) {
+        task.status = "cancelled";
+        return;
+      }
+      task.status = "failed";
+      task.error = {
+        code: err?.code || "upstream_error",
+        message: err instanceof Error ? err.message : String(err),
+      };
+      appendLog(`Lỗi ${kind} (${id}): ${task.error.message}`);
+    }
+  });
+
+  return task;
+}
+
+function publicTaskView(task) {
+  return {
+    id: task.id,
+    object: task.object,
+    status: task.status,
+    progress: task.progress,
+    created_at: task.created_at,
+    model: task.model,
+    result: task.result,
+    error: task.error,
+  };
+}
+
+async function readQuotaOverBrowser(accountId, refresh = false) {
+  const cached = quotaCache.get(accountId);
+  if (!refresh && cached && Date.now() - cached.checked_at * 1000 < QUOTA_CACHE_MS) {
+    return { account_id: accountId, quota: cached };
+  }
+  const parsed = await enqueueMuseOperation(null, async (ctx) => {
+    const tabId = await getOrCreateMuseTab();
+    ctx.tabId = tabId;
+    await waitUntilPageReady(tabId, 20_000);
+    await execMain(tabId, domCloseQuotaDialog).catch(() => {});
+    await sleep(100);
+    try {
+      const openedEntry = await execMain(tabId, domClickQuotaEntry);
+      if (!openedEntry) {
+        return { ...parseUsageText(""), error: "settings entry not found" };
+      }
+      let openedItem = false;
+      for (let i = 0; i < 20; i += 1) {
+        await sleep(150);
+        if (await execMain(tabId, domClickQuotaMenuItem)) {
+          openedItem = true;
+          break;
+        }
+      }
+      if (!openedItem) {
+        return { ...parseUsageText(""), error: "settings menu item not found" };
+      }
+      const deadline = Date.now() + 10_000;
+      let latest = parseUsageText("");
+      while (Date.now() < deadline) {
+        await sleep(220);
+        const text = await execMain(tabId, domReadQuotaDialog);
+        latest = parseUsageText(text);
+        if (latest.found) return latest;
+      }
+      return latest;
+    } finally {
+      await execMain(tabId, domCloseQuotaDialog).catch(() => {});
+    }
+  });
+
+  const snapshot = {
+    ...parsed,
+    source: "browser",
+    checked_at: Date.now() / 1000,
+    fetched_at: Date.now() / 1000,
+  };
+  quotaCache.set(accountId, snapshot);
+  return { account_id: accountId, quota: snapshot };
+}
+
+function jsonRpcReply(status, payload) {
+  return {
+    ok: true,
+    status,
+    headers: { "content-type": "application/json" },
+    body_b64: textToBase64(JSON.stringify(payload)),
+  };
+}
+
+async function applyActiveAccountCookies(activeAcc) {
+  if (!activeAcc?.cookies?.hatch_sess) return false;
+  const current = await getMuseCookieSummary().catch(() => ({ cookies: {} }));
+  if (current.cookies?.hatch_sess === activeAcc.cookies.hatch_sess) {
+    return false;
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expMap = activeAcc.cookie_expires || {};
+  for (const [name, value] of Object.entries(activeAcc.cookies)) {
+    if (!value) continue;
+    const rawExp = Number(expMap[name] || 0);
+    const cookieDetails = {
+      url: "https://muse.ai/",
+      name,
+      value: String(value),
+      path: "/",
+      secure: true,
+      httpOnly: true,
+      expirationDate: rawExp > nowSec + 3600 ? rawExp : nowSec + 7 * 86400,
+    };
+    if (!name.startsWith("__Host-")) {
+      cookieDetails.domain = ".muse.ai";
+    }
+    await chrome.cookies.set(cookieDetails).catch(() => {});
+  }
+  const tab = await findExistingMuseTab().catch(() => null);
+  if (tab?.id) {
+    await chrome.tabs.reload(tab.id).catch(() => {});
+  }
+  appendLog(`Đã chuyển phiên trình duyệt sang ${activeAcc.label || activeAcc.id}`);
+  return true;
+}
+
+async function handleRpcRequest(req) {
+  const method = String(req?.method || "GET").toUpperCase();
+  const path = String(req?.path || "/");
+  const params = req?.params || {};
+  const body = req?.json;
+
+  try {
+    if (path === "/healthz") {
+      return jsonRpcReply(200, { ok: true, driver: "browser-extension" });
+    }
+
+    if (path === "/__worker__/sync" && method === "POST") {
+      const accounts = Array.isArray(body?.accounts) ? body.accounts : [];
+      workerState = {
+        enabled: body?.enabled ?? true,
+        pinned_commit: body?.pinned_commit || workerState.pinned_commit,
+        accounts,
+      };
+      await chrome.storage.local.set({ [STORAGE_KEYS.WORKER]: workerState });
+      const activeAcc = accounts.find((a) => a && a.enabled && a.status !== "invalid");
+      if (activeAcc?.cookies?.hatch_sess) {
+        await applyActiveAccountCookies(activeAcc);
+      } else if (!didInitialAutoSync) {
+        didInitialAutoSync = true;
+        void syncBrowserCookiesToGateway().catch(() => {});
+      }
+      const cookies = await getMuseCookieSummary().catch(() => ({ hasRequired: false }));
+      return jsonRpcReply(200, { ok: true, info: buildWorkerInfo(cookies.hasRequired) });
+    }
+
+    if (path === "/__worker__/status") {
+      const cookies = await getMuseCookieSummary().catch(() => ({ hasRequired: false }));
+      return jsonRpcReply(200, { ok: true, info: buildWorkerInfo(cookies.hasRequired) });
+    }
+
+    if (path === "/__worker__/restart" && method === "POST") {
+      quotaCache.clear();
+      runtimeError = "";
+      appendLog("Đã làm mới trạng thái Extension");
+      const cookies = await getMuseCookieSummary().catch(() => ({ hasRequired: false }));
+      return jsonRpcReply(200, { ok: true, info: buildWorkerInfo(cookies.hasRequired) });
+    }
+
+    if (path === "/admin/accounts" && method === "GET") {
+      const list = (workerState.accounts || []).map((a) => ({
+        id: a.id,
+        label: a.label,
+        enabled: Boolean(a.enabled),
+        status: a.status || "active",
+        meta: a.meta || {},
+      }));
+      return jsonRpcReply(200, { data: list });
+    }
+
+    const patchAccMatch = /^\/admin\/accounts\/([^/]+)$/.exec(path);
+    if (patchAccMatch && method === "PATCH") {
+      const accId = decodeURIComponent(patchAccMatch[1]);
+      for (const acc of workerState.accounts || []) {
+        if (acc.id === accId && typeof body?.enabled === "boolean") {
+          acc.enabled = body.enabled;
+        }
+      }
+      return jsonRpcReply(200, { ok: true });
+    }
+
+    const resetMatch = /^\/admin\/accounts\/([^/]+)\/reset$/.exec(path);
+    if (resetMatch && method === "POST") {
+      const accId = decodeURIComponent(resetMatch[1]);
+      for (const acc of workerState.accounts || []) {
+        if (acc.id === accId) {
+          acc.status = "active";
+          acc.cooldown_until = 0;
+          acc.last_error = null;
+        }
+      }
+      return jsonRpcReply(200, { status: "active" });
+    }
+
+    const renewMatch = /^\/admin\/accounts\/([^/]+)\/renew$/.exec(path);
+    if (renewMatch && method === "POST") {
+      const tabId = await getOrCreateMuseTab();
+      const res = await execMain(tabId, domRenewSessionInPage);
+      return jsonRpcReply(res?.ok ? 200 : 401, res || { ok: false, error: "renew failed" });
+    }
+
+    const quotaMatch = /^\/admin\/accounts\/([^/]+)\/quota$/.exec(path);
+    if (quotaMatch && method === "GET") {
+      const accId = decodeURIComponent(quotaMatch[1]);
+      const data = await readQuotaOverBrowser(accId, String(params.refresh || "") === "true");
+      return jsonRpcReply(200, data);
+    }
+
+    if (path === "/v1/chat/completions" && method === "POST") {
+      const data = await runChatCompletion(body);
+      return jsonRpcReply(200, data);
+    }
+
+    if (path === "/v1/images/generations" && method === "POST") {
+      const task = launchMediaTask("image", body);
+      return jsonRpcReply(200, publicTaskView(task));
+    }
+
+    const imgGetMatch = /^\/v1\/images\/generations\/([^/]+)$/.exec(path);
+    if (imgGetMatch && method === "GET") {
+      const task = tasksMap.get(imgGetMatch[1]);
+      if (!task) return jsonRpcReply(404, { error: { code: "not_found", message: "task not found" } });
+      return jsonRpcReply(200, publicTaskView(task));
+    }
+
+    if (path === "/v1/videos" && method === "POST") {
+      const task = launchMediaTask("video", body);
+      return jsonRpcReply(200, publicTaskView(task));
+    }
+
+    const vidGetMatch = /^\/v1\/videos\/([^/]+)$/.exec(path);
+    if (vidGetMatch && method === "GET") {
+      const task = tasksMap.get(vidGetMatch[1]);
+      if (!task) return jsonRpcReply(404, { error: { code: "not_found", message: "task not found" } });
+      return jsonRpcReply(200, publicTaskView(task));
+    }
+
+    const cancelMatch = /^\/admin\/tasks\/([^/]+)\/cancel$/.exec(path);
+    if (cancelMatch && method === "POST") {
+      const taskId = cancelMatch[1];
+      const task = tasksMap.get(taskId);
+      if (task) {
+        task._cancelled = true;
+        if (task.status === "queued") {
+          task.status = "cancelled";
+        }
+      }
+      if (activeCancelCtx && activeCancelCtx.taskId === taskId) {
+        activeCancelCtx.cancelled = true;
+        if (activeCancelCtx.tabId) {
+          await execMain(activeCancelCtx.tabId, domClickStop).catch(() => {});
+        }
+      }
+      return jsonRpcReply(200, { cancelled: Boolean(task) });
+    }
+
+    return jsonRpcReply(404, { error: { code: "not_found", message: `Unsupported route ${path}` } });
+  } catch (err) {
+    const status = err?.statusCode || 502;
+    const message = err instanceof Error ? err.message : String(err);
+    const code = err?.code || "upstream_error";
+    appendLog(`Lỗi ${path}: ${message}`);
+    return jsonRpcReply(status, { error: { code, message } });
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message) return false;
+
+  if (message.target === "sw") {
+    if (message.action === "get_tunnel_boot_config") {
+      buildBootConfig()
+        .then((config) => sendResponse({ ok: true, config }))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (message.action === "get_worker_info") {
+      getMuseCookieSummary()
+        .then((cs) => sendResponse({ ok: true, info: buildWorkerInfo(cs.hasRequired) }))
+        .catch(() => sendResponse({ ok: true, info: buildWorkerInfo(false) }));
+      return true;
+    }
+
+    if (message.action === "tunnel_status_update") {
+      tunnelStatus = { ...tunnelStatus, ...(message.status || {}) };
+      chrome.storage.local.set({ [STORAGE_KEYS.TUNNEL]: tunnelStatus }).catch(() => {});
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.action === "tunnel_hello_ack") {
+      didInitialAutoSync = false;
+      appendLog(`Đã kết nối đường hầm (${message.sessionId || "ok"})`);
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.action === "rpc_request") {
+      handleRpcRequest(message.req)
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+  }
+
+  if (message.target === "popup_action") {
+    if (message.action === "get_popup_state") {
+      Promise.all([ensureConfig(), getMuseCookieSummary().catch(() => ({ hasRequired: false, missing: [] })), ensureOffscreenDocument().catch(() => {})])
+        .then(async ([cfg, cookies]) => {
+          const live = await chrome.runtime
+            .sendMessage({ target: "offscreen", action: "get_status" })
+            .catch(() => null);
+          const status = live?.status || tunnelStatus;
+          sendResponse({
+            ok: true,
+            config: cfg,
+            status,
+            cookies,
+            logs: recentLogs.slice(-10),
+          });
+        })
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (message.action === "save_and_connect") {
+      (async () => {
+        const cfg = await ensureConfig();
+        const parsed = parsePairingInput(message.pairingInput || "", message.gatewayUrl || cfg.gatewayUrl);
+        if (parsed.error || !parsed.token) {
+          return { ok: false, error: parsed.error || "Vui lòng nhập Mã kết nối hoặc Token" };
+        }
+        const gatewayUrl = normalizeGatewayUrl(parsed.gatewayUrl || message.gatewayUrl || cfg.gatewayUrl);
+        if (!gatewayUrl) {
+          return { ok: false, error: "Địa chỉ máy chủ không hợp lệ" };
+        }
+        const nextCfg = {
+          ...cfg,
+          gatewayUrl,
+          token: parsed.token,
+          manualDisconnect: false,
+        };
+        await chrome.storage.local.set({ [STORAGE_KEYS.CONFIG]: nextCfg });
+        appendLog(`Đang kết nối tới ${gatewayUrl}`);
+        const res = await connectTunnel();
+        return { ok: true, config: nextCfg, status: res?.status || tunnelStatus };
+      })()
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (message.action === "disconnect") {
+      (async () => {
+        const cfg = await ensureConfig();
+        await chrome.storage.local.set({
+          [STORAGE_KEYS.CONFIG]: { ...cfg, manualDisconnect: true },
+        });
+        await chrome.runtime
+          .sendMessage({ target: "offscreen", action: "disconnect" })
+          .catch(() => {});
+        appendLog("Đã ngắt kết nối thủ công");
+        return { ok: true };
+      })()
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+
+    if (message.action === "sync_now") {
+      syncBrowserCookiesToGateway(message.label || "")
+        .then((res) => sendResponse(res))
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+  }
+
+  return false;
+});
+
+async function bootstrapExtension() {
+  chrome.alarms.create("mppmp-keepalive", { periodInMinutes: 1 });
+  const boot = await buildBootConfig();
+  if (boot.wsUrl && boot.token && !boot.manualDisconnect) {
+    await connectTunnel().catch(() => {});
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  void bootstrapExtension();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void bootstrapExtension();
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "mppmp-keepalive") {
+    void (async () => {
+      const boot = await buildBootConfig();
+      if (!boot.wsUrl || !boot.token || boot.manualDisconnect) return;
+      await ensureOffscreenDocument().catch(() => {});
+      const live = await chrome.runtime
+        .sendMessage({ target: "offscreen", action: "get_status" })
+        .catch(() => null);
+      if (!live?.status?.connected && !live?.status?.connecting) {
+        await connectTunnel().catch(() => {});
+      }
+    })();
+  }
+});
+
+void bootstrapExtension();
