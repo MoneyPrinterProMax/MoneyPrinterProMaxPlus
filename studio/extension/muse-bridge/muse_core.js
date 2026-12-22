@@ -192,6 +192,27 @@ export function buildMediaPrompt(prompt, kind, size = "", duration = null) {
   return `${verb}${suffix}: ${String(prompt || "").trim()}`;
 }
 
+export function detectMediaRefusal(text, kind = "video") {
+  const cleaned = String(text || "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return null;
+  const patterns = [
+    /(?:video|image|media)\s+generation\s+(?:isn['\u2019]t|is\s+not)\s+available(?:\s+for\s+your\s+account)?/i,
+    /generation\s+was\s+blocked\s+because/i,
+    /cannot\s+generate\s+(?:a\s+)?(?:video|image)s?\s+(?:for\s+your\s+account|on\s+your\s+(?:current\s+)?plan)/i,
+    /(?:don['\u2019]t|do\s+not)\s+have\s+access\s+to\s+(?:video|image)\s+generation/i,
+  ];
+  for (const re of patterns) {
+    const match = re.exec(cleaned);
+    if (match) {
+      if (cleaned.length <= 260) return cleaned;
+      const start = Math.max(0, Math.min(cleaned.length - 260, match.index - 80));
+      return cleaned.slice(start, start + 260).trim();
+    }
+  }
+  void kind;
+  return null;
+}
+
 export function htmlBubbleToText(html, fallbackText = "") {
   const raw = String(html || "").trim();
   if (!raw) return String(fallbackText || "").trim();

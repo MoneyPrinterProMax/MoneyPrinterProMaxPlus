@@ -869,9 +869,16 @@ def _compile_muse2api_video_prompt(
     prompt: str,
     *,
     has_start_image: bool,
+    has_end_image: bool = False,
 ) -> str:
-    """Strip internal [I2V] tags and @ingredient handles so muse.ai sees @Image1 instead of @username."""
+    """Strip internal [I2V] tags and @ingredient handles so muse.ai sees @Image1/@Image2 instead of @username."""
     cleaned = _strip_flow_prompt_tags(tl, prompt, preserve_image_refs=True)
+    if has_start_image and has_end_image and "@image2" not in cleaned.lower():
+        return (
+            "Animate @Image1 as the exact opening first frame (0%) and transition smoothly to match "
+            "@Image2 as the closing end frame (100%) with natural motion and consistent visual style: "
+            f"{cleaned}"
+        )
     if has_start_image and "@image1" not in cleaned.lower():
         return (
             "Animate @Image1 as the opening first frame with smooth, natural motion "
@@ -887,19 +894,24 @@ def _run_muse2api_video(
     duration_sec: int,
     aspect: str,
     start_image: Path | None,
+    end_image: Path | None = None,
     dest_path: Path,
     cancel_event: threading.Event,
 ) -> dict[str, Any]:
+    has_start = bool(start_image and start_image.is_file())
+    use_end = bool(end_image and end_image.is_file() and muse2api_manager.supports_video_end_frame())
     compiled_prompt = _compile_muse2api_video_prompt(
         tl,
         prompt,
-        has_start_image=bool(start_image and start_image.is_file()),
+        has_start_image=has_start,
+        has_end_image=use_end,
     )
     return muse2api_manager.generate_video(
         prompt=compiled_prompt,
         aspect=aspect,
         duration_sec=duration_sec,
         start_image=start_image,
+        end_image=end_image if use_end else None,
         dest_path=dest_path,
         cancel_event=cancel_event,
     )
@@ -1376,6 +1388,7 @@ def _generate_one_slot_clip(
                 duration_sec=dur_sec,
                 aspect=tl["aspect"],
                 start_image=start_img,
+                end_image=end_img,
                 dest_path=dest_path,
                 cancel_event=cancel_event,
             )

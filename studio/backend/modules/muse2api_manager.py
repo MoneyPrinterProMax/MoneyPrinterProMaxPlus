@@ -542,6 +542,24 @@ def _is_quota_error(status_code: int, code: str, message: str) -> bool:
     return any(tok in msg_l for tok in ("quota", "rate limit", "limit reached"))
 
 
+def _is_feature_unavailable_error(status_code: int, code: str, message: str) -> bool:
+    code_l = str(code or "").strip().lower()
+    msg_l = str(message or "").strip().lower()
+    if code_l == "upstream_feature_unavailable":
+        return True
+    return any(
+        tok in msg_l
+        for tok in (
+            "isn't available for your acc",
+            "isn’t available for your acc",
+            "is not available for your acc",
+            "generation was blocked because video generation",
+            "don't have access to video generation",
+            "do not have access to video generation",
+        )
+    )
+
+
 def _summarize_quota(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or not raw:
         return None
@@ -984,13 +1002,14 @@ def _sync_payload(
     *,
     start_if_ready: bool = True,
     allow_standby: bool = False,
+    force_switch: bool = False,
 ) -> dict[str, Any]:
     api_key, admin_key = _get_keys(state)
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
         if _normalize_single_active(accounts):
             _write_accounts_unlocked(accounts)
-    return {
+    payload = {
         "enabled": bool(state.get("enabled", True)),
         "pinned_commit": str(state.get("installed_commit") or "") or DEFAULT_PINNED_COMMIT,
         "api_key": api_key,
@@ -999,6 +1018,9 @@ def _sync_payload(
         "start_if_ready": bool(start_if_ready),
         "allow_standby": bool(allow_standby),
     }
+    if force_switch:
+        payload["force_switch"] = True
+    return payload
 
 
 def _accounts_sig(payload: dict[str, Any]) -> str:
@@ -1012,6 +1034,7 @@ def sync_worker_accounts_and_config(
     start_if_ready: bool = True,
     allow_standby: bool = False,
     force: bool = True,
+    force_switch: bool = False,
     timeout: float = 25.0,
 ) -> dict[str, Any]:
     """Push Gateway-encrypted keys, enabled flag, and canonical accounts to the connected Worker."""
@@ -1027,9 +1050,11 @@ def sync_worker_accounts_and_config(
             cur_state,
             start_if_ready=start_if_ready,
             allow_standby=allow_standby,
+            force_switch=force_switch,
         )
-        sig = f"{snap_before['session_id']}:{_accounts_sig(payload)}"
-        if not force and sig == _WORKER_LAST_SYNC_SIG:
+        sig_payload = {k: v for k, v in payload.items() if k != "force_switch"}
+        sig = f"{snap_before['session_id']}:{_accounts_sig(sig_payload)}"
+        if not force and not force_switch and sig == _WORKER_LAST_SYNC_SIG:
             remote_info = dict(snap_before.get("remote_info") or {})
             if remote_info.get("running") or not start_if_ready:
                 return remote_info
@@ -1823,13 +1848,35 @@ def _raise_if_quota_exhausted(status_code: int, code: str, detail: str) -> None:
             _handle_quota_exhausted(detail)
 
 
-def _maybe_boot_after_account_change(state: dict[str, Any]) -> None:
+def _raise_if_feature_unavailable(status_code: int, code: str, message: str) -> None:
+    if not _is_feature_unavailable_error(status_code, code, message):
+        return
+    snap = _account_summary_snapshot(_load_state(), prefer_disk=True)
+    label = snap.get("active_account_label") or "muse.ai"
+    active_id = snap.get("active_account_id") or ""
+    active_acc = next((a for a in (snap.get("accounts") or []) if a.get("id") == active_id), None)
+    plan = str(((active_acc or {}).get("quota") or {}).get("plan") or "").strip()
+    plan_note = f" ({plan})" if plan else ""
+    clean_msg = " ".join(str(message or "").split()).strip()
+    raise StudioHttpError(
+        403,
+        f"Tài khoản muse.ai '{label}'{plan_note} hiện bị khóa quyền tạo video trên muse.ai (hãy bật VPN US hoặc đổi tài khoản đủ quyền): {clean_msg[:220]}",
+        "MUSE2API_FEATURE_UNAVAILABLE",
+    )
+
+
+def _maybe_boot_after_account_change(state: dict[str, Any], *, force_switch: bool = False) -> None:
     if not state.get("enabled", True):
         return
     if get_execution_target(state) == "worker":
         if muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
             try:
-                sync_worker_accounts_and_config(state=state, start_if_ready=True, force=True)
+                sync_worker_accounts_and_config(
+                    state=state,
+                    start_if_ready=True,
+                    force=True,
+                    force_switch=force_switch,
+                )
             except Exception as exc:
                 logger.debug("Worker account sync skipped: %s", exc)
         return
@@ -1876,7 +1923,7 @@ def add_account(label: str, raw_cookies: Any, *, activate: bool | None = None) -
         if use_activate:
             _clear_quota_exhausted()
         fresh_state = _load_state()
-        _maybe_boot_after_account_change(fresh_state)
+        _maybe_boot_after_account_change(fresh_state, force_switch=use_activate)
         return _summarize_account(account_doc, state=fresh_state)
 
     if is_subprocess_running():
@@ -1926,7 +1973,7 @@ def add_account(label: str, raw_cookies: Any, *, activate: bool | None = None) -
     if use_activate:
         _clear_quota_exhausted()
     fresh_state = _load_state()
-    _maybe_boot_after_account_change(fresh_state)
+    _maybe_boot_after_account_change(fresh_state, force_switch=use_activate)
     return _summarize_account(account_doc, state=fresh_state)
 
 
@@ -2218,7 +2265,7 @@ def select_account(account_id: str) -> dict[str, Any]:
             _write_accounts_unlocked(accounts)
 
     _clear_quota_exhausted()
-    _maybe_boot_after_account_change(state)
+    _maybe_boot_after_account_change(state, force_switch=True)
     return get_module_status()
 
 
@@ -2876,9 +2923,10 @@ def _submit_and_poll_task(
         if submit_resp.status_code >= 400:
             code, detail = _parse_upstream_error(submit_resp)
             _raise_if_quota_exhausted(submit_resp.status_code, code, detail)
+            _raise_if_feature_unavailable(submit_resp.status_code, code, detail)
             raise StudioHttpError(
                 502,
-                f"muse2api {kind_label} lỗi ({submit_resp.status_code}): {detail[:160]}",
+                f"muse2api {kind_label} lỗi ({submit_resp.status_code}): {detail[:280]}",
                 f"MUSE2API_{kind_label.upper()}_FAILED",
             )
         task_id = str(submit_resp.json().get("id") or "").strip()
@@ -2900,6 +2948,14 @@ def _submit_and_poll_task(
                     pass
                 raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
             if time.monotonic() > deadline:
+                try:
+                    client.post(
+                        f"{MUSE2API_BASE_URL}/admin/tasks/{task_id}/cancel",
+                        headers={"Authorization": f"Bearer {admin_key}"},
+                        timeout=5.0,
+                    )
+                except Exception:
+                    pass
                 raise StudioHttpError(504, f"muse2api {kind_label} quá thời gian chờ", "GENERATOR_TIMEOUT")
 
             poll_resp = client.get(
@@ -2927,9 +2983,10 @@ def _submit_and_poll_task(
                     else str(err_obj)
                 ) or status
                 _raise_if_quota_exhausted(0, err_code, str(err_msg))
+                _raise_if_feature_unavailable(0, err_code, str(err_msg))
                 raise StudioHttpError(
                     502,
-                    f"muse2api {kind_label} thất bại: {str(err_msg)[:180]}",
+                    f"muse2api {kind_label} thất bại: {str(err_msg)[:320]}",
                     f"MUSE2API_{kind_label.upper()}_FAILED",
                 )
             time.sleep(1.5)
@@ -2995,12 +3052,23 @@ def generate_image(
     return cost_ledger.compute_muse2api_cost("image", "muse-image")
 
 
+def supports_video_end_frame(state: dict[str, Any] | None = None) -> bool:
+    """Return True when the active extension worker accepts both start_image and end_image."""
+    cur_state = state or _load_state()
+    if get_execution_target(cur_state) != "worker":
+        return False
+    remote_info = muse2api_tunnel.hub.get_tunnel_snapshot().get("remote_info") or {}
+    ver = str(remote_info.get("installed_version") or cur_state.get("installed_version") or "").strip()
+    return ver.endswith("-ext")
+
+
 def generate_video(
     *,
     prompt: str,
     aspect: str,
     duration_sec: int,
     start_image: Path | None,
+    end_image: Path | None = None,
     dest_path: Path,
     cancel_event: threading.Event,
 ) -> dict[str, Any]:
@@ -3018,6 +3086,8 @@ def generate_video(
     }
     if start_image is not None and start_image.is_file():
         payload["image"] = _file_to_rgb_data_url(start_image)
+    if end_image is not None and end_image.is_file():
+        payload["end_image"] = _file_to_rgb_data_url(end_image)
 
     result = _submit_and_poll_task(
         submit_path="/v1/videos",

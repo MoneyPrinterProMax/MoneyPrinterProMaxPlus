@@ -2,6 +2,7 @@ import { saveMediaItem } from "./media_idb.js";
 import {
   buildMediaPrompt,
   buildTunnelWsUrl,
+  detectMediaRefusal,
   extractEssentialMuseCookies,
   flattenChatMessages,
   htmlBubbleToText,
@@ -27,6 +28,7 @@ import {
   domDenyApprovals,
   domFetchAsBase64,
   domFillText,
+  domHydratePendingVideo,
   domIsFreshThread,
   domIsInputEmpty,
   domLastBubbleMedia,
@@ -83,6 +85,19 @@ function appendLog(msg) {
   const line = `[${stamp}] ${msg}`;
   recentLogs = [...recentLogs.slice(-39), line];
   chrome.storage.local.set({ [STORAGE_KEYS.LOGS]: recentLogs }).catch(() => {});
+}
+
+function pushWorkerInfoNow() {
+  getMuseCookieSummary()
+    .catch(() => ({ hasRequired: false }))
+    .then((cs) =>
+      chrome.runtime.sendMessage({
+        target: "offscreen",
+        action: "update_info",
+        info: buildWorkerInfo(cs.hasRequired),
+      }),
+    )
+    .catch(() => {});
 }
 
 function sleep(ms) {
@@ -154,7 +169,7 @@ function buildWorkerInfo(hasBrowserLogin = null) {
     source_installed: true,
     has_previous_version: false,
     installed_commit: String(workerState.pinned_commit || ""),
-    installed_version: "1.0.0-ext",
+    installed_version: "1.0.1-ext",
     previous_commit: "",
     chromium_available: true,
     running: isReady,
@@ -257,14 +272,26 @@ async function syncBrowserCookiesToGateway(explicitLabel = "") {
   return { ...res, cookieSummary };
 }
 
-async function execMain(tabId, func, args = []) {
-  const results = await chrome.scripting.executeScript({
+async function execMain(tabId, func, args = [], timeoutMs = 15_000) {
+  let timer = null;
+  const execPromise = chrome.scripting.executeScript({
     target: { tabId },
     world: "MAIN",
     func,
     args,
   });
-  return results?.[0]?.result;
+  void execPromise.catch(() => {});
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("Trang muse.ai không phản hồi lệnh DOM (kiểm tra cửa sổ popup muse.ai)"));
+    }, timeoutMs);
+  });
+  try {
+    const results = await Promise.race([execPromise, timeoutPromise]);
+    return results?.[0]?.result;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
 }
 
 async function findExistingMuseTab() {
@@ -417,7 +444,7 @@ async function sendPrompt(tabId, prompt) {
   if (!filled?.ok) {
     throw new Error(`Không nhập được prompt vào muse.ai: ${filled?.err || "unknown"}`);
   }
-  const clickDeadline = Date.now() + 5_000;
+  const clickDeadline = Date.now() + 15_000;
   while (Date.now() < clickDeadline) {
     const status = await execMain(tabId, domClickSend);
     if (status === "clicked") return;
@@ -549,9 +576,15 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
   let denied = false;
   let asked = false;
   let textDoneAt = null;
+  let pendingSince = null;
+  let hydrateAttempts = 0;
+  let emptyBubbleSince = null;
   let busy = false;
+  let lastSt = base;
+  let lastPending = false;
   const startedAt = Date.now();
   const graceMs = MEDIA_GRACE_MS[kind] || 8_000;
+  const hardCapMs = kind === "video" ? 500_000 : 240_000;
 
   while (true) {
     if (ctx.cancelled) {
@@ -561,11 +594,15 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
       throw err;
     }
     const elapsed = Date.now() - startedAt;
-    if (elapsed >= timeoutMs && !(busy && elapsed < timeoutMs * 2.2)) {
-      throw new Error(`Sinh ${kind === "video" ? "video" : "ảnh"} trên muse.ai quá thời gian chờ`);
+    if (elapsed >= hardCapMs || (elapsed >= timeoutMs && !busy)) {
+      const note = (lastSt?.cleanText || "").slice(0, 90);
+      throw new Error(
+        `Sinh ${kind === "video" ? "video" : "ảnh"} trên muse.ai quá thời gian chờ (gen=${Boolean(lastSt?.generating)}, bubbles=${lastSt?.agentCount || 0}, pending=${lastPending}, note=${note})`,
+      );
     }
     await sleep(600);
     const st = await readCheckedChatState(tabId);
+    lastSt = st;
     if (st.approval) {
       await execMain(tabId, domDenyApprovals);
       denied = true;
@@ -580,21 +617,100 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
     if (fresh) {
       return { tabId, att: fresh };
     }
-    const hasPending = newAtts.some((a) => a && String(a.tid || "").includes(kind));
+    const hasPending = newAtts.some((a) => a && (a.kind === kind || String(a.tid || "").includes(kind)));
+    lastPending = hasPending;
     busy = Boolean(st.generating) || hasPending;
+
+    const hasNewAgent = (st.agentCount || 0) > baseCount;
+    const text = st.cleanText || "";
+
+    if (!hasNewAgent && !st.generating && !hasPending) {
+      if (elapsed > STALL_GIVE_UP_MS && STALL_HINTS.some((h) => (st.tail || "").includes(h))) {
+        throw new Error("Không gian làm việc muse.ai bị treo Connecting...");
+      }
+      if (elapsed > 60_000) {
+        throw new Error("muse.ai không bắt đầu tạo cảnh sau 60s (kiểm tra cửa sổ muse.ai / VPN)");
+      }
+    }
+
+    if (hasNewAgent && text && !st.generating) {
+      const refusal = detectMediaRefusal(text, kind);
+      if (refusal) {
+        const err = new Error(refusal);
+        err.statusCode = 403;
+        err.code = "upstream_feature_unavailable";
+        throw err;
+      }
+    }
+
     if (hasPending) {
       textDoneAt = null;
-      continue;
+      if (st.generating) {
+        pendingSince = null;
+        continue;
+      }
+      if (pendingSince === null) {
+        pendingSince = Date.now();
+      }
+      const pendingElapsed = Date.now() - pendingSince;
+      if (pendingElapsed >= 10_000 && hydrateAttempts < 2) {
+        hydrateAttempts += 1;
+        await execMain(tabId, domHydratePendingVideo).catch(() => {});
+        const probePending = (await execMain(tabId, domLastBubbleMedia)) || {};
+        const pendingUrl = pickMediaUrl(probePending.links || [], kind);
+        if (pendingUrl) {
+          return { tabId, att: { src: pendingUrl, kind, w: 0, h: 0 } };
+        }
+      }
+      if (pendingElapsed < graceMs) {
+        continue;
+      }
+    } else {
+      pendingSince = null;
     }
-    const text = st.cleanText || "";
-    if ((st.agentCount || 0) > baseCount && text && !st.generating) {
+
+    if (hasNewAgent && !text && !st.generating && !hasPending) {
+      if (emptyBubbleSince === null) {
+        emptyBubbleSince = Date.now();
+      }
+      if (Date.now() - emptyBubbleSince >= 5_000) {
+        const probeEmpty = (await execMain(tabId, domLastBubbleMedia)) || {};
+        const emptyUrl = pickMediaUrl(probeEmpty.links || [], kind);
+        if (emptyUrl) {
+          return { tabId, att: { src: emptyUrl, kind, w: 0, h: 0 } };
+        }
+        if (!asked) {
+          asked = true;
+          emptyBubbleSince = null;
+          baseCount = st.agentCount || 0;
+          await sendPrompt(
+            tabId,
+            `Please attach the final ${kind} file here in the chat${denied ? " instead of uploading it." : ", as a single attachment."}`,
+          );
+        } else {
+          throw new Error(`muse.ai trả về phản hồi rỗng không có tệp ${kind}`);
+        }
+      }
+      continue;
+    } else {
+      emptyBubbleSince = null;
+    }
+
+    if ((hasNewAgent || hasPending) && (text || hasPending) && !st.generating) {
       if (textDoneAt === null) {
         textDoneAt = Date.now();
       }
-      if (Date.now() - textDoneAt >= graceMs) {
+      if (hasPending || Date.now() - textDoneAt >= graceMs) {
+        const probe = (await execMain(tabId, domLastBubbleMedia)) || {};
+        const url = pickMediaUrl(probe.links || [], kind);
+        if (url) {
+          return { tabId, att: { src: url, kind, w: 0, h: 0 } };
+        }
         if (!asked) {
           asked = true;
           textDoneAt = null;
+          pendingSince = null;
+          hydrateAttempts = 0;
           baseCount = st.agentCount || 0;
           await sendPrompt(
             tabId,
@@ -602,14 +718,13 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
           );
           continue;
         }
-        const probe = (await execMain(tabId, domLastBubbleMedia)) || {};
-        const url = pickMediaUrl(probe.links || [], kind);
-        if (url) {
-          return { tabId, att: { src: url, kind, w: 0, h: 0 } };
-        }
-        throw new Error(`muse.ai chỉ trả lời chữ mà không xuất ${kind}: ${text.slice(0, 160)}`);
+        throw new Error(
+          text
+            ? `muse.ai chỉ trả lời chữ mà không xuất ${kind}: ${text.slice(0, 260)}`
+            : `muse.ai tạo thẻ ${kind} nhưng không tải được liên kết media`,
+        );
       }
-    } else {
+    } else if (!hasPending) {
       textDoneAt = null;
     }
   }
@@ -647,6 +762,7 @@ function launchMediaTask(kind, body) {
   } else {
     const first = body?.image || body?.input_reference;
     if (first) refs.push(first);
+    if (body?.end_image) refs.push(body.end_image);
   }
 
   const promptText = buildMediaPrompt(
@@ -655,7 +771,7 @@ function launchMediaTask(kind, body) {
     body?.size || "",
     kind === "video" ? body?.duration || body?.seconds || null : null,
   );
-  const timeoutMs = kind === "video" ? 560_000 : 240_000;
+  const timeoutMs = kind === "video" ? 420_000 : 210_000;
 
   enqueueMuseOperation(id, async (ctx) => {
     if (task._cancelled) {
@@ -664,6 +780,7 @@ function launchMediaTask(kind, body) {
     }
     task.status = "running";
     appendLog(`Bắt đầu ${kind === "video" ? "tạo video" : "tạo ảnh"} (${id})`);
+    pushWorkerInfoNow();
     try {
       const { tabId, att } = await runMediaGeneration(
         kind,
@@ -679,7 +796,7 @@ function launchMediaTask(kind, body) {
         task.status = "cancelled";
         return;
       }
-      const downloaded = await execMain(tabId, domFetchAsBase64, [att.src]);
+      const downloaded = await execMain(tabId, domFetchAsBase64, [att.src], 105_000);
       if (!downloaded?.ok || !downloaded.b64) {
         throw new Error(`Tải ${kind} từ muse.ai thất bại: ${downloaded?.err || "empty"}`);
       }
@@ -703,6 +820,7 @@ function launchMediaTask(kind, body) {
         };
       }
       appendLog(`Hoàn thành ${kind === "video" ? "video" : "ảnh"} (${filename})`);
+      pushWorkerInfoNow();
     } catch (err) {
       if (err?.cancelled || task._cancelled) {
         task.status = "cancelled";
@@ -714,6 +832,7 @@ function launchMediaTask(kind, body) {
         message: err instanceof Error ? err.message : String(err),
       };
       appendLog(`Lỗi ${kind} (${id}): ${task.error.message}`);
+      pushWorkerInfoNow();
     }
   });
 
@@ -799,10 +918,18 @@ async function applyActiveAccountCookies(activeAcc) {
   if (current.cookies?.hatch_sess === activeAcc.cookies.hatch_sess) {
     return false;
   }
+  const existingList = await chrome.cookies.getAll({ domain: "muse.ai" }).catch(() => []);
+  const existingByName = new Map();
+  for (const item of Array.isArray(existingList) ? existingList : []) {
+    if (item?.name && !existingByName.has(item.name)) {
+      existingByName.set(item.name, item);
+    }
+  }
   const nowSec = Math.floor(Date.now() / 1000);
   const expMap = activeAcc.cookie_expires || {};
   for (const [name, value] of Object.entries(activeAcc.cookies)) {
     if (!value) continue;
+    const existing = existingByName.get(name);
     const rawExp = Number(expMap[name] || 0);
     const cookieDetails = {
       url: "https://muse.ai/",
@@ -810,10 +937,10 @@ async function applyActiveAccountCookies(activeAcc) {
       value: String(value),
       path: "/",
       secure: true,
-      httpOnly: true,
+      httpOnly: existing ? Boolean(existing.httpOnly) : name === "hatch_sess" || name.startsWith("__Host-"),
       expirationDate: rawExp > nowSec + 3600 ? rawExp : nowSec + 7 * 86400,
     };
-    if (!name.startsWith("__Host-")) {
+    if (!name.startsWith("__Host-") && existing?.domain?.startsWith(".")) {
       cookieDetails.domain = ".muse.ai";
     }
     await chrome.cookies.set(cookieDetails).catch(() => {});
@@ -846,9 +973,18 @@ async function handleRpcRequest(req) {
       };
       await chrome.storage.local.set({ [STORAGE_KEYS.WORKER]: workerState });
       const activeAcc = accounts.find((a) => a && a.enabled && a.status !== "invalid");
-      if (activeAcc?.cookies?.hatch_sess) {
+      const forceSwitch = Boolean(body?.force_switch);
+      const current = await getMuseCookieSummary().catch(() => ({ hasRequired: false, cookies: {} }));
+      if (activeAcc?.cookies?.hatch_sess && (forceSwitch || !current.hasRequired)) {
         await applyActiveAccountCookies(activeAcc);
-      } else if (!didInitialAutoSync) {
+      } else if (
+        !forceSwitch &&
+        current.hasRequired &&
+        (!activeAcc || current.cookies?.hatch_sess !== activeAcc.cookies?.hatch_sess)
+      ) {
+        didInitialAutoSync = true;
+        void syncBrowserCookiesToGateway().catch(() => {});
+      } else if (!current.hasRequired && !didInitialAutoSync) {
         didInitialAutoSync = true;
         void syncBrowserCookiesToGateway().catch(() => {});
       }

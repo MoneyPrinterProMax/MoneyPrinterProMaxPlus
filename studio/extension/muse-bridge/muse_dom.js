@@ -59,7 +59,6 @@ export function domAttachFile(b64, mime, filename) {
     const dt = new DataTransfer();
     dt.items.add(new File([bytes], filename, { type: mime || "image/png" }));
     input.files = dt.files;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
     return { ok: true };
   } catch (err) {
@@ -134,20 +133,57 @@ export function domChatState() {
   const lastEl = bubbles.length ? bubbles[bubbles.length - 1] : null;
   const lastText = lastEl ? (lastEl.innerText || "").trim() : "";
   const lastHtml = lastEl ? lastEl.innerHTML || "" : "";
-  const attachments = [
-    ...document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation-"]'),
-  ].map((a) => {
+  const attachments = [];
+  for (const a of document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation-"]')) {
+    if (a.closest('[data-testid*="user-message" i], [class*="hatch-user-bubble" i]')) {
+      continue;
+    }
+    const tid = a.getAttribute("data-testid") || "";
     const v = a.querySelector("video");
+    const vSource = v ? v.querySelector("source") : a.querySelector("source");
+    const aLink = a.querySelector("a[href]");
     const i = a.querySelector("img");
-    const m = v || i;
-    return {
-      tid: a.getAttribute("data-testid") || "",
-      kind: v ? "video" : i ? "image" : "unknown",
-      src: m ? m.currentSrc || m.src || "" : "",
+    const linkHref = aLink ? aLink.href || "" : "";
+    const isVideoHref =
+      /\.(mp4|webm|mov|m4v)(?:$|[?#])/i.test(linkHref) ||
+      (linkHref.startsWith("blob:") && /video/i.test(tid));
+    const kind =
+      v || /video/i.test(tid) || isVideoHref
+        ? "video"
+        : i || /image/i.test(tid)
+          ? "image"
+          : "unknown";
+    const src =
+      kind === "video"
+        ? (v && (v.currentSrc || v.src)) ||
+          (vSource && vSource.src) ||
+          (isVideoHref ? linkHref : "") ||
+          ""
+        : kind === "image"
+          ? (i && (i.currentSrc || i.src)) || linkHref || ""
+          : "";
+    const m = kind === "video" ? v : i;
+    attachments.push({
+      tid,
+      kind,
+      src,
       w: m ? m.videoWidth || m.naturalWidth || 0 : 0,
       h: m ? m.videoHeight || m.naturalHeight || 0 : 0,
-    };
-  });
+    });
+  }
+  if (lastEl) {
+    for (const v of lastEl.querySelectorAll("video")) {
+      if (v.closest('[data-testid^="hatch-chat-attachment-presentation-"]')) continue;
+      const vSource = v.querySelector("source");
+      attachments.push({
+        tid: "agent-inline-video",
+        kind: "video",
+        src: v.currentSrc || v.src || (vSource && vSource.src) || "",
+        w: v.videoWidth || 0,
+        h: v.videoHeight || 0,
+      });
+    }
+  }
   const tail = document.body ? document.body.innerText.slice(-1500) : "";
   return {
     agentCount: bubbles.length,
@@ -163,16 +199,54 @@ export function domChatState() {
 
 export function domDenyApprovals() {
   const denied = [];
+  const denyRe = /^(deny|decline|reject|don.t allow|cancel|skip|no|từ chối|hủy|bỏ qua|取消|拒绝|拒絕)$/i;
+  const allowRe = /^(allow|approve|accept|confirm|yes|continue|đồng ý|cho phép|允许|允許)$/i;
   for (const card of document.querySelectorAll('[data-testid="hatch-inline-approval-card"]')) {
-    const btn = [...card.querySelectorAll("button,[role=button]")].find((b) =>
-      /^(deny|decline|reject|don.t allow)$/i.test((b.innerText || "").trim()),
+    const buttons = [...card.querySelectorAll("button,[role=button]")].filter(
+      (b) => b && !b.disabled,
     );
-    if (btn && !btn.disabled) {
+    const btn =
+      buttons.find((b) => denyRe.test((b.innerText || "").trim())) ||
+      buttons.find((b) => !allowRe.test((b.innerText || "").trim()));
+    if (btn) {
       btn.click();
       denied.push(card.getAttribute("aria-label") || "approval request");
     }
   }
   return denied;
+}
+
+export function domHydratePendingVideo() {
+  let nudged = 0;
+  for (const card of document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation-"]')) {
+    const tid = card.getAttribute("data-testid") || "";
+    if (!/video/i.test(tid)) continue;
+    const v = card.querySelector("video");
+    const vSource = v ? v.querySelector("source") : card.querySelector("source");
+    const hasSrc = Boolean((v && (v.currentSrc || v.src)) || (vSource && vSource.src));
+    if (hasSrc) continue;
+    if (v && v.preload === "none" && typeof v.load === "function") {
+      try {
+        v.load();
+        nudged += 1;
+      } catch {
+        // Ignore video load errors.
+      }
+    }
+    const btn = [...card.querySelectorAll("button,[role=button]")]
+      .filter((b) => b && !b.disabled && b.getClientRects().length > 0)
+      .find(
+        (b) =>
+          !/delete|remove|share|report/i.test(
+            `${b.innerText || ""} ${b.getAttribute("aria-label") || ""} ${b.getAttribute("title") || ""}`,
+          ),
+      );
+    if (btn) {
+      btn.click();
+      nudged += 1;
+    }
+  }
+  return nudged;
 }
 
 export function domLastBubbleMedia() {
@@ -203,8 +277,10 @@ export function domLastBubbleMedia() {
 }
 
 export async function domFetchAsBase64(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 90000);
   try {
-    const r = await fetch(url);
+    const r = await fetch(url, { signal: ctrl.signal });
     if (!r.ok) {
       return { ok: false, err: `HTTP ${r.status}` };
     }
@@ -217,6 +293,8 @@ export async function domFetchAsBase64(url) {
     return { ok: true, mime: b.type || "", b64: btoa(s) };
   } catch (err) {
     return { ok: false, err: String(err) };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

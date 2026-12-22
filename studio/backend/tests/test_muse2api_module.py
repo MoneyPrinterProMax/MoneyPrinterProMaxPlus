@@ -1577,3 +1577,177 @@ def test_extension_hello_auth_auto_sync_pairing_zip_and_chromium_removal(
     assert up_ok.json()["update_available"] is False
 
 
+def test_feature_unavailable_timeout_cancel_and_extension_end_frame(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    from studio.backend.modules import muse2api_tunnel
+
+    client, tmp_path = module_env
+    cur = muse2api_manager._current_dir()
+    (cur / "src" / "muse2api").mkdir(parents=True, exist_ok=True)
+    (cur / "src" / "muse2api" / "app.py").write_text("", encoding="utf-8")
+
+    client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "Free Test", "cookies": {"hatch_sess": "sa", "hatch_native_auth_device": "da"}},
+    )
+    monkeypatch.setattr(muse2api_manager, "ensure_running_for_request", lambda: muse2api_manager._load_state())
+
+    long_refusal = (
+        "There isn't a final video file to attach - I checked the project folder, "
+        "and it only has the reference image and notes. The generation was blocked "
+        "because video generation isn't available for your account."
+    )
+
+    class _RefusalClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _RefusalClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: Any):
+            if url.endswith("/v1/videos"):
+                return httpx.Response(200, json={"id": "vid_refuse", "status": "queued"})
+            return httpx.Response(200, json={"cancelled": True})
+
+        def get(self, url: str, **kwargs: Any):
+            if url.endswith("/v1/videos/vid_refuse"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "vid_refuse",
+                        "status": "failed",
+                        "error": {"code": "upstream_error", "message": long_refusal},
+                    },
+                )
+            return httpx.Response(404)
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _RefusalClient)
+    with pytest.raises(StudioHttpError) as exc_refusal:
+        muse2api_manager.generate_video(
+            prompt="Spray moss",
+            aspect="9:16",
+            duration_sec=8,
+            start_image=None,
+            dest_path=tmp_path / "refused.mp4",
+            cancel_event=threading.Event(),
+        )
+    assert exc_refusal.value.status_code == 403
+    assert exc_refusal.value.code == "MUSE2API_FEATURE_UNAVAILABLE"
+    assert "video generation isn't available for your account" in exc_refusal.value.message
+
+    # Timeout polling must cancel the worker task before raising 504 GENERATOR_TIMEOUT.
+    posted_paths: list[dict[str, Any]] = []
+    clock = [100.0]
+
+    class _TimeoutClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _TimeoutClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: Any):
+            posted_paths.append({"url": url, "json": kwargs.get("json")})
+            if url.endswith("/v1/videos"):
+                return httpx.Response(200, json={"id": "vid_timeout", "status": "queued"})
+            return httpx.Response(200, json={"cancelled": True})
+
+        def get(self, url: str, **kwargs: Any):
+            if url.endswith("/v1/videos/vid_timeout"):
+                return httpx.Response(200, json={"id": "vid_timeout", "status": "running"})
+            return httpx.Response(404)
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _TimeoutClient)
+    monkeypatch.setattr(muse2api_manager.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(muse2api_manager.time, "sleep", lambda _s: clock.__setitem__(0, clock[0] + 1000.0))
+
+    with pytest.raises(StudioHttpError) as exc_to:
+        muse2api_manager.generate_video(
+            prompt="Timeout test",
+            aspect="9:16",
+            duration_sec=8,
+            start_image=None,
+            dest_path=tmp_path / "timeout.mp4",
+            cancel_event=threading.Event(),
+        )
+    assert exc_to.value.status_code == 504
+    assert exc_to.value.code == "GENERATOR_TIMEOUT"
+    assert any(p["url"].endswith("/admin/tasks/vid_timeout/cancel") for p in posted_paths)
+
+    # Connected 1.0.1-ext worker forwards both start_image + end_image and @Image1/@Image2 prompt.
+    start_png = tmp_path / "k0.png"
+    end_png = tmp_path / "k1.png"
+    start_png.write_bytes(_png_bytes((20, 40, 20)))
+    end_png.write_bytes(_png_bytes((220, 210, 190)))
+    fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+    ext_posts: list[dict[str, Any]] = []
+
+    muse2api_manager._save_state_updates({"execution_target": "worker", "installed_version": "1.0.1-ext"})
+
+    def _mock_request_over_tunnel(
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        json_body: Any = None,
+        timeout: float = 30.0,
+    ) -> httpx.Response:
+        if method == "POST" and path == "/__worker__/sync":
+            return httpx.Response(
+                200,
+                json={"ok": True, "info": {"installed_version": "1.0.1-ext", "running": True, "chromium_available": True}},
+            )
+        ext_posts.append({"url": path, "json": json_body})
+        if method == "POST" and path == "/v1/videos":
+            return httpx.Response(200, json={"id": "vid_ext2", "status": "queued"})
+        if method == "GET" and path == "/v1/videos/vid_ext2":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "vid_ext2",
+                    "status": "succeeded",
+                    "result": {"url": "http://127.0.0.1:23264/v1/media/vid_1122334455667788.mp4"},
+                },
+            )
+        if method == "GET" and path == "/v1/media/vid_1122334455667788.mp4":
+            return httpx.Response(200, content=fake_mp4)
+        return httpx.Response(404)
+
+    monkeypatch.setattr(muse2api_tunnel.hub, "request_over_tunnel", _mock_request_over_tunnel)
+    monkeypatch.setattr(
+        muse2api_tunnel.hub,
+        "get_tunnel_snapshot",
+        lambda: {
+            "connected": True,
+            "session_id": "s_ext",
+            "worker_id": "ext_1",
+            "hostname": "Chrome/Edge Extension",
+            "remote_info": {"installed_version": "1.0.1-ext", "running": True, "chromium_available": True},
+        },
+    )
+
+    out_vid = tmp_path / "ext_end.mp4"
+    flow_generator._run_muse2api_video(
+        tl=None,
+        prompt="Spray moss left to right cleanly",
+        duration_sec=8,
+        aspect="9:16",
+        start_image=start_png,
+        end_image=end_png,
+        dest_path=out_vid,
+        cancel_event=threading.Event(),
+    )
+    assert out_vid.read_bytes() == fake_mp4
+    vid_req = next(p["json"] for p in ext_posts if p["url"].endswith("/v1/videos"))
+    assert str(vid_req.get("image") or "").startswith("data:image/png;base64,")
+    assert str(vid_req.get("end_image") or "").startswith("data:image/png;base64,")
+    assert "@Image1" in vid_req["prompt"] and "@Image2" in vid_req["prompt"]

@@ -48,6 +48,7 @@ export function buildMediaPrompt(
   size?: string,
   duration?: number | null,
 ): string;
+export function detectMediaRefusal(text: string, kind?: "image" | "video"): string | null;
 export function htmlBubbleToText(html: string, fallbackText?: string): string;
 export function parseUsageText(text: string): MuseUsageSummary;
 export function pickMediaUrl(links: string[], kind: "image" | "video"): string | null;

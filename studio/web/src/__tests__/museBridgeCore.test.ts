@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildMediaPrompt,
   buildTunnelWsUrl,
+  detectMediaRefusal,
   extractEssentialMuseCookies,
   flattenChatMessages,
   htmlBubbleToText,
@@ -94,5 +95,13 @@ describe("MPPMP Muse Bridge core helpers", () => {
     );
     expect(makeMediaFilename("image", "image/png")).toMatch(/^img_[0-9a-f]{16}\.png$/);
     expect(makeMediaFilename("video", "video/mp4")).toMatch(/^vid_[0-9a-f]{16}\.mp4$/);
+
+    expect(
+      detectMediaRefusal(
+        "The generation was blocked because video generation isn't available for your account",
+        "video",
+      ),
+    ).toContain("video generation isn't available for your account");
+    expect(detectMediaRefusal("Here is your generated video", "video")).toBeNull();
   });
 });
