@@ -1369,6 +1369,52 @@ def test_extension_hello_auth_auto_sync_pairing_zip_and_chromium_removal(
         default_cfg = json.loads(zf.read("mppmp-muse-bridge/default_config.json").decode("utf-8"))
         assert default_cfg["gateway_url"].startswith("http")
 
+    # 2b. Behind Cloudflare/Traefik (X-Forwarded-Proto: http), public origin still resolves to https://.
+    for proxy_headers in (
+        {"Host": "mppmp.pegacorn.dev", "X-Forwarded-Proto": "http", "CF-Visitor": '{"scheme":"https"}'},
+        {
+            "Host": "mppmp.pegacorn.dev",
+            "X-Forwarded-Proto": "http",
+            "Referer": "https://mppmp.pegacorn.dev/settings",
+        },
+    ):
+        proxied_zip = client.get("/api/studio/modules/muse2api/extension.zip", headers=proxy_headers)
+        assert proxied_zip.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(proxied_zip.content)) as zf:
+            proxied_cfg = json.loads(zf.read("mppmp-muse-bridge/default_config.json").decode("utf-8"))
+            assert proxied_cfg["gateway_url"] == "https://mppmp.pegacorn.dev"
+
+        proxied_pair = client.post("/api/studio/modules/muse2api/bridge-pairing", headers=proxy_headers)
+        assert proxied_pair.status_code == 200
+        proxied_pair_data = proxied_pair.json()
+        assert proxied_pair_data["gateway_url"] == "https://mppmp.pegacorn.dev"
+        p_b64 = proxied_pair_data["pairing_code"].removeprefix("mppm_pair_")
+        p_b64 += "=" * (-len(p_b64) % 4)
+        p_bundle = json.loads(base64.urlsafe_b64decode(p_b64).decode("utf-8"))
+        assert p_bundle["u"] == "https://mppmp.pegacorn.dev"
+
+    origin_zip = client.get(
+        "/api/studio/modules/muse2api/extension.zip",
+        headers={
+            "Host": "mppmp.pegacorn.dev",
+            "X-Forwarded-Proto": "http",
+            "Origin": "https://mppmp.pegacorn.dev",
+        },
+    )
+    assert origin_zip.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(origin_zip.content)) as zf:
+        origin_cfg = json.loads(zf.read("mppmp-muse-bridge/default_config.json").decode("utf-8"))
+        assert origin_cfg["gateway_url"] == "https://mppmp.pegacorn.dev"
+
+    monkeypatch.setenv("STUDIO_CORS_ORIGINS", "https://mppmp.pegacorn.dev")
+    cors_pair = client.post(
+        "/api/studio/modules/muse2api/bridge-pairing",
+        headers={"Host": "mppmp.pegacorn.dev", "X-Forwarded-Proto": "http"},
+    )
+    assert cors_pair.status_code == 200
+    assert cors_pair.json()["gateway_url"] == "https://mppmp.pegacorn.dev"
+    monkeypatch.delenv("STUDIO_CORS_ORIGINS", raising=False)
+
     # 3. 1-click pairing mints a worker token bundle and is blocked for MCP tokens.
     mcp_tok = client.post("/api/studio/auth/tokens", json={"name": "Agent", "kind": "mcp"}).json()["raw_token"]
     client.post("/api/studio/auth/logout")
@@ -1408,6 +1454,16 @@ def test_extension_hello_auth_auto_sync_pairing_zip_and_chromium_removal(
         ws_bad.send_json({"type": "hello", "token": mcp_tok, "worker_id": "ext_bad"})
         with pytest.raises(WebSocketDisconnect):
             ws_bad.receive_json()
+
+    # extension:// origin is also accepted with deferred hello token auth.
+    with client.websocket_connect(
+        "/api/studio/worker/muse2api-tunnel",
+        headers={"Origin": "extension://abcdefghijklmnop"},
+    ) as ws_ext_scheme:
+        ws_ext_scheme.send_json(
+            {"type": "hello", "token": decoded_bundle["t"], "worker_id": "ext_scheme_ok"}
+        )
+        assert ws_ext_scheme.receive_json()["type"] == "hello_ack"
 
     # 5. Valid extension connection receives hello_ack and upserts muse.ai account without duplicates.
     with client.websocket_connect(

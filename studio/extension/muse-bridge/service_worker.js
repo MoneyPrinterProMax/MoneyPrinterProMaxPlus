@@ -208,11 +208,22 @@ async function connectTunnel() {
     return { ok: false, status: tunnelStatus };
   }
   await ensureOffscreenDocument();
-  return chrome.runtime.sendMessage({
-    target: "offscreen",
-    action: "connect",
-    config: boot,
-  });
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await chrome.runtime.sendMessage({
+        target: "offscreen",
+        action: "connect",
+        config: boot,
+      });
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 2) {
+        await sleep(80);
+      }
+    }
+  }
+  throw lastErr;
 }
 
 async function syncBrowserCookiesToGateway(explicitLabel = "") {
@@ -1020,6 +1031,23 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       appendLog(`Đã kết nối đường hầm (${message.sessionId || "ok"})`);
       sendResponse({ ok: true });
       return false;
+    }
+
+    if (message.action === "tunnel_url_upgraded") {
+      const upgradedUrl = normalizeGatewayUrl(message.gatewayUrl || "");
+      if (!upgradedUrl) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      ensureConfig()
+        .then((cfg) =>
+          chrome.storage.local.set({
+            [STORAGE_KEYS.CONFIG]: { ...cfg, gatewayUrl: upgradedUrl },
+          }),
+        )
+        .then(() => sendResponse({ ok: true }))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
     }
 
     if (message.action === "rpc_request") {

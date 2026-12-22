@@ -12,8 +12,13 @@ let reconnectTimer = null;
 let pingTimer = null;
 let backoffMs = BASE_BACKOFF_MS;
 let sessionId = "";
+let sessionEverAcked = false;
 let lastError = "";
 let lastConnectedAt = 0;
+
+function isLoopbackWsUrl(wsUrl) {
+  return /^ws:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(\/|$)/i.test(String(wsUrl || ""));
+}
 
 const pendingSyncRequests = new Map();
 
@@ -218,6 +223,7 @@ function openTunnel() {
     }
     if (!frame || typeof frame !== "object") return;
     if (frame.type === "hello_ack") {
+      sessionEverAcked = true;
       sessionId = String(frame.session_id || "");
       pushStatusToSw();
       chrome.runtime
@@ -254,6 +260,32 @@ function openTunnel() {
     pingTimer = null;
     sessionId = "";
     rejectPendingSyncs("WebSocket disconnected");
+    if (
+      !manualDisconnect &&
+      !sessionEverAcked &&
+      ev.code === 1006 &&
+      /^ws:\/\//i.test(desiredConfig?.wsUrl || "") &&
+      !isLoopbackWsUrl(desiredConfig.wsUrl)
+    ) {
+      const upgradedWsUrl = desiredConfig.wsUrl.replace(/^ws:\/\//i, "wss://");
+      const upgradedGatewayUrl = String(desiredConfig.gatewayUrl || "").replace(/^http:\/\//i, "https://");
+      desiredConfig = {
+        ...desiredConfig,
+        wsUrl: upgradedWsUrl,
+        gatewayUrl: upgradedGatewayUrl,
+      };
+      if (upgradedGatewayUrl) {
+        chrome.runtime
+          .sendMessage({
+            target: "sw",
+            action: "tunnel_url_upgraded",
+            gatewayUrl: upgradedGatewayUrl,
+          })
+          .catch(() => {});
+      }
+      openTunnel();
+      return;
+    }
     if (ev.code === 4401 || ev.code === 4403) {
       lastError = `Từ chối xác thực (${ev.reason || ev.code}) - kiểm tra lại Mã kết nối`;
       manualDisconnect = true;
@@ -273,6 +305,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.action === "connect") {
     manualDisconnect = false;
     backoffMs = BASE_BACKOFF_MS;
+    sessionEverAcked = false;
     desiredConfig = message.config || null;
     openTunnel();
     sendResponse({ ok: true, status: buildStatus() });
@@ -281,6 +314,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.action === "disconnect") {
     manualDisconnect = true;
+    sessionEverAcked = false;
     lastError = "";
     closeSocketOnly();
     pushStatusToSw();
@@ -337,7 +371,9 @@ async function bootstrap() {
       target: "sw",
       action: "get_tunnel_boot_config",
     });
+    if (desiredConfig || ws) return;
     if (res?.config?.wsUrl && res?.config?.token && !res.config.manualDisconnect) {
+      sessionEverAcked = false;
       desiredConfig = res.config;
       openTunnel();
     }

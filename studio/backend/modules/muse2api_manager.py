@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import urlsplit
 import uuid
 import zipfile
 from pathlib import Path
@@ -2060,17 +2061,55 @@ def build_extension_zip_bytes(gateway_url: str = "") -> bytes:
 
 def gateway_origin_from_request(request: Any) -> str:
     """Resolve public origin of the incoming Studio HTTP request cleanly behind Traefik/Cloudflare."""
-    raw_proto = (
-        request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
-        or str(getattr(request.url, "scheme", "https") or "https").strip().lower()
-    )
-    proto = "https" if raw_proto == "https" else "http"
     host = (
         request.headers.get("x-forwarded-host", "").split(",")[0].strip()
         or request.headers.get("host", "").strip()
         or str(getattr(request.url, "netloc", "") or "").strip()
     )
-    return f"{proto}://{host}".rstrip("/") if host else ""
+    if not host:
+        return ""
+
+    raw_proto = (
+        request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        or str(getattr(request.url, "scheme", "") or "").strip().lower()
+    )
+    is_https = raw_proto == "https"
+    if not is_https and (
+        request.headers.get("x-forwarded-ssl", "").strip().lower() == "on"
+        or request.headers.get("front-end-https", "").strip().lower() == "on"
+    ):
+        is_https = True
+    if not is_https:
+        cf_visitor = request.headers.get("cf-visitor", "").strip()
+        if cf_visitor:
+            try:
+                parsed_cf = json.loads(cf_visitor)
+                if isinstance(parsed_cf, dict) and str(parsed_cf.get("scheme") or "").strip().lower() == "https":
+                    is_https = True
+            except (ValueError, TypeError):
+                pass
+    if not is_https:
+        host_lower = host.lower()
+        for hdr in ("origin", "referer"):
+            raw_hdr = request.headers.get(hdr, "").strip()
+            if not raw_hdr:
+                continue
+            try:
+                parsed = urlsplit(raw_hdr)
+            except ValueError:
+                continue
+            if parsed.scheme.lower() == "https" and parsed.netloc.lower() == host_lower:
+                is_https = True
+                break
+    if not is_https:
+        from studio.backend import server as backend_server
+
+        https_origin = f"https://{host}".rstrip("/").lower()
+        if https_origin in {o.rstrip("/").lower() for o in backend_server._build_allowed_origins()}:
+            is_https = True
+
+    proto = "https" if is_https else "http"
+    return f"{proto}://{host}".rstrip("/")
 
 
 def issue_bridge_pairing(request: Any) -> dict[str, Any]:

@@ -101,7 +101,7 @@ def authenticate_worker_websocket(websocket: WebSocket) -> tuple[bool, str]:
 
 def _is_extension_origin(origin: str) -> bool:
     return origin.strip().lower().startswith(
-        ("chrome-extension://", "moz-extension://", "safari-web-extension://")
+        ("chrome-extension://", "extension://", "moz-extension://", "safari-web-extension://")
     )
 
 

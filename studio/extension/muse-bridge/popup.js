@@ -1,6 +1,7 @@
 import { normalizeGatewayUrl, parsePairingInput } from "./muse_core.js";
 
 const $ = (id) => document.getElementById(id);
+let autoFeedbackActive = false;
 
 function setBadge(el, text, variant) {
   el.textContent = text;
@@ -34,12 +35,17 @@ function renderState(res) {
   if (status.connected) {
     setBadge($("tunnelBadge"), "Đã kết nối", "ok");
     $("disconnectBtn").classList.remove("hidden");
+    if (autoFeedbackActive) {
+      autoFeedbackActive = false;
+      showFeedback("");
+    }
   } else if (status.connecting) {
     setBadge($("tunnelBadge"), "Đang kết nối...", "warn");
     $("disconnectBtn").classList.remove("hidden");
   } else if (status.lastError) {
     setBadge($("tunnelBadge"), "Mất kết nối", "bad");
     $("disconnectBtn").classList.add("hidden");
+    autoFeedbackActive = true;
     showFeedback(status.lastError, true);
   } else {
     setBadge($("tunnelBadge"), "Chưa nối", "neutral");
@@ -84,6 +90,7 @@ async function ensureOriginPermission(gatewayUrl) {
 }
 
 $("connectBtn").addEventListener("click", async () => {
+  autoFeedbackActive = false;
   showFeedback("");
   $("connectBtn").disabled = true;
   try {
@@ -109,6 +116,7 @@ $("connectBtn").addEventListener("click", async () => {
       showFeedback(res?.error || "Không kết nối được máy chủ", true);
       return;
     }
+    autoFeedbackActive = true;
     showFeedback("Đã lưu cấu hình và đang kết nối tới máy chủ...");
     setTimeout(() => void refresh(), 700);
   } finally {
@@ -117,6 +125,7 @@ $("connectBtn").addEventListener("click", async () => {
 });
 
 $("disconnectBtn").addEventListener("click", async () => {
+  autoFeedbackActive = false;
   await chrome.runtime.sendMessage({
     target: "popup_action",
     action: "disconnect",
@@ -126,6 +135,7 @@ $("disconnectBtn").addEventListener("click", async () => {
 });
 
 $("syncBtn").addEventListener("click", async () => {
+  autoFeedbackActive = false;
   $("syncBtn").disabled = true;
   showFeedback("");
   try {
