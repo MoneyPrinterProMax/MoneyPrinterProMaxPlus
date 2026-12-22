@@ -136,6 +136,30 @@ _BODY_PALETTES: dict[str, dict[str, Any]] = {
 
 _HEAD_PROPS = frozenset({"crown", "bandage"})
 
+
+@functools.lru_cache(maxsize=32)
+def _build_shadow_patch(sw: int, sh: int) -> Image.Image:
+    """Thread-safe cached soft ground contact shadow patch."""
+    pw = sw * 2 + 12
+    ph = sh * 2 + 12
+    patch = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(patch)
+    sd.ellipse((2, 2, pw - 3, ph - 3), fill=(20, 16, 14, 24))
+    sd.ellipse((int(pw * 0.13), int(ph * 0.18), int(pw * 0.87), int(ph * 0.85)), fill=(20, 16, 14, 46))
+    sd.ellipse((int(pw * 0.26), int(ph * 0.28), int(pw * 0.74), int(ph * 0.75)), fill=(20, 16, 14, 68))
+    return patch
+
+
+def _draw_floor_shadow(canvas: Image.Image, cx: float, foot_y: float, sh_w: int, sh_h: int) -> None:
+    """Alpha-composite a soft layered contact shadow (avoid Draw RGBA alpha overwrite)."""
+    patch = _build_shadow_patch(max(8, int(sh_w)), max(4, int(sh_h)))
+    _composite_clipped(
+        canvas,
+        patch,
+        int(round(cx - patch.width * 0.5)),
+        int(round(foot_y - patch.height * 0.54)),
+    )
+
 _SKIN_TONE = (252, 219, 198, 255)
 _EMOTION_ALIASES: dict[str, tuple[str, ...]] = {
     "neutral": ("neutral", "binh thuong", "mac dinh", "chinh", "face"),
@@ -519,7 +543,9 @@ def _match_emotion_key(stage_label: str) -> tuple[str, bool]:
     return "neutral", is_open
 
 
-def _prepare_head_rgba(path: Path, target_w: int, *, max_aspect: float = 1.55) -> tuple[Image.Image, bool]:
+def _prepare_head_rgba(
+    path: Path, target_w: int, *, max_aspect: float = 1.55, max_h: int | None = None
+) -> tuple[Image.Image, bool]:
     """Load an uploaded character image cleanly as RGBA, removing uniform backgrounds or applying comic oval framing."""
     with Image.open(path) as opened:
         opened.load()
@@ -558,6 +584,10 @@ def _prepare_head_rgba(path: Path, target_w: int, *, max_aspect: float = 1.55) -
     aspect_limit = max(0.65, min(max_aspect, ch / max(1, cw)))
     out_w = max(48, target_w)
     out_h = max(48, int(round(out_w * aspect_limit)))
+    if max_h is not None and out_h > max_h:
+        scale = max_h / max(1, out_h)
+        out_w = max(42, int(round(out_w * scale)))
+        out_h = max(42, int(max_h))
     resized = cleaned.resize((out_w, out_h), Image.Resampling.LANCZOS)
     return resized, has_native_cutout
 
@@ -769,6 +799,7 @@ class _ActorAssets:
         self.torsos_left: dict[str, tuple[Image.Image, tuple[float, float], tuple[float, float]]] = {}
         self.preview_head_fallback: Image.Image | None = None
         self.has_open_variant: set[str] = set()
+        max_head_h = max(52, int(round(self.head_w * 1.05)))
 
         iid = str((ing or {}).get("id") or "")
         assets = list((ing or {}).get("reference_assets") or [])
@@ -802,7 +833,9 @@ class _ActorAssets:
                         part_slot, part_sub = parsed_part
                         if part_slot == "preview":
                             if self.preview_head_fallback is None:
-                                self.preview_head_fallback, _ = _prepare_head_rgba(fpath, self.head_w)
+                                self.preview_head_fallback, _ = _prepare_head_rgba(
+                                    fpath, self.head_w, max_h=max_head_h
+                                )
                             continue
                         part_raw = _prepare_part_rgba(fpath, part_slot)
                         part_r = _mirror_part(part_raw) if self.facing == "left" else part_raw
@@ -818,7 +851,7 @@ class _ActorAssets:
                             self.parts_right.setdefault(part_slot, part_r)
                             self.parts_left.setdefault(part_slot, part_l)
                         continue
-                    head_raw, _ = _prepare_head_rgba(fpath, self.head_w)
+                    head_raw, _ = _prepare_head_rgba(fpath, self.head_w, max_h=max_head_h)
                     head_r = ImageOps.mirror(head_raw) if self.facing == "left" else head_raw
                     head_l = ImageOps.mirror(head_r)
                     self.heads_right.setdefault((emo, is_open), head_r)
@@ -840,6 +873,17 @@ class _ActorAssets:
         self._dim_cache: dict[tuple[str, str, bool], Image.Image] = {}
         self._part_dim_cache: dict[tuple[str, str, str, float], Image.Image] = {}
         self._torso_render_cache: dict[tuple[str, str, float, int, int], Image.Image] = {}
+        self._band_x_cache: dict[tuple[int, int, int], float] = {}
+
+    def get_alpha_band_offset_x(self, img: Image.Image, f0: float, f1: float) -> float:
+        key = (id(img), int(round(f0 * 100)), int(round(f1 * 100)))
+        cached = self._band_x_cache.get(key)
+        if cached is not None:
+            return cached
+        mask = np.asarray(img, dtype=np.uint8)[:, :, 3] > 32
+        val = _band_mid_x(mask, f0, f1) - img.width * 0.5
+        self._band_x_cache[key] = val
+        return val
 
     def get_head(self, emotion: str, mouth_level: int, face_dir: str, *, dimmed: bool) -> tuple[Image.Image | None, bool]:
         """Return (image, uses_dedicated_open_asset)."""
@@ -1167,17 +1211,32 @@ def _draw_head_prop(
             width=1,
         )
     elif prop_name == "bandage":
-        bw = max(28, int(head_w * 0.72))
-        bh = max(10, int(head_h * 0.16))
-        bx1 = int(round(head_cx - bw * 0.5))
-        by1 = int(round(head_top + head_h * 0.16))
-        d.rectangle((bx1, by1, bx1 + bw, by1 + bh), fill=_dim_col((248, 250, 252, 255), dimmed), outline=_INK, width=2)
-        d.line((bx1 + 4, by1 + bh // 2, bx1 + bw - 4, by1 + bh // 2), fill=_dim_col((203, 213, 225, 255), dimmed), width=2)
-        spot_r = max(3, bh // 3)
-        d.ellipse(
-            (bx1 + int(bw * 0.68), by1 + 2, bx1 + int(bw * 0.68) + spot_r * 2, by1 + 2 + spot_r * 2),
-            fill=_dim_col((220, 38, 38, 235), dimmed),
+        gw = max(20, int(head_w * 0.34))
+        gh = max(11, int(head_h * 0.12))
+        px = int(round(head_cx + head_w * 0.08))
+        py = int(round(head_top + head_h * 0.24))
+        gx0, gy0 = px - gw // 2, py - gh // 2
+        gx1, gy1 = gx0 + gw, gy0 + gh
+        tape_col = _dim_col((238, 218, 190, 255), dimmed)
+        tx_pad = max(5, gw // 3)
+        ty_off = max(2, gh // 4)
+        d.polygon(
+            [(gx0 - tx_pad, gy0 - ty_off), (gx1 + tx_pad, gy1 - ty_off), (gx1 + tx_pad - 2, gy1 + ty_off), (gx0 - tx_pad - 2, gy0 + ty_off)],
+            fill=tape_col,
+            outline=_INK,
+            width=1,
         )
+        d.polygon(
+            [(gx0 - tx_pad, gy1 - ty_off), (gx1 + tx_pad, gy0 - ty_off), (gx1 + tx_pad - 2, gy0 + ty_off), (gx0 - tx_pad - 2, gy1 + ty_off)],
+            fill=tape_col,
+            outline=_INK,
+            width=1,
+        )
+        d.rectangle((gx0, gy0, gx1, gy1), fill=_dim_col((250, 250, 247, 255), dimmed), outline=_INK, width=2)
+        d.rectangle((gx0 + 2, gy1 - max(3, gh // 3), gx1 - 2, gy1 - 2), fill=_dim_col((226, 232, 240, 255), dimmed))
+        fold_col = _dim_col((203, 213, 225, 255), dimmed)
+        d.line((gx0 + 4, gy0 + 3, gx0 + gw // 2, gy1 - 3), fill=fold_col, width=1)
+        d.line((gx0 + gw // 2, gy0 + 3, gx1 - 4, gy1 - 3), fill=fold_col, width=1)
 
 
 def _draw_hand_prop(
@@ -1213,21 +1272,41 @@ def _draw_hand_prop(
         d.ellipse((hx - s, hy, hx + s, hy + max(6, s // 2)), fill=_dim_col((226, 232, 240, 255), dimmed), outline=_INK, width=2)
         cw = int(s * 0.72)
         ch = int(s * 0.65)
+        h_sign = 1 if dir_sign >= 0 else -1
+        hb_x0 = hx - int(cw * 1.12) if h_sign < 0 else hx + int(cw * 0.45)
+        hb_x1 = hx - int(cw * 0.45) if h_sign < 0 else hx + int(cw * 1.12)
+        d.arc((hb_x0, hy - int(ch * 0.82), hb_x1, hy - int(ch * 0.12)), 0, 360, fill=_INK, width=2)
         d.polygon(
             [(hx - cw, hy - ch), (hx + cw, hy - ch), (hx + int(cw * 0.72), hy + 2), (hx - int(cw * 0.72), hy + 2)],
             fill=_dim_col((248, 250, 252, 255), dimmed),
             outline=_INK,
             width=2,
         )
+        d.polygon(
+            [(hx - int(cw * 0.85), hy - ch // 2), (hx + int(cw * 0.85), hy - ch // 2), (hx + int(cw * 0.68), hy), (hx - int(cw * 0.68), hy)],
+            fill=_dim_col((226, 232, 240, 255), dimmed),
+        )
         d.ellipse((hx - cw + 2, hy - ch - 3, hx + cw - 2, hy - ch + 4), fill=_dim_col((110, 62, 28, 255), dimmed), outline=_INK, width=1)
     elif prop_name == "contract":
         pw = int(s * 0.9)
         ph = int(s * 1.25)
         x1, y1 = hx - pw // 2, hy - ph
-        d.rectangle((x1, y1, x1 + pw, y1 + ph), fill=_dim_col((248, 250, 252, 255), dimmed), outline=_INK, width=2)
+        fold = max(5, pw // 4)
+        d.polygon(
+            [(x1, y1), (x1 + pw - fold, y1), (x1 + pw, y1 + fold), (x1 + pw, y1 + ph), (x1, y1 + ph)],
+            fill=_dim_col((248, 250, 252, 255), dimmed),
+            outline=_INK,
+            width=2,
+        )
+        d.polygon(
+            [(x1 + pw - fold, y1), (x1 + pw, y1 + fold), (x1 + pw - fold, y1 + fold)],
+            fill=_dim_col((226, 232, 240, 255), dimmed),
+            outline=_INK,
+            width=1,
+        )
         for row in range(3):
-            ly = y1 + int(ph * (0.24 + row * 0.2))
-            d.line((x1 + 4, ly, x1 + pw - 4, ly), fill=_INK, width=2)
+            ly = y1 + int(ph * (0.28 + row * 0.19))
+            d.line((x1 + 4, ly, x1 + pw - 5, ly), fill=_INK, width=2)
         sr = max(3, pw // 5)
         d.ellipse((x1 + pw - sr * 2 - 3, y1 + ph - sr * 2 - 3, x1 + pw - 3, y1 + ph - 3), fill=_dim_col((220, 38, 38, 255), dimmed))
     elif prop_name == "black_card":
@@ -1364,10 +1443,10 @@ def _draw_puppet_actor(
     draw_cx = cx + shake_x
     draw_foot_y = foot_y + bob
 
-    # Floor shadow ellipse
+    # Floor shadow ellipse (alpha-composited so light stone floors blend softly)
     sh_w = int(body_h * 0.24)
     sh_h = max(8, int(body_h * 0.045))
-    d.ellipse((int(draw_cx - sh_w), int(foot_y - sh_h), int(draw_cx + sh_w), int(foot_y + sh_h)), fill=(0, 0, 0, 75))
+    _draw_floor_shadow(canvas, draw_cx, foot_y, sh_w, sh_h)
 
     head_img, used_open_asset = actor.get_head(emotion, mouth_level, face_dir, dimmed=dimmed)
 
@@ -1474,12 +1553,7 @@ def _draw_puppet_actor(
         else:
             _draw_thick_limb(d, el_far, ha_far, arm_w - 2, _scale_rgba(_SKIN_TONE, back_f))
 
-        # Subtle un-outlined center neck bridge behind both torso collar & chin
-        nk_r = max(6, int(body_h * 0.022))
-        d.rectangle(
-            (int(draw_cx - nk_r), int(neck_y), int(draw_cx + nk_r), int(shoulder_y + torso_h * 0.10)),
-            fill=_dim_col(_SKIN_TONE, dimmed),
-        )
+        # Seat neck & head onto the actual torso collar centerline
         resized_t = actor.get_rendered_torso(
             outfit if explicit_override else "default",
             face_dir,
@@ -1487,6 +1561,13 @@ def _draw_puppet_actor(
             body_h=body_h,
             torso_h=torso_h,
             leg_h=leg_h,
+        )
+        collar_dx = actor.get_alpha_band_offset_x(resized_t, 0.02, 0.14) if resized_t is not None else 0.0
+        nk_r = max(6, int(body_h * 0.022))
+        nb_cx = draw_cx + collar_dx
+        d.rectangle(
+            (int(nb_cx - nk_r), int(shoulder_y - body_h * 0.03), int(nb_cx + nk_r), int(shoulder_y + torso_h * 0.10)),
+            fill=_dim_col(_SKIN_TONE, dimmed),
         )
         if resized_t is not None:
             _composite_clipped(
@@ -1511,13 +1592,18 @@ def _draw_puppet_actor(
             )
 
         # Head seated cleanly onto collar (donghua cel faces already depict expressive mouths)
-        head_top = neck_y - (head_img.height * 0.72 if head_img else actor.head_w * 0.75)
+        seat_y = shoulder_y - body_h * 0.024
+        head_cx_eff = draw_cx
+        head_top = seat_y - (head_img.height * 0.76 if head_img else actor.head_w * 0.76)
         if head_img is not None:
             hw, hh = head_img.size
+            neck_dx = actor.get_alpha_band_offset_x(head_img, 0.85, 0.98)
+            shift_x = max(-hw * 0.14, min(hw * 0.14, collar_dx - neck_dx))
+            head_cx_eff = draw_cx + shift_x
             rot = head_img.rotate(head_tilt, resample=Image.Resampling.BICUBIC, expand=True) if abs(head_tilt) > 0.8 else head_img
             rw, rh = rot.size
-            hx = int(round(draw_cx - rw / 2))
-            hy = int(round(neck_y - hh * 0.72 - (rh - hh) / 2))
+            hx = int(round(head_cx_eff - rw / 2))
+            hy = int(round(seat_y - hh * 0.76 - (rh - hh) / 2))
             _composite_clipped(canvas, rot, hx, hy)
             actual_head_w = hw
             head_top = float(hy)
@@ -1527,7 +1613,7 @@ def _draw_puppet_actor(
             actual_head_h = int(actor.head_w * 0.9)
 
         if head_prop in _HEAD_PROPS:
-            _draw_head_prop(d, head_prop, draw_cx, head_top, actual_head_w, actual_head_h, dimmed)
+            _draw_head_prop(d, head_prop, head_cx_eff, head_top, actual_head_w, actual_head_h, dimmed)
 
         # Near expressive arm (drawn in front of torso)
         sh_near = (draw_cx - dir_sign * body_h * 0.118, shoulder_y + torso_h * 0.135)
@@ -1547,7 +1633,7 @@ def _draw_puppet_actor(
         if hand_prop != "none":
             _draw_hand_prop(canvas, d, hand_prop, ha_near, body_h, dir_sign, dimmed, prop_sprites)
 
-        return draw_cx, float(head_top), actual_head_w
+        return head_cx_eff, float(head_top), actual_head_w
 
     # Procedural articulated polygon legs (fallback when no bone sprites uploaded)
     stride = math.sin(walk_phase) * body_h * 0.14 if walk_phase else 0.0
@@ -1990,15 +2076,15 @@ def render_puppet_2d_slot(
             )
             head_anchors[tag] = (h_cx, h_top, h_w)
 
-        # Comic VFX layer anchored to speaker or struck partner
-        d_fx = ImageDraw.Draw(canvas)
+        # Comic VFX layer anchored to speaker or struck partner (composited cleanly for partial alpha)
         if vfx != "none":
             vfx_tag = partner_tag if (vfx == "slap_mark" and partner_tag in head_anchors) else speaker
             anchor = head_anchors.get(vfx_tag) or next(iter(head_anchors.values()), (stage_w / 2, stage_h * 0.35, head_w))
             show_vfx = vfx != "slap_mark" or rel_sec >= 0.20
             if show_vfx:
+                fx_layer = Image.new("RGBA", (stage_w, stage_h), (0, 0, 0, 0))
                 _draw_vfx_overlay(
-                    d_fx,
+                    ImageDraw.Draw(fx_layer),
                     vfx,
                     anchor[0],
                     anchor[1],
@@ -2008,6 +2094,7 @@ def render_puppet_2d_slot(
                     f_idx / _FPS,
                     impact_pos=(anchor[0], anchor[1] + anchor[2] * 0.55),
                 )
+                canvas.alpha_composite(fx_layer)
 
         # Virtual camera zoom & impact shake
         zoom = 1.0
@@ -2163,7 +2250,7 @@ def render_puppet_2d_slot(
             "line_timings": audio_info["line_timings"],
             "tts_duration_sec": round(dur_sec, 2),
             "recommended_flow_seconds": max(5, min(180, int(round(dur_sec)))),
-            "clip_volume": 1.0,
+            "clip_volume": 0.0,
             "panel_motion": "none",
             **({"voiceover_vi": vo_joined} if vo_joined else {}),
         },

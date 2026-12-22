@@ -1438,28 +1438,29 @@ def _generate_one_slot_clip(
             r2_key = r2_storage.build_r2_key("timeline", timeline_id, dest_path.name, bucket="inbox")
             r2_storage.upload_file(dest_path, r2_key, category="timeline", entity_id=timeline_id)
 
-        with timeline_store._timeline_lock(timeline_id):
-            latest_tl = timeline_store._read_timeline_locked(timeline_id)
-            for idx_item, item in enumerate(latest_tl["flow_slots"]):
-                if int(item["slot_index"]) == slot_index:
-                    item["selected_file"] = dest_path.name
-                    item["status"] = "matched"
-                    item["status_note"] = ""
-                    if isinstance(puppet_slot_patch, dict):
-                        item.update(puppet_slot_patch)
-                        latest_tl["flow_slots"][idx_item] = timeline_store._normalize_flow_slot(
-                            item, idx_item
-                        )
-                    break
-            latest_tl["updated_at"] = time.time()
-            timeline_store._write_timeline_locked(timeline_id, latest_tl)
+        with flow_bridge._get_inbox_sync_lock(timeline_id):
+            with timeline_store._timeline_lock(timeline_id):
+                latest_tl = timeline_store._read_timeline_locked(timeline_id)
+                for idx_item, item in enumerate(latest_tl["flow_slots"]):
+                    if int(item["slot_index"]) == slot_index:
+                        item["selected_file"] = dest_path.name
+                        item["status"] = "matched"
+                        item["status_note"] = ""
+                        if isinstance(puppet_slot_patch, dict):
+                            item.update(puppet_slot_patch)
+                            latest_tl["flow_slots"][idx_item] = timeline_store._normalize_flow_slot(
+                                item, idx_item
+                            )
+                        break
+                latest_tl["updated_at"] = time.time()
+                timeline_store._write_timeline_locked(timeline_id, latest_tl)
 
-        flow_bridge.sync_flow_inbox(
-            timeline_id,
-            pace_mode="smart_fit",
-            auto_harmonize=True,
-            auto_synthesize_tts=auto_synthesize_tts,
-        )
+            flow_bridge.sync_flow_inbox(
+                timeline_id,
+                pace_mode="smart_fit",
+                auto_harmonize=True,
+                auto_synthesize_tts=auto_synthesize_tts,
+            )
     except Exception as exc:
         raw_msg = getattr(exc, "message", None)
         msg = str(raw_msg if raw_msg else exc).strip()[:240]
@@ -1467,19 +1468,20 @@ def _generate_one_slot_clip(
             r2_key = r2_storage.build_r2_key("timeline", timeline_id, dest_path.name, bucket="inbox")
             r2_storage.upload_file(dest_path, r2_key, category="timeline", entity_id=timeline_id)
 
-        with timeline_store._timeline_lock(timeline_id):
-            latest_tl = timeline_store._read_timeline_locked(timeline_id)
-            for item in latest_tl["flow_slots"]:
-                if int(item["slot_index"]) == slot_index:
-                    if item.get("matched_files"):
-                        item["status"] = "matched"
-                        item["status_note"] = f"Lỗi gen lại: {msg}"[:240]
-                    else:
-                        item["status"] = "failed"
-                        item["status_note"] = msg
-                    break
-            latest_tl["updated_at"] = time.time()
-            timeline_store._write_timeline_locked(timeline_id, latest_tl)
+        with flow_bridge._get_inbox_sync_lock(timeline_id):
+            with timeline_store._timeline_lock(timeline_id):
+                latest_tl = timeline_store._read_timeline_locked(timeline_id)
+                for item in latest_tl["flow_slots"]:
+                    if int(item["slot_index"]) == slot_index:
+                        if item.get("matched_files"):
+                            item["status"] = "matched"
+                            item["status_note"] = f"Lỗi gen lại: {msg}"[:240]
+                        else:
+                            item["status"] = "failed"
+                            item["status_note"] = msg
+                        break
+                latest_tl["updated_at"] = time.time()
+                timeline_store._write_timeline_locked(timeline_id, latest_tl)
         if isinstance(exc, StudioHttpError):
             raise
         raise StudioHttpError(500, msg, "SCENE_GENERATION_FAILED") from exc

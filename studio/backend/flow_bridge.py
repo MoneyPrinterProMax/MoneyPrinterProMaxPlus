@@ -1496,6 +1496,10 @@ def _sync_flow_inbox_locked(
         tl = timeline_store._read_timeline_locked(timeline_id)
 
     slots = list(tl.get("flow_slots") or [])
+    snapshot_selected_by_idx = {
+        int(s["slot_index"]): str(s.get("selected_file") or "")
+        for s in slots
+    }
     if not slots and slot_candidates:
         max_idx = max(slot_candidates.keys())
         slots = [
@@ -1592,8 +1596,9 @@ def _sync_flow_inbox_locked(
         slot["alternate_takes"] = alt_names
         slot["matched_duration_sec"] = round(raw_total, 2)
         slot["end_frame_url"] = end_url
-        slot["status"] = "matched"
-        slot["status_note"] = ""
+        if slot.get("status") != "generating":
+            slot["status"] = "matched"
+            slot["status_note"] = ""
         updated_slots.append(slot)
         matched_entries.append((slot, probed_parts))
 
@@ -1728,11 +1733,14 @@ def _sync_flow_inbox_locked(
             slot_target = raw_sum
             eff_speed_override = float(slot_speed) if slot_speed is not None else 1.0
         slot_hard_cut = bool(slot.get("hard_cut_parts") or proj_defaults.get("hard_cut_image_parts", False))
-        slot_clip_vol = (
-            max(0.0, min(2.0, float(slot["clip_volume"])))
-            if slot.get("clip_volume") is not None
-            else clip_vol
-        )
+        # Avoid +6 dB audio doubling when stage_vo_file already supplies speech+SFX on A1.
+        has_stage_vo_on_a1 = bool(str(slot.get("stage_vo_file") or "").strip()) and sidx in slot_audio
+        if has_stage_vo_on_a1 and clip_audio_volume is None:
+            slot_clip_vol = 0.0
+        elif slot.get("clip_volume") is not None:
+            slot_clip_vol = max(0.0, min(2.0, float(slot["clip_volume"])))
+        else:
+            slot_clip_vol = clip_vol
         part_timings, any_short = _compute_part_durations(
             parts_info,
             slot_target,
@@ -1958,12 +1966,23 @@ def _sync_flow_inbox_locked(
         if tl.get("flow_slots"):
             updated_by_idx = {int(s["slot_index"]): s for s in updated_slots}
             for live_slot in tl["flow_slots"]:
-                synced = updated_by_idx.get(int(live_slot["slot_index"]))
+                sidx_live = int(live_slot["slot_index"])
+                synced = updated_by_idx.get(sidx_live)
                 if synced is None:
                     continue
+                live_is_generating = live_slot.get("status") == "generating"
+                live_sel = str(live_slot.get("selected_file") or "")
+                sel_changed_concurrently = bool(
+                    live_sel and live_sel != snapshot_selected_by_idx.get(sidx_live, "")
+                )
                 for field in _FLOW_SYNC_FIELDS:
-                    if field in synced:
-                        live_slot[field] = synced[field]
+                    if field not in synced:
+                        continue
+                    if live_is_generating and field in {"status", "status_note"}:
+                        continue
+                    if sel_changed_concurrently and field == "selected_file":
+                        continue
+                    live_slot[field] = synced[field]
         else:
             tl["flow_slots"] = updated_slots
         if matched_entries or not tl["v1_clips"]:

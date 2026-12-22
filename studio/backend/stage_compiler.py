@@ -673,7 +673,7 @@ def _finalize_stage_slot(
         "flow_mode": "scene_break" if slot_index > 1 else "ingredients",
         "camera_motion": "2D staged camera",
         "panel_motion": "none",
-        "clip_volume": 1.0,
+        "clip_volume": None,
         "anchor_ingredient_id": anchor_id,
         "ingredient_tags": tags_seen[:8],
         "veo_prompt_en": f"2D animated story scene {slot_index} featuring {char_desc}.",

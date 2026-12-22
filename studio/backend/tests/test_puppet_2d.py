@@ -660,3 +660,158 @@ def test_puppet_2d_spine_bone_parts_and_preview_skip(puppet_env, tmp_path: Path)
     assert out_tl["flow_slots"][0]["status"] == "matched"
     assert out_tl["flow_slots"][0]["selected_file"].endswith("_puppet_2d.mp4")
     assert out_tl["cost_summary"]["total_cost_usd"] == 0.0
+
+
+def test_puppet_2d_parallel_force_regen_picks_take02_and_avoids_v1_audio_double(puppet_env):
+    if not utils.get_ffmpeg_binary():
+        pytest.skip("FFmpeg binary missing in test environment")
+    client, _ = puppet_env
+
+    proj = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={"name": "Parallel Take Race Test", "template_id": "puppet_2d"},
+    ).json()["project"]
+    char = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={
+            "name": "Như Yên",
+            "tag": "nhu_yen",
+            "kind": "character",
+            "scope": "project",
+            "project_id": proj["id"],
+            "puppet_rig": {"body_preset": "dress_female", "facing": "right"},
+        },
+    ).json()["ingredient"]
+    client.post(
+        f"/api/studio/ingredients/{char['id']}/assets?stage_label=angry",
+        headers=HEADERS,
+        files={"file": ("angry.png", _make_character_head_png(bg_color=(255, 255, 255)), "image/png")},
+    )
+    tl = client.post(
+        "/api/studio/timelines",
+        headers=HEADERS,
+        json={"project_id": proj["id"], "name": "Race Test", "aspect": "16:9"},
+    ).json()["timeline"]
+    tid = tl["id"]
+
+    sb = client.post(
+        f"/api/studio/timelines/{tid}/flow/storyboard",
+        headers=HEADERS,
+        json={
+            "idea": (
+                "Cảnh 1\n@nhu_yen (angry, point): Ký giấy ngay!\n---\n"
+                "Cảnh 2\n@nhu_yen (angry, slap_strike): Trả lại ba năm!\n---\n"
+                "Cảnh 3\n@nhu_yen (smirk): Xong việc rồi!"
+            ),
+            "scene_count": 3,
+            "ingredient_ids": [char["id"]],
+            "auto_synthesize_tts": False,
+            "use_llm": False,
+        },
+    )
+    assert sb.status_code == 200
+
+    gen1 = client.post(
+        f"/api/studio/timelines/{tid}/flow/generate",
+        headers=HEADERS,
+        json={
+            "generator": "puppet_2d",
+            "execution_mode": "parallel",
+            "wait": True,
+            "auto_synthesize_tts": False,
+        },
+    )
+    assert gen1.status_code == 200
+
+    gen2 = client.post(
+        f"/api/studio/timelines/{tid}/flow/generate",
+        headers=HEADERS,
+        json={
+            "generator": "puppet_2d",
+            "execution_mode": "parallel",
+            "force_regenerate": True,
+            "wait": True,
+            "auto_synthesize_tts": False,
+        },
+    )
+    assert gen2.status_code == 200
+    tl2 = gen2.json()["timeline"]
+    assert len(tl2["flow_slots"]) == 3
+    for idx, slot in enumerate(tl2["flow_slots"], start=1):
+        assert slot["status"] == "matched"
+        assert slot["selected_file"] == f"S{idx:02d}_take02_puppet_2d.mp4"
+    assert len(tl2["v1_clips"]) == 3
+    for idx, v1 in enumerate(tl2["v1_clips"], start=1):
+        assert v1["filename"] == f"S{idx:02d}_take02_puppet_2d.mp4"
+        assert v1["volume"] == 0.0
+    assert [a["volume"] for a in tl2["a1_clips"]] == [1.0, 1.0, 1.0]
+
+
+def test_puppet_2d_soft_shadow_head_scale_and_bandage_no_red_dot(puppet_env, tmp_path: Path):
+    client, _ = puppet_env
+    proj = client.post(
+        "/api/studio/projects",
+        headers=HEADERS,
+        json={"name": "Rig Polish Test", "template_id": "puppet_2d"},
+    ).json()["project"]
+    ing = client.post(
+        "/api/studio/ingredients",
+        headers=HEADERS,
+        json={
+            "name": "Cố Hàn Châu",
+            "tag": "co_han_chau",
+            "kind": "character",
+            "scope": "project",
+            "project_id": proj["id"],
+            "puppet_rig": {"body_preset": "suit_male", "facing": "right"},
+        },
+    ).json()["ingredient"]
+
+    # Tall narrow cutout (160x240 head) must clamp height proportionally so short-haired heads match wide ones
+    tall_head = Image.new("RGBA", (200, 260), (0, 0, 0, 0))
+    ImageDraw.Draw(tall_head).ellipse((20, 10, 180, 250), fill=(250, 218, 198, 255), outline=(20, 24, 34, 255), width=4)
+    buf = io.BytesIO()
+    tall_head.save(buf, format="PNG")
+    res = client.post(
+        f"/api/studio/ingredients/{ing['id']}/assets?stage_label=neutral&make_primary=true",
+        headers=HEADERS,
+        files={"file": ("short_hair_head.png", buf.getvalue(), "image/png")},
+    )
+    ing = res.json()["ingredient"]
+
+    actor = stage_2d._ActorAssets("co_han_chau", ing, target_head_w=112, body_h=300)
+    head_img, _ = actor.get_head("neutral", 0, "right", dimmed=False)
+    assert head_img is not None
+    assert head_img.height <= int(round(112 * 1.05)) + 1
+
+    canvas = Image.new("RGBA", (600, 720), (220, 205, 185, 255))
+    h_cx, h_top, h_w = stage_2d._draw_puppet_actor(
+        canvas,
+        actor,
+        cx=300.0,
+        foot_y=600.0,
+        face_dir="right",
+        emotion="neutral",
+        mouth_level=0,
+        action="idle",
+        dimmed=False,
+        body_h=300,
+        rel_sec=0.2,
+        local_phase=0.5,
+        hit_recoil=0.0,
+        head_prop="bandage",
+    )
+    rgb = canvas.convert("RGB")
+    shadow_px = rgb.getpixel((300, 600))
+    assert 80 < shadow_px[0] < 205 and shadow_px != (0, 0, 0)
+
+    arr = stage_2d.np.asarray(rgb)
+    y0 = max(0, int(h_top))
+    y1 = min(rgb.height, int(h_top + h_w * 0.45))
+    x0 = max(0, int(h_cx - h_w * 0.5))
+    x1 = min(rgb.width, int(h_cx + h_w * 0.5))
+    roi = arr[y0:y1, x0:x1]
+    red_pixels = (roi[:, :, 0] > 180) & (roi[:, :, 1] < 80) & (roi[:, :, 2] < 80)
+    assert int(red_pixels.sum()) == 0
