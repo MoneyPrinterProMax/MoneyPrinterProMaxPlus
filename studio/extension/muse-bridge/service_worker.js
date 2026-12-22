@@ -46,6 +46,7 @@ const STORAGE_KEYS = {
 };
 
 const MUSE_HOME_URL = "https://muse.ai/thread/new";
+const DEFAULT_PINNED_COMMIT = "c975324ad7e62af2fc8f0490cedd23937a4613d2";
 const MEDIA_GRACE_MS = { image: 8_000, video: 90_000 };
 const STALL_GIVE_UP_MS = 45_000;
 const QUOTA_CACHE_MS = 30 * 60 * 1000;
@@ -855,6 +856,31 @@ async function handleRpcRequest(req) {
       appendLog("Đã làm mới trạng thái Extension");
       const cookies = await getMuseCookieSummary().catch(() => ({ hasRequired: false }));
       return jsonRpcReply(200, { ok: true, info: buildWorkerInfo(cookies.hasRequired) });
+    }
+
+    if (path === "/__worker__/update" && method === "POST") {
+      const requestedSha = String(body?.target_sha || "").trim() || DEFAULT_PINNED_COMMIT;
+      if (requestedSha !== DEFAULT_PINNED_COMMIT) {
+        return jsonRpcReply(400, {
+          error: {
+            code: "EXTENSION_UPDATE_REQUIRES_REBUILD",
+            message: `Extension trình duyệt đang ghim commit ${DEFAULT_PINNED_COMMIT.slice(0, 7)}; cần cập nhật gói Extension`,
+          },
+        });
+      }
+      workerState.pinned_commit = requestedSha;
+      await chrome.storage.local.set({ [STORAGE_KEYS.WORKER]: workerState });
+      const cookies = await getMuseCookieSummary().catch(() => ({ hasRequired: false }));
+      return jsonRpcReply(200, { ok: true, info: buildWorkerInfo(cookies.hasRequired) });
+    }
+
+    if (path === "/__worker__/rollback" && method === "POST") {
+      return jsonRpcReply(400, {
+        error: {
+          code: "NO_PREVIOUS_VERSION",
+          message: "Extension trình duyệt không hỗ trợ rollback trực tuyến",
+        },
+      });
     }
 
     if (path === "/admin/accounts" && method === "GET") {

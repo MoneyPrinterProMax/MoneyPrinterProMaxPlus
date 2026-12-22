@@ -1208,7 +1208,9 @@ def purge_local_browser_artifacts() -> dict[str, bool]:
         if state.get(key):
             updates[key] = ""
     if updates:
-        updates["update_available"] = bool(state.get("latest_commit"))
+        updates["update_available"] = _compute_update_available(
+            "", str(state.get("latest_commit") or "")
+        )
         _save_state_updates(updates)
     return {"removed_profile": removed_profile, "removed_source": removed_source}
 
@@ -1453,6 +1455,35 @@ def install_or_update_source(target_sha: str = "") -> dict[str, Any]:
             sha = str(checked.get("latest_commit") or "").strip() or DEFAULT_PINNED_COMMIT
 
         if get_execution_target(state) == "worker":
+            snap = muse2api_tunnel.hub.get_tunnel_snapshot()
+            is_ext = str(snap.get("worker_id") or "").startswith("ext_") or str(
+                (snap.get("remote_info") or {}).get("installed_version") or ""
+            ).endswith("-ext")
+            if is_ext or (not snap["connected"] and sha == DEFAULT_PINNED_COMMIT):
+                if sha != DEFAULT_PINNED_COMMIT:
+                    raise StudioHttpError(
+                        400,
+                        f"Extension trình duyệt đang ghim ở commit {DEFAULT_PINNED_COMMIT[:7]}; cần đồng bộ mã Extension trong repo để lên {sha[:7]}",
+                        "EXTENSION_UPDATE_REQUIRES_REBUILD",
+                    )
+                latest = str(_load_state().get("latest_commit") or sha)
+                _save_state_updates(
+                    {
+                        "installed_commit": sha,
+                        "installed_version": str(
+                            (snap.get("remote_info") or {}).get("installed_version")
+                            or state.get("installed_version")
+                            or "1.0.0-ext"
+                        ),
+                        "update_available": _compute_update_available(sha, latest),
+                        "last_check_error": "",
+                    }
+                )
+                if snap["connected"]:
+                    with muse2api_tunnel.hub._lock:
+                        if muse2api_tunnel.hub._session is not None:
+                            muse2api_tunnel.hub._session.remote_info["installed_commit"] = sha
+                return get_module_status()
             try:
                 resp = muse2api_tunnel.hub.request_over_tunnel(
                     "POST",

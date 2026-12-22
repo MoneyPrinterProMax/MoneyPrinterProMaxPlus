@@ -1341,7 +1341,7 @@ def test_worker_tunnel_offload_end_to_end(
 
 
 def test_extension_hello_auth_auto_sync_pairing_zip_and_chromium_removal(
-    module_env: tuple[TestClient, Path],
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
 ):
     import io
     import zipfile
@@ -1477,12 +1477,29 @@ def test_extension_hello_auth_auto_sync_pairing_zip_and_chromium_removal(
                     break
             assert synced is not None and synced["ok"] is True
 
+        # Connected extension rejects unbundled SHA updates with EXTENSION_UPDATE_REQUIRES_REBUILD.
+        monkeypatch.setattr(muse2api_manager, "_verify_commit_on_upstream", lambda sha: sha)
+        up_bad = client.post(
+            "/api/studio/modules/muse2api/update",
+            json={"target_sha": "f" * 40},
+        )
+        assert up_bad.status_code == 400
+        assert up_bad.json()["code"] == "EXTENSION_UPDATE_REQUIRES_REBUILD"
+
     accounts_after = client.get("/api/studio/modules/muse2api/status").json()["accounts"]
     assert len(accounts_after) == 1
     assert accounts_after[0]["label"] == "Chrome Extension"
     assert accounts_after[0]["is_active"] is True
 
-    # 6. purge_local_browser_artifacts deletes Chromium profile + cloned sources while preserving accounts.json.
+    # 6. purge_local_browser_artifacts deletes Chromium profile + cloned sources while keeping update_available clean.
+    muse2api_manager._save_state_updates(
+        {
+            "installed_commit": "0" * 40,
+            "installed_version": "0.5.0",
+            "latest_commit": muse2api_manager.DEFAULT_PINNED_COMMIT,
+            "update_available": True,
+        }
+    )
     prof = muse2api_manager._browser_profile_dir(create=True)
     (prof / "lockfile").write_text("x", encoding="utf-8")
     cur_src = muse2api_manager._current_dir()
@@ -1493,5 +1510,14 @@ def test_extension_hello_auth_auto_sync_pairing_zip_and_chromium_removal(
     assert not prof.exists()
     assert not cur_src.exists()
     assert muse2api_manager._accounts_file().is_file()
+    assert muse2api_manager.get_module_status()["update_available"] is False
+
+    # 7. Extension mode /update accepts pinned commit cleanly even while offline.
+    up_ok = client.post(
+        "/api/studio/modules/muse2api/update",
+        json={"target_sha": muse2api_manager.DEFAULT_PINNED_COMMIT},
+    )
+    assert up_ok.status_code == 200
+    assert up_ok.json()["update_available"] is False
 
 
