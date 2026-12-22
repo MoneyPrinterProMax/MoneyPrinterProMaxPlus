@@ -14,7 +14,9 @@ export function domPageState() {
     document.querySelector(
       '[contenteditable="true"][role="textbox"], div[contenteditable="true"][data-lexical-editor]',
     );
-  const connecting = body.includes("Connecting...");
+  const warmingUp = /connecting\.\.\.|is warming up|warming up/i.test(body);
+  const idleVm = /\bMuse\s*\r?\n\s*Idle\b/i.test(body);
+  const connecting = warmingUp || idleVm;
   return {
     ready:
       document.readyState === "complete" &&
@@ -24,6 +26,9 @@ export function domPageState() {
     readyState: document.readyState,
     hydrationState,
     connecting,
+    warmingUp,
+    idleVm,
+    vmConnected: /\bConnected\b/.test(body),
     hasInput: Boolean(inputEl),
     path: location.pathname,
     href: location.href,
@@ -55,7 +60,7 @@ export function domIsFreshThread() {
     document.querySelector(
       '[contenteditable="true"][role="textbox"], div[contenteditable="true"][data-lexical-editor]',
     );
-  const connecting = body.includes("Connecting...");
+  const connecting = /connecting\.\.\.|is warming up|warming up/i.test(body);
   const ready =
     document.readyState === "complete" &&
     Boolean(inputEl) &&
@@ -68,23 +73,56 @@ export function domIsFreshThread() {
   );
 }
 
-export function domAttachFile(b64, mime, filename) {
+export function domAttachFiles(items) {
   try {
-    const input = document.querySelector('input[type="file"]');
+    const input =
+      Array.from(document.querySelectorAll('input[type="file"]')).find(
+        (el) => !el.closest('[role="dialog"], [aria-modal="true"]'),
+      ) || document.querySelector('input[type="file"]');
     if (!input) return { ok: false, err: "no-file-input" };
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) {
-      bytes[i] = bin.charCodeAt(i);
-    }
+    const list = Array.isArray(items) ? items : [];
     const dt = new DataTransfer();
-    dt.items.add(new File([bytes], filename, { type: mime || "image/png" }));
+    for (const item of list) {
+      if (!item || !item.b64) continue;
+      const bin = atob(item.b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      dt.items.add(
+        new File([bytes], item.filename || "input.png", { type: item.mime || "image/png" }),
+      );
+    }
     input.files = dt.files;
     input.dispatchEvent(new Event("change", { bubbles: true }));
-    return { ok: true };
+    return { ok: true, count: dt.files.length };
   } catch (err) {
     return { ok: false, err: String(err) };
   }
+}
+
+export function domComposerAttachmentState() {
+  const composer =
+    document.querySelector("textarea") ||
+    document.querySelector('[contenteditable="true"][role="textbox"]');
+  if (!composer) return { previewCount: 0, uploading: false };
+  let root = composer;
+  for (let i = 0; i < 4 && root.parentElement; i += 1) {
+    root = root.parentElement;
+  }
+  const imgs = Array.from(root.querySelectorAll("img")).filter(
+    (el) => !/\b(avatar|logo)\b/i.test(String(el.alt || "")),
+  ).length;
+  const removeBtns = root.querySelectorAll(
+    'button[aria-label*="remove" i], button[aria-label*="delete" i], button[aria-label*="xóa" i], button[title*="remove" i]',
+  ).length;
+  const uploading =
+    Boolean(root.querySelector('[role="progressbar"], [aria-busy="true"]')) ||
+    /\buploading\b/i.test(String(root.innerText || ""));
+  return {
+    previewCount: Math.max(imgs, removeBtns),
+    uploading,
+  };
 }
 
 export function domFillText(text) {
@@ -161,6 +199,33 @@ export function domIsInputEmpty() {
 }
 
 export function domChatState() {
+  if (!window.__mppmpUrlHookInstalled) {
+    window.__mppmpUrlHookInstalled = true;
+    const origCreate = URL.createObjectURL.bind(URL);
+    const origClick = HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = function (obj) {
+      const u = origCreate(obj);
+      const tp = String(obj?.type || "").toLowerCase();
+      if (
+        window.__mppmpDownloading &&
+        obj instanceof Blob &&
+        !tp.startsWith("image/") &&
+        (tp.startsWith("video/") ||
+          ((!tp || tp === "application/octet-stream") && obj.size > 500_000))
+      ) {
+        window.__mppmpCapturedVideoUrl = u;
+        window.__mppmpCapturedThreadHref = location.href;
+        window.__mppmpDownloadFailed = false;
+      }
+      return u;
+    };
+    HTMLAnchorElement.prototype.click = function () {
+      if (window.__mppmpDownloading && this.hasAttribute("download")) {
+        return;
+      }
+      return origClick.apply(this, arguments);
+    };
+  }
   const scrollers = [...document.querySelectorAll("*")].filter((e) => {
     const s = getComputedStyle(e);
     return (
@@ -173,18 +238,57 @@ export function domChatState() {
   }
   const extractFiberVideoUrl = (rootEl) => {
     if (!rootEl) return "";
+    const posterBlobs = new Set();
+    const recordPoster = (val) => {
+      const s = typeof val === "string" ? val.trim() : "";
+      if (s) posterBlobs.add(s);
+    };
+    recordPoster(rootEl.getAttribute?.("data-hatch-video-poster"));
+    for (const el of rootEl.querySelectorAll?.("[data-hatch-video-poster]") || []) {
+      recordPoster(el.getAttribute("data-hatch-video-poster"));
+    }
+    for (const av of document.querySelectorAll("video[data-hatch-avatar-layer]")) {
+      recordPoster(av.currentSrc || av.src);
+    }
+    for (const im of rootEl.querySelectorAll?.("img") || []) {
+      recordPoster(im.currentSrc || im.src);
+    }
+    const isUsableVideoUrl = (raw) => {
+      const s = String(raw || "").trim();
+      if (!s || posterBlobs.has(s)) return false;
+      if (/\.metaaivm\.com\b/i.test(s) || s.startsWith("sandbox://")) return false;
+      if (/\.(png|jpe?g|webp|gif|avif|svg)(?:$|[?#])/i.test(s)) return false;
+      if (
+        /^https?:\/\/(?:[^/]+\.)?muse\.ai\/(?:_next\/|api\/(?:hatch|falco|consent|marketing|session)|images\/|manifest\.json|thread|login|settings)(?:\/|$|\?)/i.test(
+          s,
+        )
+      ) {
+        return false;
+      }
+      return s.startsWith("blob:https://muse.ai/") || s.startsWith("https://") || s.startsWith("/api/");
+    };
+    const wrapper = rootEl.matches?.("[data-hatch-video-wrapper]")
+      ? rootEl
+      : rootEl.querySelector?.("[data-hatch-video-wrapper]");
+    const attrSrc = wrapper ? String(wrapper.getAttribute("data-hatch-video-src") || "").trim() : "";
+    if (isUsableVideoUrl(attrSrc)) return attrSrc;
+
     const visited = new Set();
     const queue = [];
     const seeds = [
       rootEl,
-      ...[...rootEl.querySelectorAll("button, [role=button], a, video, img")].slice(0, 5),
+      ...[
+        ...(rootEl.querySelectorAll?.(
+          '[data-hatch-video-wrapper], video:not([data-hatch-avatar-layer]), [role="button"], button, a',
+        ) || []),
+      ].slice(0, 10),
     ];
     for (const node of seeds) {
       if (!node) continue;
       for (const key of Object.getOwnPropertyNames(node)) {
         if (key.startsWith("__reactFiber$") || key.startsWith("__reactProps$")) {
           let cur = node[key];
-          for (let depth = 0; cur && depth < 4; depth += 1) {
+          for (let depth = 0; cur && depth < 12; depth += 1) {
             if (typeof cur === "object") {
               if (cur.memoizedProps && typeof cur.memoizedProps === "object") {
                 queue.push(cur.memoizedProps);
@@ -198,18 +302,29 @@ export function domChatState() {
     }
     const videoExtRe = /\.(mp4|webm|mov|m4v)(?:$|[?#])/i;
     const imgExtRe = /\.(png|jpe?g|webp|gif|avif|svg)(?:$|[?#])/i;
-    const badKeyRe = /poster|thumb|preview_?image|cover|avatar|icon|image|img/i;
+    const badKeyRe = /poster|thumb|preview|cover|avatar|icon|image|img/i;
     const goodKeyRe = /video|playable|stream|download|mp4|media_?url|file_?url/i;
     const cdnHintRe =
-      /(metaaiusercontent\.com|ecto1usercontent\.com|fbcdn\.net|\/api\/(?:files|media|hatch))/i;
+      /(metaaiusercontent\.com|ecto1usercontent\.com|fbcdn\.net|\/api\/(?:files|media))/i;
     let count = 0;
-    while (queue.length > 0 && count < 50) {
+    while (queue.length > 0 && count < 140) {
       const obj = queue.shift();
       if (!obj || typeof obj !== "object" || obj instanceof Element || visited.has(obj)) {
         continue;
       }
       visited.add(obj);
       count += 1;
+      recordPoster(obj.posterSrc);
+      recordPoster(obj.replyPreviewUrl);
+      recordPoster(obj.thumbnail);
+      if (obj.mediaItem && typeof obj.mediaItem === "object") {
+        recordPoster(obj.mediaItem.variants?.thumbnail);
+      }
+      for (const directKey of ["src", "playableUrl", "videoUrl", "downloadUrl"]) {
+        if (typeof obj[directKey] === "string" && isUsableVideoUrl(obj[directKey])) {
+          return obj[directKey].trim();
+        }
+      }
       const objMime = String(obj.mimeType || obj.mime_type || obj.contentType || "").toLowerCase();
       const objIsImage = objMime.startsWith("image/");
       const entries = Array.isArray(obj)
@@ -227,13 +342,9 @@ export function domChatState() {
         }
         if (typeof val === "string") {
           const s = val.trim();
-          if (!s || imgExtRe.test(s) || badKeyRe.test(k) || objIsImage) continue;
+          if (!isUsableVideoUrl(s) || imgExtRe.test(s) || badKeyRe.test(k) || objIsImage) continue;
           const isSrcKey = /^(url|src|href|uri)$/i.test(k) && cdnHintRe.test(s);
-          if (
-            s.startsWith("blob:https://muse.ai/") ||
-            videoExtRe.test(s) ||
-            ((s.startsWith("https://") || s.startsWith("/api/")) && (goodKeyRe.test(k) || isSrcKey))
-          ) {
+          if (videoExtRe.test(s) || goodKeyRe.test(k) || isSrcKey) {
             return s;
           }
         } else if (
@@ -280,11 +391,13 @@ export function domChatState() {
   const attachments = [];
   for (const a of cards) {
     const tid = a.getAttribute("data-testid") || (durInnermost.includes(a) ? "duration-card-video" : "");
-    const v = a.querySelector("video");
+    const v = a.querySelector("video:not([data-hatch-avatar-layer])");
     const vSource = v ? v.querySelector("source") : a.querySelector("source");
     const dlLink = a.querySelector("a[download]");
     const aLink = dlLink || a.querySelector("a[href]");
     const i = a.querySelector("img");
+    const wrapper = a.querySelector("[data-hatch-video-wrapper]") || (a.matches?.("[data-hatch-video-wrapper]") ? a : null);
+    const wrapSrc = wrapper ? String(wrapper.getAttribute("data-hatch-video-src") || "").trim() : "";
     const linkHref = aLink ? aLink.href || "" : "";
     const hasDurationBadge = /\b\d{1,2}:\d{2}\b/.test((a.innerText || "").trim());
     const isVideoHref =
@@ -295,9 +408,9 @@ export function domChatState() {
         !/\.(png|jpe?g|webp|gif|avif|svg)(?:$|[?#])/i.test(linkHref));
     const looksVideo = Boolean(v) || /video/i.test(tid) || isVideoHref || hasDurationBadge;
     const fiberVideoUrl =
-      looksVideo && !(v && (v.currentSrc || v.src)) ? extractFiberVideoUrl(a) : "";
+      looksVideo && !(v && (v.currentSrc || v.src)) && !wrapSrc ? extractFiberVideoUrl(a) : "";
     const kind =
-      looksVideo || Boolean(fiberVideoUrl)
+      looksVideo || Boolean(fiberVideoUrl) || Boolean(wrapSrc)
         ? "video"
         : i || /image/i.test(tid)
           ? "image"
@@ -306,6 +419,7 @@ export function domChatState() {
       kind === "video"
         ? (v && (v.currentSrc || v.src)) ||
           (vSource && vSource.src) ||
+          wrapSrc ||
           (isVideoHref ? linkHref : "") ||
           fiberVideoUrl ||
           ""
@@ -322,7 +436,7 @@ export function domChatState() {
     });
   }
   if (lastEl) {
-    for (const v of lastEl.querySelectorAll("video")) {
+    for (const v of lastEl.querySelectorAll("video:not([data-hatch-avatar-layer])")) {
       if (v.closest('[data-testid^="hatch-chat-attachment-presentation"]')) continue;
       const vSource = v.querySelector("source");
       attachments.push({
@@ -334,8 +448,9 @@ export function domChatState() {
       });
     }
   }
-  for (const dlg of document.querySelectorAll('[role="dialog"], [aria-modal="true"]')) {
-    const v = dlg.querySelector("video");
+  for (const dlg of document.querySelectorAll('[data-hatch-media-lightbox="true"]')) {
+    const v = dlg.querySelector("video:not([data-hatch-avatar-layer])");
+    if (v && v.loop) continue;
     const vSource = v ? v.querySelector("source") : dlg.querySelector("source");
     const dl = dlg.querySelector("a[download]");
     const dlHref = dl ? dl.href || "" : "";
@@ -346,6 +461,14 @@ export function domChatState() {
       (dlHref && !/\.(png|jpe?g|webp|gif|avif|svg)(?:$|[?#])/i.test(dlHref) ? dlHref : "") ||
       dlgFiber ||
       "";
+    if (v) {
+      try {
+        v.muted = true;
+        if (!v.paused) v.pause();
+      } catch {
+        // Ignore mute/pause errors.
+      }
+    }
     if (src || v) {
       attachments.push({
         tid: "dialog-video",
@@ -356,7 +479,33 @@ export function domChatState() {
       });
     }
   }
-  const tail = document.body ? document.body.innerText.slice(-1500) : "";
+  if (
+    window.__mppmpCapturedThreadHref &&
+    window.__mppmpCapturedThreadHref !== location.href
+  ) {
+    window.__mppmpCapturedVideoUrl = "";
+    window.__mppmpDownloading = false;
+    window.__mppmpDownloadFailed = false;
+  }
+  if (
+    typeof window.__mppmpCapturedVideoUrl === "string" &&
+    window.__mppmpCapturedVideoUrl.startsWith("blob:") &&
+    window.__mppmpCapturedThreadHref === location.href
+  ) {
+    attachments.push({
+      tid: "direct-captured-video",
+      kind: "video",
+      src: window.__mppmpCapturedVideoUrl,
+      w: 0,
+      h: 0,
+    });
+  }
+  const bodyText = document.body ? document.body.innerText : "";
+  const tail = bodyText.slice(-1500);
+  const liveTail = bodyText.slice(-900);
+  const hasFinishedReply = /\bhere(?:'s| is)\b|\bi(?:'ve| have)\s+(?:generated|created|attached)/i.test(
+    lastText,
+  );
   const perfCount =
     window.performance && window.performance.getEntriesByType
       ? window.performance.getEntriesByType("resource").length
@@ -365,10 +514,24 @@ export function domChatState() {
     agentCount: bubbles.length,
     lastText,
     lastHtml,
-    generating: Boolean(document.querySelector('button[aria-label*="Stop" i]')),
+    generating:
+      Boolean(document.querySelector('button[aria-label*="Stop" i]')) ||
+      (!hasFinishedReply &&
+        cards.length === 0 &&
+        /\b(?:preparing video project|(?:generating|rendering|animating|creating)\s+(?:[\w-]+\s+){0,5}video|is responding)\b/i.test(
+          liveTail,
+        )),
     approval: Boolean(document.querySelector('[data-testid="hatch-inline-approval-card"]')),
     attachments,
     tail,
+    stillSending: /still sending/i.test(tail),
+    deliveryFailed: /delivery not confirmed/i.test(tail),
+    missingImagesReply:
+      /didn['\u2019]t come through|weren['\u2019]t attached|upload both images/i.test(lastText),
+    warmingUp: /connecting\.\.\.|is warming up|warming up/i.test(bodyText),
+    fsDownloadFailed: Boolean(
+      window.__mppmpDownloadFailed && window.__mppmpCapturedThreadHref === location.href,
+    ),
     href: location.href,
     perfCount,
   };
@@ -393,7 +556,34 @@ export function domDenyApprovals() {
   return denied;
 }
 
-export function domHydratePendingVideo(baseAtts = 0) {
+export function domHydratePendingVideo(baseAtts = 0, allowClick = false) {
+  if (!window.__mppmpUrlHookInstalled) {
+    window.__mppmpUrlHookInstalled = true;
+    const origCreate = URL.createObjectURL.bind(URL);
+    const origClick = HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = function (obj) {
+      const u = origCreate(obj);
+      const tp = String(obj?.type || "").toLowerCase();
+      if (
+        window.__mppmpDownloading &&
+        obj instanceof Blob &&
+        !tp.startsWith("image/") &&
+        (tp.startsWith("video/") ||
+          ((!tp || tp === "application/octet-stream") && obj.size > 500_000))
+      ) {
+        window.__mppmpCapturedVideoUrl = u;
+        window.__mppmpCapturedThreadHref = location.href;
+        window.__mppmpDownloadFailed = false;
+      }
+      return u;
+    };
+    HTMLAnchorElement.prototype.click = function () {
+      if (window.__mppmpDownloading && this.hasAttribute("download")) {
+        return;
+      }
+      return origClick.apply(this, arguments);
+    };
+  }
   let nudged = 0;
   const presVideoCards = [
     ...document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation"]'),
@@ -404,7 +594,7 @@ export function domHydratePendingVideo(baseAtts = 0) {
     const tid = card.getAttribute("data-testid") || "";
     return (
       /video/i.test(tid) ||
-      Boolean(card.querySelector("video")) ||
+      Boolean(card.querySelector("video:not([data-hatch-avatar-layer])")) ||
       /\b\d{1,2}:\d{2}\b/.test((card.innerText || "").trim())
     );
   });
@@ -430,14 +620,93 @@ export function domHydratePendingVideo(baseAtts = 0) {
   if (!cards.length) return nudged;
   const recent = cards.slice(Math.max(0, Number(baseAtts) || 0));
   const card = recent.length ? recent[recent.length - 1] : cards[cards.length - 1];
+  const wrapper = card.querySelector("[data-hatch-video-wrapper]") || card;
   try {
-    card.scrollIntoView({ block: "center", behavior: "instant" });
+    wrapper.scrollIntoView({ block: "center", behavior: "instant" });
   } catch {
-    card.scrollIntoView();
+    wrapper.scrollIntoView();
+  }
+  const reqNodes = [wrapper, card, ...card.querySelectorAll('[role="button"], button')];
+  for (const node of reqNodes) {
+    if (!node) continue;
+    for (const key of Object.getOwnPropertyNames(node)) {
+      if (key.startsWith("__reactFiber$") || key.startsWith("__reactProps$")) {
+        let cur = node[key];
+        for (let depth = 0; cur && depth < 12; depth += 1) {
+          const p = cur.memoizedProps;
+          if (p && typeof p.requestPlayback === "function" && !p.src) {
+            try {
+              p.requestPlayback(true);
+              nudged += 1;
+            } catch {
+              // Ignore Fiber playback request error.
+            }
+          }
+          cur = cur.return || null;
+        }
+      }
+    }
+  }
+  if (
+    window.__mppmpCapturedThreadHref &&
+    window.__mppmpCapturedThreadHref !== location.href
+  ) {
+    window.__mppmpCapturedVideoUrl = "";
+    window.__mppmpDownloading = false;
+    window.__mppmpDownloadFailed = false;
+  }
+  if (!window.__mppmpCapturedVideoUrl && !window.__mppmpDownloading) {
+    let downloadFn = null;
+    for (const key of Object.getOwnPropertyNames(wrapper)) {
+      if (key.startsWith("__reactFiber$")) {
+        let cur = wrapper[key];
+        for (let depth = 0; cur && depth < 30; depth += 1) {
+          if (
+            typeof cur.type === "function" &&
+            cur.type.toString().includes("media_context_menu_download")
+          ) {
+            let st = cur.memoizedState;
+            let idx = 0;
+            while (st && idx < 40) {
+              const ms = st.memoizedState;
+              if (
+                Array.isArray(ms) &&
+                typeof ms[0] === "function" &&
+                ms[0].toString().includes("media_context_menu_video_download_fallback")
+              ) {
+                downloadFn = ms[0];
+                break;
+              }
+              st = st.next;
+              idx += 1;
+            }
+            if (downloadFn) break;
+          }
+          cur = cur.return || null;
+        }
+      }
+      if (downloadFn) break;
+    }
+    if (downloadFn) {
+      nudged += 1;
+      window.__mppmpDownloading = true;
+      window.__mppmpDownloadFailed = false;
+      window.__mppmpCapturedThreadHref = location.href;
+      Promise.resolve()
+        .then(() => downloadFn("download"))
+        .catch(() => {
+          window.__mppmpDownloadFailed = true;
+        })
+        .finally(() => {
+          setTimeout(() => {
+            window.__mppmpDownloading = false;
+          }, 15_000);
+        });
+    }
   }
   const videos = [
-    ...card.querySelectorAll("video"),
-    ...document.querySelectorAll('[role="dialog"] video, [aria-modal="true"] video'),
+    ...card.querySelectorAll("video:not([data-hatch-avatar-layer])"),
+    ...document.querySelectorAll('[data-hatch-media-lightbox="true"] video:not([data-hatch-avatar-layer])'),
   ];
   for (const v of videos) {
     const vSource = v.querySelector("source");
@@ -464,37 +733,56 @@ export function domHydratePendingVideo(baseAtts = 0) {
       // Ignore video wake errors.
     }
   }
-  const target =
-    [...card.querySelectorAll('button, [role="button"], a')]
-      .filter((b) => b && !b.disabled && b.getClientRects().length > 0)
-      .find(
-        (b) =>
-          !/delete|remove|share|report/i.test(
-            `${b.innerText || ""} ${b.getAttribute("aria-label") || ""} ${b.getAttribute("title") || ""}`,
-          ),
-      ) || card;
-  if (target) {
-    const r = target.getBoundingClientRect();
-    const baseOpts = {
-      bubbles: true,
-      cancelable: true,
-      view: window,
-      clientX: Math.round(r.x + r.width / 2),
-      clientY: Math.round(r.y + r.height / 2),
-      button: 0,
-      buttons: 1,
-    };
-    try {
-      target.dispatchEvent(new PointerEvent("pointerover", baseOpts));
-      target.dispatchEvent(new MouseEvent("mouseover", baseOpts));
-      target.dispatchEvent(new PointerEvent("pointerdown", baseOpts));
-      target.dispatchEvent(new MouseEvent("mousedown", baseOpts));
-      target.dispatchEvent(new PointerEvent("pointerup", { ...baseOpts, buttons: 0 }));
-      target.dispatchEvent(new MouseEvent("mouseup", { ...baseOpts, buttons: 0 }));
-      target.click();
-      nudged += 1;
-    } catch {
-      // Ignore synthetic click errors.
+  const rHover = wrapper.getBoundingClientRect();
+  const hoverOpts = {
+    bubbles: true,
+    cancelable: true,
+    view: window,
+    clientX: Math.round(rHover.x + rHover.width / 2),
+    clientY: Math.round(rHover.y + rHover.height / 2),
+  };
+  try {
+    wrapper.dispatchEvent(new PointerEvent("pointerenter", hoverOpts));
+    wrapper.dispatchEvent(new MouseEvent("mouseenter", hoverOpts));
+    wrapper.dispatchEvent(new PointerEvent("pointerover", hoverOpts));
+    wrapper.dispatchEvent(new MouseEvent("mouseover", hoverOpts));
+    nudged += 1;
+  } catch {
+    // Ignore hover trigger errors.
+  }
+  if (allowClick && !document.querySelector('[data-hatch-media-lightbox="true"]')) {
+    const target =
+      card.querySelector("[data-hatch-video-wrapper]") ||
+      [...card.querySelectorAll('button, [role="button"], a')]
+        .filter((b) => b && !b.disabled && b.getClientRects().length > 0)
+        .find(
+          (b) =>
+            !/delete|remove|share|report/i.test(
+              `${b.innerText || ""} ${b.getAttribute("aria-label") || ""} ${b.getAttribute("title") || ""}`,
+            ),
+        ) ||
+      card;
+    if (target) {
+      const r = target.getBoundingClientRect();
+      const baseOpts = {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX: Math.round(r.x + r.width / 2),
+        clientY: Math.round(r.y + r.height / 2),
+        button: 0,
+        buttons: 1,
+      };
+      try {
+        target.dispatchEvent(new PointerEvent("pointerdown", baseOpts));
+        target.dispatchEvent(new MouseEvent("mousedown", baseOpts));
+        target.dispatchEvent(new PointerEvent("pointerup", { ...baseOpts, buttons: 0 }));
+        target.dispatchEvent(new MouseEvent("mouseup", { ...baseOpts, buttons: 0 }));
+        target.click();
+        nudged += 1;
+      } catch {
+        // Ignore synthetic click errors.
+      }
     }
   }
   return nudged;
@@ -502,23 +790,87 @@ export function domHydratePendingVideo(baseAtts = 0) {
 
 export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
   const urls = [];
+  const posterBlobs = new Set();
+  for (const el of document.querySelectorAll("[data-hatch-video-poster]")) {
+    const p = el.getAttribute("data-hatch-video-poster");
+    if (p) posterBlobs.add(p.trim());
+  }
+  for (const av of document.querySelectorAll("video[data-hatch-avatar-layer]")) {
+    const s = av.currentSrc || av.src;
+    if (s) posterBlobs.add(s.trim());
+  }
+  for (const im of document.querySelectorAll("img")) {
+    const s = im.currentSrc || im.src;
+    if (s && s.startsWith("blob:")) posterBlobs.add(s.trim());
+  }
   const push = (u) => {
-    if (u && !urls.includes(u)) urls.push(u);
+    const s = String(u || "").trim();
+    if (!s || posterBlobs.has(s) || /\.metaaivm\.com\b/i.test(s) || s.startsWith("sandbox://")) {
+      return;
+    }
+    if (!urls.includes(s)) urls.push(s);
   };
+  if (
+    kind === "video" &&
+    typeof window.__mppmpCapturedVideoUrl === "string" &&
+    window.__mppmpCapturedVideoUrl.startsWith("blob:") &&
+    window.__mppmpCapturedThreadHref === location.href
+  ) {
+    push(window.__mppmpCapturedVideoUrl);
+  }
   const extractFiberVideoUrl = (rootEl) => {
     if (!rootEl) return "";
+    const posterBlobs = new Set();
+    const recordPoster = (val) => {
+      const s = typeof val === "string" ? val.trim() : "";
+      if (s) posterBlobs.add(s);
+    };
+    recordPoster(rootEl.getAttribute?.("data-hatch-video-poster"));
+    for (const el of rootEl.querySelectorAll?.("[data-hatch-video-poster]") || []) {
+      recordPoster(el.getAttribute("data-hatch-video-poster"));
+    }
+    for (const av of document.querySelectorAll("video[data-hatch-avatar-layer]")) {
+      recordPoster(av.currentSrc || av.src);
+    }
+    for (const im of rootEl.querySelectorAll?.("img") || []) {
+      recordPoster(im.currentSrc || im.src);
+    }
+    const isUsableVideoUrl = (raw) => {
+      const s = String(raw || "").trim();
+      if (!s || posterBlobs.has(s)) return false;
+      if (/\.metaaivm\.com\b/i.test(s) || s.startsWith("sandbox://")) return false;
+      if (/\.(png|jpe?g|webp|gif|avif|svg)(?:$|[?#])/i.test(s)) return false;
+      if (
+        /^https?:\/\/(?:[^/]+\.)?muse\.ai\/(?:_next\/|api\/(?:hatch|falco|consent|marketing|session)|images\/|manifest\.json|thread|login|settings)(?:\/|$|\?)/i.test(
+          s,
+        )
+      ) {
+        return false;
+      }
+      return s.startsWith("blob:https://muse.ai/") || s.startsWith("https://") || s.startsWith("/api/");
+    };
+    const wrapper = rootEl.matches?.("[data-hatch-video-wrapper]")
+      ? rootEl
+      : rootEl.querySelector?.("[data-hatch-video-wrapper]");
+    const attrSrc = wrapper ? String(wrapper.getAttribute("data-hatch-video-src") || "").trim() : "";
+    if (isUsableVideoUrl(attrSrc)) return attrSrc;
+
     const visited = new Set();
     const queue = [];
     const seeds = [
       rootEl,
-      ...[...rootEl.querySelectorAll("button, [role=button], a, video, img")].slice(0, 5),
+      ...[
+        ...(rootEl.querySelectorAll?.(
+          '[data-hatch-video-wrapper], video:not([data-hatch-avatar-layer]), [role="button"], button, a',
+        ) || []),
+      ].slice(0, 10),
     ];
     for (const node of seeds) {
       if (!node) continue;
       for (const key of Object.getOwnPropertyNames(node)) {
         if (key.startsWith("__reactFiber$") || key.startsWith("__reactProps$")) {
           let cur = node[key];
-          for (let depth = 0; cur && depth < 4; depth += 1) {
+          for (let depth = 0; cur && depth < 12; depth += 1) {
             if (typeof cur === "object") {
               if (cur.memoizedProps && typeof cur.memoizedProps === "object") {
                 queue.push(cur.memoizedProps);
@@ -532,18 +884,29 @@ export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
     }
     const videoExtRe = /\.(mp4|webm|mov|m4v)(?:$|[?#])/i;
     const imgExtRe = /\.(png|jpe?g|webp|gif|avif|svg)(?:$|[?#])/i;
-    const badKeyRe = /poster|thumb|preview_?image|cover|avatar|icon|image|img/i;
+    const badKeyRe = /poster|thumb|preview|cover|avatar|icon|image|img/i;
     const goodKeyRe = /video|playable|stream|download|mp4|media_?url|file_?url/i;
     const cdnHintRe =
-      /(metaaiusercontent\.com|ecto1usercontent\.com|fbcdn\.net|\/api\/(?:files|media|hatch))/i;
+      /(metaaiusercontent\.com|ecto1usercontent\.com|fbcdn\.net|\/api\/(?:files|media))/i;
     let count = 0;
-    while (queue.length > 0 && count < 50) {
+    while (queue.length > 0 && count < 140) {
       const obj = queue.shift();
       if (!obj || typeof obj !== "object" || obj instanceof Element || visited.has(obj)) {
         continue;
       }
       visited.add(obj);
       count += 1;
+      recordPoster(obj.posterSrc);
+      recordPoster(obj.replyPreviewUrl);
+      recordPoster(obj.thumbnail);
+      if (obj.mediaItem && typeof obj.mediaItem === "object") {
+        recordPoster(obj.mediaItem.variants?.thumbnail);
+      }
+      for (const directKey of ["src", "playableUrl", "videoUrl", "downloadUrl"]) {
+        if (typeof obj[directKey] === "string" && isUsableVideoUrl(obj[directKey])) {
+          return obj[directKey].trim();
+        }
+      }
       const objMime = String(obj.mimeType || obj.mime_type || obj.contentType || "").toLowerCase();
       const objIsImage = objMime.startsWith("image/");
       const entries = Array.isArray(obj)
@@ -561,13 +924,9 @@ export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
         }
         if (typeof val === "string") {
           const s = val.trim();
-          if (!s || imgExtRe.test(s) || badKeyRe.test(k) || objIsImage) continue;
+          if (!isUsableVideoUrl(s) || imgExtRe.test(s) || badKeyRe.test(k) || objIsImage) continue;
           const isSrcKey = /^(url|src|href|uri)$/i.test(k) && cdnHintRe.test(s);
-          if (
-            s.startsWith("blob:https://muse.ai/") ||
-            videoExtRe.test(s) ||
-            ((s.startsWith("https://") || s.startsWith("/api/")) && (goodKeyRe.test(k) || isSrcKey))
-          ) {
+          if (videoExtRe.test(s) || goodKeyRe.test(k) || isSrcKey) {
             return s;
           }
         } else if (
@@ -583,8 +942,9 @@ export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
     return "";
   };
 
-  for (const dlg of document.querySelectorAll('[role="dialog"], [aria-modal="true"]')) {
-    for (const m of dlg.querySelectorAll("video, source")) {
+  for (const dlg of document.querySelectorAll('[data-hatch-media-lightbox="true"]')) {
+    for (const m of dlg.querySelectorAll("video:not([data-hatch-avatar-layer]), video:not([data-hatch-avatar-layer]) source")) {
+      if (m.loop) continue;
       push(m.currentSrc || m.src || "");
     }
     for (const a of dlg.querySelectorAll("a[download], a[href]")) {
@@ -618,9 +978,11 @@ export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
     }
   }
   for (const card of cards.slice().reverse()) {
-    for (const m of card.querySelectorAll("video, source")) {
+    for (const m of card.querySelectorAll("video:not([data-hatch-avatar-layer]), source")) {
       push(m.currentSrc || m.src || "");
     }
+    const cardWrap = card.querySelector("[data-hatch-video-wrapper]") || card;
+    push(cardWrap?.getAttribute?.("data-hatch-video-src") || "");
     for (const a of card.querySelectorAll("a[download], a[href]")) {
       push(a.href || "");
     }
@@ -652,7 +1014,7 @@ export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
       }
     }
     for (const scope of scopes) {
-      for (const m of scope.querySelectorAll("video, source")) {
+      for (const m of scope.querySelectorAll("video:not([data-hatch-avatar-layer]), source")) {
         push(m.currentSrc || m.src || "");
       }
       for (const a of scope.querySelectorAll("a[download], a[href]")) {
@@ -682,7 +1044,7 @@ export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
       const name = String(entry?.name || "");
       if (!name) continue;
       const isCdnVideo =
-        /(metaaiusercontent\.com|ecto1usercontent\.com|fbcdn\.net|\/api\/(?:files|media|hatch))/i.test(
+        /(metaaiusercontent\.com|ecto1usercontent\.com|fbcdn\.net|\/api\/(?:files|media))/i.test(
           name,
         ) &&
         entry.initiatorType !== "img" &&

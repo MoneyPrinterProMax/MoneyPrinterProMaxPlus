@@ -110,7 +110,13 @@ describe("MPPMP Muse Bridge core helpers", () => {
     );
     expect(
       pickMediaUrl(
-        ["https://s.metaaiusercontent.com/poster_123.jpg?token=abc", "data:image/jpeg;base64,AAA"],
+        [
+          "https://440ae3d5.metaaivm.com/media/raw/clip.mp4",
+          "sandbox://workspace/clip.mp4",
+          "https://muse.ai/api/hatch/vm/wake",
+          "https://s.metaaiusercontent.com/poster_123.jpg?token=abc",
+          "data:image/jpeg;base64,AAA",
+        ],
         "video",
       ),
     ).toBeNull();

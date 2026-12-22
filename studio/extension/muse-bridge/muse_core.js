@@ -48,7 +48,6 @@ const MEDIA_PATH_TOKENS = [
   "/attachment",
   "/files/",
   "/api/files",
-  "/api/hatch",
   "/api/media",
 ];
 
@@ -354,7 +353,14 @@ export function pickMediaUrl(links, kind) {
       return 0;
     }
     if (otherExtRe.test(path)) return 0;
-    if (/^https?:\/\/(?:[^/]+\.)?muse\.ai\/(?:thread|login|settings)(?:\/|$)/i.test(u)) return 0;
+    if (/\.metaaivm\.com\b/i.test(low) || low.startsWith("sandbox://")) return 0;
+    if (
+      /^https?:\/\/(?:[^/]+\.)?muse\.ai\/(?:_next\/|api\/(?:hatch|falco|consent|marketing|session)|images\/|manifest\.json|thread|login|settings)(?:\/|$|\?)/i.test(
+        u,
+      )
+    ) {
+      return 0;
+    }
     if (u.startsWith("blob:") || extRe.test(path)) return 3;
     if (MEDIA_HOST_TOKENS.some((h) => low.includes(h))) return 2;
     if (MEDIA_PATH_TOKENS.some((p) => low.includes(p))) return 1;

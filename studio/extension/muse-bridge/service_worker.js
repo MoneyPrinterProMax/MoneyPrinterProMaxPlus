@@ -19,24 +19,23 @@ import {
   uint8ArrayToBase64,
 } from "./muse_core.js";
 import {
-  domAttachFile,
+  domAttachFiles,
   domChatState,
   domClickQuotaEntry,
   domClickQuotaMenuItem,
   domClickSend,
   domClickStop,
   domCloseQuotaDialog,
+  domComposerAttachmentState,
   domDenyApprovals,
   domFetchAsBase64,
   domFillText,
   domHydratePendingVideo,
-  domIsFreshThread,
   domIsInputEmpty,
   domLastBubbleMedia,
   domPageState,
   domReadQuotaDialog,
   domRenewSessionInPage,
-  domSoftNewThread,
   domSubmitEnter,
 } from "./muse_dom.js";
 
@@ -170,7 +169,7 @@ function buildWorkerInfo(hasBrowserLogin = null) {
     source_installed: true,
     has_previous_version: false,
     installed_commit: String(workerState.pinned_commit || ""),
-    installed_version: "1.0.3-ext",
+    installed_version: "1.0.10-ext",
     previous_commit: "",
     chromium_available: true,
     running: isReady,
@@ -274,24 +273,36 @@ async function syncBrowserCookiesToGateway(explicitLabel = "") {
 }
 
 async function execMain(tabId, func, args = [], timeoutMs = 15_000) {
-  let timer = null;
-  const execPromise = chrome.scripting.executeScript({
-    target: { tabId },
-    world: "MAIN",
-    func,
-    args,
-  });
-  void execPromise.catch(() => {});
-  const timeoutPromise = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error("Trang muse.ai không phản hồi lệnh DOM (kiểm tra cửa sổ popup muse.ai)"));
-    }, timeoutMs);
-  });
+  const runOnce = async (ms) => {
+    let timer = null;
+    const execPromise = chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func,
+      args,
+    });
+    void execPromise.catch(() => {});
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error("Trang muse.ai không phản hồi lệnh DOM (kiểm tra cửa sổ popup muse.ai)"));
+      }, ms);
+    });
+    try {
+      const results = await Promise.race([execPromise, timeoutPromise]);
+      return results?.[0]?.result;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  };
   try {
-    const results = await Promise.race([execPromise, timeoutPromise]);
-    return results?.[0]?.result;
-  } finally {
-    if (timer !== null) clearTimeout(timer);
+    return await runOnce(timeoutMs);
+  } catch (err) {
+    if (String(err?.message || "").includes("không phản hồi lệnh DOM")) {
+      await chrome.tabs.update(tabId, { active: true, autoDiscardable: false }).catch(() => {});
+      await sleep(400);
+      return await runOnce(Math.max(timeoutMs, 20_000));
+    }
+    throw err;
   }
 }
 
@@ -333,15 +344,17 @@ async function getOrCreateMuseTab({ requireChat = true } = {}) {
   } else if (requireChat && !/^https:\/\/muse\.ai\/thread(\/|$)/i.test(String(tab.url || ""))) {
     await chrome.tabs.update(tab.id, { url: MUSE_HOME_URL });
   }
-  await waitUntilPageReady(tab.id, 40_000, { requireChat });
+  await chrome.tabs.update(tab.id, { active: true, autoDiscardable: false }).catch(() => {});
+  await waitUntilPageReady(tab.id, 75_000, { requireChat });
   return tab.id;
 }
 
-async function waitUntilPageReady(tabId, timeoutMs = 40_000, { requireChat = true } = {}) {
+async function waitUntilPageReady(tabId, timeoutMs = 75_000, { requireChat = true } = {}) {
   const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
   let lastState = {};
   let triedWake = false;
+  let wakeAt = 0;
   let didForceThreadNav = false;
   while (Date.now() < deadline) {
     try {
@@ -369,8 +382,19 @@ async function waitUntilPageReady(tabId, timeoutMs = 40_000, { requireChat = tru
         if (lastState.ready && onThread) {
           return lastState;
         }
-        if (!triedWake && Date.now() - startedAt > 12_000 && lastState.connecting) {
+        if (
+          lastState.idleVm &&
+          !lastState.warmingUp &&
+          triedWake &&
+          Date.now() - wakeAt > 18_000 &&
+          lastState.hasInput &&
+          onThread
+        ) {
+          return lastState;
+        }
+        if (!triedWake && Date.now() - startedAt > 2_500 && lastState.connecting) {
           triedWake = true;
+          wakeAt = Date.now();
           const wake = await execMain(tabId, domRenewSessionInPage).catch(() => null);
           if (wake?.status === 401 || wake?.status === 403) {
             const err = new Error(
@@ -405,30 +429,36 @@ async function waitUntilPageReady(tabId, timeoutMs = 40_000, { requireChat = tru
 }
 
 async function openFreshThread(tabId) {
-  let softOk = false;
-  try {
-    softOk = Boolean(await execMain(tabId, domSoftNewThread));
-  } catch {
-    softOk = false;
-  }
-  if (softOk) {
-    const deadline = Date.now() + 8_000;
-    while (Date.now() < deadline) {
-      await sleep(250);
-      if (await execMain(tabId, domIsFreshThread)) {
-        return;
-      }
-    }
-  }
-  await chrome.tabs.update(tabId, { url: MUSE_HOME_URL });
-  const navDeadline = Date.now() + 35_000;
+  await chrome.tabs.update(tabId, { url: MUSE_HOME_URL, active: true, autoDiscardable: false }).catch(() => {});
+  const navStart = Date.now();
+  const navDeadline = navStart + 75_000;
   let state = {};
+  let woke = false;
+  let wakeAt = 0;
+  let readyOnNew = false;
   while (Date.now() < navDeadline) {
     await sleep(300);
     try {
       state = (await execMain(tabId, domPageState)) || {};
       if (state.ready && state.path === "/thread/new") {
-        return;
+        readyOnNew = true;
+        break;
+      }
+      if (
+        woke &&
+        state.idleVm &&
+        !state.warmingUp &&
+        Date.now() - wakeAt > 18_000 &&
+        state.hasInput &&
+        state.path === "/thread/new"
+      ) {
+        readyOnNew = true;
+        break;
+      }
+      if (!woke && state.connecting && Date.now() - navStart > 2_500) {
+        woke = true;
+        wakeAt = Date.now();
+        await execMain(tabId, domRenewSessionInPage).catch(() => null);
       }
       const lowHead = String(state.head || "").toLowerCase();
       if (LOGIN_HINTS.some((h) => lowHead.includes(h)) && !state.hasInput) {
@@ -441,10 +471,25 @@ async function openFreshThread(tabId) {
       if (err?.statusCode === 401) throw err;
     }
   }
-  const err = new Error("Không mở được phiên chat mới trên muse.ai");
-  err.statusCode = 504;
-  err.code = "upstream_timeout";
-  throw err;
+  if (!readyOnNew) {
+    const err = new Error("Không mở được phiên chat mới trên muse.ai");
+    err.statusCode = 504;
+    err.code = "upstream_timeout";
+    throw err;
+  }
+  const vmWaitStart = Date.now();
+  const vmDeadline = vmWaitStart + 20_000;
+  let vmWoke = woke;
+  while (Date.now() < vmDeadline) {
+    if (state.vmConnected) break;
+    if (!vmWoke && Date.now() - vmWaitStart > 3_000) {
+      vmWoke = true;
+      await execMain(tabId, domRenewSessionInPage).catch(() => null);
+    }
+    await sleep(350);
+    state = (await execMain(tabId, domPageState).catch(() => ({}))) || {};
+  }
+  await execMain(tabId, domCloseQuotaDialog).catch(() => {});
 }
 
 async function resolveImageRef(ref) {
@@ -465,21 +510,37 @@ async function resolveImageRef(ref) {
 
 async function attachImages(tabId, imageRefs) {
   const loaded = [];
-  for (const ref of imageRefs) {
-    const resolved = await resolveImageRef(ref);
-    if (resolved) loaded.push(resolved);
+  for (let i = 0; i < imageRefs.length; i += 1) {
+    const resolved = await resolveImageRef(imageRefs[i]);
+    if (!resolved) continue;
+    const ext = resolved.mime.split("/").pop().replace("jpeg", "jpg") || "png";
+    loaded.push({
+      b64: resolved.b64,
+      mime: resolved.mime,
+      filename: `input_${i}.${ext}`,
+    });
   }
-  for (let i = 0; i < loaded.length; i += 1) {
-    const item = loaded[i];
-    const ext = item.mime.split("/").pop().replace("jpeg", "jpg") || "png";
-    const res = await execMain(tabId, domAttachFile, [item.b64, item.mime, `input_${i}.${ext}`]);
-    if (!res?.ok) {
-      throw new Error(`Đính kèm ảnh tham chiếu thất bại: ${res?.err || "unknown"}`);
+  if (!loaded.length) return;
+  const res = await execMain(tabId, domAttachFiles, [loaded]);
+  if (!res?.ok) {
+    throw new Error(`Đính kèm ảnh tham chiếu thất bại: ${res?.err || "unknown"}`);
+  }
+  const waitStart = Date.now();
+  const waitDeadline = waitStart + 20_000;
+  let reattached = false;
+  while (Date.now() < waitDeadline) {
+    await sleep(300);
+    const st = (await execMain(tabId, domComposerAttachmentState).catch(() => ({}))) || {};
+    if ((st.previewCount || 0) >= loaded.length && !st.uploading) {
+      await sleep(1_200);
+      return;
+    }
+    if (!reattached && (st.previewCount || 0) === 0 && Date.now() - waitStart >= 5_000) {
+      reattached = true;
+      await execMain(tabId, domAttachFiles, [loaded]).catch(() => null);
     }
   }
-  if (loaded.length > 0) {
-    await sleep(900);
-  }
+  await sleep(1_200);
 }
 
 async function sendPrompt(tabId, prompt) {
@@ -614,12 +675,15 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
   await attachImages(tabId, imageRefs);
   await sendPrompt(tabId, promptText);
 
-  const baseAtts = (base.attachments || []).length;
-  const basePerfCount = base.perfCount || 0;
+  let baseAtts = (base.attachments || []).length;
+  let basePerfCount = base.perfCount || 0;
   let baseCount = base.agentCount || 0;
   let denied = false;
   let asked = false;
   let probedTextReply = false;
+  let retriedDelivery = false;
+  let retriedMissing = false;
+  let stillSendingSince = null;
   let textDoneAt = null;
   let pendingSince = null;
   let hydrateAttempts = 0;
@@ -627,18 +691,18 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
   let busy = false;
   let lastSt = base;
   let lastPending = false;
-  const startedAt = Date.now();
+  let effectiveStart = Date.now();
   const graceMs = MEDIA_GRACE_MS[kind] || 8_000;
   const hardCapMs = kind === "video" ? 500_000 : 240_000;
 
-  async function probeAndHydrateMedia() {
+  async function probeAndHydrateMedia(allowClick = false) {
     const pre = (await execMain(tabId, domLastBubbleMedia, [kind, basePerfCount])) || {};
     const preUrl = pickMediaUrl(pre.links || [], kind);
     if (preUrl) {
       return { tabId, att: { src: preUrl, kind, w: 0, h: 0 } };
     }
-    await execMain(tabId, domHydratePendingVideo, [baseAtts]).catch(() => {});
-    await sleep(1_800);
+    await execMain(tabId, domHydratePendingVideo, [baseAtts, allowClick]).catch(() => {});
+    await sleep(2_500);
     const afterSt = await readCheckedChatState(tabId);
     lastSt = afterSt;
     const afterFresh = (afterSt.attachments || [])
@@ -655,6 +719,19 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
     return null;
   }
 
+  async function resubmitOnFreshThread() {
+    stillSendingSince = null;
+    await openFreshThread(tabId);
+    const freshBase = await readCheckedChatState(tabId);
+    baseCount = freshBase.agentCount || 0;
+    baseAtts = (freshBase.attachments || []).length;
+    basePerfCount = freshBase.perfCount || 0;
+    lastSt = freshBase;
+    await attachImages(tabId, imageRefs);
+    await sendPrompt(tabId, promptText);
+    effectiveStart = Date.now();
+  }
+
   while (true) {
     if (ctx.cancelled) {
       await execMain(tabId, domClickStop).catch(() => {});
@@ -662,7 +739,7 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
       err.cancelled = true;
       throw err;
     }
-    const elapsed = Date.now() - startedAt;
+    const elapsed = Date.now() - effectiveStart;
     if (elapsed >= hardCapMs || (elapsed >= timeoutMs && !busy)) {
       const note = (lastSt?.cleanText || "").slice(0, 90);
       throw new Error(
@@ -672,6 +749,44 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
     await sleep(600);
     const st = await readCheckedChatState(tabId);
     lastSt = st;
+    const noProgressYet =
+      (st.agentCount || 0) <= baseCount &&
+      !(st.attachments || [])
+        .slice(baseAtts)
+        .some((a) => a && (a.kind === kind || String(a.tid || "").includes(kind)));
+    if (st.stillSending && noProgressYet) {
+      if (stillSendingSince === null) {
+        stillSendingSince = Date.now();
+      }
+    } else {
+      stillSendingSince = null;
+    }
+    const stalledSend =
+      (st.deliveryFailed && noProgressYet && !st.generating) ||
+      (stillSendingSince !== null && Date.now() - stillSendingSince >= 28_000);
+    if (stalledSend) {
+      await execMain(tabId, domClickStop).catch(() => {});
+      if (retriedDelivery) {
+        throw new Error("muse.ai bị kẹt gửi tin nhắn (Still sending / Delivery not confirmed)");
+      }
+      retriedDelivery = true;
+      await resubmitOnFreshThread();
+      continue;
+    }
+    if (
+      (st.agentCount || 0) > baseCount &&
+      st.missingImagesReply &&
+      !st.generating &&
+      imageRefs.length > 0
+    ) {
+      await execMain(tabId, domClickStop).catch(() => {});
+      if (retriedMissing) {
+        throw new Error("muse.ai không nhận được ảnh tham chiếu (@Image1/@Image2)");
+      }
+      retriedMissing = true;
+      await resubmitOnFreshThread();
+      continue;
+    }
     if (st.approval) {
       await execMain(tabId, domDenyApprovals);
       denied = true;
@@ -723,13 +838,22 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
         pendingSince = Date.now();
       }
       pendingElapsed = Date.now() - pendingSince;
-      const hydrateDelays = [2_500, 10_000, 22_000];
-      if (hydrateAttempts < 3 && pendingElapsed >= hydrateDelays[hydrateAttempts]) {
+      const hydrateDelays = [1_200, 6_000, 14_000, 25_000, 40_000];
+      if (hydrateAttempts < hydrateDelays.length && pendingElapsed >= hydrateDelays[hydrateAttempts]) {
+        const allowClick = hydrateAttempts >= 1;
         hydrateAttempts += 1;
-        const foundPending = await probeAndHydrateMedia();
+        const foundPending = await probeAndHydrateMedia(allowClick);
         if (foundPending) {
           return foundPending;
         }
+      }
+      if (kind === "video" && (st.fsDownloadFailed || pendingElapsed > 65_000)) {
+        const err = new Error(
+          "Phiên VM muse.ai không tải được tệp video (Stream reset / hết hạn mức VM) - cần đổi tài khoản",
+        );
+        err.statusCode = 429;
+        err.code = "upstream_quota_exhausted";
+        throw err;
       }
       if (pendingElapsed < graceMs) {
         continue;
@@ -884,6 +1008,15 @@ function launchMediaTask(kind, body) {
       let downloaded;
       try {
         downloaded = await execMain(tabId, domFetchAsBase64, [att.src, kind], 105_000);
+        if ((!downloaded?.ok || !downloaded.b64) && kind === "video") {
+          await execMain(tabId, domHydratePendingVideo, [0, true]).catch(() => {});
+          await sleep(5_000);
+          const retryProbe = (await execMain(tabId, domLastBubbleMedia, [kind, 0])) || {};
+          const retryUrl = pickMediaUrl(retryProbe.links || [], kind);
+          if (retryUrl) {
+            downloaded = await execMain(tabId, domFetchAsBase64, [retryUrl, kind], 105_000);
+          }
+        }
       } finally {
         if (kind === "video") {
           await execMain(tabId, domCloseQuotaDialog).catch(() => {});
