@@ -2,6 +2,7 @@ export const ESSENTIAL_MUSE_COOKIES: string[];
 export const LOGIN_HINTS: string[];
 export const QUOTA_HINTS: string[];
 export const STALL_HINTS: string[];
+export const REGION_BLOCK_HINTS: string[];
 
 export interface ParsedPairingResult {
   gatewayUrl: string;

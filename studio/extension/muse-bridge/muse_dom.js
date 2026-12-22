@@ -6,13 +6,25 @@
 export function domPageState() {
   const body = document.body ? document.body.innerText : "";
   const hydration = document.querySelector("[data-hatch-shell-hydration-state]");
+  const hydrationState = hydration
+    ? hydration.getAttribute("data-hatch-shell-hydration-state") || ""
+    : "";
+  const inputEl =
+    document.querySelector("textarea") ||
+    document.querySelector(
+      '[contenteditable="true"][role="textbox"], div[contenteditable="true"][data-lexical-editor]',
+    );
+  const connecting = body.includes("Connecting...");
   return {
     ready:
       document.readyState === "complete" &&
-      Boolean(document.querySelector("textarea")) &&
-      (!hydration || hydration.getAttribute("data-hatch-shell-hydration-state") === "hydrated") &&
-      !body.includes("Connecting..."),
-    hasInput: Boolean(document.querySelector("textarea")),
+      Boolean(inputEl) &&
+      (!hydration || hydrationState === "hydrated") &&
+      !connecting,
+    readyState: document.readyState,
+    hydrationState,
+    connecting,
+    hasInput: Boolean(inputEl),
     path: location.pathname,
     href: location.href,
     head: body.slice(0, 800),
@@ -35,11 +47,20 @@ export function domSoftNewThread() {
 export function domIsFreshThread() {
   const body = document.body ? document.body.innerText : "";
   const hydration = document.querySelector("[data-hatch-shell-hydration-state]");
+  const hydrationState = hydration
+    ? hydration.getAttribute("data-hatch-shell-hydration-state") || ""
+    : "";
+  const inputEl =
+    document.querySelector("textarea") ||
+    document.querySelector(
+      '[contenteditable="true"][role="textbox"], div[contenteditable="true"][data-lexical-editor]',
+    );
+  const connecting = body.includes("Connecting...");
   const ready =
     document.readyState === "complete" &&
-    Boolean(document.querySelector("textarea")) &&
-    (!hydration || hydration.getAttribute("data-hatch-shell-hydration-state") === "hydrated") &&
-    !body.includes("Connecting...");
+    Boolean(inputEl) &&
+    (!hydration || hydrationState === "hydrated") &&
+    !connecting;
   return (
     ready &&
     location.pathname === "/thread/new" &&
@@ -67,18 +88,27 @@ export function domAttachFile(b64, mime, filename) {
 }
 
 export function domFillText(text) {
-  const ta = document.querySelector("textarea");
-  if (!ta) return { ok: false, err: "no-input" };
-  ta.focus();
-  const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
-  if (desc && typeof desc.set === "function") {
-    desc.set.call(ta, text);
-  } else {
-    ta.value = text;
+  const inputEl =
+    document.querySelector("textarea") ||
+    document.querySelector(
+      '[contenteditable="true"][role="textbox"], div[contenteditable="true"][data-lexical-editor]',
+    );
+  if (!inputEl) return { ok: false, err: "no-input" };
+  inputEl.focus();
+  if (inputEl.tagName === "TEXTAREA") {
+    const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+    if (desc && typeof desc.set === "function") {
+      desc.set.call(inputEl, text);
+    } else {
+      inputEl.value = text;
+    }
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+    return { ok: true, len: inputEl.value.length };
   }
-  ta.dispatchEvent(new Event("input", { bubbles: true }));
-  ta.dispatchEvent(new Event("change", { bubbles: true }));
-  return { ok: true, len: ta.value.length };
+  document.execCommand("selectAll", false);
+  document.execCommand("insertText", false, text);
+  return { ok: true, len: (inputEl.innerText || inputEl.textContent || "").length };
 }
 
 export function domClickSend() {
@@ -96,9 +126,13 @@ export function domClickSend() {
 }
 
 export function domSubmitEnter() {
-  const ta = document.querySelector("textarea");
-  if (!ta) return false;
-  ta.focus();
+  const inputEl =
+    document.querySelector("textarea") ||
+    document.querySelector(
+      '[contenteditable="true"][role="textbox"], div[contenteditable="true"][data-lexical-editor]',
+    );
+  if (!inputEl) return false;
+  inputEl.focus();
   const opts = {
     key: "Enter",
     code: "Enter",
@@ -107,15 +141,23 @@ export function domSubmitEnter() {
     bubbles: true,
     cancelable: true,
   };
-  ta.dispatchEvent(new KeyboardEvent("keydown", opts));
-  ta.dispatchEvent(new KeyboardEvent("keypress", opts));
-  ta.dispatchEvent(new KeyboardEvent("keyup", opts));
+  inputEl.dispatchEvent(new KeyboardEvent("keydown", opts));
+  inputEl.dispatchEvent(new KeyboardEvent("keypress", opts));
+  inputEl.dispatchEvent(new KeyboardEvent("keyup", opts));
   return true;
 }
 
 export function domIsInputEmpty() {
-  const ta = document.querySelector("textarea");
-  return !(ta && ta.value);
+  const inputEl =
+    document.querySelector("textarea") ||
+    document.querySelector(
+      '[contenteditable="true"][role="textbox"], div[contenteditable="true"][data-lexical-editor]',
+    );
+  if (!inputEl) return true;
+  if (inputEl.tagName === "TEXTAREA") {
+    return !inputEl.value;
+  }
+  return !(inputEl.innerText || inputEl.textContent || "").trim();
 }
 
 export function domChatState() {

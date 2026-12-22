@@ -6,11 +6,13 @@ import {
   extractEssentialMuseCookies,
   flattenChatMessages,
   htmlBubbleToText,
+  LOGIN_HINTS,
   makeMediaFilename,
   normalizeGatewayUrl,
   parsePairingInput,
   parseUsageText,
   pickMediaUrl,
+  REGION_BLOCK_HINTS,
 } from "../../../extension/muse-bridge/muse_core.js";
 
 describe("MPPMP Muse Bridge core helpers", () => {
@@ -103,5 +105,9 @@ describe("MPPMP Muse Bridge core helpers", () => {
       ),
     ).toContain("video generation isn't available for your account");
     expect(detectMediaRefusal("Here is your generated video", "video")).toBeNull();
+    expect(LOGIN_HINTS).toContain("authentication required");
+    expect(LOGIN_HINTS).toContain("unauthorized");
+    expect(REGION_BLOCK_HINTS).toContain("not available in your country");
+    expect(REGION_BLOCK_HINTS).toContain("unsupported region");
   });
 });

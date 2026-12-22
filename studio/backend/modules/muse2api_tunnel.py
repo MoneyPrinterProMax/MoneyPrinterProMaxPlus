@@ -281,11 +281,14 @@ class Muse2ApiWorkerTunnelHub:
             "headers": dict(headers or {}),
             "json": json_body,
         }
+        send_fut: concurrent.futures.Future[None] | None = None
         try:
             send_fut = asyncio.run_coroutine_threadsafe(sess.send_frame(frame), loop)
-            send_fut.result(timeout=min(10.0, max(2.0, float(timeout))))
+            send_fut.result(timeout=min(60.0, max(5.0, float(timeout))))
             return fut.result(timeout=max(1.0, float(timeout)))
         except concurrent.futures.TimeoutError as exc:
+            if send_fut is not None and not send_fut.done():
+                send_fut.cancel()
             raise httpx.ReadTimeout(f"Worker tunnel timed out on {method.upper()} {clean_path}") from exc
         except httpx.HTTPError:
             raise
@@ -414,7 +417,7 @@ async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
     bg_tasks: set[asyncio.Task[Any]] = set()
     try:
         while True:
-            frame = await websocket.receive_json()
+            frame = await asyncio.wait_for(websocket.receive_json(), timeout=75.0)
             if not isinstance(frame, dict):
                 continue
             ftype = str(frame.get("type") or "")

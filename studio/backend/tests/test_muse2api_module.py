@@ -6,6 +6,7 @@ import base64
 import copy
 import io
 import json
+import os
 import threading
 import zipfile
 from pathlib import Path
@@ -1751,3 +1752,83 @@ def test_feature_unavailable_timeout_cancel_and_extension_end_frame(
     assert str(vid_req.get("image") or "").startswith("data:image/png;base64,")
     assert str(vid_req.get("end_image") or "").startswith("data:image/png;base64,")
     assert "@Image1" in vid_req["prompt"] and "@Image2" in vid_req["prompt"]
+
+    # Oversized PNG (> 220 KB) compacts cleanly to JPEG while small RGBA PNG keeps PNG.
+    noisy_png = tmp_path / "noisy_large.png"
+    noisy_img = Image.frombytes("RGB", (800, 1400), os.urandom(800 * 1400 * 3))
+    noisy_img.save(noisy_png, format="PNG")
+    raw_large_size = noisy_png.stat().st_size
+    assert raw_large_size > 220_000
+    compact_url = muse2api_manager._file_to_rgb_data_url(noisy_png)
+    assert compact_url.startswith("data:image/jpeg;base64,")
+    compact_bytes = base64.b64decode(compact_url.split(",", 1)[1])
+    assert len(compact_bytes) < raw_large_size
+
+    # _submit_and_poll_task recovers across 2 transient poll errors and maps submit timeout to 504.
+    muse2api_manager._save_state_updates({"execution_target": "local"})
+    poll_calls = [0]
+
+    class _FlakyPollClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _FlakyPollClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: Any):
+            return httpx.Response(200, json={"id": "vid_flaky", "status": "queued"})
+
+        def get(self, url: str, **kwargs: Any):
+            poll_calls[0] += 1
+            if poll_calls[0] <= 2:
+                raise httpx.ConnectError("transient tunnel drop")
+            return httpx.Response(
+                200,
+                json={"id": "vid_flaky", "status": "succeeded", "result": {"url": "http://127.0.0.1:23264/v1/media/vid_flaky.mp4"}},
+            )
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _FlakyPollClient)
+    monkeypatch.setattr(muse2api_manager.time, "sleep", lambda _s: None)
+    res_flaky = muse2api_manager._submit_and_poll_task(
+        submit_path="/v1/videos",
+        poll_prefix="/v1/videos",
+        payload={"model": "muse-video", "prompt": "Test"},
+        api_key="k",
+        admin_key="a",
+        cancel_event=threading.Event(),
+        timeout_sec=30.0,
+        kind_label="video",
+    )
+    assert poll_calls[0] == 3
+    assert res_flaky["url"].endswith("vid_flaky.mp4")
+
+    class _SubmitTimeoutClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _SubmitTimeoutClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: Any):
+            raise httpx.ReadTimeout("Worker tunnel timed out on POST /v1/videos")
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _SubmitTimeoutClient)
+    with pytest.raises(StudioHttpError) as exc_submit_to:
+        muse2api_manager._submit_and_poll_task(
+            submit_path="/v1/videos",
+            poll_prefix="/v1/videos",
+            payload={"model": "muse-video", "prompt": "Timeout"},
+            api_key="k",
+            admin_key="a",
+            cancel_event=threading.Event(),
+            timeout_sec=30.0,
+            kind_label="video",
+        )
+    assert exc_submit_to.value.status_code == 504
+    assert exc_submit_to.value.code == "GENERATOR_TIMEOUT"

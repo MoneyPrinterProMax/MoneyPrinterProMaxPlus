@@ -3,9 +3,24 @@
  */
 
 export const ESSENTIAL_MUSE_COOKIES = ["hatch_sess", "hatch_native_auth_device"];
-export const LOGIN_HINTS = ["log in", "sign in", "create an account", "use another account"];
+export const LOGIN_HINTS = [
+  "log in",
+  "sign in",
+  "create an account",
+  "use another account",
+  "authentication required",
+  "unauthorized",
+];
 export const QUOTA_HINTS = ["out of credits", "usage limit", "limit reached", "token limit"];
 export const STALL_HINTS = ["Still sending", "Connecting..."];
+export const REGION_BLOCK_HINTS = [
+  "not available in your country",
+  "not available in your region",
+  "isn't available in your country",
+  "isn't available in your region",
+  "unsupported region",
+  "unavailable in your region",
+];
 
 const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v)(?:$|[?#])/i;
 const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif|avif)(?:$|[?#])/i;

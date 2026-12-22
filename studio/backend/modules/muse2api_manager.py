@@ -1865,6 +1865,28 @@ def _raise_if_feature_unavailable(status_code: int, code: str, message: str) -> 
     )
 
 
+def _raise_if_auth_or_region_error(status_code: int, code: str, message: str) -> None:
+    code_l = str(code or "").strip().lower()
+    msg_l = str(message or "").strip().lower()
+    clean_msg = " ".join(str(message or "").split()).strip()
+    if status_code == 401 or code_l == "upstream_auth_error":
+        raise StudioHttpError(401, f"Phiên muse.ai cần đăng nhập lại: {clean_msg[:260]}", "MUSE2API_AUTH_REQUIRED")
+    region_tokens = (
+        "not available in your country",
+        "not available in your region",
+        "isn't available in your country",
+        "isn't available in your region",
+        "unsupported region",
+        "unavailable in your region",
+    )
+    if code_l == "upstream_region_blocked" or any(tok in msg_l for tok in region_tokens):
+        raise StudioHttpError(
+            403,
+            f"muse.ai chặn vùng mạng hiện tại (kiểm tra VPN US): {clean_msg[:260]}",
+            "MUSE2API_REGION_BLOCKED",
+        )
+
+
 def _maybe_boot_after_account_change(state: dict[str, Any], *, force_switch: bool = False) -> None:
     if not state.get("enabled", True):
         return
@@ -2861,19 +2883,33 @@ def _file_to_data_url(path: Path) -> str:
     return f"data:{mime};base64,{b64}"
 
 
-def _file_to_rgb_data_url(path: Path) -> str:
-    """Encode image as a 24-bit RGB data URL, flattening alpha channels that can trip upstream video filters."""
+def _file_to_rgb_data_url(path: Path, *, compact_threshold_bytes: int = 220_000) -> str:
+    """Encode image as a 24-bit RGB data URL, flattening alpha and JPEG-compacting large files for tunnel speed."""
     try:
+        raw_size = path.stat().st_size
         with Image.open(path) as opened:
-            if opened.mode != "RGB":
+            if "A" in opened.getbands():
+                rgba = opened.convert("RGBA")
+                rgb = Image.new("RGB", rgba.size, (255, 255, 255))
+                rgb.paste(rgba, mask=rgba.getchannel("A"))
+            elif opened.mode != "RGB":
+                rgb = opened.convert("RGB")
+            else:
+                rgb = opened
+
+            if raw_size > compact_threshold_bytes:
+                if max(rgb.size) > 1440:
+                    rgb = rgb.copy()
+                    rgb.thumbnail((1440, 1440), Image.Resampling.LANCZOS)
                 buf = io.BytesIO()
-                if "A" in opened.getbands():
-                    rgba = opened.convert("RGBA")
-                    bg = Image.new("RGB", rgba.size, (255, 255, 255))
-                    bg.paste(rgba, mask=rgba.getchannel("A"))
-                    bg.save(buf, format="PNG")
-                else:
-                    opened.convert("RGB").save(buf, format="PNG")
+                rgb.save(buf, format="JPEG", quality=85, optimize=True)
+                jpeg_bytes = buf.getvalue()
+                if len(jpeg_bytes) < raw_size or opened.mode != "RGB":
+                    b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+                    return f"data:image/jpeg;base64,{b64}"
+            elif opened.mode != "RGB":
+                buf = io.BytesIO()
+                rgb.save(buf, format="PNG")
                 b64 = base64.b64encode(buf.getvalue()).decode("ascii")
                 return f"data:image/png;base64,{b64}"
     except (UnidentifiedImageError, OSError, ValueError):
@@ -2914,16 +2950,30 @@ def _submit_and_poll_task(
     timeout_sec: float,
     kind_label: str,
 ) -> dict[str, Any]:
-    with _http_client(30.0) as client:
-        submit_resp = client.post(
-            f"{MUSE2API_BASE_URL}{submit_path}",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json=payload,
-        )
+    with _http_client(90.0) as client:
+        try:
+            submit_resp = client.post(
+                f"{MUSE2API_BASE_URL}{submit_path}",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json=payload,
+            )
+        except httpx.TimeoutException as exc:
+            raise StudioHttpError(
+                504,
+                f"Đường hầm muse2api quá thời gian chờ khi gửi lệnh {kind_label} (kiểm tra kết nối Extension và VPN): {exc}",
+                "GENERATOR_TIMEOUT",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise StudioHttpError(
+                502,
+                f"Lỗi kết nối đường hầm muse2api khi gửi lệnh {kind_label}: {exc}",
+                f"MUSE2API_{kind_label.upper()}_FAILED",
+            ) from exc
         if submit_resp.status_code >= 400:
             code, detail = _parse_upstream_error(submit_resp)
             _raise_if_quota_exhausted(submit_resp.status_code, code, detail)
             _raise_if_feature_unavailable(submit_resp.status_code, code, detail)
+            _raise_if_auth_or_region_error(submit_resp.status_code, code, detail)
             raise StudioHttpError(
                 502,
                 f"muse2api {kind_label} lỗi ({submit_resp.status_code}): {detail[:280]}",
@@ -2936,6 +2986,7 @@ def _submit_and_poll_task(
             )
 
         deadline = time.monotonic() + timeout_sec
+        consecutive_poll_errors = 0
         while True:
             if cancel_event.is_set():
                 try:
@@ -2958,11 +3009,23 @@ def _submit_and_poll_task(
                     pass
                 raise StudioHttpError(504, f"muse2api {kind_label} quá thời gian chờ", "GENERATOR_TIMEOUT")
 
-            poll_resp = client.get(
-                f"{MUSE2API_BASE_URL}{poll_prefix}/{task_id}",
-                headers={"Authorization": f"Bearer {api_key}"},
-                timeout=15.0,
-            )
+            try:
+                poll_resp = client.get(
+                    f"{MUSE2API_BASE_URL}{poll_prefix}/{task_id}",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    timeout=20.0,
+                )
+            except httpx.HTTPError as exc:
+                consecutive_poll_errors += 1
+                if consecutive_poll_errors <= 4 and time.monotonic() <= deadline and not cancel_event.is_set():
+                    time.sleep(2.0)
+                    continue
+                raise StudioHttpError(
+                    502,
+                    f"Mất kết nối đường hầm muse2api khi chờ {kind_label}: {exc}",
+                    f"MUSE2API_{kind_label.upper()}_FAILED",
+                ) from exc
+            consecutive_poll_errors = 0
             if poll_resp.status_code >= 400:
                 raise StudioHttpError(
                     502,
@@ -2984,6 +3047,7 @@ def _submit_and_poll_task(
                 ) or status
                 _raise_if_quota_exhausted(0, err_code, str(err_msg))
                 _raise_if_feature_unavailable(0, err_code, str(err_msg))
+                _raise_if_auth_or_region_error(0, err_code, str(err_msg))
                 raise StudioHttpError(
                     502,
                     f"muse2api {kind_label} thất bại: {str(err_msg)[:320]}",
@@ -3005,7 +3069,11 @@ def generate_image(
         raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
     state = ensure_running_for_request()
     api_key, admin_key = _get_keys(state)
-    refs = [_file_to_data_url(p) for p in reference_paths[:4] if p.is_file()]
+    refs = [
+        _file_to_rgb_data_url(p) if p.stat().st_size > 220_000 else _file_to_data_url(p)
+        for p in reference_paths[:4]
+        if p.is_file()
+    ]
     payload: dict[str, Any] = {
         "model": "muse-image",
         "prompt": prompt,

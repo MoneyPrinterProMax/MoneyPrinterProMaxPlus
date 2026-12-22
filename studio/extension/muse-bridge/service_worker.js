@@ -13,6 +13,7 @@ import {
   parseUsageText,
   pickMediaUrl,
   QUOTA_HINTS,
+  REGION_BLOCK_HINTS,
   STALL_HINTS,
   textToBase64,
   uint8ArrayToBase64,
@@ -169,7 +170,7 @@ function buildWorkerInfo(hasBrowserLogin = null) {
     source_installed: true,
     has_previous_version: false,
     installed_commit: String(workerState.pinned_commit || ""),
-    installed_version: "1.0.1-ext",
+    installed_version: "1.0.2-ext",
     previous_commit: "",
     chromium_available: true,
     running: isReady,
@@ -314,7 +315,7 @@ async function findExistingMuseTab() {
   return null;
 }
 
-async function getOrCreateMuseTab() {
+async function getOrCreateMuseTab({ requireChat = true } = {}) {
   let tab = await findExistingMuseTab();
   if (!tab) {
     const win = await chrome.windows.create({
@@ -329,33 +330,75 @@ async function getOrCreateMuseTab() {
       throw new Error("Không mở được cửa sổ muse.ai trên trình duyệt");
     }
     await chrome.storage.session.set({ [STORAGE_KEYS.TAB_ID]: tab.id }).catch(() => {});
+  } else if (requireChat && !/^https:\/\/muse\.ai\/thread(\/|$)/i.test(String(tab.url || ""))) {
+    await chrome.tabs.update(tab.id, { url: MUSE_HOME_URL });
   }
-  await waitUntilPageReady(tab.id, 35_000);
+  await waitUntilPageReady(tab.id, 40_000, { requireChat });
   return tab.id;
 }
 
-async function waitUntilPageReady(tabId, timeoutMs = 35_000) {
-  const deadline = Date.now() + timeoutMs;
+async function waitUntilPageReady(tabId, timeoutMs = 40_000, { requireChat = true } = {}) {
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
   let lastState = {};
+  let triedWake = false;
+  let didForceThreadNav = false;
   while (Date.now() < deadline) {
     try {
       lastState = (await execMain(tabId, domPageState)) || {};
-      if (lastState.ready && (!lastState.path || lastState.path === "/thread/new" || lastState.path.startsWith("/thread/"))) {
-        return lastState;
-      }
+      const path = String(lastState.path || "");
+      const onThread = path === "/thread/new" || path.startsWith("/thread/");
       const lowHead = String(lastState.head || "").toLowerCase();
-      if (LOGIN_HINTS.some((h) => lowHead.includes(h)) && !lastState.hasInput) {
-        const err = new Error("muse.ai yêu cầu đăng nhập lại trên trình duyệt này");
+      if (!lastState.hasInput && REGION_BLOCK_HINTS.some((h) => lowHead.includes(h))) {
+        const err = new Error(
+          "muse.ai chặn vùng mạng hiện tại; hãy bật HMA VPN sang Mỹ (US) rồi tải lại tab muse.ai",
+        );
+        err.statusCode = 403;
+        err.code = "upstream_region_blocked";
+        throw err;
+      }
+      if (!lastState.hasInput && LOGIN_HINTS.some((h) => lowHead.includes(h))) {
+        const err = new Error(
+          "Phiên muse.ai hết hạn hoặc lỗi cookie; hãy mở https://muse.ai đăng nhập lại rồi bấm Đồng bộ ngay",
+        );
         err.statusCode = 401;
         err.code = "upstream_auth_error";
         throw err;
       }
+      if (requireChat) {
+        if (lastState.ready && onThread) {
+          return lastState;
+        }
+        if (!triedWake && Date.now() - startedAt > 12_000 && lastState.connecting) {
+          triedWake = true;
+          const wake = await execMain(tabId, domRenewSessionInPage).catch(() => null);
+          if (wake?.status === 401 || wake?.status === 403) {
+            const err = new Error(
+              "Phiên muse.ai hết hạn hoặc lỗi cookie; hãy mở https://muse.ai đăng nhập lại rồi bấm Đồng bộ ngay",
+            );
+            err.statusCode = 401;
+            err.code = "upstream_auth_error";
+            throw err;
+          }
+        }
+        if (!didForceThreadNav && Date.now() - startedAt > 10_000 && path && !onThread) {
+          didForceThreadNav = true;
+          await chrome.tabs.update(tabId, { url: MUSE_HOME_URL }).catch(() => {});
+        }
+      } else if (
+        lastState.readyState === "complete" &&
+        String(lastState.href || "").startsWith("https://muse.ai/")
+      ) {
+        return lastState;
+      }
     } catch (err) {
-      if (err?.statusCode === 401) throw err;
+      if (err?.statusCode === 401 || err?.statusCode === 403) throw err;
     }
     await sleep(300);
   }
-  const err = new Error("Trang muse.ai không phản hồi (kiểm tra HMA VPN và kết nối mạng)");
+  const err = new Error(
+    `Trang muse.ai không phản hồi (path=${lastState.path || "?"}, input=${Boolean(lastState.hasInput)}, connecting=${Boolean(lastState.connecting)} - kiểm tra HMA VPN và đăng nhập muse.ai)`,
+  );
   err.statusCode = 504;
   err.code = "upstream_timeout";
   throw err;
@@ -1067,7 +1110,7 @@ async function handleRpcRequest(req) {
 
     const renewMatch = /^\/admin\/accounts\/([^/]+)\/renew$/.exec(path);
     if (renewMatch && method === "POST") {
-      const tabId = await getOrCreateMuseTab();
+      const tabId = await getOrCreateMuseTab({ requireChat: false });
       const res = await execMain(tabId, domRenewSessionInPage);
       return jsonRpcReply(res?.ok ? 200 : 401, res || { ok: false, error: "renew failed" });
     }
