@@ -170,7 +170,7 @@ function buildWorkerInfo(hasBrowserLogin = null) {
     source_installed: true,
     has_previous_version: false,
     installed_commit: String(workerState.pinned_commit || ""),
-    installed_version: "1.0.2-ext",
+    installed_version: "1.0.3-ext",
     previous_commit: "",
     chromium_available: true,
     running: isReady,
@@ -615,9 +615,11 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
   await sendPrompt(tabId, promptText);
 
   const baseAtts = (base.attachments || []).length;
+  const basePerfCount = base.perfCount || 0;
   let baseCount = base.agentCount || 0;
   let denied = false;
   let asked = false;
+  let probedTextReply = false;
   let textDoneAt = null;
   let pendingSince = null;
   let hydrateAttempts = 0;
@@ -628,6 +630,30 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
   const startedAt = Date.now();
   const graceMs = MEDIA_GRACE_MS[kind] || 8_000;
   const hardCapMs = kind === "video" ? 500_000 : 240_000;
+
+  async function probeAndHydrateMedia() {
+    const pre = (await execMain(tabId, domLastBubbleMedia, [kind, basePerfCount])) || {};
+    const preUrl = pickMediaUrl(pre.links || [], kind);
+    if (preUrl) {
+      return { tabId, att: { src: preUrl, kind, w: 0, h: 0 } };
+    }
+    await execMain(tabId, domHydratePendingVideo, [baseAtts]).catch(() => {});
+    await sleep(1_800);
+    const afterSt = await readCheckedChatState(tabId);
+    lastSt = afterSt;
+    const afterFresh = (afterSt.attachments || [])
+      .slice(baseAtts)
+      .find((a) => a && a.src && a.kind === kind);
+    if (afterFresh) {
+      return { tabId, att: afterFresh };
+    }
+    const post = (await execMain(tabId, domLastBubbleMedia, [kind, basePerfCount])) || {};
+    const postUrl = pickMediaUrl(post.links || [], kind);
+    if (postUrl) {
+      return { tabId, att: { src: postUrl, kind, w: 0, h: 0 } };
+    }
+    return null;
+  }
 
   while (true) {
     if (ctx.cancelled) {
@@ -686,6 +712,7 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
       }
     }
 
+    let pendingElapsed = 0;
     if (hasPending) {
       textDoneAt = null;
       if (st.generating) {
@@ -695,14 +722,13 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
       if (pendingSince === null) {
         pendingSince = Date.now();
       }
-      const pendingElapsed = Date.now() - pendingSince;
-      if (pendingElapsed >= 10_000 && hydrateAttempts < 2) {
+      pendingElapsed = Date.now() - pendingSince;
+      const hydrateDelays = [2_500, 10_000, 22_000];
+      if (hydrateAttempts < 3 && pendingElapsed >= hydrateDelays[hydrateAttempts]) {
         hydrateAttempts += 1;
-        await execMain(tabId, domHydratePendingVideo).catch(() => {});
-        const probePending = (await execMain(tabId, domLastBubbleMedia)) || {};
-        const pendingUrl = pickMediaUrl(probePending.links || [], kind);
-        if (pendingUrl) {
-          return { tabId, att: { src: pendingUrl, kind, w: 0, h: 0 } };
+        const foundPending = await probeAndHydrateMedia();
+        if (foundPending) {
+          return foundPending;
         }
       }
       if (pendingElapsed < graceMs) {
@@ -717,7 +743,8 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
         emptyBubbleSince = Date.now();
       }
       if (Date.now() - emptyBubbleSince >= 5_000) {
-        const probeEmpty = (await execMain(tabId, domLastBubbleMedia)) || {};
+        const probeEmpty =
+          (await execMain(tabId, domLastBubbleMedia, [kind, basePerfCount])) || {};
         const emptyUrl = pickMediaUrl(probeEmpty.links || [], kind);
         if (emptyUrl) {
           return { tabId, att: { src: emptyUrl, kind, w: 0, h: 0 } };
@@ -725,6 +752,9 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
         if (!asked) {
           asked = true;
           emptyBubbleSince = null;
+          pendingSince = null;
+          hydrateAttempts = 0;
+          probedTextReply = false;
           baseCount = st.agentCount || 0;
           await sendPrompt(
             tabId,
@@ -743,8 +773,19 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
       if (textDoneAt === null) {
         textDoneAt = Date.now();
       }
-      if (hasPending || Date.now() - textDoneAt >= graceMs) {
-        const probe = (await execMain(tabId, domLastBubbleMedia)) || {};
+      if (kind === "video" && !hasPending && !probedTextReply && Date.now() - textDoneAt >= 4_000) {
+        probedTextReply = true;
+        const foundEarly = await probeAndHydrateMedia();
+        if (foundEarly) {
+          return foundEarly;
+        }
+      }
+      const settleWaitMs = hasPending ? graceMs : Math.min(graceMs, 20_000);
+      const settled = hasPending
+        ? pendingElapsed >= graceMs
+        : Date.now() - textDoneAt >= settleWaitMs;
+      if (settled) {
+        const probe = (await execMain(tabId, domLastBubbleMedia, [kind, basePerfCount])) || {};
         const url = pickMediaUrl(probe.links || [], kind);
         if (url) {
           return { tabId, att: { src: url, kind, w: 0, h: 0 } };
@@ -754,6 +795,7 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
           textDoneAt = null;
           pendingSince = null;
           hydrateAttempts = 0;
+          probedTextReply = false;
           baseCount = st.agentCount || 0;
           await sendPrompt(
             tabId,
@@ -839,7 +881,14 @@ function launchMediaTask(kind, body) {
         task.status = "cancelled";
         return;
       }
-      const downloaded = await execMain(tabId, domFetchAsBase64, [att.src], 105_000);
+      let downloaded;
+      try {
+        downloaded = await execMain(tabId, domFetchAsBase64, [att.src, kind], 105_000);
+      } finally {
+        if (kind === "video") {
+          await execMain(tabId, domCloseQuotaDialog).catch(() => {});
+        }
+      }
       if (!downloaded?.ok || !downloaded.b64) {
         throw new Error(`Tải ${kind} từ muse.ai thất bại: ${downloaded?.err || "empty"}`);
       }

@@ -171,26 +171,133 @@ export function domChatState() {
   for (const el of scrollers) {
     el.scrollTop = el.scrollHeight;
   }
+  const extractFiberVideoUrl = (rootEl) => {
+    if (!rootEl) return "";
+    const visited = new Set();
+    const queue = [];
+    const seeds = [
+      rootEl,
+      ...[...rootEl.querySelectorAll("button, [role=button], a, video, img")].slice(0, 5),
+    ];
+    for (const node of seeds) {
+      if (!node) continue;
+      for (const key of Object.getOwnPropertyNames(node)) {
+        if (key.startsWith("__reactFiber$") || key.startsWith("__reactProps$")) {
+          let cur = node[key];
+          for (let depth = 0; cur && depth < 4; depth += 1) {
+            if (typeof cur === "object") {
+              if (cur.memoizedProps && typeof cur.memoizedProps === "object") {
+                queue.push(cur.memoizedProps);
+              }
+              queue.push(cur);
+            }
+            cur = cur.return || null;
+          }
+        }
+      }
+    }
+    const videoExtRe = /\.(mp4|webm|mov|m4v)(?:$|[?#])/i;
+    const imgExtRe = /\.(png|jpe?g|webp|gif|avif|svg)(?:$|[?#])/i;
+    const badKeyRe = /poster|thumb|preview_?image|cover|avatar|icon|image|img/i;
+    const goodKeyRe = /video|playable|stream|download|mp4|media_?url|file_?url/i;
+    const cdnHintRe =
+      /(metaaiusercontent\.com|ecto1usercontent\.com|fbcdn\.net|\/api\/(?:files|media|hatch))/i;
+    let count = 0;
+    while (queue.length > 0 && count < 50) {
+      const obj = queue.shift();
+      if (!obj || typeof obj !== "object" || obj instanceof Element || visited.has(obj)) {
+        continue;
+      }
+      visited.add(obj);
+      count += 1;
+      const objMime = String(obj.mimeType || obj.mime_type || obj.contentType || "").toLowerCase();
+      const objIsImage = objMime.startsWith("image/");
+      const entries = Array.isArray(obj)
+        ? obj.map((v, idx) => [String(idx), v])
+        : Object.entries(obj);
+      for (const [k, val] of entries) {
+        if (
+          k === "_owner" ||
+          k === "stateNode" ||
+          k === "return" ||
+          k === "child" ||
+          k === "sibling"
+        ) {
+          continue;
+        }
+        if (typeof val === "string") {
+          const s = val.trim();
+          if (!s || imgExtRe.test(s) || badKeyRe.test(k) || objIsImage) continue;
+          const isSrcKey = /^(url|src|href|uri)$/i.test(k) && cdnHintRe.test(s);
+          if (
+            s.startsWith("blob:https://muse.ai/") ||
+            videoExtRe.test(s) ||
+            ((s.startsWith("https://") || s.startsWith("/api/")) && (goodKeyRe.test(k) || isSrcKey))
+          ) {
+            return s;
+          }
+        } else if (
+          val &&
+          typeof val === "object" &&
+          !(val instanceof Element) &&
+          typeof val !== "function"
+        ) {
+          queue.push(val);
+        }
+      }
+    }
+    return "";
+  };
+
   const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')];
   const lastEl = bubbles.length ? bubbles[bubbles.length - 1] : null;
   const lastText = lastEl ? (lastEl.innerText || "").trim() : "";
   const lastHtml = lastEl ? lastEl.innerHTML || "" : "";
-  const attachments = [];
-  for (const a of document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation-"]')) {
-    if (a.closest('[data-testid*="user-message" i], [class*="hatch-user-bubble" i]')) {
-      continue;
+
+  const presCards = [
+    ...document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation"]'),
+  ].filter((el) => !el.closest('[data-testid*="user-message" i], [class*="hatch-user-bubble" i], form'));
+  const durMatches = [...document.querySelectorAll('div, button, [role="button"], figure')].filter(
+    (el) => {
+      if (el.closest('[data-testid*="user-message" i], [class*="hatch-user-bubble" i], form')) {
+        return false;
+      }
+      if (!el.querySelector("img, video")) return false;
+      const txt = (el.innerText || "").trim();
+      return txt.length > 0 && txt.length <= 24 && /^\d{1,2}:\d{2}$/m.test(txt);
+    },
+  );
+  const durInnermost = durMatches.filter(
+    (el) => !durMatches.some((other) => other !== el && el.contains(other)),
+  );
+  const cards = [...presCards];
+  for (const el of durInnermost) {
+    if (!cards.some((c) => c === el || c.contains(el) || el.contains(c))) {
+      cards.push(el);
     }
-    const tid = a.getAttribute("data-testid") || "";
+  }
+
+  const attachments = [];
+  for (const a of cards) {
+    const tid = a.getAttribute("data-testid") || (durInnermost.includes(a) ? "duration-card-video" : "");
     const v = a.querySelector("video");
     const vSource = v ? v.querySelector("source") : a.querySelector("source");
-    const aLink = a.querySelector("a[href]");
+    const dlLink = a.querySelector("a[download]");
+    const aLink = dlLink || a.querySelector("a[href]");
     const i = a.querySelector("img");
     const linkHref = aLink ? aLink.href || "" : "";
+    const hasDurationBadge = /\b\d{1,2}:\d{2}\b/.test((a.innerText || "").trim());
     const isVideoHref =
       /\.(mp4|webm|mov|m4v)(?:$|[?#])/i.test(linkHref) ||
-      (linkHref.startsWith("blob:") && /video/i.test(tid));
+      (linkHref.startsWith("blob:") && (/video/i.test(tid) || hasDurationBadge)) ||
+      (Boolean(dlLink) &&
+        Boolean(linkHref) &&
+        !/\.(png|jpe?g|webp|gif|avif|svg)(?:$|[?#])/i.test(linkHref));
+    const looksVideo = Boolean(v) || /video/i.test(tid) || isVideoHref || hasDurationBadge;
+    const fiberVideoUrl =
+      looksVideo && !(v && (v.currentSrc || v.src)) ? extractFiberVideoUrl(a) : "";
     const kind =
-      v || /video/i.test(tid) || isVideoHref
+      looksVideo || Boolean(fiberVideoUrl)
         ? "video"
         : i || /image/i.test(tid)
           ? "image"
@@ -200,6 +307,7 @@ export function domChatState() {
         ? (v && (v.currentSrc || v.src)) ||
           (vSource && vSource.src) ||
           (isVideoHref ? linkHref : "") ||
+          fiberVideoUrl ||
           ""
         : kind === "image"
           ? (i && (i.currentSrc || i.src)) || linkHref || ""
@@ -215,7 +323,7 @@ export function domChatState() {
   }
   if (lastEl) {
     for (const v of lastEl.querySelectorAll("video")) {
-      if (v.closest('[data-testid^="hatch-chat-attachment-presentation-"]')) continue;
+      if (v.closest('[data-testid^="hatch-chat-attachment-presentation"]')) continue;
       const vSource = v.querySelector("source");
       attachments.push({
         tid: "agent-inline-video",
@@ -226,7 +334,33 @@ export function domChatState() {
       });
     }
   }
+  for (const dlg of document.querySelectorAll('[role="dialog"], [aria-modal="true"]')) {
+    const v = dlg.querySelector("video");
+    const vSource = v ? v.querySelector("source") : dlg.querySelector("source");
+    const dl = dlg.querySelector("a[download]");
+    const dlHref = dl ? dl.href || "" : "";
+    const dlgFiber = !(v && (v.currentSrc || v.src)) ? extractFiberVideoUrl(dlg) : "";
+    const src =
+      (v && (v.currentSrc || v.src)) ||
+      (vSource && vSource.src) ||
+      (dlHref && !/\.(png|jpe?g|webp|gif|avif|svg)(?:$|[?#])/i.test(dlHref) ? dlHref : "") ||
+      dlgFiber ||
+      "";
+    if (src || v) {
+      attachments.push({
+        tid: "dialog-video",
+        kind: "video",
+        src,
+        w: v ? v.videoWidth || 0 : 0,
+        h: v ? v.videoHeight || 0 : 0,
+      });
+    }
+  }
   const tail = document.body ? document.body.innerText.slice(-1500) : "";
+  const perfCount =
+    window.performance && window.performance.getEntriesByType
+      ? window.performance.getEntriesByType("resource").length
+      : 0;
   return {
     agentCount: bubbles.length,
     lastText,
@@ -236,6 +370,7 @@ export function domChatState() {
     attachments,
     tail,
     href: location.href,
+    perfCount,
   };
 }
 
@@ -258,67 +393,315 @@ export function domDenyApprovals() {
   return denied;
 }
 
-export function domHydratePendingVideo() {
+export function domHydratePendingVideo(baseAtts = 0) {
   let nudged = 0;
-  for (const card of document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation-"]')) {
+  const presVideoCards = [
+    ...document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation"]'),
+  ].filter((card) => {
+    if (card.closest('[data-testid*="user-message" i], [class*="hatch-user-bubble" i], form')) {
+      return false;
+    }
     const tid = card.getAttribute("data-testid") || "";
-    if (!/video/i.test(tid)) continue;
-    const v = card.querySelector("video");
-    const vSource = v ? v.querySelector("source") : card.querySelector("source");
-    const hasSrc = Boolean((v && (v.currentSrc || v.src)) || (vSource && vSource.src));
-    if (hasSrc) continue;
-    if (v && v.preload === "none" && typeof v.load === "function") {
-      try {
+    return (
+      /video/i.test(tid) ||
+      Boolean(card.querySelector("video")) ||
+      /\b\d{1,2}:\d{2}\b/.test((card.innerText || "").trim())
+    );
+  });
+  const durMatches = [...document.querySelectorAll('div, button, [role="button"], figure')].filter(
+    (el) => {
+      if (el.closest('[data-testid*="user-message" i], [class*="hatch-user-bubble" i], form')) {
+        return false;
+      }
+      if (!el.querySelector("img, video")) return false;
+      const txt = (el.innerText || "").trim();
+      return txt.length > 0 && txt.length <= 24 && /^\d{1,2}:\d{2}$/m.test(txt);
+    },
+  );
+  const durInnermost = durMatches.filter(
+    (el) => !durMatches.some((other) => other !== el && el.contains(other)),
+  );
+  const cards = [...presVideoCards];
+  for (const el of durInnermost) {
+    if (!cards.some((c) => c === el || c.contains(el) || el.contains(c))) {
+      cards.push(el);
+    }
+  }
+  if (!cards.length) return nudged;
+  const recent = cards.slice(Math.max(0, Number(baseAtts) || 0));
+  const card = recent.length ? recent[recent.length - 1] : cards[cards.length - 1];
+  try {
+    card.scrollIntoView({ block: "center", behavior: "instant" });
+  } catch {
+    card.scrollIntoView();
+  }
+  const videos = [
+    ...card.querySelectorAll("video"),
+    ...document.querySelectorAll('[role="dialog"] video, [aria-modal="true"] video'),
+  ];
+  for (const v of videos) {
+    const vSource = v.querySelector("source");
+    const hasSrc = Boolean(v.currentSrc || v.src || (vSource && vSource.src));
+    try {
+      v.muted = true;
+      if (!hasSrc && typeof v.load === "function") {
         v.load();
         nudged += 1;
-      } catch {
-        // Ignore video load errors.
       }
+      if (typeof v.play === "function") {
+        Promise.resolve(v.play())
+          .then(() => {
+            try {
+              v.pause();
+            } catch {
+              // Ignore pause errors.
+            }
+          })
+          .catch(() => {});
+        nudged += 1;
+      }
+    } catch {
+      // Ignore video wake errors.
     }
-    const btn = [...card.querySelectorAll("button,[role=button]")]
+  }
+  const target =
+    [...card.querySelectorAll('button, [role="button"], a')]
       .filter((b) => b && !b.disabled && b.getClientRects().length > 0)
       .find(
         (b) =>
           !/delete|remove|share|report/i.test(
             `${b.innerText || ""} ${b.getAttribute("aria-label") || ""} ${b.getAttribute("title") || ""}`,
           ),
-      );
-    if (btn) {
-      btn.click();
+      ) || card;
+  if (target) {
+    const r = target.getBoundingClientRect();
+    const baseOpts = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: Math.round(r.x + r.width / 2),
+      clientY: Math.round(r.y + r.height / 2),
+      button: 0,
+      buttons: 1,
+    };
+    try {
+      target.dispatchEvent(new PointerEvent("pointerover", baseOpts));
+      target.dispatchEvent(new MouseEvent("mouseover", baseOpts));
+      target.dispatchEvent(new PointerEvent("pointerdown", baseOpts));
+      target.dispatchEvent(new MouseEvent("mousedown", baseOpts));
+      target.dispatchEvent(new PointerEvent("pointerup", { ...baseOpts, buttons: 0 }));
+      target.dispatchEvent(new MouseEvent("mouseup", { ...baseOpts, buttons: 0 }));
+      target.click();
       nudged += 1;
+    } catch {
+      // Ignore synthetic click errors.
     }
   }
   return nudged;
 }
 
-export function domLastBubbleMedia() {
-  const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')];
-  const b = bubbles.length ? bubbles[bubbles.length - 1] : null;
-  if (!b) return { links: [], html: "" };
+export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
   const urls = [];
   const push = (u) => {
     if (u && !urls.includes(u)) urls.push(u);
   };
-  for (const m of b.querySelectorAll("video, source")) {
-    push(m.currentSrc || m.src || "");
+  const extractFiberVideoUrl = (rootEl) => {
+    if (!rootEl) return "";
+    const visited = new Set();
+    const queue = [];
+    const seeds = [
+      rootEl,
+      ...[...rootEl.querySelectorAll("button, [role=button], a, video, img")].slice(0, 5),
+    ];
+    for (const node of seeds) {
+      if (!node) continue;
+      for (const key of Object.getOwnPropertyNames(node)) {
+        if (key.startsWith("__reactFiber$") || key.startsWith("__reactProps$")) {
+          let cur = node[key];
+          for (let depth = 0; cur && depth < 4; depth += 1) {
+            if (typeof cur === "object") {
+              if (cur.memoizedProps && typeof cur.memoizedProps === "object") {
+                queue.push(cur.memoizedProps);
+              }
+              queue.push(cur);
+            }
+            cur = cur.return || null;
+          }
+        }
+      }
+    }
+    const videoExtRe = /\.(mp4|webm|mov|m4v)(?:$|[?#])/i;
+    const imgExtRe = /\.(png|jpe?g|webp|gif|avif|svg)(?:$|[?#])/i;
+    const badKeyRe = /poster|thumb|preview_?image|cover|avatar|icon|image|img/i;
+    const goodKeyRe = /video|playable|stream|download|mp4|media_?url|file_?url/i;
+    const cdnHintRe =
+      /(metaaiusercontent\.com|ecto1usercontent\.com|fbcdn\.net|\/api\/(?:files|media|hatch))/i;
+    let count = 0;
+    while (queue.length > 0 && count < 50) {
+      const obj = queue.shift();
+      if (!obj || typeof obj !== "object" || obj instanceof Element || visited.has(obj)) {
+        continue;
+      }
+      visited.add(obj);
+      count += 1;
+      const objMime = String(obj.mimeType || obj.mime_type || obj.contentType || "").toLowerCase();
+      const objIsImage = objMime.startsWith("image/");
+      const entries = Array.isArray(obj)
+        ? obj.map((v, idx) => [String(idx), v])
+        : Object.entries(obj);
+      for (const [k, val] of entries) {
+        if (
+          k === "_owner" ||
+          k === "stateNode" ||
+          k === "return" ||
+          k === "child" ||
+          k === "sibling"
+        ) {
+          continue;
+        }
+        if (typeof val === "string") {
+          const s = val.trim();
+          if (!s || imgExtRe.test(s) || badKeyRe.test(k) || objIsImage) continue;
+          const isSrcKey = /^(url|src|href|uri)$/i.test(k) && cdnHintRe.test(s);
+          if (
+            s.startsWith("blob:https://muse.ai/") ||
+            videoExtRe.test(s) ||
+            ((s.startsWith("https://") || s.startsWith("/api/")) && (goodKeyRe.test(k) || isSrcKey))
+          ) {
+            return s;
+          }
+        } else if (
+          val &&
+          typeof val === "object" &&
+          !(val instanceof Element) &&
+          typeof val !== "function"
+        ) {
+          queue.push(val);
+        }
+      }
+    }
+    return "";
+  };
+
+  for (const dlg of document.querySelectorAll('[role="dialog"], [aria-modal="true"]')) {
+    for (const m of dlg.querySelectorAll("video, source")) {
+      push(m.currentSrc || m.src || "");
+    }
+    for (const a of dlg.querySelectorAll("a[download], a[href]")) {
+      push(a.href || "");
+    }
+    if (kind === "video") {
+      push(extractFiberVideoUrl(dlg));
+    }
   }
-  for (const a of b.querySelectorAll("a[href]")) {
-    push(a.href || "");
+
+  const presCards = [
+    ...document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation"]'),
+  ].filter((el) => !el.closest('[data-testid*="user-message" i], [class*="hatch-user-bubble" i], form'));
+  const durMatches = [...document.querySelectorAll('div, button, [role="button"], figure')].filter(
+    (el) => {
+      if (el.closest('[data-testid*="user-message" i], [class*="hatch-user-bubble" i], form')) {
+        return false;
+      }
+      if (!el.querySelector("img, video")) return false;
+      const txt = (el.innerText || "").trim();
+      return txt.length > 0 && txt.length <= 24 && /^\d{1,2}:\d{2}$/m.test(txt);
+    },
+  );
+  const durInnermost = durMatches.filter(
+    (el) => !durMatches.some((other) => other !== el && el.contains(other)),
+  );
+  const cards = [...presCards];
+  for (const el of durInnermost) {
+    if (!cards.some((c) => c === el || c.contains(el) || el.contains(c))) {
+      cards.push(el);
+    }
   }
-  for (const m of b.querySelectorAll("img")) {
-    push(m.currentSrc || m.src || "");
+  for (const card of cards.slice().reverse()) {
+    for (const m of card.querySelectorAll("video, source")) {
+      push(m.currentSrc || m.src || "");
+    }
+    for (const a of card.querySelectorAll("a[download], a[href]")) {
+      push(a.href || "");
+    }
+    if (kind === "video") {
+      push(extractFiberVideoUrl(card));
+    } else if (kind === "image") {
+      for (const m of card.querySelectorAll("img")) {
+        push(m.currentSrc || m.src || "");
+      }
+    }
   }
-  const text = b.innerText || "";
-  const re = /https?:\/\/[^\s)<>"']+/g;
-  let mm = re.exec(text);
-  while (mm) {
-    push(mm[0]);
-    mm = re.exec(text);
+
+  const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')];
+  const b = bubbles.length ? bubbles[bubbles.length - 1] : null;
+  if (b) {
+    const scopes = [b];
+    if (
+      b.parentElement &&
+      !b.parentElement.querySelector('[data-testid*="user-message" i], [class*="hatch-user-bubble" i]')
+    ) {
+      scopes.push(b.parentElement);
+      if (
+        b.parentElement.parentElement &&
+        !b.parentElement.parentElement.querySelector(
+          '[data-testid*="user-message" i], [class*="hatch-user-bubble" i]',
+        )
+      ) {
+        scopes.push(b.parentElement.parentElement);
+      }
+    }
+    for (const scope of scopes) {
+      for (const m of scope.querySelectorAll("video, source")) {
+        push(m.currentSrc || m.src || "");
+      }
+      for (const a of scope.querySelectorAll("a[download], a[href]")) {
+        push(a.href || "");
+      }
+      if (kind === "image") {
+        for (const m of scope.querySelectorAll("img")) {
+          push(m.currentSrc || m.src || "");
+        }
+      }
+      const text = scope.innerText || "";
+      const re = /https?:\/\/[^\s)<>"']+/g;
+      let mm = re.exec(text);
+      while (mm) {
+        push(mm[0]);
+        mm = re.exec(text);
+      }
+    }
   }
-  return { links: urls, html: (b.outerHTML || "").slice(0, 2000) };
+
+  if (kind === "video" && window.performance && window.performance.getEntriesByType) {
+    const entries = window.performance
+      .getEntriesByType("resource")
+      .slice(Math.max(0, Number(basePerfCount) || 0))
+      .reverse();
+    for (const entry of entries) {
+      const name = String(entry?.name || "");
+      if (!name) continue;
+      const isCdnVideo =
+        /(metaaiusercontent\.com|ecto1usercontent\.com|fbcdn\.net|\/api\/(?:files|media|hatch))/i.test(
+          name,
+        ) &&
+        entry.initiatorType !== "img" &&
+        !/\.(png|jpe?g|webp|gif|avif|svg|css|js|woff2?|json)(?:$|[?#])/i.test(name) &&
+        (entry.decodedBodySize === 0 || entry.decodedBodySize > 20000);
+      if (
+        entry.initiatorType === "video" ||
+        entry.initiatorType === "media" ||
+        /\.(mp4|webm|mov|m4v)(?:$|[?#])/i.test(name) ||
+        isCdnVideo
+      ) {
+        push(name);
+      }
+    }
+  }
+  return { links: urls, html: b ? (b.outerHTML || "").slice(0, 2000) : "" };
 }
 
-export async function domFetchAsBase64(url) {
+export async function domFetchAsBase64(url, expectedKind = "") {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 90000);
   try {
@@ -327,6 +710,16 @@ export async function domFetchAsBase64(url) {
       return { ok: false, err: `HTTP ${r.status}` };
     }
     const b = await r.blob();
+    const mime = (b.type || r.headers.get("content-type") || "").toLowerCase();
+    if (
+      expectedKind === "video" &&
+      (mime.startsWith("image/") ||
+        mime.includes("text/html") ||
+        mime.includes("application/json") ||
+        b.size < 4096)
+    ) {
+      return { ok: false, err: `unexpected-video-payload:${mime || "unknown"}:${b.size}` };
+    }
     const buf = new Uint8Array(await b.arrayBuffer());
     let s = "";
     for (let i = 0; i < buf.length; i += 0x8000) {

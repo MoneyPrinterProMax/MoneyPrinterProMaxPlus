@@ -95,6 +95,25 @@ describe("MPPMP Muse Bridge core helpers", () => {
     expect(pickMediaUrl(["https://example.com", "blob:https://muse.ai/123"], "video")).toBe(
       "blob:https://muse.ai/123",
     );
+    expect(
+      pickMediaUrl(
+        [
+          "https://s.metaaiusercontent.com/poster_123.jpg?token=abc",
+          "data:image/jpeg;base64,AAA",
+          "https://s.metaaiusercontent.com/v/clip123?token=abc",
+        ],
+        "video",
+      ),
+    ).toBe("https://s.metaaiusercontent.com/v/clip123?token=abc");
+    expect(pickMediaUrl(["https://video.xx.fbcdn.net/v/t42/999?_nc_cat=1"], "video")).toBe(
+      "https://video.xx.fbcdn.net/v/t42/999?_nc_cat=1",
+    );
+    expect(
+      pickMediaUrl(
+        ["https://s.metaaiusercontent.com/poster_123.jpg?token=abc", "data:image/jpeg;base64,AAA"],
+        "video",
+      ),
+    ).toBeNull();
     expect(makeMediaFilename("image", "image/png")).toMatch(/^img_[0-9a-f]{16}\.png$/);
     expect(makeMediaFilename("video", "video/mp4")).toMatch(/^vid_[0-9a-f]{16}\.mp4$/);
 

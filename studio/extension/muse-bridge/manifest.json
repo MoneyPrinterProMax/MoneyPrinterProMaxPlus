@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MPPMP Muse Bridge",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Cầu nối trình duyệt cho muse2api - kết nối phiên muse.ai trực tiếp tới MoneyPrinterProMaxPlus Studio",
   "icons": {
     "16": "icons/icon-16.png",

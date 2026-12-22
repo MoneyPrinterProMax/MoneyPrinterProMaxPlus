@@ -31,11 +31,26 @@ const MEDIA_HOST_TOKENS = [
   "amazonaws.com",
   "storage.googleapis.com",
   "blob.core.windows.net",
+  "metaaiusercontent.com",
+  "ecto1usercontent.com",
+  "fbcdn.net",
+  "fbsbx.com",
+  "cdninstagram.com",
   "musecdn",
   "cdn.muse",
   "muse-cdn",
 ];
-const MEDIA_PATH_TOKENS = ["/media/", "/download", "/dl/", "/video", "/attachment", "/files/"];
+const MEDIA_PATH_TOKENS = [
+  "/media/",
+  "/download",
+  "/dl/",
+  "/video",
+  "/attachment",
+  "/files/",
+  "/api/files",
+  "/api/hatch",
+  "/api/media",
+];
 
 export function normalizeGatewayUrl(raw) {
   let s = String(raw || "").trim();
@@ -328,9 +343,18 @@ export function parseUsageText(text) {
 
 export function pickMediaUrl(links, kind) {
   const extRe = kind === "video" ? VIDEO_EXT_RE : IMAGE_EXT_RE;
+  const otherExtRe = kind === "video" ? IMAGE_EXT_RE : VIDEO_EXT_RE;
   const score = (u) => {
     const low = u.toLowerCase();
     const path = low.split("?")[0].split("#")[0];
+    if (
+      (kind === "video" && low.startsWith("data:image/")) ||
+      (kind === "image" && low.startsWith("data:video/"))
+    ) {
+      return 0;
+    }
+    if (otherExtRe.test(path)) return 0;
+    if (/^https?:\/\/(?:[^/]+\.)?muse\.ai\/(?:thread|login|settings)(?:\/|$)/i.test(u)) return 0;
     if (u.startsWith("blob:") || extRe.test(path)) return 3;
     if (MEDIA_HOST_TOKENS.some((h) => low.includes(h))) return 2;
     if (MEDIA_PATH_TOKENS.some((p) => low.includes(p))) return 1;
