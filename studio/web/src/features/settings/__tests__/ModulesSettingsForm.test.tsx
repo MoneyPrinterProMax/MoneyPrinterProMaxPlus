@@ -589,7 +589,7 @@ describe("ModulesSettingsForm", () => {
     );
   });
 
-  it("manages companion_profile pool alerts, batch OTP import, inline rename, and OTP API config", async () => {
+  it("manages companion_profile pool alerts, batch OTP import, and inline rename", async () => {
     const poolAcc: api.Muse2ApiAccountSummary = {
       ...SAMPLE_ACCOUNT,
       id: "acc_pool_1",
@@ -607,16 +607,6 @@ describe("ModulesSettingsForm", () => {
       worker_id: "cmp_win_1",
       worker_hostname: "Win11-PC",
       manual_action_count: 1,
-      otp_config: {
-        mode: "auto",
-        method: "GET",
-        url_template: "",
-        headers_json: "",
-        body_template: "",
-        code_jmespath: "",
-        code_regex: "",
-        has_api_key: false,
-      },
       accounts: [poolAcc],
     };
 
@@ -633,7 +623,6 @@ describe("ModulesSettingsForm", () => {
       account: { ...poolAcc, label: "Acc VIP" },
       status: poolStatus,
     });
-    const otpPatchSpy = vi.spyOn(api, "patchMuse2ApiConfig").mockResolvedValue(poolStatus);
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -669,20 +658,69 @@ describe("ModulesSettingsForm", () => {
     fireEvent.change(screen.getByLabelText("Nhãn mới"), { target: { value: "Acc VIP" } });
     fireEvent.click(screen.getByRole("button", { name: "Lưu" }));
     await waitFor(() => expect(renameSpy).toHaveBeenCalledWith("acc_pool_1", { label: "Acc VIP" }));
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "Mở rộng" }));
-    fireEvent.change(screen.getByLabelText("Chế độ OTP"), { target: { value: "custom_api" } });
-    fireEvent.change(screen.getByLabelText("URL mẫu"), {
-      target: { value: "https://otp.example.com/code?email={{email_encoded}}" },
+  it("renders external_api 3rd-party Muse API form, saves config, and tests connection", async () => {
+    const extStatus: api.Muse2ApiStatusResponse = {
+      ...BASE_STATUS,
+      execution_target: "external_api",
+      state: "running",
+      ready: true,
+      external_api: {
+        base_url: "https://muse-gateway.example.com",
+        video_model: "muse-video",
+        image_model: "muse-image",
+        chat_model: "muse-spark-1.3",
+        video_submit_path: "/v1/videos",
+        video_poll_path_template: "/v1/videos/{id}",
+        video_url_jmespath: "result.url || url",
+        image_submit_path: "/v1/images/generations",
+        image_poll_path_template: "/v1/images/generations/{id}",
+        image_url_jmespath: "data[0].url",
+        chat_path: "/v1/chat/completions",
+        headers_json: "",
+        max_concurrency: 2,
+        supports_end_frame: true,
+        has_api_key: false,
+      },
+    };
+    vi.spyOn(api, "fetchWaveSpeedStatus").mockResolvedValue(SAMPLE_WS_STATUS);
+    vi.spyOn(api, "fetchMuse2ApiStatus").mockResolvedValue(extStatus);
+    const patchSpy = vi.spyOn(api, "patchMuse2ApiConfig").mockResolvedValue(extStatus);
+    const testSpy = vi.spyOn(api, "testMuse2ApiExternalApi").mockResolvedValue({
+      ok: true,
+      latency_ms: 42,
+      message: "Kết nối API Muse thành công (42 ms)",
+      status: extStatus,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Lưu API OTP" }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ModulesSettingsForm serverKey="local" defaultModule="muse2api" onSaved={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("API Muse bên thứ 3")).toBeInTheDocument();
+    expect(screen.queryByText("Tài khoản muse.ai")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Base URL"), {
+      target: { value: "https://api.custom-muse.dev" },
+    });
+    fireEvent.change(screen.getByLabelText("Khóa API"), {
+      target: { value: "sk_live_muse_123" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu API Muse" }));
     await waitFor(() =>
-      expect(otpPatchSpy).toHaveBeenCalledWith({
-        otp_config: expect.objectContaining({
-          mode: "custom_api",
-          url_template: "https://otp.example.com/code?email={{email_encoded}}",
+      expect(patchSpy).toHaveBeenCalledWith({
+        external_api: expect.objectContaining({
+          base_url: "https://api.custom-muse.dev",
+          api_key: "sk_live_muse_123",
         }),
       }),
     );
+
+    fireEvent.click(screen.getByRole("button", { name: "Kiểm tra API" }));
+    await waitFor(() => expect(testSpy).toHaveBeenCalledTimes(1));
   });
 });

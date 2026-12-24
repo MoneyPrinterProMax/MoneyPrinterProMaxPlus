@@ -37,12 +37,13 @@ use url::Url;
 
 use super::{
     cdp::{
-        auto_login_profile, check_manual_login_settled, find_browser_binary, focus_pid_window,
-        is_pid_alive, media_root, purge_profile_dir, random_hex, read_quota_over_cdp,
-        run_chat_over_cdp, run_media_over_cdp, sanitize_profile_id, spawn_profile_browser,
-        terminate_pid_tree, BrowserHandle, MuseDriverError,
+        auto_login_profile, check_manual_login_settled, close_extra_page_tabs_on_port,
+        find_browser_binary, focus_pid_window, is_pid_alive, media_root, purge_profile_dir,
+        random_hex, read_quota_over_cdp, run_chat_over_cdp, run_media_over_cdp,
+        sanitize_profile_id, spawn_profile_browser, terminate_pid_tree, BrowserHandle,
+        MuseDriverError,
     },
-    otp::{extract_otp_host, OtpConfig},
+    otp::extract_otp_host,
 };
 
 const INSTALLED_VERSION: &str = "1.1.0-tauri-ext";
@@ -182,7 +183,6 @@ impl MediaTaskRecord {
 struct PoolState {
     enabled: bool,
     pinned_commit: String,
-    otp_config: OtpConfig,
     profiles: HashMap<String, ProfileRuntime>,
     tasks: HashMap<String, MediaTaskRecord>,
     sticky_id: String,
@@ -389,7 +389,6 @@ impl MusePoolManager {
         let state = PoolState {
             enabled: true,
             pinned_commit: DEFAULT_PINNED_COMMIT.to_string(),
-            otp_config: OtpConfig::default(),
             profiles: HashMap::new(),
             tasks: HashMap::new(),
             sticky_id: String::new(),
@@ -809,6 +808,7 @@ impl MusePoolManager {
         };
         if let Some(h) = existing {
             if is_pid_alive(h.pid) {
+                close_extra_page_tabs_on_port(h.cdp_port).await;
                 if !minimized {
                     focus_pid_window(h.pid, false);
                 }
@@ -888,9 +888,8 @@ impl MusePoolManager {
     }
 
     async fn run_profile_login(&self, account_id: &str) -> Result<Value, MuseDriverError> {
-        let (email, otp_url, otp_cfg) = {
+        let (email, otp_url) = {
             let mut st = self.state.lock().await;
-            let otp_cfg = st.otp_config.clone();
             let Some(prof) = st.profiles.get_mut(account_id) else {
                 return Err(MuseDriverError::new(
                     format!("Không tìm thấy profile '{account_id}'"),
@@ -901,13 +900,13 @@ impl MusePoolManager {
             prof.profile_state = "logging_in".to_string();
             prof.last_error.clear();
             prof.login_running = true;
-            (prof.email.clone(), prof.otp_url.clone(), otp_cfg)
+            (prof.email.clone(), prof.otp_url.clone())
         };
         self.push_profiles_sync().await;
 
         let res = async {
             let handle = self.ensure_browser_handle(account_id, true).await?;
-            auto_login_profile(&handle, &email, &otp_url, Some(&otp_cfg)).await
+            auto_login_profile(&handle, &email, &otp_url).await
         }
         .await;
 
@@ -977,11 +976,6 @@ impl MusePoolManager {
             if let Some(pin) = body.get("pinned_commit").and_then(|v| v.as_str()) {
                 if !pin.is_empty() {
                     st.pinned_commit = pin.to_string();
-                }
-            }
-            if let Some(ocfg) = body.get("otp_config") {
-                if let Ok(parsed) = serde_json::from_value::<OtpConfig>(ocfg.clone()) {
-                    st.otp_config = parsed;
                 }
             }
 

@@ -28,7 +28,7 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
 };
 
-use super::otp::{fetch_otp_snapshot, poll_fresh_otp, OtpConfig};
+use super::otp::{fetch_otp_snapshot, poll_fresh_otp};
 
 pub const MUSE_NEW_URL: &str = "https://muse.ai/thread/new";
 
@@ -311,6 +311,136 @@ pub fn purge_profile_dir(account_id: &str, pid: Option<u32>) -> bool {
     !pdir.exists()
 }
 
+fn is_internal_extension_url(url: &str) -> bool {
+    let low = url.trim().to_ascii_lowercase();
+    low.starts_with("chrome-extension://")
+        || low.starts_with("edge-extension://")
+        || low.starts_with("devtools://")
+}
+
+fn seed_clean_profile_preferences(pdir: &Path) -> Result<(), MuseDriverError> {
+    let marker = pdir.join(".mppmp_isolated");
+    let def_dir = pdir.join("Default");
+    if !marker.is_file()
+        && (def_dir.join("Sync Data").exists() || def_dir.join("Extensions").exists())
+    {
+        let _ = fs::remove_dir_all(pdir);
+    }
+    fs::create_dir_all(&def_dir).map_err(|e| {
+        MuseDriverError::new(
+            format!("Không tạo được thư mục profile: {e}"),
+            "profile_dir_error",
+            500,
+        )
+    })?;
+    let _ = fs::write(&marker, b"1");
+
+    for stale_dir in ["Sessions", "Sessions_Encrypted"] {
+        let target = def_dir.join(stale_dir);
+        if target.exists() {
+            let _ = fs::remove_dir_all(&target);
+        }
+    }
+
+    let prefs_path = def_dir.join("Preferences");
+    let mut prefs = fs::read_to_string(&prefs_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+
+    if let Some(root) = prefs.as_object_mut() {
+        let prof = root
+            .entry("profile")
+            .or_insert_with(|| json!({}));
+        if let Some(pmap) = prof.as_object_mut() {
+            pmap.insert("exit_type".to_string(), json!("Normal"));
+            pmap.insert("exited_cleanly".to_string(), json!(true));
+        }
+        root.insert(
+            "session".to_string(),
+            json!({"restore_on_startup": 5, "startup_urls": []}),
+        );
+        root.insert(
+            "signin".to_string(),
+            json!({"allowed": false, "allowed_on_next_startup": false}),
+        );
+        root.insert("sync".to_string(), json!({"requested": false}));
+        let br = root.entry("browser").or_insert_with(|| json!({}));
+        if let Some(bmap) = br.as_object_mut() {
+            bmap.insert("has_seen_welcome_page".to_string(), json!(true));
+            bmap.insert("show_hub_popup_on_download_start".to_string(), json!(false));
+        }
+    }
+
+    let raw = serde_json::to_string(&prefs).unwrap_or_else(|_| "{}".to_string());
+    let _ = fs::write(&prefs_path, raw);
+    Ok(())
+}
+
+fn select_primary_page<'a>(pages: &[&'a Value]) -> Option<&'a Value> {
+    pages
+        .iter()
+        .find(|t| {
+            let u = t.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            u.contains("muse.ai")
+                || u.contains("auth.meta.com")
+                || u.contains("facebook.com/aymh")
+                || u.contains("instagram.com/aymh")
+        })
+        .copied()
+        .or_else(|| pages.first().copied())
+}
+
+async fn close_extra_page_tabs_with_client(client: &reqwest::Client, cdp_port: u16) {
+    let Ok(resp) = client
+        .get(format!("http://127.0.0.1:{cdp_port}/json/list"))
+        .send()
+        .await
+    else {
+        return;
+    };
+    let Ok(list) = resp.json::<Vec<Value>>().await else {
+        return;
+    };
+    let usable: Vec<&Value> = list
+        .iter()
+        .filter(|t| {
+            t.get("type").and_then(|v| v.as_str()) == Some("page")
+                && !is_internal_extension_url(t.get("url").and_then(|v| v.as_str()).unwrap_or(""))
+        })
+        .collect();
+    let keep_id = select_primary_page(&usable)
+        .and_then(|p| p.get("id").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_string();
+    if keep_id.is_empty() {
+        return;
+    }
+    for item in &list {
+        if item.get("type").and_then(|v| v.as_str()) != Some("page") {
+            continue;
+        }
+        let tid = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if !tid.is_empty() && tid != keep_id {
+            let _ = client
+                .get(format!("http://127.0.0.1:{cdp_port}/json/close/{tid}"))
+                .send()
+                .await;
+        }
+    }
+}
+
+pub async fn close_extra_page_tabs_on_port(cdp_port: u16) {
+    if let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .no_proxy()
+        .build()
+    {
+        close_extra_page_tabs_with_client(&client, cdp_port).await;
+    }
+}
+
 pub async fn spawn_profile_browser(
     account_id: &str,
     minimized: bool,
@@ -323,13 +453,7 @@ pub async fn spawn_profile_browser(
         )
     })?;
     let pdir = profile_dir_for(account_id)?;
-    fs::create_dir_all(&pdir).map_err(|e| {
-        MuseDriverError::new(
-            format!("Không tạo được thư mục profile: {e}"),
-            "profile_dir_error",
-            500,
-        )
-    })?;
+    seed_clean_profile_preferences(&pdir)?;
     let port = pick_free_port()?;
 
     let mut cmd = std::process::Command::new(browser_bin);
@@ -339,10 +463,14 @@ pub async fn spawn_profile_browser(
         "--remote-allow-origins=*".to_string(),
         "--no-first-run".to_string(),
         "--no-default-browser-check".to_string(),
+        "--disable-extensions".to_string(),
+        "--disable-sync".to_string(),
+        "--hide-crash-restore-bubble".to_string(),
+        "--disable-session-crashed-bubble".to_string(),
         "--disable-background-timer-throttling".to_string(),
         "--disable-renderer-backgrounding".to_string(),
         "--disable-backgrounding-occluded-windows".to_string(),
-        "--disable-features=CalculateNativeWinOcclusion".to_string(),
+        "--disable-features=CalculateNativeWinOcclusion,msImplicitSignin,msEdgeAccountConsistency".to_string(),
         "--window-size=1100,820".to_string(),
     ]);
     if minimized {
@@ -385,9 +513,16 @@ pub async fn spawn_profile_browser(
         if let Ok(resp) = client.get(format!("http://127.0.0.1:{port}/json/list")).send().await {
             if resp.status().is_success() {
                 if let Ok(list) = resp.json::<Vec<Value>>().await {
-                    if !list.is_empty() {
+                    let has_usable = list.iter().any(|t| {
+                        t.get("type").and_then(|v| v.as_str()) == Some("page")
+                            && !is_internal_extension_url(
+                                t.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                            )
+                    });
+                    if has_usable {
                         // Detach Child handle so Drop doesn't wait; we clean up via terminate_pid_tree.
                         std::mem::forget(child);
+                        close_extra_page_tabs_with_client(&client, port).await;
                         if minimized {
                             focus_pid_window(pid, true);
                         }
@@ -644,29 +779,20 @@ pub async fn open_page_cdp(cdp_port: u16) -> Result<CdpSession, MuseDriverError>
         .iter()
         .filter(|t| {
             t.get("type").and_then(|v| v.as_str()) == Some("page")
+                && !is_internal_extension_url(t.get("url").and_then(|v| v.as_str()).unwrap_or(""))
                 && t.get("webSocketDebuggerUrl")
                     .and_then(|v| v.as_str())
                     .map(|s| !s.is_empty())
                     .unwrap_or(false)
         })
         .collect();
-    if pages.is_empty() {
-        return Err(MuseDriverError::new(
+    let chosen = select_primary_page(&pages).ok_or_else(|| {
+        MuseDriverError::new(
             "Không tìm thấy tab trình duyệt khả dụng",
             "cdp_no_tab",
             502,
-        ));
-    }
-    let chosen = pages
-        .iter()
-        .find(|t| {
-            t.get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .contains("muse.ai")
-        })
-        .copied()
-        .unwrap_or(pages[0]);
+        )
+    })?;
     let ws_url = chosen["webSocketDebuggerUrl"].as_str().unwrap_or("");
     let target_id = chosen
         .get("id")
@@ -731,13 +857,18 @@ async fn read_dom_snapshot(cdp: &CdpSession) -> Value {
         r#"(() => {
           const body = document.body ? document.body.innerText : '';
           const inputEl = document.querySelector('textarea, [contenteditable="true"][role="textbox"], div[contenteditable="true"][data-lexical-editor]');
-          const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"])')).map(el => ({
-            type: el.type || 'text',
-            aria: el.getAttribute('aria-label') || '',
-            placeholder: el.getAttribute('placeholder') || '',
-            name: el.getAttribute('name') || '',
-            value: el.value || '',
-          }));
+          const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"])'))
+            .filter(el => el.getClientRects().length > 0)
+            .map(el => ({
+              type: el.type || 'text',
+              aria: el.getAttribute('aria-label') || '',
+              placeholder: el.getAttribute('placeholder') || '',
+              name: el.getAttribute('name') || '',
+              autocomplete: el.getAttribute('autocomplete') || '',
+              inputMode: el.getAttribute('inputmode') || '',
+              maxLength: Number.isFinite(el.maxLength) ? el.maxLength : -1,
+              value: el.value || '',
+            }));
           const btns = Array.from(document.querySelectorAll('button, [role="button"], a')).map(el => ({
             text: (el.innerText || '').trim(),
             aria: el.getAttribute('aria-label') || '',
@@ -770,33 +901,121 @@ async fn click_button_matching(cdp: &CdpSession, regex_js: &str) -> bool {
         .unwrap_or(false)
 }
 
-async fn focus_and_insert_text(cdp: &CdpSession, selector_js: &str, value: &str) -> bool {
-    let expr = format!(
+pub async fn type_into_react_input(cdp: &CdpSession, selector_js: &str, value: &str) -> bool {
+    let probe_expr = format!(
         r#"(() => {{
+          const list = Array.from(document.querySelectorAll('*'));
+          void list;
           const el = {selector_js};
-          if (!el) return false;
-          el.focus();
-          if (typeof el.select === 'function') el.select();
-          return true;
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return {{ ready: false }};
+          if (location.hostname.endsWith('muse.ai')) {{
+            const hydrated = Object.keys(el).some(k => k.startsWith('__react'));
+            if (!hydrated) return {{ ready: false }};
+          }}
+          el.scrollIntoView({{ block: 'center', inline: 'center' }});
+          const r2 = el.getBoundingClientRect();
+          return {{
+            ready: true,
+            x: r2.left + r2.width / 2,
+            y: r2.top + r2.height / 2,
+            len: (el.value || '').length,
+          }};
         }})()"#
     );
-    let ok = cdp
-        .eval_js(&expr, 8.0)
-        .await
-        .ok()
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if !ok {
-        return false;
+
+    let mut coords: Option<(f64, f64, usize)> = None;
+    for _ in 0..20 {
+        if let Ok(val) = cdp.eval_js(&probe_expr, 8.0).await {
+            if val.get("ready").and_then(|v| v.as_bool()) == Some(true) {
+                let x = val.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let y = val.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let len = val.get("len").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                if x > 0.0 && y > 0.0 {
+                    coords = Some((x, y, len));
+                    break;
+                }
+            } else if val.is_null() {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
     }
-    if cdp
-        .call("Input.insertText", json!({"text": value}), 10.0)
-        .await
-        .is_err()
-    {
+
+    let Some((x, y, len)) = coords else {
         return false;
+    };
+
+    let _ = cdp
+        .call(
+            "Emulation.setFocusEmulationEnabled",
+            json!({"enabled": true}),
+            8.0,
+        )
+        .await;
+
+    for ev_type in ["mousePressed", "mouseReleased"] {
+        if cdp
+            .call(
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": ev_type,
+                    "x": x,
+                    "y": y,
+                    "button": "left",
+                    "clickCount": 1
+                }),
+                8.0,
+            )
+            .await
+            .is_err()
+        {
+            return false;
+        }
     }
-    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    if len > 0 {
+        let sel_expr = format!(
+            "(() => {{ const el = {selector_js}; if (el) {{ el.focus(); if (typeof el.select === 'function') el.select(); }} }})()"
+        );
+        let _ = cdp.eval_js(&sel_expr, 5.0).await;
+        for ev_type in ["keyDown", "keyUp"] {
+            let _ = cdp
+                .call(
+                    "Input.dispatchKeyEvent",
+                    json!({
+                        "type": ev_type,
+                        "windowsVirtualKeyCode": 8,
+                        "key": "Backspace",
+                        "code": "Backspace"
+                    }),
+                    5.0,
+                )
+                .await;
+        }
+    }
+
+    for ch in value.chars() {
+        let mut buf = [0u8; 4];
+        let s = ch.encode_utf8(&mut buf);
+        if cdp
+            .call(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": "char",
+                    "text": s,
+                    "unmodifiedText": s
+                }),
+                8.0,
+            )
+            .await
+            .is_err()
+        {
+            return false;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(350)).await;
     true
 }
 
@@ -804,7 +1023,6 @@ pub async fn auto_login_profile(
     handle: &BrowserHandle,
     email: &str,
     otp_url: &str,
-    otp_cfg: Option<&OtpConfig>,
 ) -> Result<AutoLoginOutcome, MuseDriverError> {
     let clean_email = email.trim().to_ascii_lowercase();
     let cdp = open_page_cdp(handle.cdp_port).await?;
@@ -812,12 +1030,14 @@ pub async fn auto_login_profile(
     let mut snap = read_dom_snapshot(&cdp).await;
     let url0 = snap.get("url").and_then(|v| v.as_str()).unwrap_or("");
     if !url0.contains("muse.ai") && !url0.contains("auth.meta.com") {
-        let _ = cdp.call("Page.navigate", json!({"url": MUSE_NEW_URL}), 15.0).await;
+        let _ = cdp
+            .call("Page.navigate", json!({"url": MUSE_NEW_URL}), 15.0)
+            .await;
         tokio::time::sleep(Duration::from_secs(3)).await;
         snap = read_dom_snapshot(&cdp).await;
     }
 
-    for _ in 0..8 {
+    for _ in 0..15 {
         let url_now = snap.get("url").and_then(|v| v.as_str()).unwrap_or("");
         let body_now = snap.get("body").and_then(|v| v.as_str()).unwrap_or("");
         if is_human_checkpoint(url_now, body_now) {
@@ -845,13 +1065,12 @@ pub async fn auto_login_profile(
                 });
             }
         }
-        if url_now.contains("auth.meta.com")
-            && snap
-                .get("btns")
-                .and_then(|v| v.as_array())
-                .map(|a| !a.is_empty())
-                .unwrap_or(false)
-        {
+        let has_inputs = snap
+            .get("inputs")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        if has_inputs || url_now.contains("auth.meta.com") {
             break;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -890,13 +1109,13 @@ pub async fn auto_login_profile(
         });
     }
 
-    let baseline = fetch_otp_snapshot(&clean_email, otp_url, otp_cfg)
+    let baseline = fetch_otp_snapshot(&clean_email, otp_url)
         .await
         .unwrap_or_default();
     let mut otp_submitted = false;
     let mut email_submitted = false;
 
-    for _ in 0..18 {
+    for _ in 0..32 {
         snap = read_dom_snapshot(&cdp).await;
         let url_now = snap.get("url").and_then(|v| v.as_str()).unwrap_or("");
         let body_now = snap.get("body").and_then(|v| v.as_str()).unwrap_or("");
@@ -911,39 +1130,51 @@ pub async fn auto_login_profile(
             });
         }
 
-        if url_now.contains("muse.ai") {
-            if click_button_matching(&cdp, "/^(Continue|Accept|Agree|Get started|Next|Skip|Muse)$/i").await {
-                tokio::time::sleep(Duration::from_millis(1500)).await;
-                continue;
-            }
-            if snap.get("hasComposer").and_then(|v| v.as_bool()) == Some(true) {
-                let (cookies, expires, disp) = read_profile_cookies_and_identity(&cdp).await;
-                if cookies.contains_key("hatch_sess") {
-                    cdp.set_window_minimized(true).await;
-                    focus_pid_window(handle.pid, true);
-                    cdp.close().await;
-                    return Ok(AutoLoginOutcome {
-                        profile_state: "active".to_string(),
-                        display_name: disp,
-                        cookies,
-                        cookie_expires: expires,
-                        error: String::new(),
-                    });
-                }
+        if url_now.contains("muse.ai") && snap.get("hasComposer").and_then(|v| v.as_bool()) == Some(true) {
+            let (cookies, expires, disp) = read_profile_cookies_and_identity(&cdp).await;
+            if cookies.contains_key("hatch_sess") {
+                cdp.set_window_minimized(true).await;
+                focus_pid_window(handle.pid, true);
+                cdp.close().await;
+                return Ok(AutoLoginOutcome {
+                    profile_state: "active".to_string(),
+                    display_name: disp,
+                    cookies,
+                    cookie_expires: expires,
+                    error: String::new(),
+                });
             }
         }
 
         let empty_inputs = Vec::new();
         let inputs = snap.get("inputs").and_then(|v| v.as_array()).unwrap_or(&empty_inputs);
         let body_low = body_now.to_ascii_lowercase();
+        let single_digit_boxes = inputs
+            .iter()
+            .filter(|inp| inp.get("maxLength").and_then(|v| v.as_i64()) == Some(1))
+            .count();
         let is_code_screen = inputs.iter().any(|inp| {
             let aria = inp.get("aria").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
             let ph = inp.get("placeholder").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
-            aria.contains("code") || ph.contains("code")
-        }) || body_low.contains("resend code");
+            let ac = inp.get("autocomplete").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+            let im = inp.get("inputMode").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+            aria.contains("code")
+                || aria.contains("otp")
+                || aria.contains("pin")
+                || ph.contains("code")
+                || ph.contains("otp")
+                || ac == "one-time-code"
+                || (im == "numeric" && !inputs.is_empty())
+        }) || single_digit_boxes >= 4
+            || body_low.contains("resend code")
+            || body_low.contains("confirmation code")
+            || body_low.contains("verification code")
+            || body_low.contains("enter the code")
+            || body_low.contains("6-digit")
+            || body_low.contains("we sent a code");
 
         if is_code_screen && !otp_submitted {
-            let code = match poll_fresh_otp(&clean_email, otp_url, &baseline, otp_cfg, 45.0).await {
+            let code = match poll_fresh_otp(&clean_email, otp_url, &baseline, 50.0).await {
                 Ok(c) => c,
                 Err(e) => {
                     cdp.close().await;
@@ -956,9 +1187,9 @@ pub async fn auto_login_profile(
                     });
                 }
             };
-            let ok_fill = focus_and_insert_text(
+            let ok_fill = type_into_react_input(
                 &cdp,
-                r#"document.querySelector('input[aria-label*="code" i], input[placeholder*="code" i], input[type="text"]')"#,
+                r#"document.querySelector('input[autocomplete="one-time-code"], input[aria-label*="code" i], input[placeholder*="code" i], input[inputmode="numeric"], input[maxlength="1"], input[type="tel"], input[type="text"]')"#,
                 &code,
             )
             .await;
@@ -972,7 +1203,22 @@ pub async fn auto_login_profile(
                     error: "Không tìm thấy ô nhập mã OTP".to_string(),
                 });
             }
-            click_button_matching(&cdp, "/^(Continue|Next|Submit)$/i").await;
+            if !click_button_matching(&cdp, "/^(Continue|Next|Submit|Verify|Confirm)$/i").await {
+                for ev_type in ["keyDown", "keyUp"] {
+                    let _ = cdp
+                        .call(
+                            "Input.dispatchKeyEvent",
+                            json!({
+                                "type": ev_type,
+                                "windowsVirtualKeyCode": 13,
+                                "key": "Enter",
+                                "code": "Enter"
+                            }),
+                            5.0,
+                        )
+                        .await;
+                }
+            }
             otp_submitted = true;
             tokio::time::sleep(Duration::from_secs(3)).await;
             continue;
@@ -980,7 +1226,7 @@ pub async fn auto_login_profile(
 
         if body_low.contains("save your login info") {
             click_button_matching(&cdp, "/^(Save|Not now)$/i").await;
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::time::sleep(Duration::from_millis(2500)).await;
             continue;
         }
 
@@ -988,13 +1234,18 @@ pub async fn auto_login_profile(
             let tp = inp.get("type").and_then(|v| v.as_str()).unwrap_or("");
             let aria = inp.get("aria").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
             let ph = inp.get("placeholder").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+            let ac = inp.get("autocomplete").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
             (tp == "text" || tp == "email")
-                && (ph.contains("email") || aria.contains("email") || ph.contains("mobile"))
+                && (ph.contains("email")
+                    || aria.contains("email")
+                    || ph.contains("mobile")
+                    || ac.contains("username")
+                    || ac.contains("email"))
         });
         if has_email_input && !email_submitted {
-            let ok_em = focus_and_insert_text(
+            let ok_em = type_into_react_input(
                 &cdp,
-                r#"document.querySelector('input[type="email"], input[placeholder*="email" i], input[type="text"]')"#,
+                r#"document.querySelector('input[type="email"], input[placeholder*="email" i], input[aria-label*="email" i], input[autocomplete*="username" i], input[type="text"]')"#,
                 &clean_email,
             )
             .await;
@@ -1008,21 +1259,44 @@ pub async fn auto_login_profile(
                     error: "Không tìm thấy ô nhập email".to_string(),
                 });
             }
-            click_button_matching(&cdp, "/^(Continue|Next)$/i").await;
+            if !click_button_matching(&cdp, "/^(Continue|Next|Log in|Submit)$/i").await {
+                for ev_type in ["keyDown", "keyUp"] {
+                    let _ = cdp
+                        .call(
+                            "Input.dispatchKeyEvent",
+                            json!({
+                                "type": ev_type,
+                                "windowsVirtualKeyCode": 13,
+                                "key": "Enter",
+                                "code": "Enter"
+                            }),
+                            5.0,
+                        )
+                        .await;
+                }
+            }
             email_submitted = true;
             tokio::time::sleep(Duration::from_millis(2500)).await;
             continue;
         }
 
-        if click_button_matching(&cdp, "/use mobile number or email address|use phone or email/i").await {
-            tokio::time::sleep(Duration::from_millis(1200)).await;
-            continue;
+        if !has_email_input && !is_code_screen {
+            if click_button_matching(&cdp, "/use mobile number or email address|use phone or email|continue with email/i").await {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                continue;
+            }
+            if click_button_matching(&cdp, "/use another account/i").await {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                continue;
+            }
+            if (url_now.contains("muse.ai") && (email_submitted || otp_submitted || inputs.is_empty()))
+                && click_button_matching(&cdp, "/^(Continue|Accept|Agree|Get started|Next|Skip|Log in)$/i").await
+            {
+                tokio::time::sleep(Duration::from_millis(1800)).await;
+                continue;
+            }
         }
-        if click_button_matching(&cdp, "/use another account/i").await {
-            tokio::time::sleep(Duration::from_millis(1200)).await;
-            continue;
-        }
-        if otp_submitted && click_button_matching(&cdp, "/^(Continue|Next)$/i").await {
+        if otp_submitted && click_button_matching(&cdp, "/^(Continue|Next|Submit)$/i").await {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
@@ -1974,5 +2248,25 @@ mod tests {
         assert!(sanitize_profile_id("acc_01abcXYZ-9").is_ok());
         assert!(sanitize_profile_id("../escape").is_err());
         assert!(sanitize_profile_id("").is_err());
+    }
+
+    #[test]
+    fn seeds_isolated_edge_prefs_without_restoring_old_tabs() {
+        let tmp = std::env::temp_dir().join(format!("mppm_test_prefs_{}", random_hex(6)));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("Default").join("Sync Data")).unwrap();
+        fs::create_dir_all(tmp.join("Default").join("Sessions")).unwrap();
+        seed_clean_profile_preferences(&tmp).unwrap();
+
+        assert!(tmp.join(".mppmp_isolated").is_file());
+        assert!(!tmp.join("Default").join("Sync Data").exists());
+        assert!(!tmp.join("Default").join("Sessions").exists());
+        let raw = fs::read_to_string(tmp.join("Default").join("Preferences")).unwrap();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["session"]["restore_on_startup"], 5);
+        assert_eq!(parsed["profile"]["exit_type"], "Normal");
+        assert_eq!(parsed["signin"]["allowed"], false);
+        assert_eq!(parsed["sync"]["requested"], false);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

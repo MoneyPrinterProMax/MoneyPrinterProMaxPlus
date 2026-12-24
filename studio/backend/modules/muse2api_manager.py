@@ -19,7 +19,7 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote as url_quote, urlsplit
 import uuid
 import zipfile
 from pathlib import Path
@@ -28,11 +28,12 @@ from typing import Any, NoReturn
 import hashlib
 import httpx
 import ipaddress
+import jmespath
 import socket
 from PIL import Image, UnidentifiedImageError
 
 from app import paths
-from studio.backend import cost_ledger, db, security, web_push
+from studio.backend import cost_ledger, db, provider_registry, security, web_push
 from studio.backend.errors import StudioHttpError
 from studio.backend.modules import muse2api_tunnel
 
@@ -47,7 +48,7 @@ MUSE2API_HOST = "127.0.0.1"
 MUSE2API_PORT = 23264
 MUSE2API_CDP_PORT = 23265
 MUSE2API_BASE_URL = f"http://{MUSE2API_HOST}:{MUSE2API_PORT}"
-VALID_EXECUTION_TARGETS = ("local", "worker")
+VALID_EXECUTION_TARGETS = ("local", "worker", "external_api")
 EXTENSION_SOURCE_DIR = Path(__file__).resolve().parents[2] / "extension" / "muse-bridge"
 
 _KV_NAMESPACE = "modules"
@@ -56,9 +57,7 @@ _REQUIRED_SESSION_COOKIES = ("hatch_sess", "hatch_native_auth_device")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _SAFE_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-_TEMPLATE_VAR_RE = re.compile(r"\{\{\w+\}\}")
-_VALID_OTP_MODES = frozenset({"auto", "custom_api"})
-_VALID_OTP_METHODS = frozenset({"GET", "POST"})
+_MAX_EXTERNAL_MEDIA_BYTES = 256 * 1024 * 1024
 _VALID_PROFILE_STATES = frozenset(
     {
         "provisioning",
@@ -332,16 +331,23 @@ def _http_client(timeout: float, *, state: dict[str, Any] | None = None) -> Any:
     return httpx.Client(timeout=timeout)
 
 
-def _default_otp_config() -> dict[str, Any]:
+def _default_external_api_config() -> dict[str, Any]:
     return {
-        "mode": "auto",
-        "method": "GET",
-        "url_template": "",
-        "headers_json": "",
-        "body_template": "",
-        "code_jmespath": "",
-        "code_regex": "",
+        "base_url": "",
         "api_key_enc": "",
+        "video_model": "muse-video",
+        "image_model": "muse-image",
+        "chat_model": "muse-spark-1.3",
+        "video_submit_path": "/v1/videos",
+        "video_poll_path_template": "/v1/videos/{id}",
+        "video_url_jmespath": "result.url || url || data[0].url || output.video_url",
+        "image_submit_path": "/v1/images/generations",
+        "image_poll_path_template": "/v1/images/generations/{id}",
+        "image_url_jmespath": "result.data[0].url || data[0].url || url",
+        "chat_path": "/v1/chat/completions",
+        "headers_json": "",
+        "max_concurrency": 2,
+        "supports_end_frame": True,
     }
 
 
@@ -366,7 +372,7 @@ def _default_state() -> dict[str, Any]:
         "quota_exhausted_message": "",
         "quota_exhausted_at": 0.0,
         "last_notified_quota_key": "",
-        "otp_config": _default_otp_config(),
+        "external_api": _default_external_api_config(),
         "api_key_enc": security.encrypt_secret(secrets.token_urlsafe(32)),
         "admin_key_enc": security.encrypt_secret(secrets.token_urlsafe(32)),
     }
@@ -387,14 +393,14 @@ def _load_state() -> dict[str, Any]:
             if key not in state:
                 state[key] = dict(val) if isinstance(val, dict) else val
                 changed = True
-        if not isinstance(state.get("otp_config"), dict):
-            state["otp_config"] = _default_otp_config()
+        if not isinstance(state.get("external_api"), dict):
+            state["external_api"] = _default_external_api_config()
             changed = True
         else:
-            otp_merged = dict(_default_otp_config())
-            otp_merged.update(state["otp_config"])
-            if otp_merged != state["otp_config"]:
-                state["otp_config"] = otp_merged
+            ext_merged = dict(_default_external_api_config())
+            ext_merged.update(state["external_api"])
+            if ext_merged != state["external_api"]:
+                state["external_api"] = ext_merged
                 changed = True
         for key in ("api_key_enc", "admin_key_enc"):
             try:
@@ -567,16 +573,15 @@ def _is_forbidden_otp_ip(
     return False
 
 
-def validate_otp_target_url(raw_url: str, *, allow_template_vars: bool = False) -> str:
-    """Validate an OTP HTTP(S) endpoint or URL template against private/loopback SSRF targets."""
+def validate_otp_target_url(raw_url: str) -> str:
+    """Validate an OTP HTTP(S) endpoint against private/loopback SSRF targets."""
     cleaned = str(raw_url or "").strip()
     if not cleaned:
         raise StudioHttpError(400, "URL nhận OTP không được để trống", "INVALID_OTP_URL")
     if len(cleaned) > 2048:
         raise StudioHttpError(400, "URL nhận OTP quá dài", "INVALID_OTP_URL")
-    probe = _TEMPLATE_VAR_RE.sub("placeholder", cleaned) if allow_template_vars else cleaned
     try:
-        parsed = urlsplit(probe)
+        parsed = urlsplit(cleaned)
     except ValueError as exc:
         raise StudioHttpError(400, f"URL nhận OTP không hợp lệ: {exc}", "INVALID_OTP_URL") from exc
     host = (parsed.hostname or "").strip().lower()
@@ -599,21 +604,20 @@ def validate_otp_target_url(raw_url: str, *, allow_template_vars: bool = False) 
                 400, "URL nhận OTP không được trỏ tới địa chỉ nội bộ", "INVALID_OTP_URL"
             )
         return cleaned
-    if host != "placeholder":
-        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return cleaned
+    for info in infos:
         try:
-            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        except socket.gaierror:
-            return cleaned
-        for info in infos:
-            try:
-                addr = ipaddress.ip_address(info[4][0])
-            except ValueError:
-                continue
-            if _is_forbidden_otp_ip(addr, allow_private=allow_private):
-                raise StudioHttpError(
-                    400, "URL nhận OTP không được trỏ tới địa chỉ nội bộ", "INVALID_OTP_URL"
-                )
+            addr = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if _is_forbidden_otp_ip(addr, allow_private=allow_private):
+            raise StudioHttpError(
+                400, "URL nhận OTP không được trỏ tới địa chỉ nội bộ", "INVALID_OTP_URL"
+            )
     return cleaned
 
 
@@ -678,23 +682,31 @@ def parse_profile_account_lines(
     return [by_email[em] for em in ordered_emails]
 
 
-def _public_otp_config(state: dict[str, Any]) -> dict[str, Any]:
-    raw = state.get("otp_config") if isinstance(state.get("otp_config"), dict) else {}
+def _public_external_api_config(state: dict[str, Any]) -> dict[str, Any]:
+    defs = _default_external_api_config()
+    raw = state.get("external_api") if isinstance(state.get("external_api"), dict) else {}
     return {
-        "mode": str(raw.get("mode") or "auto"),
-        "method": str(raw.get("method") or "GET"),
-        "url_template": str(raw.get("url_template") or ""),
+        "base_url": str(raw.get("base_url") or ""),
+        "video_model": str(raw.get("video_model") or defs["video_model"]),
+        "image_model": str(raw.get("image_model") or defs["image_model"]),
+        "chat_model": str(raw.get("chat_model") or defs["chat_model"]),
+        "video_submit_path": str(raw.get("video_submit_path") or defs["video_submit_path"]),
+        "video_poll_path_template": str(raw.get("video_poll_path_template") if "video_poll_path_template" in raw else defs["video_poll_path_template"]),
+        "video_url_jmespath": str(raw.get("video_url_jmespath") or defs["video_url_jmespath"]),
+        "image_submit_path": str(raw.get("image_submit_path") or defs["image_submit_path"]),
+        "image_poll_path_template": str(raw.get("image_poll_path_template") if "image_poll_path_template" in raw else defs["image_poll_path_template"]),
+        "image_url_jmespath": str(raw.get("image_url_jmespath") or defs["image_url_jmespath"]),
+        "chat_path": str(raw.get("chat_path") or defs["chat_path"]),
         "headers_json": str(raw.get("headers_json") or ""),
-        "body_template": str(raw.get("body_template") or ""),
-        "code_jmespath": str(raw.get("code_jmespath") or ""),
-        "code_regex": str(raw.get("code_regex") or ""),
+        "max_concurrency": max(1, min(4, int(raw.get("max_concurrency") or defs["max_concurrency"]))),
+        "supports_end_frame": bool(raw.get("supports_end_frame", defs["supports_end_frame"])),
         "has_api_key": bool(str(raw.get("api_key_enc") or "").strip()),
     }
 
 
-def _decrypted_otp_config_for_worker(state: dict[str, Any]) -> dict[str, Any]:
-    pub = _public_otp_config(state)
-    raw = state.get("otp_config") if isinstance(state.get("otp_config"), dict) else {}
+def _decrypted_external_api_config(state: dict[str, Any]) -> dict[str, Any]:
+    pub = _public_external_api_config(state)
+    raw = state.get("external_api") if isinstance(state.get("external_api"), dict) else {}
     api_key = ""
     enc = str(raw.get("api_key_enc") or "").strip()
     if enc:
@@ -1014,9 +1026,15 @@ def _account_summary_snapshot(state: dict[str, Any], *, prefer_disk: bool = Fals
 
 
 def get_pool_concurrency() -> int:
-    """Return safe concurrent generation cap across healthy connected Muse profiles (1..4)."""
+    """Return safe concurrent generation cap across healthy connected Muse profiles or external API (1..4)."""
     state = _load_state()
-    if not state.get("enabled", True) or get_execution_target(state) != "worker":
+    if not state.get("enabled", True):
+        return 1
+    target = get_execution_target(state)
+    if target == "external_api":
+        ext_pub = _public_external_api_config(state)
+        return max(1, min(4, int(ext_pub.get("max_concurrency") or 2)))
+    if target != "worker":
         return 1
     tunnel = muse2api_tunnel.hub.get_tunnel_snapshot()
     if not tunnel["connected"] or not str(tunnel.get("worker_id") or "").startswith("cmp_"):
@@ -1255,7 +1273,11 @@ def start_subprocess(*, wait_healthy: bool = True, timeout: float = 20.0, allow_
 def reconcile_runtime(*, wait_healthy: bool = False) -> None:
     """Ensure subprocess matches enabled state and lazy-start conditions."""
     state = _load_state()
-    if get_execution_target(state) == "worker":
+    target = get_execution_target(state)
+    if target == "external_api":
+        stop_subprocess()
+        return
+    if target == "worker":
         stop_subprocess()
         if muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
             try:
@@ -1276,7 +1298,7 @@ def _bootstrap_pinned_source_if_needed() -> None:
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return
     state = _load_state()
-    if get_execution_target(state) == "worker":
+    if get_execution_target(state) != "local":
         return
     if not state.get("enabled", True) or _is_source_installed(_current_dir()):
         return
@@ -1313,7 +1335,6 @@ def _sync_payload(
         "pinned_commit": str(state.get("installed_commit") or "") or DEFAULT_PINNED_COMMIT,
         "api_key": api_key,
         "admin_key": admin_key,
-        "otp_config": _decrypted_otp_config_for_worker(state),
         "accounts": worker_accounts,
         "start_if_ready": bool(start_if_ready),
         "allow_standby": bool(allow_standby),
@@ -1635,6 +1656,9 @@ def _resolve_runtime_state(
     if not state.get("enabled", True):
         return "disabled"
     target = execution_target or get_execution_target(state)
+    if target == "external_api":
+        ext = state.get("external_api") if isinstance(state.get("external_api"), dict) else {}
+        return "running" if str(ext.get("base_url") or "").strip() else "awaiting_account"
     acct_count = _enabled_account_count(prefer_local=(target == "worker")) if enabled_accounts is None else enabled_accounts
     if target == "worker":
         w_conn = muse2api_tunnel.hub.get_tunnel_snapshot()["connected"] if worker_connected is None else worker_connected
@@ -2053,32 +2077,86 @@ def rollback_source() -> dict[str, Any]:
         return get_module_status()
 
 
-def _validate_and_encode_otp_config(
+def _validate_api_rel_path(raw: str, label: str, *, allow_empty: bool = False) -> str:
+    cleaned = str(raw or "").strip()[:240]
+    if not cleaned:
+        if allow_empty:
+            return ""
+        raise StudioHttpError(400, f"{label} không được để trống", "INVALID_EXTERNAL_API")
+    if not cleaned.startswith("/") or "://" in cleaned or ".." in cleaned:
+        raise StudioHttpError(400, f"{label} phải bắt đầu bằng '/'", "INVALID_EXTERNAL_API")
+    return cleaned
+
+
+def _validate_jmespath_expr(raw: str, label: str) -> str:
+    cleaned = str(raw or "").strip()[:240]
+    if cleaned:
+        try:
+            jmespath.compile(cleaned)
+        except Exception as exc:
+            raise StudioHttpError(
+                400, f"{label} JMESPath không hợp lệ: {exc}", "INVALID_EXTERNAL_API"
+            ) from exc
+    return cleaned
+
+
+def _validate_and_encode_external_api_config(
     raw_cfg: dict[str, Any], existing_cfg: dict[str, Any]
 ) -> dict[str, Any]:
     if not isinstance(raw_cfg, dict):
-        raise StudioHttpError(400, "otp_config phải là JSON object", "INVALID_OTP_CONFIG")
-    mode = str(raw_cfg.get("mode", existing_cfg.get("mode") or "auto")).strip().lower()
-    if mode not in _VALID_OTP_MODES:
-        raise StudioHttpError(
-            400, "Chế độ OTP phải là 'auto' hoặc 'custom_api'", "INVALID_OTP_CONFIG"
-        )
-    method = str(raw_cfg.get("method", existing_cfg.get("method") or "GET")).strip().upper()
-    if method not in _VALID_OTP_METHODS:
-        raise StudioHttpError(
-            400, "Phương thức OTP API phải là GET hoặc POST", "INVALID_OTP_CONFIG"
-        )
-    url_tpl = str(
-        raw_cfg.get("url_template", existing_cfg.get("url_template") or "")
-    ).strip()[:1024]
-    if mode == "custom_api":
-        if not url_tpl:
-            raise StudioHttpError(
-                400, "Chế độ API OTP tùy chỉnh cần URL mẫu", "INVALID_OTP_CONFIG"
-            )
-        validate_otp_target_url(url_tpl, allow_template_vars=True)
-    elif url_tpl:
-        validate_otp_target_url(url_tpl, allow_template_vars=True)
+        raise StudioHttpError(400, "external_api phải là JSON object", "INVALID_EXTERNAL_API")
+    defs = _default_external_api_config()
+
+    raw_base = str(raw_cfg.get("base_url", existing_cfg.get("base_url") or "")).strip()[:512]
+    base_url = provider_registry._validate_http_url(raw_base, label="Base URL API Muse") if raw_base else ""
+
+    video_model = str(
+        raw_cfg.get("video_model", existing_cfg.get("video_model") or defs["video_model"])
+    ).strip()[:160] or defs["video_model"]
+    image_model = str(
+        raw_cfg.get("image_model", existing_cfg.get("image_model") or defs["image_model"])
+    ).strip()[:160] or defs["image_model"]
+    chat_model = str(
+        raw_cfg.get("chat_model", existing_cfg.get("chat_model") or defs["chat_model"])
+    ).strip()[:160] or defs["chat_model"]
+
+    video_submit_path = _validate_api_rel_path(
+        raw_cfg.get("video_submit_path", existing_cfg.get("video_submit_path") or defs["video_submit_path"]),
+        "Đường dẫn tạo video",
+    )
+    video_poll_path_template = _validate_api_rel_path(
+        raw_cfg.get(
+            "video_poll_path_template",
+            existing_cfg.get("video_poll_path_template", defs["video_poll_path_template"]),
+        ),
+        "Mẫu URL poll video",
+        allow_empty=True,
+    )
+    video_url_jmespath = _validate_jmespath_expr(
+        raw_cfg.get("video_url_jmespath", existing_cfg.get("video_url_jmespath") or defs["video_url_jmespath"]),
+        "Biểu thức URL video",
+    )
+
+    image_submit_path = _validate_api_rel_path(
+        raw_cfg.get("image_submit_path", existing_cfg.get("image_submit_path") or defs["image_submit_path"]),
+        "Đường dẫn tạo ảnh",
+    )
+    image_poll_path_template = _validate_api_rel_path(
+        raw_cfg.get(
+            "image_poll_path_template",
+            existing_cfg.get("image_poll_path_template", defs["image_poll_path_template"]),
+        ),
+        "Mẫu URL poll ảnh",
+        allow_empty=True,
+    )
+    image_url_jmespath = _validate_jmespath_expr(
+        raw_cfg.get("image_url_jmespath", existing_cfg.get("image_url_jmespath") or defs["image_url_jmespath"]),
+        "Biểu thức URL ảnh",
+    )
+    chat_path = _validate_api_rel_path(
+        raw_cfg.get("chat_path", existing_cfg.get("chat_path") or defs["chat_path"]),
+        "Đường dẫn Chat API",
+    )
 
     headers_json = str(
         raw_cfg.get("headers_json", existing_cfg.get("headers_json") or "")
@@ -2086,29 +2164,31 @@ def _validate_and_encode_otp_config(
     if headers_json:
         try:
             parsed_hdrs = json.loads(headers_json)
-            if not isinstance(parsed_hdrs, dict):
-                raise ValueError("Headers JSON phải là object {...}")
+            if not isinstance(parsed_hdrs, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in parsed_hdrs.items()
+            ):
+                raise ValueError("Headers JSON phải là object dạng {\"Header\": \"Value\"}")
         except ValueError as exc:
             raise StudioHttpError(
-                400, f"Headers JSON của OTP API không hợp lệ: {exc}", "INVALID_OTP_CONFIG"
+                400, f"Headers JSON của API Muse không hợp lệ: {exc}", "INVALID_EXTERNAL_API"
             ) from exc
 
-    body_template = str(
-        raw_cfg.get("body_template", existing_cfg.get("body_template") or "")
-    ).strip()[:2048]
-    code_jmespath = str(
-        raw_cfg.get("code_jmespath", existing_cfg.get("code_jmespath") or "")
-    ).strip()[:256]
-    code_regex = str(
-        raw_cfg.get("code_regex", existing_cfg.get("code_regex") or "")
-    ).strip()[:256]
-    if code_regex:
-        try:
-            re.compile(code_regex)
-        except re.error as exc:
-            raise StudioHttpError(
-                400, f"Regex trích xuất OTP không hợp lệ: {exc}", "INVALID_OTP_CONFIG"
-            ) from exc
+    try:
+        max_concurrency = max(
+            1,
+            min(4, int(raw_cfg.get("max_concurrency", existing_cfg.get("max_concurrency") or 2))),
+        )
+    except (TypeError, ValueError) as exc:
+        raise StudioHttpError(
+            400, "Số luồng song song phải từ 1 đến 4", "INVALID_EXTERNAL_API"
+        ) from exc
+
+    supports_end_frame = bool(
+        raw_cfg.get(
+            "supports_end_frame",
+            existing_cfg.get("supports_end_frame", defs["supports_end_frame"]),
+        )
+    )
 
     api_key_enc = str(existing_cfg.get("api_key_enc") or "")
     if raw_cfg.get("clear_api_key"):
@@ -2119,14 +2199,21 @@ def _validate_and_encode_otp_config(
             api_key_enc = security.encrypt_secret(raw_key)
 
     return {
-        "mode": mode,
-        "method": method,
-        "url_template": url_tpl,
-        "headers_json": headers_json,
-        "body_template": body_template,
-        "code_jmespath": code_jmespath,
-        "code_regex": code_regex,
+        "base_url": base_url,
         "api_key_enc": api_key_enc,
+        "video_model": video_model,
+        "image_model": image_model,
+        "chat_model": chat_model,
+        "video_submit_path": video_submit_path,
+        "video_poll_path_template": video_poll_path_template,
+        "video_url_jmespath": video_url_jmespath,
+        "image_submit_path": image_submit_path,
+        "image_poll_path_template": image_poll_path_template,
+        "image_url_jmespath": image_url_jmespath,
+        "chat_path": chat_path,
+        "headers_json": headers_json,
+        "max_concurrency": max_concurrency,
+        "supports_end_frame": supports_end_frame,
     }
 
 
@@ -2134,9 +2221,9 @@ def patch_config(
     *,
     enabled: bool | None = None,
     execution_target: str | None = None,
-    otp_config: dict[str, Any] | None = None,
+    external_api: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Update enabled flag, execution_target ('local' | 'worker'), and/or encrypted otp_config."""
+    """Update enabled flag, execution_target ('local' | 'worker' | 'external_api'), and/or encrypted external_api."""
     global _RUNTIME_ERROR, _RESTART_FAILURES
     state_before = _load_state()
     updates: dict[str, Any] = {}
@@ -2146,7 +2233,7 @@ def patch_config(
         if clean_target not in VALID_EXECUTION_TARGETS:
             raise StudioHttpError(
                 400,
-                "Nơi chạy muse2api phải là 'local' hoặc 'worker'",
+                "Nơi chạy muse2api phải là 'local', 'worker' hoặc 'external_api'",
                 "INVALID_EXECUTION_TARGET",
             )
         if (
@@ -2157,41 +2244,48 @@ def patch_config(
         ):
             raise StudioHttpError(
                 400,
-                "Máy chủ đã gỡ Chromium, chỉ hỗ trợ chạy qua Extension hoặc Worker",
+                "Máy chủ đã gỡ Chromium, chỉ hỗ trợ chạy qua Extension/Worker hoặc API bên thứ 3",
                 "LOCAL_CHROMIUM_REMOVED",
             )
         updates["execution_target"] = clean_target
     if enabled is not None:
         updates["enabled"] = bool(enabled)
-    if otp_config is not None:
-        existing_otp = (
-            state_before.get("otp_config")
-            if isinstance(state_before.get("otp_config"), dict)
-            else _default_otp_config()
+    if external_api is not None:
+        existing_ext = (
+            state_before.get("external_api")
+            if isinstance(state_before.get("external_api"), dict)
+            else _default_external_api_config()
         )
-        updates["otp_config"] = _validate_and_encode_otp_config(otp_config, existing_otp)
+        updates["external_api"] = _validate_and_encode_external_api_config(external_api, existing_ext)
     if updates:
         _save_state_updates(updates)
 
     if (
-        clean_target == "worker"
+        clean_target in {"worker", "external_api"}
         and not os.environ.get("PYTEST_CURRENT_TEST")
         and os.environ.get("STUDIO_ROLE", "").strip().lower() == "gateway"
     ):
         purge_local_browser_artifacts()
 
     state = _load_state()
+    target_now = get_execution_target(state)
+    if target_now == "external_api":
+        stop_subprocess()
+        _RUNTIME_ERROR = ""
+        _RESTART_FAILURES = 0
+        return get_module_status()
+
     if not state.get("enabled", True):
         stop_subprocess()
         _RUNTIME_ERROR = ""
-        if get_execution_target(state) == "worker" and muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
+        if target_now == "worker" and muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
             try:
                 sync_worker_accounts_and_config(state=state, start_if_ready=False, force=True)
             except Exception:
                 pass
         return get_module_status()
 
-    if get_execution_target(state) == "worker":
+    if target_now == "worker":
         stop_subprocess()
         _RUNTIME_ERROR = ""
         _RESTART_FAILURES = 0
@@ -2356,7 +2450,10 @@ def _raise_if_auth_or_region_error(status_code: int, code: str, message: str) ->
 def _maybe_boot_after_account_change(state: dict[str, Any], *, force_switch: bool = False) -> None:
     if not state.get("enabled", True):
         return
-    if get_execution_target(state) == "worker":
+    target = get_execution_target(state)
+    if target == "external_api":
+        return
+    if target == "worker":
         if muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
             try:
                 sync_worker_accounts_and_config(
@@ -3259,7 +3356,15 @@ def unready_reason_vi(reason: str = "") -> str:
     code = reason
     if not code:
         state = _load_state()
-        if get_execution_target(state) == "worker":
+        target = get_execution_target(state)
+        if target == "external_api":
+            if not state.get("enabled", True):
+                code = "disabled"
+            elif not str(_public_external_api_config(state).get("base_url") or "").strip():
+                return "Chưa cấu hình Base URL API Muse bên thứ 3 trong Cài đặt -> Module"
+            else:
+                code = "running"
+        elif target == "worker":
             tunnel = muse2api_tunnel.hub.get_tunnel_snapshot()
             info = tunnel.get("remote_info") or {}
             code = _resolve_runtime_state(
@@ -3283,6 +3388,8 @@ def unready_reason_vi(reason: str = "") -> str:
             return "Máy Worker chưa cài Chrome/Edge/Chromium để chạy muse2api"
         return "Máy chủ chưa cài Chromium/Chrome để chạy driver muse2api"
     if code == "awaiting_account":
+        if get_execution_target() == "external_api":
+            return "Chưa cấu hình Base URL API Muse bên thứ 3 trong Cài đặt -> Module"
         if _total_account_count() > 0:
             return "Chưa chọn tài khoản muse.ai đang dùng trong Cài đặt -> Module"
         return "Chưa thêm cookie tài khoản muse.ai trong Cài đặt -> Module"
@@ -3296,7 +3403,12 @@ def ensure_running_for_request() -> dict[str, Any]:
     state = _load_state()
     if not state.get("enabled", True):
         raise StudioHttpError(400, unready_reason_vi("disabled"), "GENERATOR_KEY_MISSING")
-    if get_execution_target(state) == "worker":
+    target = get_execution_target(state)
+    if target == "external_api":
+        if not str(_public_external_api_config(state).get("base_url") or "").strip():
+            raise StudioHttpError(400, unready_reason_vi("awaiting_account"), "GENERATOR_KEY_MISSING")
+        return state
+    if target == "worker":
         if _enabled_account_count(prefer_local=True) == 0:
             raise StudioHttpError(400, unready_reason_vi("awaiting_account"), "GENERATOR_KEY_MISSING")
         info = sync_worker_accounts_and_config(
@@ -3334,6 +3446,7 @@ def get_bootstrap_summary() -> dict[str, Any]:
     """Fast cached summary for GET /api/studio/bootstrap (never blocks on network or subprocess spawn)."""
     state = _load_state()
     target = get_execution_target(state)
+    ext_pub = _public_external_api_config(state)
     tunnel = (
         muse2api_tunnel.hub.get_tunnel_snapshot()
         if target == "worker"
@@ -3341,7 +3454,11 @@ def get_bootstrap_summary() -> dict[str, Any]:
     )
     remote_info = tunnel.get("remote_info") or {}
     cur_dir = _current_dir()
-    if target == "worker":
+    if target == "external_api":
+        source_installed = True
+        running = bool(state.get("enabled", True) and ext_pub["base_url"])
+        chromium_ok = False
+    elif target == "worker":
         source_installed = bool(remote_info.get("source_installed")) if tunnel["connected"] else False
         running = bool(tunnel["connected"] and remote_info.get("running"))
         chromium_ok = bool(remote_info.get("chromium_available")) if tunnel["connected"] else False
@@ -3359,7 +3476,9 @@ def get_bootstrap_summary() -> dict[str, Any]:
     enabled_count = sum(
         1 for a in snap["accounts"] if a.get("is_active") and str(a.get("status") or "active") != "invalid"
     )
-    if target == "worker":
+    if target == "external_api":
+        ready = bool(state.get("enabled", True) and ext_pub["base_url"])
+    elif target == "worker":
         ready = (
             bool(state.get("enabled", True))
             and bool(tunnel["connected"])
@@ -3415,6 +3534,7 @@ def get_module_status() -> dict[str, Any]:
     """Full masked status for Settings -> Module and MCP tool studio_manage_module."""
     state = _load_state()
     target = get_execution_target(state)
+    ext_pub = _public_external_api_config(state)
     tunnel = (
         muse2api_tunnel.hub.get_tunnel_snapshot()
         if target == "worker"
@@ -3423,7 +3543,14 @@ def get_module_status() -> dict[str, Any]:
     remote_info = tunnel.get("remote_info") or {}
     cur_dir = _current_dir()
     prev_dir = _previous_dir()
-    if target == "worker":
+    if target == "external_api":
+        source_installed = True
+        has_previous = False
+        running = bool(state.get("enabled", True) and ext_pub["base_url"])
+        chromium_ok = False
+        runtime_error = ""
+        logs = []
+    elif target == "worker":
         source_installed = bool(remote_info.get("source_installed")) if tunnel["connected"] else False
         has_previous = bool(remote_info.get("has_previous_version")) if tunnel["connected"] else False
         running = bool(tunnel["connected"] and remote_info.get("running"))
@@ -3448,7 +3575,9 @@ def get_module_status() -> dict[str, Any]:
     enabled_count = sum(
         1 for a in snap["accounts"] if a.get("is_active") and str(a.get("status") or "active") != "invalid"
     )
-    if target == "worker":
+    if target == "external_api":
+        ready = bool(state.get("enabled", True) and ext_pub["base_url"])
+    elif target == "worker":
         ready = (
             bool(state.get("enabled", True))
             and bool(tunnel["connected"])
@@ -3512,9 +3641,9 @@ def get_module_status() -> dict[str, Any]:
         "active_account_label": snap["active_account_label"],
         "standby_account_count": snap["standby_account_count"],
         "manual_action_count": snap["manual_action_count"],
-        "quota_exhausted": snap["quota_exhausted"],
-        "quota_message": snap["quota_message"],
-        "otp_config": _public_otp_config(state),
+        "quota_exhausted": False if target == "external_api" else snap["quota_exhausted"],
+        "quota_message": "" if target == "external_api" else snap["quota_message"],
+        "external_api": ext_pub,
         "accounts": snap["accounts"],
         "logs": logs,
     }
@@ -3699,6 +3828,283 @@ def _submit_and_poll_task(
             time.sleep(1.5)
 
 
+def _external_api_headers(ext_dec: dict[str, Any]) -> dict[str, str]:
+    headers: dict[str, str] = {"Accept": "application/json"}
+    api_key = str(ext_dec.get("api_key") or "").strip()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    raw_hdrs = str(ext_dec.get("headers_json") or "").strip()
+    if raw_hdrs:
+        try:
+            parsed = json.loads(raw_hdrs)
+            if isinstance(parsed, dict):
+                for k, v in parsed.items():
+                    if isinstance(k, str) and isinstance(v, str) and v.strip():
+                        headers[k] = v.replace("{{api_key}}", api_key)
+        except ValueError:
+            pass
+    return headers
+
+
+def _extract_jmes_text(expr: str, body: Any) -> str:
+    if not expr or body is None:
+        return ""
+    try:
+        val = jmespath.search(expr, body)
+    except Exception:
+        return ""
+    if isinstance(val, str):
+        return val.strip()
+    if isinstance(val, list) and val and isinstance(val[0], str):
+        return val[0].strip()
+    return ""
+
+
+def _decode_data_url_bytes(text: str) -> bytes:
+    header, sep, b64 = text.partition(",")
+    if not sep or ";base64" not in header.lower():
+        raise StudioHttpError(502, "Data URL media từ API Muse không hợp lệ", "EMPTY_GENERATED_MEDIA")
+    return base64.b64decode(b64)
+
+
+def _http_origin(raw_url: str) -> tuple[str, str, int]:
+    try:
+        parsed = urlsplit(str(raw_url or "").strip())
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower()
+        port = parsed.port or (443 if scheme == "https" else 80 if scheme == "http" else 0)
+        return (scheme, host, port)
+    except ValueError:
+        return ("", "", 0)
+
+
+def _download_external_media_bytes(raw_ref: str, *, base_url: str, headers: dict[str, str]) -> bytes:
+    ref = str(raw_ref or "").strip()
+    if not ref:
+        raise StudioHttpError(502, "API Muse bên thứ 3 không trả về đường dẫn media", "EMPTY_GENERATED_MEDIA")
+    if ref.startswith("data:"):
+        return _decode_data_url_bytes(ref)
+    if ref.startswith("/"):
+        target_url = f"{base_url.rstrip('/')}{ref}"
+    elif ref.startswith(("http://", "https://")):
+        target_url = ref
+    else:
+        return base64.b64decode(ref)
+
+    same_origin = bool(base_url) and _http_origin(target_url) == _http_origin(base_url)
+    validated = provider_registry._validate_outbound_url(
+        target_url, label="URL media API Muse", untrusted_hop=(not same_origin)
+    )
+    resp = provider_registry._safe_get_response(
+        validated,
+        headers=headers if same_origin else None,
+        stream=True,
+        timeout=120,
+        untrusted_hop=(not same_origin),
+    )
+    if int(getattr(resp, "status_code", 500)) >= 400:
+        raise StudioHttpError(
+            502,
+            f"Không tải được media từ API Muse (HTTP {resp.status_code})",
+            "EMPTY_GENERATED_MEDIA",
+        )
+    buf = io.BytesIO()
+    for chunk in resp.iter_content(chunk_size=131_072):
+        if not chunk:
+            continue
+        buf.write(chunk)
+        if buf.tell() > _MAX_EXTERNAL_MEDIA_BYTES:
+            raise StudioHttpError(502, "Media trả về từ API Muse vượt giới hạn 256 MB", "INVALID_GENERATED_MEDIA")
+    data = buf.getvalue()
+    if not data:
+        raise StudioHttpError(502, "Tệp media từ API Muse rỗng", "EMPTY_GENERATED_MEDIA")
+    return data
+
+
+def _run_external_api_media(
+    *,
+    kind_label: str,
+    submit_path: str,
+    poll_tpl: str,
+    url_expr: str,
+    payload: dict[str, Any],
+    ext_dec: dict[str, Any],
+    cancel_event: threading.Event,
+    timeout_sec: float,
+) -> tuple[str, str]:
+    base_url = str(ext_dec.get("base_url") or "").strip().rstrip("/")
+    submit_url = provider_registry._validate_outbound_url(
+        f"{base_url}{submit_path}", label="Submit URL API Muse", untrusted_hop=False
+    )
+    headers = _external_api_headers(ext_dec)
+
+    with httpx.Client(timeout=90.0, follow_redirects=False) as client:
+        try:
+            submit_resp = client.post(submit_url, headers=headers, json=payload)
+        except httpx.TimeoutException as exc:
+            raise StudioHttpError(
+                504,
+                f"API Muse bên thứ 3 quá thời gian chờ khi gửi lệnh {kind_label}: {exc}",
+                "GENERATOR_TIMEOUT",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise StudioHttpError(
+                502,
+                f"Lỗi kết nối API Muse bên thứ 3 khi gửi {kind_label}: {exc}",
+                f"MUSE2API_{kind_label.upper()}_FAILED",
+            ) from exc
+
+        if submit_resp.status_code >= 400:
+            code, detail = _parse_upstream_error(submit_resp)
+            raise StudioHttpError(
+                502,
+                f"API Muse {kind_label} lỗi ({submit_resp.status_code}): {detail[:280] or code}",
+                f"MUSE2API_{kind_label.upper()}_FAILED",
+            )
+
+        body = submit_resp.json()
+        direct_b64 = _extract_jmes_text("data[0].b64_json || result.data[0].b64_json || b64_json", body)
+        if direct_b64:
+            return ("b64", direct_b64)
+        direct_url = _extract_jmes_text(url_expr, body)
+        if direct_url:
+            return ("url", direct_url)
+        if not poll_tpl:
+            raise StudioHttpError(
+                502,
+                f"API Muse không trả về URL {kind_label} theo biểu thức '{url_expr}'",
+                f"MUSE2API_{kind_label.upper()}_FAILED",
+            )
+
+        task_id = _extract_jmes_text("id || task_id || data.id", body)
+        if not task_id:
+            raise StudioHttpError(
+                502,
+                f"API Muse không trả về task_id {kind_label}",
+                f"MUSE2API_{kind_label.upper()}_FAILED",
+            )
+
+        poll_rel = poll_tpl.replace("{id}", url_quote(task_id, safe="-_."))
+        poll_url = provider_registry._validate_outbound_url(
+            f"{base_url}{poll_rel}", label="Poll URL API Muse", untrusted_hop=False
+        )
+        deadline = time.monotonic() + timeout_sec
+        poll_errors = 0
+        while True:
+            if cancel_event.is_set():
+                raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+            if time.monotonic() > deadline:
+                raise StudioHttpError(504, f"API Muse {kind_label} quá thời gian chờ", "GENERATOR_TIMEOUT")
+            try:
+                poll_resp = client.get(poll_url, headers=headers, timeout=20.0)
+            except httpx.HTTPError as exc:
+                poll_errors += 1
+                if poll_errors <= 4 and time.monotonic() <= deadline and not cancel_event.is_set():
+                    time.sleep(2.0)
+                    continue
+                raise StudioHttpError(
+                    502,
+                    f"Mất kết nối API Muse khi kiểm tra {kind_label}: {exc}",
+                    f"MUSE2API_{kind_label.upper()}_FAILED",
+                ) from exc
+            poll_errors = 0
+            if poll_resp.status_code >= 400:
+                raise StudioHttpError(
+                    502,
+                    f"API Muse poll {kind_label} lỗi ({poll_resp.status_code})",
+                    f"MUSE2API_{kind_label.upper()}_FAILED",
+                )
+            pbody = poll_resp.json()
+            poll_b64 = _extract_jmes_text("result.data[0].b64_json || data[0].b64_json || b64_json", pbody)
+            if poll_b64:
+                return ("b64", poll_b64)
+            poll_url_val = _extract_jmes_text(url_expr, pbody)
+            st_val = _extract_jmes_text("status || data.status", pbody).lower()
+            if st_val in {"failed", "error", "cancelled", "canceled"}:
+                err_msg = _extract_jmes_text("error.message || message || detail", pbody) or st_val
+                raise StudioHttpError(
+                    502,
+                    f"API Muse {kind_label} thất bại: {err_msg[:280]}",
+                    f"MUSE2API_{kind_label.upper()}_FAILED",
+                )
+            if poll_url_val and st_val in {"", "succeeded", "completed", "done", "success"}:
+                return ("url", poll_url_val)
+            if st_val in {"succeeded", "completed", "done", "success"}:
+                raise StudioHttpError(
+                    502,
+                    f"API Muse hoàn tất nhưng không trích xuất được URL {kind_label}",
+                    f"MUSE2API_{kind_label.upper()}_FAILED",
+                )
+            time.sleep(2.0)
+
+
+def test_external_api() -> dict[str, Any]:
+    """Verify configured 3rd-party Muse API endpoint reachability and auth headers."""
+    t0 = time.monotonic()
+    state = _load_state()
+    if not state.get("enabled", True):
+        return {
+            "ok": False,
+            "latency_ms": 0,
+            "message": unready_reason_vi("disabled"),
+            "status": get_module_status(),
+        }
+    ext_dec = _decrypted_external_api_config(state)
+    base_url = str(ext_dec.get("base_url") or "").strip().rstrip("/")
+    if not base_url:
+        return {
+            "ok": False,
+            "latency_ms": 0,
+            "message": unready_reason_vi("awaiting_account"),
+            "status": get_module_status(),
+        }
+    headers = _external_api_headers(ext_dec)
+    try:
+        models_url = provider_registry._validate_outbound_url(
+            f"{base_url}/v1/models", label="Base URL API Muse", untrusted_hop=False
+        )
+        with httpx.Client(timeout=15.0, follow_redirects=False) as client:
+            resp = client.get(models_url, headers=headers)
+            if resp.status_code in {404, 405}:
+                chat_url = provider_registry._validate_outbound_url(
+                    f"{base_url}{ext_dec['chat_path']}", label="Chat URL API Muse", untrusted_hop=False
+                )
+                resp = client.post(
+                    chat_url,
+                    headers=headers,
+                    json={
+                        "model": ext_dec["chat_model"],
+                        "messages": [{"role": "user", "content": "Reply with OK"}],
+                        "max_tokens": 4,
+                        "stream": False,
+                    },
+                )
+        elapsed = round((time.monotonic() - t0) * 1000)
+        if resp.status_code >= 400:
+            code, detail = _parse_upstream_error(resp)
+            return {
+                "ok": False,
+                "latency_ms": elapsed,
+                "message": f"API trả về HTTP {resp.status_code}: {(detail or code)[:160]}",
+                "status": get_module_status(),
+            }
+        return {
+            "ok": True,
+            "latency_ms": elapsed,
+            "message": f"Kết nối API Muse thành công ({elapsed} ms)",
+            "status": get_module_status(),
+        }
+    except Exception as exc:
+        elapsed = round((time.monotonic() - t0) * 1000)
+        msg = getattr(exc, "message", None) or str(exc)
+        return {
+            "ok": False,
+            "latency_ms": elapsed,
+            "message": str(msg)[:200],
+            "status": get_module_status(),
+        }
+
+
 def generate_image(
     *,
     prompt: str,
@@ -3707,47 +4113,78 @@ def generate_image(
     dest_path: Path,
     cancel_event: threading.Event,
 ) -> dict[str, Any]:
-    """Generate a single storyboard image via async loopback muse2api and save verified PNG."""
+    """Generate a single storyboard image via muse2api (or 3rd-party Muse API) and save verified PNG."""
     if cancel_event.is_set():
         raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
     state = ensure_running_for_request()
-    api_key, admin_key = _get_keys(state)
     refs = [
         _file_to_rgb_data_url(p) if p.stat().st_size > 220_000 else _file_to_data_url(p)
         for p in reference_paths[:4]
         if p.is_file()
     ]
-    payload: dict[str, Any] = {
-        "model": "muse-image",
-        "prompt": prompt,
-        "size": aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16",
-        "n": 1,
-        "response_format": "url",
-        "async": True,
-    }
-    if refs:
-        payload["image"] = refs
-
-    result = _submit_and_poll_task(
-        submit_path="/v1/images/generations",
-        poll_prefix="/v1/images/generations",
-        payload=payload,
-        api_key=api_key,
-        admin_key=admin_key,
-        cancel_event=cancel_event,
-        timeout_sec=260.0,
-        kind_label="image",
-    )
-    data_items = result.get("data") or []
-    if not data_items or not isinstance(data_items[0], dict):
-        raise StudioHttpError(502, "muse2api không trả về ảnh", "EMPTY_GENERATED_IMAGE")
-    item = data_items[0]
-    if item.get("b64_json"):
-        img_bytes = base64.b64decode(str(item["b64_json"]))
-    elif item.get("url"):
-        img_bytes = _download_loopback_media(str(item["url"]), regex=_SAFE_MEDIA_IMAGE_RE)
+    if get_execution_target(state) == "external_api":
+        ext_dec = _decrypted_external_api_config(state)
+        ext_payload: dict[str, Any] = {
+            "model": ext_dec["image_model"],
+            "prompt": prompt,
+            "size": aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16",
+            "n": 1,
+            "response_format": "url",
+        }
+        if refs:
+            ext_payload["image"] = refs
+        kind_ref, val_ref = _run_external_api_media(
+            kind_label="image",
+            submit_path=ext_dec["image_submit_path"],
+            poll_tpl=ext_dec["image_poll_path_template"],
+            url_expr=ext_dec["image_url_jmespath"],
+            payload=ext_payload,
+            ext_dec=ext_dec,
+            cancel_event=cancel_event,
+            timeout_sec=260.0,
+        )
+        img_bytes = (
+            base64.b64decode(val_ref)
+            if kind_ref == "b64"
+            else _download_external_media_bytes(
+                val_ref,
+                base_url=ext_dec["base_url"],
+                headers=_external_api_headers(ext_dec),
+            )
+        )
     else:
-        raise StudioHttpError(502, "muse2api không trả về dữ liệu ảnh", "EMPTY_GENERATED_IMAGE")
+        api_key, admin_key = _get_keys(state)
+        payload: dict[str, Any] = {
+            "model": "muse-image",
+            "prompt": prompt,
+            "size": aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16",
+            "n": 1,
+            "response_format": "url",
+            "async": True,
+        }
+        if refs:
+            payload["image"] = refs
+
+        result = _submit_and_poll_task(
+            submit_path="/v1/images/generations",
+            poll_prefix="/v1/images/generations",
+            payload=payload,
+            api_key=api_key,
+            admin_key=admin_key,
+            cancel_event=cancel_event,
+            timeout_sec=260.0,
+            kind_label="image",
+        )
+        data_items = result.get("data") or []
+        if not data_items or not isinstance(data_items[0], dict):
+            raise StudioHttpError(502, "muse2api không trả về ảnh", "EMPTY_GENERATED_IMAGE")
+        item = data_items[0]
+        if item.get("b64_json"):
+            img_bytes = base64.b64decode(str(item["b64_json"]))
+        elif item.get("url"):
+            img_bytes = _download_loopback_media(str(item["url"]), regex=_SAFE_MEDIA_IMAGE_RE)
+        else:
+            raise StudioHttpError(502, "muse2api không trả về dữ liệu ảnh", "EMPTY_GENERATED_IMAGE")
 
     try:
         with Image.open(io.BytesIO(img_bytes)) as opened:
@@ -3764,9 +4201,12 @@ def generate_image(
 
 
 def supports_video_end_frame(state: dict[str, Any] | None = None) -> bool:
-    """Return True when the active extension worker accepts both start_image and end_image."""
+    """Return True when the active extension/desktop worker or external API accepts both start_image and end_image."""
     cur_state = state or _load_state()
-    if get_execution_target(cur_state) != "worker":
+    target = get_execution_target(cur_state)
+    if target == "external_api":
+        return bool(_public_external_api_config(cur_state).get("supports_end_frame", True))
+    if target != "worker":
         return False
     remote_info = muse2api_tunnel.hub.get_tunnel_snapshot().get("remote_info") or {}
     ver = str(remote_info.get("installed_version") or cur_state.get("installed_version") or "").strip()
@@ -3783,36 +4223,68 @@ def generate_video(
     dest_path: Path,
     cancel_event: threading.Event,
 ) -> dict[str, Any]:
-    """Generate a clip asynchronously via loopback muse2api with cancellation propagation."""
+    """Generate a clip asynchronously via muse2api or 3rd-party Muse API with cancellation propagation."""
     if cancel_event.is_set():
         raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
     state = ensure_running_for_request()
-    api_key, admin_key = _get_keys(state)
     clean_dur = max(4, min(60, int(duration_sec or 5)))
-    payload: dict[str, Any] = {
-        "model": "muse-video",
-        "prompt": prompt,
-        "size": aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16",
-        "duration": clean_dur,
-    }
-    if start_image is not None and start_image.is_file():
-        payload["image"] = _file_to_rgb_data_url(start_image)
-    if end_image is not None and end_image.is_file():
-        payload["end_image"] = _file_to_rgb_data_url(end_image)
+    if get_execution_target(state) == "external_api":
+        ext_dec = _decrypted_external_api_config(state)
+        ext_payload: dict[str, Any] = {
+            "model": ext_dec["video_model"],
+            "prompt": prompt,
+            "size": aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16",
+            "duration": clean_dur,
+        }
+        if start_image is not None and start_image.is_file():
+            ext_payload["image"] = _file_to_rgb_data_url(start_image)
+        if end_image is not None and end_image.is_file() and ext_dec.get("supports_end_frame", True):
+            ext_payload["end_image"] = _file_to_rgb_data_url(end_image)
+        kind_ref, val_ref = _run_external_api_media(
+            kind_label="video",
+            submit_path=ext_dec["video_submit_path"],
+            poll_tpl=ext_dec["video_poll_path_template"],
+            url_expr=ext_dec["video_url_jmespath"],
+            payload=ext_payload,
+            ext_dec=ext_dec,
+            cancel_event=cancel_event,
+            timeout_sec=620.0,
+        )
+        media_bytes = (
+            base64.b64decode(val_ref)
+            if kind_ref == "b64"
+            else _download_external_media_bytes(
+                val_ref,
+                base_url=ext_dec["base_url"],
+                headers=_external_api_headers(ext_dec),
+            )
+        )
+    else:
+        api_key, admin_key = _get_keys(state)
+        payload: dict[str, Any] = {
+            "model": "muse-video",
+            "prompt": prompt,
+            "size": aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16",
+            "duration": clean_dur,
+        }
+        if start_image is not None and start_image.is_file():
+            payload["image"] = _file_to_rgb_data_url(start_image)
+        if end_image is not None and end_image.is_file():
+            payload["end_image"] = _file_to_rgb_data_url(end_image)
 
-    result = _submit_and_poll_task(
-        submit_path="/v1/videos",
-        poll_prefix="/v1/videos",
-        payload=payload,
-        api_key=api_key,
-        admin_key=admin_key,
-        cancel_event=cancel_event,
-        timeout_sec=620.0,
-        kind_label="video",
-    )
-    media_bytes = _download_loopback_media(
-        str(result.get("url") or ""), regex=_SAFE_MEDIA_VIDEO_RE
-    )
+        result = _submit_and_poll_task(
+            submit_path="/v1/videos",
+            poll_prefix="/v1/videos",
+            payload=payload,
+            api_key=api_key,
+            admin_key=admin_key,
+            cancel_event=cancel_event,
+            timeout_sec=620.0,
+            kind_label="video",
+        )
+        media_bytes = _download_loopback_media(
+            str(result.get("url") or ""), regex=_SAFE_MEDIA_VIDEO_RE
+        )
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest_path.with_suffix(".part")
     tmp.write_bytes(media_bytes)
@@ -3822,28 +4294,47 @@ def generate_video(
 
 
 def chat_completion(prompt: str, *, model: str = "", request_timeout: float | None = None) -> str:
-    """Execute a synchronous chat completion against loopback muse2api."""
+    """Execute a synchronous chat completion against muse2api or 3rd-party Muse API."""
     state = ensure_running_for_request()
-    api_key, _ = _get_keys(state)
     timeout = float(request_timeout or 180.0)
-    with _http_client(timeout, state=state) as client:
-        resp = client.post(
-            f"{MUSE2API_BASE_URL}/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": model.strip() or "muse-spark-1.3",
-                "messages": [{"role": "user", "content": prompt}],
-                "stream": False,
-            },
+    if get_execution_target(state) == "external_api":
+        ext_dec = _decrypted_external_api_config(state)
+        chat_url = provider_registry._validate_outbound_url(
+            f"{ext_dec['base_url'].rstrip('/')}{ext_dec['chat_path']}",
+            label="Chat URL API Muse",
+            untrusted_hop=False,
         )
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+            resp = client.post(
+                chat_url,
+                headers=_external_api_headers(ext_dec),
+                json={
+                    "model": model.strip() or ext_dec["chat_model"],
+                    "messages": [{"role": "user", "content": prompt}],
+                    "stream": False,
+                },
+            )
+    else:
+        api_key, _ = _get_keys(state)
+        with _http_client(timeout, state=state) as client:
+            resp = client.post(
+                f"{MUSE2API_BASE_URL}/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": model.strip() or "muse-spark-1.3",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "stream": False,
+                },
+            )
     if resp.status_code >= 400:
         code, detail = _parse_upstream_error(resp)
         _raise_if_quota_exhausted(resp.status_code, code, detail)
         raise StudioHttpError(502, f"muse2api chat lỗi ({resp.status_code}): {detail[:160]}", "MUSE2API_CHAT_FAILED")
     _clear_quota_exhausted()
-    choices = resp.json().get("choices") or []
+    data = resp.json()
+    choices = data.get("choices") or []
     msg = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
-    return str(msg.get("content") or "").strip()
+    return str(msg.get("content") or data.get("output_text") or data.get("text") or "").strip()
 
 
 def probe_chat_connection(model: str = "") -> dict[str, Any]:
@@ -3900,7 +4391,7 @@ def _daemon_loop() -> None:
                 now = _now()
                 if now - float(state.get("last_checked_at") or 0.0) >= CHECK_INTERVAL_SECONDS:
                     check_upstream_update(force=False)
-                if get_execution_target(state) != "worker":
+                if get_execution_target(state) == "local":
                     can_start, _ = _can_start_subprocess(state)
                     if can_start and not is_subprocess_running():
                         if _RESTART_FAILURES < _MAX_RESTART_FAILURES and now >= _NEXT_RESTART_AT:
@@ -3936,11 +4427,11 @@ def install_muse2api_module() -> None:
     ):
         env_target = os.environ.get("MUSE2API_EXECUTION_TARGET", "").strip().lower()
         local_chrome = bool(detect_chromium_path())
-        if env_target == "worker" and not local_chrome and state.get("execution_target") != "worker":
+        if env_target == "worker" and not local_chrome and not str(state.get("execution_target") or "").strip():
             _save_state_updates({"execution_target": "worker"})
             state = _load_state()
         if (
-            get_execution_target(state) == "worker"
+            get_execution_target(state) in {"worker", "external_api"}
             and os.environ.get("STUDIO_ROLE", "").strip().lower() == "gateway"
             and not local_chrome
         ):

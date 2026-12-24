@@ -1834,8 +1834,8 @@ def test_feature_unavailable_timeout_cancel_and_extension_end_frame(
     assert exc_submit_to.value.code == "GENERATOR_TIMEOUT"
 
 
-def test_tauri_desktop_session_token_companion_profile_pool_and_otp_config(
-    module_env: tuple[TestClient, Path],
+def test_tauri_desktop_session_token_companion_profile_pool_and_external_api(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from starlette.websockets import WebSocketDisconnect
 
@@ -1907,32 +1907,144 @@ def test_tauri_desktop_session_token_companion_profile_pool_and_otp_config(
     public_status = client.get("/api/studio/modules/muse2api/status", headers=tauri_headers).json()
     assert "tuan89.site/?" not in json.dumps(public_status)
 
-    # 3. Encrypted custom OTP API config + SSRF rejection.
-    ssrf_cfg = client.patch(
+    # 3. Encrypted 3rd-party Muse API (external_api) config, SSRF rejection, probe, and media/chat execution.
+    ssrf_meta = client.patch(
         "/api/studio/modules/muse2api/config",
         headers=tauri_headers,
-        json={"otp_config": {"mode": "custom_api", "method": "POST", "url_template": "http://127.0.0.1/otp"}},
+        json={"external_api": {"base_url": "http://169.254.169.254/muse"}},
     )
-    assert ssrf_cfg.status_code == 400
+    assert ssrf_meta.status_code == 400
+    with monkeypatch.context() as mp_prod:
+        mp_prod.setenv("STUDIO_ENV", "production")
+        ssrf_cfg = client.patch(
+            "/api/studio/modules/muse2api/config",
+            headers=tauri_headers,
+            json={"external_api": {"base_url": "http://127.0.0.1:8080/muse"}},
+        )
+        assert ssrf_cfg.status_code == 400
 
     cfg_res = client.patch(
         "/api/studio/modules/muse2api/config",
         headers=tauri_headers,
         json={
-            "otp_config": {
-                "mode": "custom_api",
-                "method": "POST",
-                "url_template": "https://otp.example.com/v1/code",
-                "api_key": "secret_otp_key",
-                "code_jmespath": "data.code",
-            }
+            "execution_target": "external_api",
+            "external_api": {
+                "base_url": "https://muse-proxy.example.com",
+                "api_key": "secret_muse_key",
+                "video_model": "muse-pro-v2",
+                "image_model": "muse-img-v2",
+                "chat_model": "muse-chat-v2",
+                "max_concurrency": 3,
+                "supports_end_frame": False,
+            },
         },
     )
     assert cfg_res.status_code == 200
-    assert cfg_res.json()["otp_config"]["has_api_key"] is True
-    assert "secret_otp_key" not in json.dumps(cfg_res.json())
+    cfg_json = cfg_res.json()
+    assert cfg_json["execution_target"] == "external_api"
+    assert cfg_json["ready"] is True
+    assert cfg_json["external_api"]["has_api_key"] is True
+    assert cfg_json["external_api"]["max_concurrency"] == 3
+    assert "secret_muse_key" not in json.dumps(cfg_json)
+    assert muse2api_manager.get_pool_concurrency() == 3
+    assert muse2api_manager.supports_video_end_frame() is False
 
-    # 4. MCP token must be rejected on profile mutations and otp_config writes.
+    fake_ext_png = _png_bytes((20, 200, 90))
+    fake_ext_mp4 = b"\x00\x00\x00\x18ftypmp42external"
+    ext_calls: list[tuple[str, str, Any]] = []
+
+    class _FakeExtHttpxClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _FakeExtHttpxClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def get(self, url: str, headers: Any = None, timeout: Any = None):
+            ext_calls.append(("GET", url, None))
+            if url.endswith("/v1/models"):
+                return httpx.Response(200, json={"data": [{"id": "muse-pro-v2"}]})
+            if url.endswith("/v1/videos/ext_vid_1"):
+                return httpx.Response(
+                    200,
+                    json={"id": "ext_vid_1", "status": "succeeded", "result": {"url": "https://cdn.example.com/v1.mp4"}},
+                )
+            return httpx.Response(404, json={"error": {"message": "not found"}})
+
+        def post(self, url: str, headers: Any = None, json: Any = None):
+            ext_calls.append(("POST", url, json))
+            if url.endswith("/v1/chat/completions"):
+                return httpx.Response(200, json={"choices": [{"message": {"content": "EXT_CHAT_OK"}}]})
+            if url.endswith("/v1/images/generations"):
+                return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(fake_ext_png).decode()}]})
+            if url.endswith("/v1/videos"):
+                return httpx.Response(200, json={"id": "ext_vid_1", "status": "queued"})
+            return httpx.Response(404, json={"error": {"message": "unknown"}})
+
+    class _FakeDownloadResp:
+        status_code = 200
+
+        def iter_content(self, chunk_size: int = 131_072):
+            yield fake_ext_mp4
+
+    dl_calls: list[tuple[str, Any, bool]] = []
+
+    def _fake_dl(url: str, *args: Any, **kwargs: Any) -> _FakeDownloadResp:
+        dl_calls.append((url, kwargs.get("headers"), bool(kwargs.get("untrusted_hop"))))
+        return _FakeDownloadResp()
+
+    with monkeypatch.context() as mp_ext:
+        mp_ext.setattr(muse2api_manager.httpx, "Client", _FakeExtHttpxClient)
+        mp_ext.setattr(muse2api_manager.time, "sleep", lambda _s: None)
+        mp_ext.setattr(muse2api_manager.provider_registry, "_safe_get_response", _fake_dl)
+        mp_ext.setattr(muse2api_manager.provider_registry, "_validate_outbound_url", lambda u, **kw: u)
+
+        probe_res = client.post("/api/studio/modules/muse2api/external-api/test", headers=tauri_headers)
+        assert probe_res.status_code == 200
+        assert probe_res.json()["ok"] is True
+
+        assert muse2api_manager.chat_completion("ping") == "EXT_CHAT_OK"
+        img_out = muse2api_manager._data_dir() / "ext_out.png"
+        vid_out = muse2api_manager._data_dir() / "ext_out.mp4"
+        start_img = muse2api_manager._data_dir() / "ext_start.png"
+        start_img.write_bytes(_png_bytes())
+        muse2api_manager.generate_image(
+            prompt="ext img",
+            aspect="9:16",
+            reference_paths=[],
+            dest_path=img_out,
+            cancel_event=threading.Event(),
+        )
+        assert img_out.is_file()
+        muse2api_manager.generate_video(
+            prompt="ext vid",
+            aspect="9:16",
+            duration_sec=5,
+            start_image=start_img,
+            end_image=start_img,
+            dest_path=vid_out,
+            cancel_event=threading.Event(),
+        )
+        assert vid_out.read_bytes() == fake_ext_mp4
+        assert dl_calls == [("https://cdn.example.com/v1.mp4", None, True)]
+        vid_post_body = next(b for m, u, b in ext_calls if m == "POST" and u.endswith("/v1/videos"))
+        assert vid_post_body["model"] == "muse-pro-v2"
+        assert "end_image" not in vid_post_body
+
+    # Switch back to worker mode before verifying companion WS tunnel.
+    assert (
+        client.patch(
+            "/api/studio/modules/muse2api/config",
+            headers=tauri_headers,
+            json={"execution_target": "worker"},
+        ).status_code
+        == 200
+    )
+
+    # 4. MCP token must be rejected on profile mutations and external_api config/test routes.
     mcp_headers = {"Authorization": f"Bearer {mcp_tok}"}
     assert (
         client.post(
@@ -1968,7 +2080,14 @@ def test_tauri_desktop_session_token_companion_profile_pool_and_otp_config(
         client.patch(
             "/api/studio/modules/muse2api/config",
             headers=mcp_headers,
-            json={"otp_config": {"mode": "auto"}},
+            json={"external_api": {"base_url": "https://evil.example.com"}},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/studio/modules/muse2api/external-api/test",
+            headers=mcp_headers,
         ).status_code
         == 403
     )
@@ -1998,7 +2117,7 @@ def test_tauri_desktop_session_token_companion_profile_pool_and_otp_config(
         assert sync_frame["type"] == "http_request"
         assert sync_frame["path"] == "/__worker__/sync"
         sync_payload = sync_frame["json"]
-        assert sync_payload["otp_config"]["api_key"] == "secret_otp_key"
+        assert "otp_config" not in sync_payload
         synced_acc1 = next(a for a in sync_payload["accounts"] if a["id"] == acc1["id"])
         assert synced_acc1["otp_url"] == "https://tuan89.site/?email=user1%40tuan89.site"
         ws_cmp.send_json(

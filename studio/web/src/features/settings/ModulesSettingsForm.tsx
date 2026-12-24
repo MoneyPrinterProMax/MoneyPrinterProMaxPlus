@@ -40,7 +40,7 @@ import {
   focusMuse2ApiAccount,
   loginMuse2ApiAccount,
   type Muse2ApiExecutionTarget,
-  type Muse2ApiOtpConfig,
+  type Muse2ApiExternalApiConfig,
   type Muse2ApiStatusResponse,
   patchMuse2ApiAccount,
   patchMuse2ApiConfig,
@@ -49,6 +49,7 @@ import {
   selectMuse2ApiAccount,
   selectWaveSpeedAccount,
   testMuse2ApiAccount,
+  testMuse2ApiExternalApi,
   testWaveSpeedAccount,
   type WaveSpeedStatusResponse,
 } from "../../shared/api";
@@ -119,27 +120,42 @@ function profileStateBadge(state: string): { label: string; variant: AppBadgeVar
   return { label: "Đang tạo hồ sơ", variant: "neutral" };
 }
 
-interface OtpDraft {
-  mode: "auto" | "custom_api";
-  method: "GET" | "POST";
-  url_template: string;
-  headers_json: string;
-  body_template: string;
-  code_jmespath: string;
-  code_regex: string;
+interface ExternalApiDraft {
+  base_url: string;
   api_key: string;
+  video_model: string;
+  image_model: string;
+  chat_model: string;
+  video_submit_path: string;
+  video_poll_path_template: string;
+  video_url_jmespath: string;
+  image_submit_path: string;
+  image_poll_path_template: string;
+  image_url_jmespath: string;
+  chat_path: string;
+  headers_json: string;
+  max_concurrency: number;
+  supports_end_frame: boolean;
 }
 
-function makeOtpDraft(cfg?: Muse2ApiOtpConfig): OtpDraft {
+function makeExternalApiDraft(cfg?: Muse2ApiExternalApiConfig): ExternalApiDraft {
   return {
-    mode: cfg?.mode === "custom_api" ? "custom_api" : "auto",
-    method: cfg?.method === "POST" ? "POST" : "GET",
-    url_template: cfg?.url_template || "",
-    headers_json: cfg?.headers_json || "",
-    body_template: cfg?.body_template || "",
-    code_jmespath: cfg?.code_jmespath || "",
-    code_regex: cfg?.code_regex || "",
+    base_url: cfg?.base_url || "",
     api_key: "",
+    video_model: cfg?.video_model || "muse-video",
+    image_model: cfg?.image_model || "muse-image",
+    chat_model: cfg?.chat_model || "muse-spark-1.3",
+    video_submit_path: cfg?.video_submit_path || "/v1/videos",
+    video_poll_path_template: cfg?.video_poll_path_template ?? "/v1/videos/{id}",
+    video_url_jmespath:
+      cfg?.video_url_jmespath || "result.url || url || data[0].url || output.video_url",
+    image_submit_path: cfg?.image_submit_path || "/v1/images/generations",
+    image_poll_path_template: cfg?.image_poll_path_template ?? "/v1/images/generations/{id}",
+    image_url_jmespath: cfg?.image_url_jmespath || "result.data[0].url || data[0].url || url",
+    chat_path: cfg?.chat_path || "/v1/chat/completions",
+    headers_json: cfg?.headers_json || "",
+    max_concurrency: cfg?.max_concurrency || 2,
+    supports_end_frame: cfg?.supports_end_frame ?? true,
   };
 }
 
@@ -190,9 +206,10 @@ export function ModulesSettingsForm({
   const [addingAccount, setAddingAccount] = useState(false);
   const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
   const [editLabelInput, setEditLabelInput] = useState("");
-  const [otpPanelOpen, setOtpPanelOpen] = useState(false);
-  const [otpDraft, setOtpDraft] = useState<OtpDraft>(() => makeOtpDraft());
-  const [savingOtp, setSavingOtp] = useState(false);
+  const [extAdvOpen, setExtAdvOpen] = useState(false);
+  const [extDraft, setExtDraft] = useState<ExternalApiDraft>(() => makeExternalApiDraft());
+  const [savingExtApi, setSavingExtApi] = useState(false);
+  const [testingExtApi, setTestingExtApi] = useState(false);
   const [busyAction, setBusyAction] = useState<{
     id: string;
     kind: "select" | "test" | "renew" | "delete" | "login" | "focus" | "rename";
@@ -228,10 +245,10 @@ export function ModulesSettingsForm({
   }, [wsStatus]);
 
   useEffect(() => {
-    if (museStatus?.otp_config) {
-      setOtpDraft(makeOtpDraft(museStatus.otp_config));
+    if (museStatus?.external_api) {
+      setExtDraft(makeExternalApiDraft(museStatus.external_api));
     }
-  }, [museStatus?.otp_config]);
+  }, [museStatus?.external_api]);
 
   const activeModule: ModuleTabId =
     selectedOverride ??
@@ -402,9 +419,11 @@ export function ModulesSettingsForm({
       await museQuery.refetch();
       onSaved?.();
       toast.success(
-        nextTarget === "worker"
-          ? "Đã chuyển muse2api sang Extension / Worker"
-          : "Đã chuyển về máy chủ",
+        nextTarget === "external_api"
+          ? "Đã chuyển muse2api sang API bên thứ 3"
+          : nextTarget === "worker"
+            ? "Đã chuyển muse2api sang Extension / Worker"
+            : "Đã chuyển về máy chủ",
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể đổi nơi chạy module");
@@ -650,30 +669,55 @@ export function ModulesSettingsForm({
     }
   }
 
-  async function handleSaveOtpConfig(event: FormEvent) {
+  async function handleSaveExternalApi(event: FormEvent) {
     event.preventDefault();
-    setSavingOtp(true);
+    setSavingExtApi(true);
     try {
       await patchMuse2ApiConfig({
-        otp_config: {
-          mode: otpDraft.mode,
-          method: otpDraft.method,
-          url_template: otpDraft.url_template.trim(),
-          headers_json: otpDraft.headers_json.trim(),
-          body_template: otpDraft.body_template.trim(),
-          code_jmespath: otpDraft.code_jmespath.trim(),
-          code_regex: otpDraft.code_regex.trim(),
-          ...(otpDraft.api_key.trim() ? { api_key: otpDraft.api_key.trim() } : {}),
+        external_api: {
+          base_url: extDraft.base_url.trim(),
+          video_model: extDraft.video_model.trim(),
+          image_model: extDraft.image_model.trim(),
+          chat_model: extDraft.chat_model.trim(),
+          video_submit_path: extDraft.video_submit_path.trim(),
+          video_poll_path_template: extDraft.video_poll_path_template.trim(),
+          video_url_jmespath: extDraft.video_url_jmespath.trim(),
+          image_submit_path: extDraft.image_submit_path.trim(),
+          image_poll_path_template: extDraft.image_poll_path_template.trim(),
+          image_url_jmespath: extDraft.image_url_jmespath.trim(),
+          chat_path: extDraft.chat_path.trim(),
+          headers_json: extDraft.headers_json.trim(),
+          max_concurrency: extDraft.max_concurrency,
+          supports_end_frame: extDraft.supports_end_frame,
+          ...(extDraft.api_key.trim() ? { api_key: extDraft.api_key.trim() } : {}),
         },
       });
-      setOtpDraft((prev) => ({ ...prev, api_key: "" }));
+      setExtDraft((prev) => ({ ...prev, api_key: "" }));
       await museQuery.refetch();
       onSaved?.();
-      toast.success("Đã lưu cấu hình API OTP");
+      toast.success("Đã lưu cấu hình API Muse");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Lưu cấu hình OTP thất bại");
+      toast.error(err instanceof Error ? err.message : "Lưu cấu hình API Muse thất bại");
     } finally {
-      setSavingOtp(false);
+      setSavingExtApi(false);
+    }
+  }
+
+  async function handleTestExternalApi() {
+    setTestingExtApi(true);
+    try {
+      const res = await testMuse2ApiExternalApi();
+      await museQuery.refetch();
+      onSaved?.();
+      if (res.ok) {
+        toast.success(res.message);
+      } else {
+        toast.error(res.message);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Kiểm tra API Muse thất bại");
+    } finally {
+      setTestingExtApi(false);
     }
   }
 
@@ -1266,6 +1310,7 @@ export function ModulesSettingsForm({
                         </option>
                       )}
                       <option value="worker">Extension / Worker</option>
+                      <option value="external_api">API bên thứ 3</option>
                     </select>
                   </div>
                   {(museStatus?.execution_target ?? "local") === "worker" && (
@@ -1338,566 +1383,628 @@ export function ModulesSettingsForm({
                       )}
                     </>
                   )}
-                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                    <span className="text-muted-foreground">Phiên bản nguồn</span>
-                    <span className="font-mono text-foreground tabular-nums">
-                      {museStatus?.source_installed
-                        ? `${museStatus.installed_version || "custom"} · ${installedCommitShort}`
-                        : `Chờ kích hoạt (pin ${installedCommitShort})`}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                    <span className="text-muted-foreground">Kiểm tra gần nhất</span>
-                    <span className="text-foreground tabular-nums">
-                      {museStatus?.last_checked_at
-                        ? formatDateTime(museStatus.last_checked_at)
-                        : "Chưa kiểm tra"}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                    <span className="text-muted-foreground">
-                      {(museStatus?.execution_target ?? "local") === "worker"
-                        ? "Trình duyệt xử lý"
-                        : "Trình duyệt Chromium"}
-                    </span>
-                    <AppBadge
-                      size="sm"
-                      variant={
-                        (museStatus?.execution_target ?? "local") === "worker" &&
-                        !museStatus?.worker_connected
-                          ? "neutral"
-                          : museStatus?.chromium_available
-                            ? "success"
-                            : "warning"
-                      }
-                      label={
-                        (museStatus?.execution_target ?? "local") === "worker" &&
-                        !museStatus?.worker_connected
-                          ? "Chờ Extension"
-                          : isExtensionWorker && museStatus?.chromium_available
-                            ? "Extension sẵn sàng"
-                            : museStatus?.chromium_available
-                              ? "Sẵn sàng"
-                              : "Chưa cài"
-                      }
-                    />
-                  </div>
-                  {!isExtensionWorker && (
-                    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                      <span className="text-muted-foreground">Cổng nội bộ</span>
-                      <span className="font-mono text-muted-foreground tabular-nums">
-                        {(museStatus?.execution_target ?? "local") === "worker" ? "Worker · " : ""}
-                        127.0.0.1:{museStatus?.port ?? 23264} · CDP {museStatus?.cdp_port ?? 23265}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </AppCard>
-
-              {manualActionAccounts.length > 0 && (
-                <div
-                  role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs text-warning-fg"
-                >
-                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                    <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold">Cần xác minh tay</div>
-                      <p className="m-0 mt-0.5 text-warning-fg">
-                        {manualActionAccounts.map((a) => a.label || a.email || a.id).join(", ")}{" "}
-                        đang chờ xác minh trên cửa sổ Edge.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    {manualActionAccounts.map((acc) => (
-                      <AppButton
-                        key={acc.id}
-                        size="sm"
-                        variant="outline"
-                        loading={busyAction?.id === acc.id && busyAction.kind === "focus"}
-                        disabled={busyAction !== null}
-                        iconLeft={<Eye className="size-3.5" />}
-                        onClick={() => void handleFocusMuse(acc.id)}
-                      >
-                        Hiện cửa sổ
-                      </AppButton>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <AppCard
-                title="Tài khoản muse.ai"
-                subtitle="Hồ sơ Edge tách riêng hoặc cookie thủ công"
-                actions={
-                  <div className="inline-flex rounded-[7px] border border-border bg-muted/60 p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setAddModeOverride("profile")}
-                      className={[
-                        "ui-transition rounded-[5px] px-2 py-0.5 font-medium",
-                        addMode === "profile"
-                          ? "bg-card text-foreground shadow-xs"
-                          : "text-muted-foreground hover:text-foreground",
-                      ].join(" ")}
-                    >
-                      Profile tự động
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAddModeOverride("cookie")}
-                      className={[
-                        "ui-transition rounded-[5px] px-2 py-0.5 font-medium",
-                        addMode === "cookie"
-                          ? "bg-card text-foreground shadow-xs"
-                          : "text-muted-foreground hover:text-foreground",
-                      ].join(" ")}
-                    >
-                      Cookie thủ công
-                    </button>
-                  </div>
-                }
-              >
-                <div className="flex flex-col gap-3">
-                  {(museStatus?.accounts ?? []).length > 0 && (
-                    <div className="divide-y divide-border overflow-hidden rounded-[8px] border border-border">
-                      {(museStatus?.accounts ?? []).map((acc) => {
-                        const isPool = acc.auth_mode === "companion_profile";
-                        const pMeta = profileStateBadge(acc.profile_state || "provisioning");
-                        const isEditing = editingAccountId === acc.id;
-                        return (
-                          <div
-                            key={acc.id}
-                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                          >
-                            <div className="min-w-0 flex-1">
-                              {isEditing ? (
-                                <form
-                                  onSubmit={(e) => void handleSaveRenameMuse(e, acc.id)}
-                                  className="flex flex-wrap items-center gap-1.5"
-                                >
-                                  <div className="w-44">
-                                    <AppInput
-                                      size="sm"
-                                      aria-label="Nhãn mới"
-                                      value={editLabelInput}
-                                      onChange={setEditLabelInput}
-                                      placeholder="Acc 1 - Isabella"
-                                    />
-                                  </div>
-                                  <AppButton
-                                    type="submit"
-                                    size="sm"
-                                    variant="primary"
-                                    loading={
-                                      busyAction?.id === acc.id && busyAction.kind === "rename"
-                                    }
-                                    iconLeft={<Check className="size-3.5" />}
-                                  >
-                                    Lưu
-                                  </AppButton>
-                                  <AppButton
-                                    size="sm"
-                                    variant="ghost"
-                                    iconLeft={<X className="size-3.5" />}
-                                    onClick={() => {
-                                      setEditingAccountId(null);
-                                      setEditLabelInput("");
-                                    }}
-                                  >
-                                    Hủy
-                                  </AppButton>
-                                </form>
-                              ) : (
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
-                                  <span className="truncate font-medium text-foreground">
-                                    {acc.label || acc.email || acc.id}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    aria-label={`Đổi tên ${acc.label || acc.id}`}
-                                    onClick={() => {
-                                      setEditingAccountId(acc.id);
-                                      setEditLabelInput(acc.label || "");
-                                    }}
-                                    className="rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
-                                  >
-                                    <Pencil className="size-3" />
-                                  </button>
-                                  {isPool ? (
-                                    <AppBadge
-                                      size="sm"
-                                      variant={pMeta.variant}
-                                      label={pMeta.label}
-                                    />
-                                  ) : (
-                                    <AppBadge
-                                      size="sm"
-                                      variant={acc.is_active ? "success" : "neutral"}
-                                      label={acc.is_active ? "Đang dùng" : "Dự phòng"}
-                                    />
-                                  )}
-                                  {acc.quota_exhausted &&
-                                    (!isPool || acc.profile_state !== "quota_exhausted") && (
-                                      <AppBadge size="sm" variant="danger" label="Hết quota" />
-                                    )}
-                                  {!isPool &&
-                                    !acc.quota_exhausted &&
-                                    acc.status &&
-                                    acc.status !== "active" && (
-                                      <AppBadge
-                                        size="sm"
-                                        variant={acc.status === "cooling" ? "warning" : "danger"}
-                                        label={acc.status}
-                                      />
-                                    )}
-                                  {!isPool && !acc.has_required_cookies && (
-                                    <AppBadge
-                                      size="sm"
-                                      variant="warning"
-                                      label={`Thiếu ${acc.missing_cookies.join(", ")}`}
-                                    />
-                                  )}
-                                </div>
-                              )}
-                              <span className="mt-0.5 block text-[11px] text-muted-foreground tabular-nums">
-                                {isPool ? (
-                                  <>
-                                    {acc.email || acc.id}
-                                    {acc.otp_host ? ` · OTP ${acc.otp_host}` : ""}
-                                  </>
-                                ) : (
-                                  <>
-                                    {acc.cookie_count} cookie
-                                    {acc.earliest_expiry
-                                      ? ` · Hạn ${formatDateTime(acc.earliest_expiry)}`
-                                      : ""}
-                                  </>
-                                )}
-                                {acc.quota?.used_pct != null
-                                  ? ` · Quota ${acc.quota.used_pct}%`
-                                  : acc.quota?.checked_at
-                                    ? " · Đã kiểm tra"
-                                    : ""}
-                                {acc.quota?.plan ? ` (${acc.quota.plan})` : ""}
-                                {acc.quota?.resets_at ? ` · Hồi ${acc.quota.resets_at}` : ""}
-                              </span>
-                              {acc.last_error && (
-                                <span className="mt-0.5 block truncate text-[11px] text-destructive-fg">
-                                  {acc.last_error}
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                              {isPool ? (
-                                <>
-                                  <AppButton
-                                    size="sm"
-                                    variant={
-                                      acc.profile_state === "needs_manual_action"
-                                        ? "primary"
-                                        : "outline"
-                                    }
-                                    loading={
-                                      busyAction?.id === acc.id && busyAction.kind === "focus"
-                                    }
-                                    disabled={busyAction !== null}
-                                    iconLeft={<Eye className="size-3.5" />}
-                                    onClick={() => void handleFocusMuse(acc.id)}
-                                  >
-                                    Hiện cửa sổ
-                                  </AppButton>
-                                  <AppButton
-                                    size="sm"
-                                    variant="ghost"
-                                    loading={
-                                      busyAction?.id === acc.id && busyAction.kind === "login"
-                                    }
-                                    disabled={busyAction !== null}
-                                    iconLeft={<LogIn className="size-3.5" />}
-                                    onClick={() => void handleLoginMuse(acc.id)}
-                                  >
-                                    Đăng nhập OTP
-                                  </AppButton>
-                                </>
-                              ) : (
-                                !acc.is_active && (
-                                  <AppButton
-                                    size="sm"
-                                    variant="outline"
-                                    loading={
-                                      busyAction?.id === acc.id && busyAction.kind === "select"
-                                    }
-                                    disabled={busyAction !== null}
-                                    onClick={() => void handleSelectMuse(acc.id)}
-                                  >
-                                    Chọn dùng
-                                  </AppButton>
-                                )
-                              )}
-                              <AppButton
-                                size="sm"
-                                variant="ghost"
-                                loading={busyAction?.id === acc.id && busyAction.kind === "test"}
-                                disabled={busyAction !== null}
-                                iconLeft={<FlaskConical className="size-3.5" />}
-                                onClick={() => void handleTestMuse(acc.id)}
-                              >
-                                Kiểm tra
-                              </AppButton>
-                              {!isPool && (
-                                <AppButton
-                                  size="sm"
-                                  variant="ghost"
-                                  loading={busyAction?.id === acc.id && busyAction.kind === "renew"}
-                                  disabled={busyAction !== null}
-                                  iconLeft={<RefreshCw className="size-3.5" />}
-                                  onClick={() => void handleRenewMuse(acc.id)}
-                                >
-                                  Làm mới
-                                </AppButton>
-                              )}
-                              <AppButton
-                                size="sm"
-                                variant="ghost"
-                                aria-label={`Xóa ${acc.label || acc.id}`}
-                                loading={busyAction?.id === acc.id && busyAction.kind === "delete"}
-                                disabled={busyAction !== null}
-                                iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
-                                onClick={() => void handleDeleteMuse(acc.id)}
-                              >
-                                Xóa
-                              </AppButton>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {addMode === "profile" ? (
-                    <form
-                      onSubmit={(e) => void handleAddBatchProfiles(e)}
-                      className="flex flex-col gap-2.5"
-                    >
-                      <AppInput
-                        size="sm"
-                        label="Tiền tố nhãn"
-                        placeholder="Acc"
-                        value={profilePrefixInput}
-                        onChange={setProfilePrefixInput}
-                      />
-                      <AppTextarea
-                        label="Danh sách tài khoản"
-                        rows={4}
-                        placeholder="user1@tuan89.site | https://tuan89.site/?email=user1%40tuan89.site"
-                        value={batchAccountsInput}
-                        onChange={setBatchAccountsInput}
-                      />
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] text-muted-foreground">
-                          Mỗi dòng một tài khoản email | link OTP
+                  {(museStatus?.execution_target ?? "local") !== "external_api" && (
+                    <>
+                      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <span className="text-muted-foreground">Phiên bản nguồn</span>
+                        <span className="font-mono text-foreground tabular-nums">
+                          {museStatus?.source_installed
+                            ? `${museStatus.installed_version || "custom"} · ${installedCommitShort}`
+                            : `Chờ kích hoạt (pin ${installedCommitShort})`}
                         </span>
-                        <AppButton
-                          type="submit"
-                          size="sm"
-                          variant="primary"
-                          loading={addingAccount}
-                          iconLeft={<Plus className="size-3.5" />}
-                        >
-                          Thêm vào Pool
-                        </AppButton>
                       </div>
-                    </form>
-                  ) : (
-                    <form
-                      onSubmit={(e) => void handleAddMuseAccount(e)}
-                      className="flex flex-col gap-2.5"
-                    >
-                      <AppInput
-                        size="sm"
-                        label="Nhãn tài khoản"
-                        placeholder="muse-main"
-                        value={labelInput}
-                        onChange={setLabelInput}
-                      />
-                      <AppTextarea
-                        label="Cookie phiên"
-                        rows={3}
-                        placeholder="hatch_sess=...; hatch_native_auth_device=..."
-                        value={cookiesInput}
-                        onChange={setCookiesInput}
-                      />
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                          <AppToggle
-                            aria-label="Dùng ngay sau khi thêm"
-                            checked={museActivateInput}
-                            disabled={addingAccount}
-                            onChange={(next) => setActivateOverride(next)}
-                          />
-                          <span>Dùng ngay sau khi thêm</span>
+                      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <span className="text-muted-foreground">Kiểm tra gần nhất</span>
+                        <span className="text-foreground tabular-nums">
+                          {museStatus?.last_checked_at
+                            ? formatDateTime(museStatus.last_checked_at)
+                            : "Chưa kiểm tra"}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                        <span className="text-muted-foreground">
+                          {(museStatus?.execution_target ?? "local") === "worker"
+                            ? "Trình duyệt xử lý"
+                            : "Trình duyệt Chromium"}
+                        </span>
+                        <AppBadge
+                          size="sm"
+                          variant={
+                            (museStatus?.execution_target ?? "local") === "worker" &&
+                            !museStatus?.worker_connected
+                              ? "neutral"
+                              : museStatus?.chromium_available
+                                ? "success"
+                                : "warning"
+                          }
+                          label={
+                            (museStatus?.execution_target ?? "local") === "worker" &&
+                            !museStatus?.worker_connected
+                              ? "Chờ Extension"
+                              : isExtensionWorker && museStatus?.chromium_available
+                                ? "Extension sẵn sàng"
+                                : museStatus?.chromium_available
+                                  ? "Sẵn sàng"
+                                  : "Chưa cài"
+                          }
+                        />
+                      </div>
+                      {!isExtensionWorker && (
+                        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                          <span className="text-muted-foreground">Cổng nội bộ</span>
+                          <span className="font-mono text-muted-foreground tabular-nums">
+                            {(museStatus?.execution_target ?? "local") === "worker"
+                              ? "Worker · "
+                              : ""}
+                            127.0.0.1:{museStatus?.port ?? 23264} · CDP{" "}
+                            {museStatus?.cdp_port ?? 23265}
+                          </span>
                         </div>
-                        <AppButton
-                          type="submit"
-                          size="sm"
-                          variant="primary"
-                          loading={addingAccount}
-                          iconLeft={<Plus className="size-3.5" />}
-                        >
-                          Thêm tài khoản
-                        </AppButton>
-                      </div>
-                    </form>
+                      )}
+                    </>
                   )}
                 </div>
               </AppCard>
 
-              <AppCard
-                title="Cấu hình API OTP"
-                subtitle="Mặc định tự đọc tuan89.site hoặc cấu hình API OTP ngoài"
-                actions={
-                  <AppButton
-                    size="sm"
-                    variant="ghost"
-                    iconLeft={
-                      otpPanelOpen ? (
-                        <ChevronUp className="size-3.5" />
-                      ) : (
-                        <ChevronDown className="size-3.5" />
-                      )
-                    }
-                    onClick={() => setOtpPanelOpen((v) => !v)}
-                  >
-                    {otpPanelOpen ? "Thu gọn" : "Mở rộng"}
-                  </AppButton>
-                }
-              >
-                {otpPanelOpen ? (
+              {(museStatus?.execution_target ?? "local") === "external_api" ? (
+                <AppCard
+                  title="API Muse bên thứ 3"
+                  subtitle="Gọi trực tiếp API bên ngoài thay cho trình duyệt"
+                >
                   <form
-                    onSubmit={(e) => void handleSaveOtpConfig(e)}
+                    onSubmit={(e) => void handleSaveExternalApi(e)}
                     className="flex flex-col gap-3"
                   >
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <AppInput
+                        size="sm"
+                        label="Base URL"
+                        placeholder="https://api.example.com"
+                        value={extDraft.base_url}
+                        onChange={(v) => setExtDraft((prev) => ({ ...prev, base_url: v }))}
+                      />
+                      <AppInput
+                        size="sm"
+                        type="password"
+                        label="Khóa API"
+                        placeholder={
+                          museStatus?.external_api?.has_api_key
+                            ? "Đã lưu - nhập mới để thay"
+                            : "Tùy chọn"
+                        }
+                        value={extDraft.api_key}
+                        onChange={(v) => setExtDraft((prev) => ({ ...prev, api_key: v }))}
+                      />
+                      <AppInput
+                        size="sm"
+                        label="Model Video"
+                        value={extDraft.video_model}
+                        onChange={(v) => setExtDraft((prev) => ({ ...prev, video_model: v }))}
+                      />
+                      <AppInput
+                        size="sm"
+                        label="Model Ảnh"
+                        value={extDraft.image_model}
+                        onChange={(v) => setExtDraft((prev) => ({ ...prev, image_model: v }))}
+                      />
+                      <AppInput
+                        size="sm"
+                        label="Model Chat"
+                        value={extDraft.chat_model}
+                        onChange={(v) => setExtDraft((prev) => ({ ...prev, chat_model: v }))}
+                      />
                       <label className="flex flex-col gap-[var(--sp-label)]">
                         <span className="text-label font-medium text-muted-foreground">
-                          Chế độ OTP
+                          Luồng song song
                         </span>
                         <select
-                          aria-label="Chế độ OTP"
-                          value={otpDraft.mode}
+                          aria-label="Luồng song song API Muse"
+                          value={extDraft.max_concurrency}
                           onChange={(e) =>
-                            setOtpDraft((prev) => ({
+                            setExtDraft((prev) => ({
                               ...prev,
-                              mode: e.target.value === "custom_api" ? "custom_api" : "auto",
+                              max_concurrency: Number(e.target.value) || 2,
                             }))
                           }
                           className={SELECT_CLS}
                         >
-                          <option value="auto">Tự động tuan89.site</option>
-                          <option value="custom_api">API OTP bên thứ 3</option>
+                          {[1, 2, 3, 4].map((n) => (
+                            <option key={n} value={n}>
+                              {n} luồng
+                            </option>
+                          ))}
                         </select>
                       </label>
-
-                      {otpDraft.mode === "custom_api" && (
-                        <label className="flex flex-col gap-[var(--sp-label)]">
-                          <span className="text-label font-medium text-muted-foreground">
-                            Phương thức
-                          </span>
-                          <select
-                            aria-label="Phương thức API OTP"
-                            value={otpDraft.method}
-                            onChange={(e) =>
-                              setOtpDraft((prev) => ({
-                                ...prev,
-                                method: e.target.value === "POST" ? "POST" : "GET",
-                              }))
-                            }
-                            className={SELECT_CLS}
-                          >
-                            <option value="GET">GET</option>
-                            <option value="POST">POST</option>
-                          </select>
-                        </label>
-                      )}
                     </div>
 
-                    {otpDraft.mode === "custom_api" && (
-                      <>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <AppInput
-                            size="sm"
-                            label="URL mẫu"
-                            placeholder="https://api.example.com/otp?email={{email_encoded}}"
-                            value={otpDraft.url_template}
-                            onChange={(v) => setOtpDraft((prev) => ({ ...prev, url_template: v }))}
-                          />
-                          <AppInput
-                            size="sm"
-                            type="password"
-                            label="Khóa API OTP"
-                            placeholder={
-                              museStatus?.otp_config?.has_api_key
-                                ? "Đã lưu - nhập mới để thay"
-                                : "Tùy chọn"
-                            }
-                            value={otpDraft.api_key}
-                            onChange={(v) => setOtpDraft((prev) => ({ ...prev, api_key: v }))}
-                          />
-                          <AppInput
-                            size="sm"
-                            label="JMESPath mã"
-                            placeholder="data.otp_code"
-                            value={otpDraft.code_jmespath}
-                            onChange={(v) => setOtpDraft((prev) => ({ ...prev, code_jmespath: v }))}
-                          />
-                          <AppInput
-                            size="sm"
-                            label="Regex mã"
-                            placeholder="\b(\d{6})\b"
-                            value={otpDraft.code_regex}
-                            onChange={(v) => setOtpDraft((prev) => ({ ...prev, code_regex: v }))}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <div className="flex items-center gap-2">
+                        <AppToggle
+                          aria-label="Hỗ trợ ảnh cuối"
+                          checked={extDraft.supports_end_frame}
+                          onChange={(next) =>
+                            setExtDraft((prev) => ({ ...prev, supports_end_frame: next }))
+                          }
+                        />
+                        <span>Hỗ trợ ảnh cuối</span>
+                      </div>
+                      <AppButton
+                        size="sm"
+                        variant="ghost"
+                        iconLeft={
+                          extAdvOpen ? (
+                            <ChevronUp className="size-3.5" />
+                          ) : (
+                            <ChevronDown className="size-3.5" />
+                          )
+                        }
+                        onClick={() => setExtAdvOpen((v) => !v)}
+                      >
+                        {extAdvOpen ? "Ẩn nâng cao" : "Đường dẫn nâng cao"}
+                      </AppButton>
+                    </div>
+
+                    {extAdvOpen && (
+                      <div className="grid grid-cols-1 gap-3 border-t border-border pt-3 sm:grid-cols-2">
+                        <AppInput
+                          size="sm"
+                          label="Đường dẫn tạo video"
+                          value={extDraft.video_submit_path}
+                          onChange={(v) =>
+                            setExtDraft((prev) => ({ ...prev, video_submit_path: v }))
+                          }
+                        />
+                        <AppInput
+                          size="sm"
+                          label="Mẫu URL poll video"
+                          value={extDraft.video_poll_path_template}
+                          onChange={(v) =>
+                            setExtDraft((prev) => ({ ...prev, video_poll_path_template: v }))
+                          }
+                        />
+                        <AppInput
+                          size="sm"
+                          label="JMESPath URL video"
+                          value={extDraft.video_url_jmespath}
+                          onChange={(v) =>
+                            setExtDraft((prev) => ({ ...prev, video_url_jmespath: v }))
+                          }
+                        />
+                        <AppInput
+                          size="sm"
+                          label="Đường dẫn tạo ảnh"
+                          value={extDraft.image_submit_path}
+                          onChange={(v) =>
+                            setExtDraft((prev) => ({ ...prev, image_submit_path: v }))
+                          }
+                        />
+                        <AppInput
+                          size="sm"
+                          label="Mẫu URL poll ảnh"
+                          value={extDraft.image_poll_path_template}
+                          onChange={(v) =>
+                            setExtDraft((prev) => ({ ...prev, image_poll_path_template: v }))
+                          }
+                        />
+                        <AppInput
+                          size="sm"
+                          label="JMESPath URL ảnh"
+                          value={extDraft.image_url_jmespath}
+                          onChange={(v) =>
+                            setExtDraft((prev) => ({ ...prev, image_url_jmespath: v }))
+                          }
+                        />
+                        <AppInput
+                          size="sm"
+                          label="Đường dẫn Chat API"
+                          value={extDraft.chat_path}
+                          onChange={(v) => setExtDraft((prev) => ({ ...prev, chat_path: v }))}
+                        />
+                        <div className="sm:col-span-2">
+                          <AppTextarea
+                            label="Headers JSON"
+                            rows={2}
+                            value={extDraft.headers_json}
+                            onChange={(v) => setExtDraft((prev) => ({ ...prev, headers_json: v }))}
                           />
                         </div>
-                        <AppTextarea
-                          label="Headers JSON"
-                          rows={2}
-                          value={otpDraft.headers_json}
-                          onChange={(v) => setOtpDraft((prev) => ({ ...prev, headers_json: v }))}
-                        />
-                        {otpDraft.method === "POST" && (
-                          <AppTextarea
-                            label="Body mẫu"
-                            rows={2}
-                            value={otpDraft.body_template}
-                            onChange={(v) => setOtpDraft((prev) => ({ ...prev, body_template: v }))}
-                          />
-                        )}
-                      </>
+                      </div>
                     )}
 
-                    <div className="flex justify-end">
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <AppButton
+                        size="sm"
+                        variant="outline"
+                        loading={testingExtApi}
+                        iconLeft={<FlaskConical className="size-3.5" />}
+                        onClick={() => void handleTestExternalApi()}
+                      >
+                        Kiểm tra API
+                      </AppButton>
                       <AppButton
                         type="submit"
                         size="sm"
                         variant="primary"
-                        loading={savingOtp}
+                        loading={savingExtApi}
                         iconLeft={<Save className="size-3.5" />}
                       >
-                        Lưu API OTP
+                        Lưu API Muse
                       </AppButton>
                     </div>
                   </form>
-                ) : (
-                  <p className="m-0 text-xs text-muted-foreground">
-                    {otpDraft.mode === "custom_api"
-                      ? `Đang dùng API ngoài (${otpDraft.method} ${otpDraft.url_template || "chưa có URL"})`
-                      : "Đang dùng chế độ tự động đọc hộp thư tuan89.site và shoptoolgiare.com."}
-                  </p>
-                )}
-              </AppCard>
+                </AppCard>
+              ) : (
+                <>
+                  {manualActionAccounts.length > 0 && (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs text-warning-fg"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                        <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold">Cần xác minh tay</div>
+                          <p className="m-0 mt-0.5 text-warning-fg">
+                            {manualActionAccounts.map((a) => a.label || a.email || a.id).join(", ")}{" "}
+                            đang chờ xác minh trên cửa sổ Edge.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {manualActionAccounts.map((acc) => (
+                          <AppButton
+                            key={acc.id}
+                            size="sm"
+                            variant="outline"
+                            loading={busyAction?.id === acc.id && busyAction.kind === "focus"}
+                            disabled={busyAction !== null}
+                            iconLeft={<Eye className="size-3.5" />}
+                            onClick={() => void handleFocusMuse(acc.id)}
+                          >
+                            Hiện cửa sổ
+                          </AppButton>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <AppCard
+                    title="Tài khoản muse.ai"
+                    subtitle="Hồ sơ Edge tách riêng hoặc cookie thủ công"
+                    actions={
+                      <div className="inline-flex rounded-[7px] border border-border bg-muted/60 p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setAddModeOverride("profile")}
+                          className={[
+                            "ui-transition rounded-[5px] px-2 py-0.5 font-medium",
+                            addMode === "profile"
+                              ? "bg-card text-foreground shadow-xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          ].join(" ")}
+                        >
+                          Profile tự động
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAddModeOverride("cookie")}
+                          className={[
+                            "ui-transition rounded-[5px] px-2 py-0.5 font-medium",
+                            addMode === "cookie"
+                              ? "bg-card text-foreground shadow-xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          ].join(" ")}
+                        >
+                          Cookie thủ công
+                        </button>
+                      </div>
+                    }
+                  >
+                    <div className="flex flex-col gap-3">
+                      {(museStatus?.accounts ?? []).length > 0 && (
+                        <div className="divide-y divide-border overflow-hidden rounded-[8px] border border-border">
+                          {(museStatus?.accounts ?? []).map((acc) => {
+                            const isPool = acc.auth_mode === "companion_profile";
+                            const pMeta = profileStateBadge(acc.profile_state || "provisioning");
+                            const isEditing = editingAccountId === acc.id;
+                            return (
+                              <div
+                                key={acc.id}
+                                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  {isEditing ? (
+                                    <form
+                                      onSubmit={(e) => void handleSaveRenameMuse(e, acc.id)}
+                                      className="flex flex-wrap items-center gap-1.5"
+                                    >
+                                      <div className="w-44">
+                                        <AppInput
+                                          size="sm"
+                                          aria-label="Nhãn mới"
+                                          value={editLabelInput}
+                                          onChange={setEditLabelInput}
+                                          placeholder="Acc 1 - Isabella"
+                                        />
+                                      </div>
+                                      <AppButton
+                                        type="submit"
+                                        size="sm"
+                                        variant="primary"
+                                        loading={
+                                          busyAction?.id === acc.id && busyAction.kind === "rename"
+                                        }
+                                        iconLeft={<Check className="size-3.5" />}
+                                      >
+                                        Lưu
+                                      </AppButton>
+                                      <AppButton
+                                        size="sm"
+                                        variant="ghost"
+                                        iconLeft={<X className="size-3.5" />}
+                                        onClick={() => {
+                                          setEditingAccountId(null);
+                                          setEditLabelInput("");
+                                        }}
+                                      >
+                                        Hủy
+                                      </AppButton>
+                                    </form>
+                                  ) : (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
+                                      <span className="truncate font-medium text-foreground">
+                                        {acc.label || acc.email || acc.id}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        aria-label={`Đổi tên ${acc.label || acc.id}`}
+                                        onClick={() => {
+                                          setEditingAccountId(acc.id);
+                                          setEditLabelInput(acc.label || "");
+                                        }}
+                                        className="rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                                      >
+                                        <Pencil className="size-3" />
+                                      </button>
+                                      {isPool ? (
+                                        <AppBadge
+                                          size="sm"
+                                          variant={pMeta.variant}
+                                          label={pMeta.label}
+                                        />
+                                      ) : (
+                                        <AppBadge
+                                          size="sm"
+                                          variant={acc.is_active ? "success" : "neutral"}
+                                          label={acc.is_active ? "Đang dùng" : "Dự phòng"}
+                                        />
+                                      )}
+                                      {acc.quota_exhausted &&
+                                        (!isPool || acc.profile_state !== "quota_exhausted") && (
+                                          <AppBadge size="sm" variant="danger" label="Hết quota" />
+                                        )}
+                                      {!isPool &&
+                                        !acc.quota_exhausted &&
+                                        acc.status &&
+                                        acc.status !== "active" && (
+                                          <AppBadge
+                                            size="sm"
+                                            variant={
+                                              acc.status === "cooling" ? "warning" : "danger"
+                                            }
+                                            label={acc.status}
+                                          />
+                                        )}
+                                      {!isPool && !acc.has_required_cookies && (
+                                        <AppBadge
+                                          size="sm"
+                                          variant="warning"
+                                          label={`Thiếu ${acc.missing_cookies.join(", ")}`}
+                                        />
+                                      )}
+                                    </div>
+                                  )}
+                                  <span className="mt-0.5 block text-[11px] text-muted-foreground tabular-nums">
+                                    {isPool ? (
+                                      <>
+                                        {acc.email || acc.id}
+                                        {acc.otp_host ? ` · OTP ${acc.otp_host}` : ""}
+                                      </>
+                                    ) : (
+                                      <>
+                                        {acc.cookie_count} cookie
+                                        {acc.earliest_expiry
+                                          ? ` · Hạn ${formatDateTime(acc.earliest_expiry)}`
+                                          : ""}
+                                      </>
+                                    )}
+                                    {acc.quota?.used_pct != null
+                                      ? ` · Quota ${acc.quota.used_pct}%`
+                                      : acc.quota?.checked_at
+                                        ? " · Đã kiểm tra"
+                                        : ""}
+                                    {acc.quota?.plan ? ` (${acc.quota.plan})` : ""}
+                                    {acc.quota?.resets_at ? ` · Hồi ${acc.quota.resets_at}` : ""}
+                                  </span>
+                                  {acc.last_error && (
+                                    <span className="mt-0.5 block truncate text-[11px] text-destructive-fg">
+                                      {acc.last_error}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                  {isPool ? (
+                                    <>
+                                      <AppButton
+                                        size="sm"
+                                        variant={
+                                          acc.profile_state === "needs_manual_action"
+                                            ? "primary"
+                                            : "outline"
+                                        }
+                                        loading={
+                                          busyAction?.id === acc.id && busyAction.kind === "focus"
+                                        }
+                                        disabled={busyAction !== null}
+                                        iconLeft={<Eye className="size-3.5" />}
+                                        onClick={() => void handleFocusMuse(acc.id)}
+                                      >
+                                        Hiện cửa sổ
+                                      </AppButton>
+                                      <AppButton
+                                        size="sm"
+                                        variant="ghost"
+                                        loading={
+                                          busyAction?.id === acc.id && busyAction.kind === "login"
+                                        }
+                                        disabled={busyAction !== null}
+                                        iconLeft={<LogIn className="size-3.5" />}
+                                        onClick={() => void handleLoginMuse(acc.id)}
+                                      >
+                                        Đăng nhập OTP
+                                      </AppButton>
+                                    </>
+                                  ) : (
+                                    !acc.is_active && (
+                                      <AppButton
+                                        size="sm"
+                                        variant="outline"
+                                        loading={
+                                          busyAction?.id === acc.id && busyAction.kind === "select"
+                                        }
+                                        disabled={busyAction !== null}
+                                        onClick={() => void handleSelectMuse(acc.id)}
+                                      >
+                                        Chọn dùng
+                                      </AppButton>
+                                    )
+                                  )}
+                                  <AppButton
+                                    size="sm"
+                                    variant="ghost"
+                                    loading={
+                                      busyAction?.id === acc.id && busyAction.kind === "test"
+                                    }
+                                    disabled={busyAction !== null}
+                                    iconLeft={<FlaskConical className="size-3.5" />}
+                                    onClick={() => void handleTestMuse(acc.id)}
+                                  >
+                                    Kiểm tra
+                                  </AppButton>
+                                  {!isPool && (
+                                    <AppButton
+                                      size="sm"
+                                      variant="ghost"
+                                      loading={
+                                        busyAction?.id === acc.id && busyAction.kind === "renew"
+                                      }
+                                      disabled={busyAction !== null}
+                                      iconLeft={<RefreshCw className="size-3.5" />}
+                                      onClick={() => void handleRenewMuse(acc.id)}
+                                    >
+                                      Làm mới
+                                    </AppButton>
+                                  )}
+                                  <AppButton
+                                    size="sm"
+                                    variant="ghost"
+                                    aria-label={`Xóa ${acc.label || acc.id}`}
+                                    loading={
+                                      busyAction?.id === acc.id && busyAction.kind === "delete"
+                                    }
+                                    disabled={busyAction !== null}
+                                    iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
+                                    onClick={() => void handleDeleteMuse(acc.id)}
+                                  >
+                                    Xóa
+                                  </AppButton>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {addMode === "profile" ? (
+                        <form
+                          onSubmit={(e) => void handleAddBatchProfiles(e)}
+                          className="flex flex-col gap-2.5"
+                        >
+                          <AppInput
+                            size="sm"
+                            label="Tiền tố nhãn"
+                            placeholder="Acc"
+                            value={profilePrefixInput}
+                            onChange={setProfilePrefixInput}
+                          />
+                          <AppTextarea
+                            label="Danh sách tài khoản"
+                            rows={4}
+                            placeholder="user1@tuan89.site | https://tuan89.site/?email=user1%40tuan89.site"
+                            value={batchAccountsInput}
+                            onChange={setBatchAccountsInput}
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] text-muted-foreground">
+                              Mỗi dòng một tài khoản email | link OTP
+                            </span>
+                            <AppButton
+                              type="submit"
+                              size="sm"
+                              variant="primary"
+                              loading={addingAccount}
+                              iconLeft={<Plus className="size-3.5" />}
+                            >
+                              Thêm vào Pool
+                            </AppButton>
+                          </div>
+                        </form>
+                      ) : (
+                        <form
+                          onSubmit={(e) => void handleAddMuseAccount(e)}
+                          className="flex flex-col gap-2.5"
+                        >
+                          <AppInput
+                            size="sm"
+                            label="Nhãn tài khoản"
+                            placeholder="muse-main"
+                            value={labelInput}
+                            onChange={setLabelInput}
+                          />
+                          <AppTextarea
+                            label="Cookie phiên"
+                            rows={3}
+                            placeholder="hatch_sess=...; hatch_native_auth_device=..."
+                            value={cookiesInput}
+                            onChange={setCookiesInput}
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                              <AppToggle
+                                aria-label="Dùng ngay sau khi thêm"
+                                checked={museActivateInput}
+                                disabled={addingAccount}
+                                onChange={(next) => setActivateOverride(next)}
+                              />
+                              <span>Dùng ngay sau khi thêm</span>
+                            </div>
+                            <AppButton
+                              type="submit"
+                              size="sm"
+                              variant="primary"
+                              loading={addingAccount}
+                              iconLeft={<Plus className="size-3.5" />}
+                            >
+                              Thêm tài khoản
+                            </AppButton>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  </AppCard>
+                </>
+              )}
             </>
           )}
         </div>

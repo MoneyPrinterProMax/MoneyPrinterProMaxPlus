@@ -319,6 +319,7 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                         "/api/studio/modules/muse2api/accounts",
                         "/api/studio/modules/muse2api/accounts/batch",
                         "/api/studio/modules/muse2api/bridge-pairing",
+                        "/api/studio/modules/muse2api/external-api/test",
                         "/api/studio/modules/wavespeed/accounts",
                     }
                     or (

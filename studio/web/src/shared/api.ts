@@ -2684,16 +2684,23 @@ export const sendTestWebPush = (endpoint = "") =>
 
 // --- Extension Modules (muse2api) ---
 
-export type Muse2ApiExecutionTarget = "local" | "worker";
+export type Muse2ApiExecutionTarget = "local" | "worker" | "external_api";
 
-export interface Muse2ApiOtpConfig {
-  mode: "auto" | "custom_api";
-  method: "GET" | "POST";
-  url_template: string;
+export interface Muse2ApiExternalApiConfig {
+  base_url: string;
+  video_model: string;
+  image_model: string;
+  chat_model: string;
+  video_submit_path: string;
+  video_poll_path_template: string;
+  video_url_jmespath: string;
+  image_submit_path: string;
+  image_poll_path_template: string;
+  image_url_jmespath: string;
+  chat_path: string;
   headers_json: string;
-  body_template: string;
-  code_jmespath: string;
-  code_regex: string;
+  max_concurrency: number;
+  supports_end_frame: boolean;
   has_api_key?: boolean;
 }
 
@@ -2801,7 +2808,7 @@ export interface Muse2ApiStatusResponse {
   manual_action_count?: number;
   quota_exhausted: boolean;
   quota_message: string;
-  otp_config?: Muse2ApiOtpConfig;
+  external_api?: Muse2ApiExternalApiConfig;
   accounts: Muse2ApiAccountSummary[];
   logs: string[];
 }
@@ -2812,14 +2819,7 @@ export const fetchMuse2ApiStatus = () =>
 export const patchMuse2ApiConfig = (payload: {
   enabled?: boolean;
   execution_target?: Muse2ApiExecutionTarget;
-  otp_config?: {
-    mode?: "auto" | "custom_api";
-    method?: "GET" | "POST";
-    url_template?: string;
-    headers_json?: string;
-    body_template?: string;
-    code_jmespath?: string;
-    code_regex?: string;
+  external_api?: Partial<Muse2ApiExternalApiConfig> & {
     api_key?: string;
     clear_api_key?: boolean;
   };
@@ -2827,6 +2827,16 @@ export const patchMuse2ApiConfig = (payload: {
   apiRequest<Muse2ApiStatusResponse>("/api/studio/modules/muse2api/config", {
     method: "PATCH",
     body: JSON.stringify(payload),
+  });
+
+export const testMuse2ApiExternalApi = () =>
+  apiRequest<{
+    ok: boolean;
+    latency_ms: number;
+    message: string;
+    status: Muse2ApiStatusResponse;
+  }>("/api/studio/modules/muse2api/external-api/test", {
+    method: "POST",
   });
 
 export const checkMuse2ApiUpdate = () =>

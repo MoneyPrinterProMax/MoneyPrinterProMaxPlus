@@ -17,7 +17,7 @@ router = APIRouter()
 class Muse2ApiConfigPatchRequest(BaseModel):
     enabled: bool | None = None
     execution_target: str | None = Field(default=None, max_length=16)
-    otp_config: dict[str, Any] | None = None
+    external_api: dict[str, Any] | None = None
 
 
 class Muse2ApiUpdateRequest(BaseModel):
@@ -78,16 +78,25 @@ def get_muse2api_status() -> dict[str, Any]:
 
 @router.patch("/modules/muse2api/config")
 def patch_muse2api_config(body: Muse2ApiConfigPatchRequest, request: Request) -> dict[str, Any]:
-    """Enable/disable, switch execution target ('local' | 'worker'), or update encrypted OTP API config."""
-    if body.otp_config is not None:
+    """Enable/disable, switch execution target ('local' | 'worker' | 'external_api'), or update 3rd-party Muse API config."""
+    if body.external_api is not None:
         auth_router.require_human_approval_session(request)
     status = muse2api_manager.patch_config(
         enabled=body.enabled,
         execution_target=body.execution_target,
-        otp_config=body.otp_config,
+        external_api=body.external_api,
     )
     clear_catalog_cache()
     return status
+
+
+@router.post("/modules/muse2api/external-api/test")
+def test_muse2api_external_api(request: Request) -> dict[str, Any]:
+    """Verify configured 3rd-party Muse API reachability and credentials (human session only)."""
+    auth_router.require_human_approval_session(request)
+    res = muse2api_manager.test_external_api()
+    clear_catalog_cache()
+    return res
 
 
 @router.get("/modules/muse2api/extension.zip")
