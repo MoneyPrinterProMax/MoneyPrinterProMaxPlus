@@ -28,6 +28,7 @@ import {
   domClickRetryGeneration,
   domClickSend,
   domClickStop,
+  domCloseFullresViewer,
   domCloseQuotaDialog,
   domComposerAttachmentState,
   domDenyApprovals,
@@ -36,11 +37,13 @@ import {
   domHydratePendingVideo,
   domIsInputEmpty,
   domLastBubbleMedia,
+  domOpenFullresPreview,
   domPageState,
   domReadQuotaDialog,
   domRenewSessionInPage,
   domResetCapturedMedia,
   domSubmitEnter,
+  domViewerFullresImg,
 } from "./muse_dom.js";
 
 const STORAGE_KEYS = {
@@ -52,17 +55,17 @@ const STORAGE_KEYS = {
 };
 
 const MUSE_HOME_URL = "https://muse.ai/thread/new";
-const DEFAULT_PINNED_COMMIT = "c975324ad7e62af2fc8f0490cedd23937a4613d2";
+const DEFAULT_PINNED_COMMIT = "92a2bc05d2a0f3e241bb425486c4a4d4b3cafe91";
 const MEDIA_GRACE_MS = { image: 8_000, video: 90_000 };
 const STALL_GIVE_UP_MS = 45_000;
 const QUOTA_CACHE_MS = 30 * 60 * 1000;
 const STABLE_POLLS_DONE = 4;
-const STABLE_POLLS_FORCE = 40;
+const STABLE_POLLS_FORCE = 200;
 
 let offscreenCreating = null;
 let workerState = {
   enabled: true,
-  pinned_commit: "c975324ad7e62af2fc8f0490cedd23937a4613d2",
+  pinned_commit: "92a2bc05d2a0f3e241bb425486c4a4d4b3cafe91",
   accounts: [],
 };
 let tunnelStatus = {
@@ -131,7 +134,11 @@ async function ensureConfig() {
     STORAGE_KEYS.TUNNEL,
   ]);
   if (stored[STORAGE_KEYS.WORKER]) {
-    workerState = { ...workerState, ...stored[STORAGE_KEYS.WORKER] };
+    workerState = {
+      ...workerState,
+      ...stored[STORAGE_KEYS.WORKER],
+      pinned_commit: DEFAULT_PINNED_COMMIT,
+    };
   }
   if (Array.isArray(stored[STORAGE_KEYS.LOGS])) {
     recentLogs = stored[STORAGE_KEYS.LOGS];
@@ -176,8 +183,8 @@ function buildWorkerInfo(hasBrowserLogin = null) {
   return {
     source_installed: true,
     has_previous_version: false,
-    installed_commit: String(workerState.pinned_commit || ""),
-    installed_version: "1.0.12-ext",
+    installed_commit: DEFAULT_PINNED_COMMIT,
+    installed_version: "1.0.13-ext",
     previous_commit: "",
     chromium_available: true,
     running: isReady,
@@ -505,9 +512,9 @@ async function openFreshThread(tabId) {
 async function resolveImageRef(ref) {
   const s = String(ref || "").trim();
   if (!s) return null;
-  const dataMatch = /^data:([^;,]+);base64,(.+)$/i.exec(s);
+  const dataMatch = /^data:([^;,]+)(?:;name=([^;,]+))?;base64,(.+)$/i.exec(s);
   if (dataMatch) {
-    return { mime: dataMatch[1], b64: dataMatch[2] };
+    return { mime: dataMatch[1], filename: dataMatch[2] || "", b64: dataMatch[3] };
   }
   const resp = await fetch(s);
   if (!resp.ok) {
@@ -515,7 +522,7 @@ async function resolveImageRef(ref) {
   }
   const mime = resp.headers.get("content-type") || "image/png";
   const bytes = new Uint8Array(await resp.arrayBuffer());
-  return { mime, b64: uint8ArrayToBase64(bytes) };
+  return { mime, filename: "", b64: uint8ArrayToBase64(bytes) };
 }
 
 async function attachImages(tabId, imageRefs) {
@@ -523,11 +530,17 @@ async function attachImages(tabId, imageRefs) {
   for (let i = 0; i < imageRefs.length; i += 1) {
     const resolved = await resolveImageRef(imageRefs[i]);
     if (!resolved) continue;
-    const ext = resolved.mime.split("/").pop().replace("jpeg", "jpg") || "png";
+    const lowMime = String(resolved.mime || "").toLowerCase();
+    const ext = lowMime.includes("text/plain")
+      ? "txt"
+      : resolved.mime.split("/").pop().replace("jpeg", "jpg") || "png";
+    const safeName = resolved.filename
+      ? resolved.filename.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64)
+      : `input_${i}.${ext}`;
     loaded.push({
       b64: resolved.b64,
       mime: resolved.mime,
-      filename: `input_${i}.${ext}`,
+      filename: safeName || `input_${i}.${ext}`,
     });
   }
   if (!loaded.length) return;
@@ -614,7 +627,8 @@ function enqueueMuseOperation(taskId, fn) {
 
 async function runChatCompletion(body) {
   const flat = flattenChatMessages(body?.messages || []);
-  if (!flat.text && !flat.images.length) {
+  const attachRefs = [...flat.images, ...(flat.attachments || []).map((a) => a.dataUrl)];
+  if (!flat.text && !attachRefs.length) {
     const err = new Error("messages contain no text or images");
     err.statusCode = 400;
     throw err;
@@ -624,7 +638,7 @@ async function runChatCompletion(body) {
     ctx.tabId = tabId;
     await openFreshThread(tabId);
     const base = await readCheckedChatState(tabId);
-    await attachImages(tabId, flat.images);
+    await attachImages(tabId, attachRefs);
     await sendPrompt(tabId, flat.text || "Describe this image.");
 
     const startedAt = Date.now();
@@ -997,6 +1011,23 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
   }
 }
 
+async function upgradeImageToFullres(tabId, previewAtt) {
+  const openedRes = await execMain(tabId, domOpenFullresPreview).catch(() => "missing");
+  if (openedRes !== "clicked") {
+    return { opened: false, fullAtt: null };
+  }
+  const previewArea = (Number(previewAtt?.w) || 0) * (Number(previewAtt?.h) || 0);
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    await sleep(400);
+    const found = await execMain(tabId, domViewerFullresImg).catch(() => null);
+    if (found?.src && (Number(found.w) || 0) * (Number(found.h) || 0) > previewArea) {
+      return { opened: true, fullAtt: found };
+    }
+  }
+  return { opened: true, fullAtt: null };
+}
+
 function launchMediaTask(kind, body) {
   const nowSec = Math.floor(Date.now() / 1000);
   for (const [oldId, oldTask] of tasksMap.entries()) {
@@ -1064,8 +1095,26 @@ function launchMediaTask(kind, body) {
         return;
       }
       let downloaded;
+      let openedFullres = false;
       try {
-        downloaded = await execMain(tabId, domFetchAsBase64, [att.src, kind], 105_000);
+        if (kind === "image") {
+          const up = await upgradeImageToFullres(tabId, att);
+          openedFullres = up.opened;
+          if (up.fullAtt?.src) {
+            const fullDl = await execMain(
+              tabId,
+              domFetchAsBase64,
+              [up.fullAtt.src, kind],
+              105_000,
+            ).catch(() => null);
+            if (fullDl?.ok && fullDl.b64) {
+              downloaded = fullDl;
+            }
+          }
+        }
+        if (!downloaded) {
+          downloaded = await execMain(tabId, domFetchAsBase64, [att.src, kind], 105_000);
+        }
         if ((!downloaded?.ok || !downloaded.b64) && kind === "video") {
           await execMain(tabId, domHydratePendingVideo, [0, true]).catch(() => {});
           await sleep(5_000);
@@ -1076,6 +1125,9 @@ function launchMediaTask(kind, body) {
           }
         }
       } finally {
+        if (openedFullres) {
+          await execMain(tabId, domCloseFullresViewer).catch(() => {});
+        }
         if (kind === "video") {
           await execMain(tabId, domCloseQuotaDialog).catch(() => {});
         }
@@ -1251,7 +1303,7 @@ async function handleRpcRequest(req) {
       const accounts = Array.isArray(body?.accounts) ? body.accounts : [];
       workerState = {
         enabled: body?.enabled ?? true,
-        pinned_commit: body?.pinned_commit || workerState.pinned_commit,
+        pinned_commit: DEFAULT_PINNED_COMMIT,
         accounts,
       };
       await chrome.storage.local.set({ [STORAGE_KEYS.WORKER]: workerState });

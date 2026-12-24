@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 MODULE_ID = "muse2api"
 UPSTREAM_REPO = "www222fff/muse2api"
-DEFAULT_PINNED_COMMIT = "c975324ad7e62af2fc8f0490cedd23937a4613d2"
+DEFAULT_PINNED_COMMIT = "92a2bc05d2a0f3e241bb425486c4a4d4b3cafe91"
 CHECK_INTERVAL_SECONDS = 24 * 3600
 
 MUSE2API_HOST = "127.0.0.1"
@@ -1961,15 +1961,59 @@ def install_or_update_source(target_sha: str = "") -> dict[str, Any]:
                         f"Extension trình duyệt đang ghim ở commit {DEFAULT_PINNED_COMMIT[:7]}; cần đồng bộ mã Extension trong repo để lên {sha[:7]}",
                         "EXTENSION_UPDATE_REQUIRES_REBUILD",
                     )
+                worker_info: dict[str, Any] = {}
+                if snap["connected"]:
+                    try:
+                        resp_hz = muse2api_tunnel.hub.request_over_tunnel(
+                            "GET", "/healthz", timeout=10.0
+                        )
+                    except httpx.HTTPError as exc:
+                        raise StudioHttpError(
+                            502,
+                            f"Kiểm tra /healthz trên Worker thất bại: {exc}",
+                            "MODULE_UPDATE_ROLLED_BACK",
+                        ) from exc
+                    if resp_hz.status_code >= 400:
+                        raise StudioHttpError(
+                            502,
+                            "Kiểm tra /healthz trên Worker thất bại",
+                            "MODULE_UPDATE_ROLLED_BACK",
+                        )
+                    try:
+                        resp_up = muse2api_tunnel.hub.request_over_tunnel(
+                            "POST",
+                            "/__worker__/update",
+                            json_body={"target_sha": sha},
+                            timeout=15.0,
+                        )
+                    except httpx.HTTPError as exc:
+                        raise StudioHttpError(
+                            502,
+                            f"Cập nhật Worker thất bại: {exc}",
+                            "MODULE_UPDATE_ROLLED_BACK",
+                        ) from exc
+                    if resp_up.status_code == 200 and resp_up.content:
+                        raw_info = (resp_up.json() or {}).get("info")
+                        if isinstance(raw_info, dict):
+                            worker_info = raw_info
+                    elif resp_up.status_code >= 400 and resp_up.status_code != 404:
+                        code, detail = _parse_upstream_error(resp_up)
+                        raise StudioHttpError(
+                            resp_up.status_code,
+                            detail or "Worker chưa cập nhật lên phiên bản mới",
+                            code or "MODULE_UPDATE_FAILED",
+                        )
                 latest = str(_load_state().get("latest_commit") or sha)
+                resolved_ver = str(
+                    worker_info.get("installed_version")
+                    or (snap.get("remote_info") or {}).get("installed_version")
+                    or state.get("installed_version")
+                    or "1.0.0-ext"
+                )
                 _save_state_updates(
                     {
                         "installed_commit": sha,
-                        "installed_version": str(
-                            (snap.get("remote_info") or {}).get("installed_version")
-                            or state.get("installed_version")
-                            or "1.0.0-ext"
-                        ),
+                        "installed_version": resolved_ver,
                         "update_available": _compute_update_available(sha, latest),
                         "last_check_error": "",
                     }
@@ -1977,6 +2021,8 @@ def install_or_update_source(target_sha: str = "") -> dict[str, Any]:
                 if snap["connected"]:
                     with muse2api_tunnel.hub._lock:
                         if muse2api_tunnel.hub._session is not None:
+                            if worker_info:
+                                muse2api_tunnel.hub._session.remote_info.update(worker_info)
                             muse2api_tunnel.hub._session.remote_info["installed_commit"] = sha
                 return get_module_status()
             try:

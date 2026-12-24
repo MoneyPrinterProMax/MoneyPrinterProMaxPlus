@@ -48,8 +48,8 @@ use super::{
     otp::extract_otp_host,
 };
 
-const INSTALLED_VERSION: &str = "1.1.3-tauri-ext";
-const DEFAULT_PINNED_COMMIT: &str = "c975324ad7e62af2fc8f0490cedd23937a4613d2";
+const INSTALLED_VERSION: &str = "1.1.4-tauri-ext";
+const DEFAULT_PINNED_COMMIT: &str = "92a2bc05d2a0f3e241bb425486c4a4d4b3cafe91";
 
 type TunnelSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
 type TunnelStream = SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>;
@@ -688,6 +688,8 @@ impl MusePoolManager {
                     }
                     backoff = 1.5;
 
+                    let ping_wake = Arc::new(Notify::new());
+                    let ping_wake_task = Arc::clone(&ping_wake);
                     let ping_mgr = self.clone();
                     let ping_sink = Arc::clone(&sink_arc);
                     let ping_gen = gen_start;
@@ -703,6 +705,8 @@ impl MusePoolManager {
                             };
                             let mut w = ping_sink.lock().await;
                             if w.send(Message::from(frame)).await.is_err() {
+                                let _ = w.close().await;
+                                ping_wake_task.notify_one();
                                 break;
                             }
                         }
@@ -718,7 +722,16 @@ impl MusePoolManager {
                                     break;
                                 }
                             }
-                            maybe_msg = stream.next() => {
+                            _ = ping_wake.notified() => {
+                                break;
+                            }
+                            recv_res = tokio::time::timeout(Duration::from_secs(48), stream.next()) => {
+                                let Ok(maybe_msg) = recv_res else {
+                                    let mut st = self.state.lock().await;
+                                    st.ws_last_error = "Mất phản hồi từ máy chủ Studio, đang kết nối lại".to_string();
+                                    st.push_log("Timeout chờ khung WebSocket, đang nối lại tunnel...");
+                                    break;
+                                };
                                 let Some(item) = maybe_msg else { break };
                                 let Ok(msg) = item else { break };
                                 let text = match msg {
@@ -1078,11 +1091,7 @@ impl MusePoolManager {
         let info = {
             let mut st = self.state.lock().await;
             st.enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-            if let Some(pin) = body.get("pinned_commit").and_then(|v| v.as_str()) {
-                if !pin.is_empty() {
-                    st.pinned_commit = pin.to_string();
-                }
-            }
+            st.pinned_commit = DEFAULT_PINNED_COMMIT.to_string();
 
             let empty_arr = Vec::new();
             let incoming = body
@@ -1837,6 +1846,52 @@ impl MusePoolManager {
             return json_resp(200, json!({"ok": true, "info": info}));
         }
 
+        if path == "/__worker__/update" && method == "POST" {
+            let requested = body
+                .get("target_sha")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let target = if requested.is_empty() {
+                DEFAULT_PINNED_COMMIT.to_string()
+            } else {
+                requested
+            };
+            if target != DEFAULT_PINNED_COMMIT {
+                let short_pin = &DEFAULT_PINNED_COMMIT[..7];
+                let short_target: String = target.chars().take(7).collect();
+                return json_resp(
+                    400,
+                    json!({
+                        "error": {
+                            "code": "EXTENSION_UPDATE_REQUIRES_REBUILD",
+                            "message": format!("Tauri Worker đang ghim ở commit {short_pin}; cần build lại bản desktop mới để lên {short_target}")
+                        }
+                    }),
+                );
+            }
+            let info = {
+                let mut st = self.state.lock().await;
+                st.pinned_commit = DEFAULT_PINNED_COMMIT.to_string();
+                st.push_log(&format!("Xác nhận phiên bản Muse Worker {}", &DEFAULT_PINNED_COMMIT[..7]));
+                st.build_worker_info()
+            };
+            return json_resp(200, json!({"ok": true, "info": info}));
+        }
+
+        if path == "/__worker__/rollback" && method == "POST" {
+            return json_resp(
+                400,
+                json!({
+                    "error": {
+                        "code": "NO_PREVIOUS_VERSION",
+                        "message": "Tauri Worker dùng mã tích hợp sẵn, không hỗ trợ rollback trực tuyến"
+                    }
+                }),
+            );
+        }
+
         if path.starts_with("/__worker__/profiles/") && method == "POST" {
             let rest = &path["/__worker__/profiles/".len()..];
             let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
@@ -2187,5 +2242,57 @@ mod tests {
         let sync_b = st.profiles["acc_b"].to_sync_payload();
         assert_eq!(sync_b["enabled"], true);
         assert_eq!(sync_b["auth_mode"], "cookie");
+    }
+
+    #[test]
+    fn worker_update_rpc_accepts_pinned_commit_and_rejects_unbundled_sha() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let active_tasks_flag = Arc::new(AtomicBool::new(false));
+        let state = PoolState {
+            enabled: true,
+            pinned_commit: DEFAULT_PINNED_COMMIT.to_string(),
+            profiles: HashMap::new(),
+            tasks: HashMap::new(),
+            active_tasks_flag: Arc::clone(&active_tasks_flag),
+            sticky_id: String::new(),
+            logs: VecDeque::with_capacity(16),
+            runtime_error: String::new(),
+            config: PersistedWorkerConfig::default(),
+            ws_connected: false,
+            ws_session_id: String::new(),
+            ws_last_error: String::new(),
+            ws_sink: None,
+        };
+        let mgr = MusePoolManager {
+            rt: Arc::new(rt),
+            state: Arc::new(Mutex::new(state)),
+            cond: Arc::new(Notify::new()),
+            tunnel_wake: Arc::new(Notify::new()),
+            generation: Arc::new(AtomicU64::new(0)),
+            active_tasks_flag,
+        };
+
+        let (st_ok, _, raw_ok) = mgr.rt.clone().block_on(mgr.handle_rpc(
+            "POST",
+            "/__worker__/update",
+            &json!({"target_sha": DEFAULT_PINNED_COMMIT}),
+        ));
+        assert_eq!(st_ok, 200);
+        let parsed_ok: Value = serde_json::from_slice(&raw_ok).unwrap();
+        assert_eq!(parsed_ok["ok"], true);
+        assert_eq!(parsed_ok["info"]["installed_commit"], DEFAULT_PINNED_COMMIT);
+        assert_eq!(parsed_ok["info"]["installed_version"], INSTALLED_VERSION);
+
+        let (st_bad, _, raw_bad) = mgr.rt.clone().block_on(mgr.handle_rpc(
+            "POST",
+            "/__worker__/update",
+            &json!({"target_sha": "ffffffffffffffffffffffffffffffffffffffff"}),
+        ));
+        assert_eq!(st_bad, 400);
+        let parsed_bad: Value = serde_json::from_slice(&raw_bad).unwrap();
+        assert_eq!(parsed_bad["error"]["code"], "EXTENSION_UPDATE_REQUIRES_REBUILD");
     }
 }

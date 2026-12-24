@@ -66,10 +66,14 @@ export function domIsFreshThread() {
     Boolean(inputEl) &&
     (!hydration || hydrationState === "hydrated") &&
     !connecting;
+  const agentBubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')].filter(
+    (e) =>
+      !e.closest('.ms-auto, [data-testid*="user-message" i], [class*="hatch-user-bubble" i], form'),
+  );
   return (
     ready &&
     location.pathname === "/thread/new" &&
-    document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]').length === 0
+    agentBubbles.length === 0
   );
 }
 
@@ -402,7 +406,10 @@ export function domChatState() {
     return "";
   };
 
-  const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')];
+  const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')].filter(
+    (e) =>
+      !e.closest('.ms-auto, [data-testid*="user-message" i], [class*="hatch-user-bubble" i], form'),
+  );
   const lastEl = bubbles.length ? bubbles[bubbles.length - 1] : null;
   const mdEl = lastEl ? lastEl.querySelector("[data-hatch-markdown-streaming]") : null;
   const isBubbleStreaming = mdEl
@@ -1115,7 +1122,10 @@ export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
     }
   }
 
-  const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')];
+  const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')].filter(
+    (e) =>
+      !e.closest('.ms-auto, [data-testid*="user-message" i], [class*="hatch-user-bubble" i], form'),
+  );
   const b = bubbles.length ? bubbles[bubbles.length - 1] : null;
   if (b) {
     const scopes = [b];
@@ -1400,7 +1410,10 @@ export async function domRenewSessionInPage() {
 }
 
 export function domClickRetryGeneration() {
-  const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')];
+  const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')].filter(
+    (e) =>
+      !e.closest('.ms-auto, [data-testid*="user-message" i], [class*="hatch-user-bubble" i], form'),
+  );
   const lastEl = bubbles.length ? bubbles[bubbles.length - 1] : null;
   if (!lastEl) return { clicked: false };
   const btn = [...lastEl.querySelectorAll("[data-copy-exclude] button, button")].find(
@@ -1414,4 +1427,64 @@ export function domClickRetryGeneration() {
   const label = (btn.innerText || "").trim();
   btn.click();
   return { clicked: true, label };
+}
+
+export function domOpenFullresPreview() {
+  const btns = [...document.querySelectorAll('button[aria-label^="Open generated image" i]')].filter(
+    (b) => b.offsetParent !== null && !b.disabled,
+  );
+  const btn = btns.length ? btns[btns.length - 1] : null;
+  if (!btn) return "missing";
+  btn.click();
+  return "clicked";
+}
+
+export function domViewerFullresImg() {
+  const dlg = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].find(
+    (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== "hidden",
+  );
+  if (!dlg) return null;
+  let best = null;
+  let bestArea = 0;
+  for (const im of dlg.querySelectorAll("img")) {
+    const src = String(im.currentSrc || im.src || "").trim();
+    const w = im.naturalWidth || 0;
+    const h = im.naturalHeight || 0;
+    if (!src || Math.max(w, h) < 1000 || Math.min(w, h) < 200) continue;
+    const area = w * h;
+    if (area > bestArea) {
+      bestArea = area;
+      best = { src, w, h };
+    }
+  }
+  return best;
+}
+
+export function domCloseFullresViewer() {
+  const dlg = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].find(
+    (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== "hidden",
+  );
+  if (dlg) {
+    const btns = [...dlg.querySelectorAll("button, [role=button]")].filter(
+      (b) => b.offsetParent !== null && !b.disabled,
+    );
+    const closeBtn =
+      btns.find((b) => /^(close|关闭|關閉|đóng)$/i.test((b.getAttribute("aria-label") || "").trim())) ||
+      btns.find((b) => /\bclose\b/i.test(b.getAttribute("aria-label") || ""));
+    if (closeBtn) {
+      closeBtn.click();
+      return true;
+    }
+  }
+  const escOpts = {
+    key: "Escape",
+    code: "Escape",
+    keyCode: 27,
+    which: 27,
+    bubbles: true,
+    cancelable: true,
+  };
+  document.dispatchEvent(new KeyboardEvent("keydown", escOpts));
+  document.dispatchEvent(new KeyboardEvent("keyup", escOpts));
+  return true;
 }

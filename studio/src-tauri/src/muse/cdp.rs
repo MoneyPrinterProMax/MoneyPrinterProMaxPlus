@@ -639,6 +639,17 @@ pub async fn resolve_browser_pid(cdp_port: u16) -> Option<u32> {
     found
 }
 
+fn chromium_extra_flags_from_env() -> Vec<&'static str> {
+    let no_sandbox = std::env::var("MUSE2API_CHROMIUM_NO_SANDBOX")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if no_sandbox {
+        vec!["--no-sandbox"]
+    } else {
+        Vec::new()
+    }
+}
+
 pub async fn spawn_profile_browser(
     account_id: &str,
     minimized: bool,
@@ -676,6 +687,9 @@ pub async fn spawn_profile_browser(
             "--disable-features=CalculateNativeWinOcclusion,msImplicitSignin,msEdgeAccountConsistency".to_string(),
             "--window-size=1100,820".to_string(),
         ]);
+        for flag in chromium_extra_flags_from_env() {
+            cmd.arg(flag);
+        }
         if minimized {
             cmd.arg("--start-minimized");
         }
@@ -1733,13 +1747,22 @@ fn parse_reference_data_urls(refs: &[String]) -> Result<Vec<ParsedRefImage>, Mus
         let Some((meta, b64)) = rest.split_once(";base64,") else {
             continue;
         };
-        let mime_part = meta
-            .split(';')
+        let mut meta_parts = meta.split(';');
+        let mime_part = meta_parts
             .next()
             .unwrap_or("image/png")
             .trim()
             .to_ascii_lowercase();
-        let ext = if mime_part.contains("jpeg") || mime_part.contains("jpg") {
+        let custom_name = meta_parts.find_map(|part| {
+            let trimmed = part.trim();
+            trimmed
+                .strip_prefix("name=")
+                .or_else(|| trimmed.strip_prefix("NAME="))
+                .map(|v| v.trim())
+        });
+        let ext = if mime_part.contains("text/plain") {
+            "txt"
+        } else if mime_part.contains("jpeg") || mime_part.contains("jpg") {
             "jpg"
         } else if mime_part.contains("webp") {
             "webp"
@@ -1749,16 +1772,29 @@ fn parse_reference_data_urls(refs: &[String]) -> Result<Vec<ParsedRefImage>, Mus
         let clean_b64: String = b64.trim().chars().filter(|c| !c.is_whitespace()).collect();
         let bytes = BASE64
             .decode(&clean_b64)
-            .map_err(|e| MuseDriverError::new(format!("Ảnh tham chiếu base64 lỗi: {e}"), "bad_ref_image", 400))?;
+            .map_err(|e| MuseDriverError::new(format!("Tệp tham chiếu base64 lỗi: {e}"), "bad_ref_image", 400))?;
         let mime = if mime_part.is_empty() {
             format!("image/{ext}")
         } else {
             mime_part
         };
         let idx = out.len();
+        let sanitized_name = custom_name
+            .map(|n| {
+                n.chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                    .take(64)
+                    .collect::<String>()
+            })
+            .filter(|n| !n.is_empty() && !n.starts_with('.'));
+        let filename = match sanitized_name {
+            Some(n) if n.to_ascii_lowercase().ends_with(&format!(".{ext}")) => n,
+            Some(n) => format!("{n}.{ext}"),
+            None => format!("ref_{idx}.{ext}"),
+        };
         out.push(ParsedRefImage {
             mime,
-            filename: format!("ref_{idx}.{ext}"),
+            filename,
             b64: clean_b64,
             bytes,
         });
@@ -2561,15 +2597,66 @@ where
         }
     }
 
+async fn upgrade_image_to_fullres(cdp: &CdpSession, preview_att: &Value) -> (bool, Option<Value>) {
+    let opened = cdp
+        .call_muse("domOpenFullresPreview", json!([]), 8.0)
+        .await
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s == "clicked"))
+        .unwrap_or(false);
+    if !opened {
+        return (false, None);
+    }
+    let pw = preview_att.get("w").and_then(|v| v.as_u64()).unwrap_or(0);
+    let ph = preview_att.get("h").and_then(|v| v.as_u64()).unwrap_or(0);
+    let preview_area = pw.saturating_mul(ph);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        if let Ok(found) = cdp.call_muse("domViewerFullresImg", json!([]), 8.0).await {
+            let src = found.get("src").and_then(|v| v.as_str()).unwrap_or("");
+            let fw = found.get("w").and_then(|v| v.as_u64()).unwrap_or(0);
+            let fh = found.get("h").and_then(|v| v.as_u64()).unwrap_or(0);
+            if !src.is_empty() && fw.saturating_mul(fh) > preview_area {
+                return (true, Some(found));
+            }
+        }
+    }
+    (true, None)
+}
+
     let chosen_src = chosen_att
         .get("src")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let mut dl = cdp
-        .call_muse("domFetchAsBase64", json!([chosen_src, kind]), 110.0)
-        .await
-        .unwrap_or_else(|_| json!({}));
+    let mut final_att = chosen_att.clone();
+    let mut dl = json!({});
+    let mut viewer_opened = false;
+    if kind == "image" {
+        let (opened, full_att) = upgrade_image_to_fullres(cdp, &chosen_att).await;
+        viewer_opened = opened;
+        if let Some(fa) = full_att {
+            if let Some(full_src) = fa.get("src").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                let full_dl = cdp
+                    .call_muse("domFetchAsBase64", json!([full_src, kind]), 110.0)
+                    .await
+                    .unwrap_or_else(|_| json!({}));
+                if full_dl.get("ok").and_then(|v| v.as_bool()) == Some(true)
+                    && !full_dl.get("b64").and_then(|v| v.as_str()).unwrap_or("").is_empty()
+                {
+                    dl = full_dl;
+                    final_att = fa;
+                }
+            }
+        }
+    }
+    if dl.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        dl = cdp
+            .call_muse("domFetchAsBase64", json!([chosen_src, kind]), 110.0)
+            .await
+            .unwrap_or_else(|_| json!({}));
+    }
     if (dl.get("ok").and_then(|v| v.as_bool()) != Some(true)
         || dl.get("b64").and_then(|v| v.as_str()).unwrap_or("").is_empty())
         && kind == "video"
@@ -2585,7 +2672,12 @@ where
             }
         }
     }
-    let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 5.0).await;
+    if viewer_opened {
+        let _ = cdp.call_muse("domCloseFullresViewer", json!([]), 5.0).await;
+    }
+    if kind == "video" {
+        let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 5.0).await;
+    }
     if dl.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         let err = dl.get("err").and_then(|v| v.as_str()).unwrap_or("unknown");
         return Err(MuseDriverError::new(
@@ -2643,8 +2735,8 @@ where
     Ok(MediaOutput {
         filename: fname,
         mime,
-        width: chosen_att.get("w").and_then(|v| v.as_u64()),
-        height: chosen_att.get("h").and_then(|v| v.as_u64()),
+        width: final_att.get("w").and_then(|v| v.as_u64()),
+        height: final_att.get("h").and_then(|v| v.as_u64()),
     })
 }
 
@@ -2752,7 +2844,7 @@ pub async fn run_chat_over_cdp(
         .filter(|s| !s.is_empty())
         .unwrap_or("Describe this image.")
         .to_string();
-    let refs: Vec<String> = flat
+    let mut refs: Vec<String> = flat
         .get("images")
         .and_then(|v| v.as_array())
         .map(|arr| {
@@ -2761,6 +2853,15 @@ pub async fn run_chat_over_cdp(
                 .collect()
         })
         .unwrap_or_default();
+    if let Some(txt_atts) = flat.get("attachments").and_then(|v| v.as_array()) {
+        for att in txt_atts {
+            if let Some(du) = att.get("dataUrl").and_then(|v| v.as_str()) {
+                if !du.is_empty() {
+                    refs.push(du.to_string());
+                }
+            }
+        }
+    }
 
     ensure_ready_thread(&cdp, 75.0).await?;
     let base = cdp
@@ -2809,7 +2910,7 @@ pub async fn run_chat_over_cdp(
         }
         stable += 1;
         let generating = st.get("generating").and_then(|v| v.as_bool()).unwrap_or(false);
-        if (!generating && stable >= 3) || stable >= 30 {
+        if (!generating && stable >= 3) || stable >= 200 {
             cdp.close().await;
             return Ok(last_txt);
         }
@@ -2832,6 +2933,9 @@ mod tests {
         assert!(js.contains("function domPageState()"));
         assert!(js.contains("function buildMediaPrompt("));
         assert!(js.contains("function domClickRetryGeneration("));
+        assert!(js.contains("function domOpenFullresPreview()"));
+        assert!(js.contains("function domViewerFullresImg()"));
+        assert!(js.contains("function domCloseFullresViewer()"));
         assert!(js.contains("function isTransientMediaFailure("));
         assert!(js.contains("function domResetCapturedMedia()"));
         assert!(!js.lines().any(|l| l.starts_with("export ")));
@@ -2925,9 +3029,10 @@ mod tests {
             format!("data:image/png;base64,{png_b64}"),
             format!("data:image/jpeg;base64,{png_b64}"),
             format!("data:image/webp;base64,{png_b64}"),
+            "data:text/plain;name=conversation_history.txt;base64,SGVsbG8=".to_string(),
         ];
         let parsed = parse_reference_data_urls(&refs).unwrap();
-        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed.len(), 4);
         assert_eq!(parsed[0].mime, "image/png");
         assert_eq!(parsed[0].filename, "ref_0.png");
         assert_eq!(parsed[0].b64, png_b64);
@@ -2938,6 +3043,10 @@ mod tests {
 
         assert_eq!(parsed[2].mime, "image/webp");
         assert_eq!(parsed[2].filename, "ref_2.webp");
+
+        assert_eq!(parsed[3].mime, "text/plain");
+        assert_eq!(parsed[3].filename, "conversation_history.txt");
+        assert_eq!(parsed[3].bytes, b"Hello");
     }
 
     #[test]

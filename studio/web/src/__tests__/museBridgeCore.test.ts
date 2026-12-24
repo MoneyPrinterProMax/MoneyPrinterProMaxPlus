@@ -70,6 +70,36 @@ describe("MPPMP Muse Bridge core helpers", () => {
     expect(multi.text).toContain("<system_instructions>\nBe concise\n</system_instructions>");
     expect(multi.text).toContain("[User]\nDescribe");
     expect(multi.images).toEqual(["data:image/png;base64,AAA"]);
+    expect(multi.attachments).toEqual([]);
+  });
+
+  it("offloads prompts over 350k chars into .txt attachments while keeping the recent tail inline", () => {
+    const hugeSingle = flattenChatMessages([
+      { role: "user", content: `${"A".repeat(260_000)}${"B".repeat(120_000)}` },
+    ]);
+    expect(hugeSingle.attachments).toHaveLength(1);
+    expect(hugeSingle.attachments[0]?.filename).toBe("prompt_context.txt");
+    expect(hugeSingle.attachments[0]?.mime).toBe("text/plain");
+    expect(
+      hugeSingle.attachments[0]?.dataUrl.startsWith(
+        "data:text/plain;name=prompt_context.txt;base64,",
+      ),
+    ).toBe(true);
+    expect(hugeSingle.text).toContain("prompt_context.txt");
+    expect(hugeSingle.text.endsWith("B".repeat(120_000))).toBe(true);
+    expect(hugeSingle.text.length).toBeLessThan(121_000);
+
+    const hugeMulti = flattenChatMessages([
+      { role: "system", content: "Keep context" },
+      { role: "user", content: "Old turn ".repeat(35_000) },
+      { role: "assistant", content: "Old reply ".repeat(15_000) },
+      { role: "user", content: "Latest concise question?" },
+    ]);
+    expect(hugeMulti.attachments).toHaveLength(1);
+    expect(hugeMulti.attachments[0]?.filename).toBe("conversation_history.txt");
+    expect(hugeMulti.text).toContain("conversation_history.txt");
+    expect(hugeMulti.text).toContain("[User]\nLatest concise question?");
+    expect(hugeMulti.text.length).toBeLessThan(120_000);
   });
 
   it("builds image/video prompts, parses usage dialogs, and selects media URLs", () => {

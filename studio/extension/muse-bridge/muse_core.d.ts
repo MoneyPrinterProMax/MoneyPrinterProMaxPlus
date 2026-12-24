@@ -39,9 +39,17 @@ export function extractEssentialMuseCookies(
     expirationDate?: number;
   }>,
 ): MuseCookiesSummary;
+export interface TextPromptAttachment {
+  filename: string;
+  mime: string;
+  b64: string;
+  dataUrl: string;
+}
+
 export function flattenChatMessages(messages: Array<Record<string, unknown>>): {
   text: string;
   images: string[];
+  attachments: TextPromptAttachment[];
 };
 export function buildMediaPrompt(
   prompt: string,

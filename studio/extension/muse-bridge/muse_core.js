@@ -147,6 +147,19 @@ export function extractEssentialMuseCookies(cookieList) {
   };
 }
 
+const INLINE_PROMPT_LIMIT = 350_000;
+const RECENT_KEEP_CHARS = 120_000;
+
+function makeTextAttachment(filename, text) {
+  const b64 = textToBase64(text);
+  return {
+    filename,
+    mime: "text/plain",
+    b64,
+    dataUrl: `data:text/plain;name=${filename};base64,${b64}`,
+  };
+}
+
 export function flattenChatMessages(messages) {
   const images = [];
   const turns = [];
@@ -178,16 +191,27 @@ export function flattenChatMessages(messages) {
     }
     if (text) turns.push([role, text]);
   }
-  if (!turns.length) return { text: "", images };
+  if (!turns.length) return { text: "", images, attachments: [] };
 
   const system = turns.filter(([r]) => r === "system" || r === "developer").map(([, t]) => t);
   const rest = turns.filter(([r]) => r !== "system" && r !== "developer");
   const instructions = system.length
     ? `<system_instructions>\n${system.join("\n\n")}\n</system_instructions>`
     : "";
-  if (!rest.length) return { text: instructions, images };
+  if (!rest.length) {
+    if (instructions.length <= INLINE_PROMPT_LIMIT) {
+      return { text: instructions, images, attachments: [] };
+    }
+    const att = makeTextAttachment("prompt_context.txt", instructions);
+    return {
+      text: `The full instructions are attached in prompt_context.txt; below is the tail:\n\n${instructions.slice(-RECENT_KEEP_CHARS)}`,
+      images,
+      attachments: [att],
+    };
+  }
 
   let body = "";
+  let blocks = null;
   if (rest.length === 1 && rest[0][0] === "user") {
     body = rest[0][1];
   } else {
@@ -198,7 +222,7 @@ export function flattenChatMessages(messages) {
       assistant: "Assistant",
       tool: "Tool Result",
     };
-    const blocks = rest.map(
+    blocks = rest.map(
       ([r, t]) => `[${roleNames[r] || r.charAt(0).toUpperCase() + r.slice(1)}]\n${t}`,
     );
     blocks.push(
@@ -206,9 +230,53 @@ export function flattenChatMessages(messages) {
     );
     body = blocks.join("\n\n");
   }
+
+  const fullText = instructions ? `${instructions}\n\n${body}` : body;
+  if (fullText.length <= INLINE_PROMPT_LIMIT) {
+    return { text: fullText, images, attachments: [] };
+  }
+
+  const attachments = [];
+  const prefix = instructions ? `${instructions}\n\n` : "";
+  if (blocks) {
+    const instructionBlock = blocks[blocks.length - 1];
+    const msgBlocks = blocks.slice(0, -1);
+    let splitIdx = msgBlocks.length - 1;
+    let keptChars = msgBlocks[msgBlocks.length - 1].length;
+    while (splitIdx > 0) {
+      const candidateLen = msgBlocks[splitIdx - 1].length + 2;
+      if (keptChars + candidateLen > RECENT_KEEP_CHARS) break;
+      splitIdx -= 1;
+      keptChars += candidateLen;
+    }
+    if (splitIdx > 0) {
+      attachments.push(
+        makeTextAttachment("conversation_history.txt", msgBlocks.slice(0, splitIdx).join("\n\n")),
+      );
+    }
+    const keptBlocks = msgBlocks.slice(splitIdx);
+    const lastIdx = keptBlocks.length - 1;
+    if (keptBlocks[lastIdx].length > RECENT_KEEP_CHARS) {
+      attachments.push(makeTextAttachment("latest_turn.txt", keptBlocks[lastIdx]));
+      keptBlocks[lastIdx] =
+        `[Notice] The full latest turn is attached in latest_turn.txt; below is its ending:\n${keptBlocks[lastIdx].slice(-RECENT_KEEP_CHARS)}`;
+    }
+    const historyNote =
+      splitIdx > 0
+        ? "The earlier conversation history is attached in conversation_history.txt. Below are the most recent messages:\n\n"
+        : "";
+    return {
+      text: `${prefix}${historyNote}${[...keptBlocks, instructionBlock].join("\n\n")}`,
+      images,
+      attachments,
+    };
+  }
+
+  attachments.push(makeTextAttachment("prompt_context.txt", body));
   return {
-    text: instructions ? `${instructions}\n\n${body}` : body,
+    text: `${prefix}The full prompt is attached in prompt_context.txt; below is the tail:\n\n${body.slice(-RECENT_KEEP_CHARS)}`,
     images,
+    attachments,
   };
 }
 
