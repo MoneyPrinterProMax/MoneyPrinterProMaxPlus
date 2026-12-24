@@ -1314,6 +1314,148 @@ pub async fn auto_login_profile(
     })
 }
 
+pub fn build_cdp_cookie_params(
+    cookies: &HashMap<String, String>,
+    cookie_expires: &HashMap<String, i64>,
+    now_sec: i64,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (name, value) in cookies {
+        let clean_name = name.trim();
+        if clean_name.is_empty() || value.is_empty() {
+            continue;
+        }
+        let raw_exp = cookie_expires.get(name).copied().unwrap_or(0);
+        let expires = if raw_exp > now_sec + 3600 {
+            raw_exp as f64
+        } else {
+            (now_sec + 30 * 86_400) as f64
+        };
+        let is_host_prefix = clean_name.starts_with("__Host-");
+        out.push(json!({
+            "url": "https://muse.ai/",
+            "name": clean_name,
+            "value": value,
+            "path": "/",
+            "secure": true,
+            "httpOnly": clean_name == "hatch_sess" || is_host_prefix,
+            "expires": expires,
+        }));
+    }
+    out
+}
+
+async fn wait_document_ready(cdp: &CdpSession, timeout: Duration, settle_ms: u64) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if matches!(
+            cdp.eval_js("document.readyState", 5.0)
+                .await
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s == "complete")),
+            Some(true)
+        ) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(settle_ms)).await;
+}
+
+pub async fn inject_profile_cookies(
+    handle: &BrowserHandle,
+    cookies: &HashMap<String, String>,
+    cookie_expires: &HashMap<String, i64>,
+    force: bool,
+) -> Result<(), MuseDriverError> {
+    let Some(expected_sess) = cookies.get("hatch_sess").filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let cdp = open_page_cdp(handle.cdp_port).await?;
+    if !force {
+        if let Ok(raw) = cdp
+            .call("Network.getCookies", json!({"urls": ["https://muse.ai"]}), 10.0)
+            .await
+        {
+            let matched = raw
+                .get("cookies")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter().any(|item| {
+                        item.get("name").and_then(|v| v.as_str()) == Some("hatch_sess")
+                            && item.get("value").and_then(|v| v.as_str()) == Some(expected_sess.as_str())
+                    })
+                })
+                .unwrap_or(false);
+            if matched {
+                cdp.close().await;
+                return Ok(());
+            }
+        }
+    }
+    let now_sec = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let params = build_cdp_cookie_params(cookies, cookie_expires, now_sec);
+    if params.is_empty() {
+        cdp.close().await;
+        return Ok(());
+    }
+    let _ = cdp.call("Network.enable", json!({}), 5.0).await;
+    if let Err(err) = cdp
+        .call("Network.setCookies", json!({"cookies": params}), 10.0)
+        .await
+    {
+        cdp.close().await;
+        return Err(err);
+    }
+    let _ = cdp
+        .call("Page.navigate", json!({"url": MUSE_NEW_URL}), 15.0)
+        .await;
+    wait_document_ready(&cdp, Duration::from_secs(8), 800).await;
+    cdp.close().await;
+    Ok(())
+}
+
+pub async fn refresh_cookie_session(handle: &BrowserHandle) -> Result<AutoLoginOutcome, MuseDriverError> {
+    let cdp = open_page_cdp(handle.cdp_port).await?;
+    cdp.call("Page.navigate", json!({"url": MUSE_NEW_URL}), 15.0)
+        .await?;
+    wait_document_ready(&cdp, Duration::from_secs(10), 1500).await;
+    let snap = read_dom_snapshot(&cdp).await;
+    let url_now = snap.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    let body_now = snap.get("body").and_then(|v| v.as_str()).unwrap_or("");
+    let (cookies, expires, disp) = read_profile_cookies_and_identity(&cdp).await;
+    cdp.close().await;
+
+    if is_human_checkpoint(url_now, body_now) {
+        return Ok(AutoLoginOutcome {
+            profile_state: "needs_manual_action".to_string(),
+            display_name: disp,
+            cookies: HashMap::new(),
+            cookie_expires: HashMap::new(),
+            error: "Muse yêu cầu xác minh người thật trên trình duyệt".to_string(),
+        });
+    }
+    if cookies.contains_key("hatch_sess") {
+        return Ok(AutoLoginOutcome {
+            profile_state: "active".to_string(),
+            display_name: disp,
+            cookies,
+            cookie_expires: expires,
+            error: String::new(),
+        });
+    }
+    Ok(AutoLoginOutcome {
+        profile_state: "error".to_string(),
+        display_name: disp,
+        cookies: HashMap::new(),
+        cookie_expires: HashMap::new(),
+        error: "Cookie phiên đã hết hạn hoặc bị từ chối".to_string(),
+    })
+}
+
 pub async fn check_manual_login_settled(handle: &BrowserHandle) -> Option<AutoLoginOutcome> {
     let Ok(cdp) = open_page_cdp(handle.cdp_port).await else {
         return None;
@@ -2275,5 +2417,39 @@ mod tests {
         assert!(!is_pid_alive(0));
         #[cfg(windows)]
         assert!(is_pid_alive(std::process::id()));
+    }
+
+    #[test]
+    fn builds_cdp_cookie_params_preserving_host_prefix_rules() {
+        let now_sec = 1_700_000_000;
+        let mut cookies = HashMap::new();
+        cookies.insert("hatch_sess".to_string(), "sess_abc".to_string());
+        cookies.insert("__Host-hatch_one_tap".to_string(), "tap_xyz".to_string());
+        cookies.insert("_fbp".to_string(), "fb_123".to_string());
+
+        let mut expires = HashMap::new();
+        expires.insert("hatch_sess".to_string(), now_sec + 90_000);
+        expires.insert("_fbp".to_string(), now_sec + 100);
+
+        let params = build_cdp_cookie_params(&cookies, &expires, now_sec);
+        assert_eq!(params.len(), 3);
+
+        let sess = params.iter().find(|p| p["name"] == "hatch_sess").unwrap();
+        assert_eq!(sess["url"], "https://muse.ai/");
+        assert_eq!(sess["httpOnly"], true);
+        assert_eq!(sess["secure"], true);
+        assert!(sess.get("domain").is_none());
+        assert_eq!(sess["expires"], (now_sec + 90_000) as f64);
+
+        let host_tap = params.iter().find(|p| p["name"] == "__Host-hatch_one_tap").unwrap();
+        assert_eq!(host_tap["httpOnly"], true);
+        assert_eq!(host_tap["secure"], true);
+        assert_eq!(host_tap["path"], "/");
+        assert!(host_tap.get("domain").is_none());
+        assert_eq!(host_tap["expires"], (now_sec + 30 * 86_400) as f64);
+
+        let fbp = params.iter().find(|p| p["name"] == "_fbp").unwrap();
+        assert_eq!(fbp["httpOnly"], false);
+        assert_eq!(fbp["expires"], (now_sec + 30 * 86_400) as f64);
     }
 }

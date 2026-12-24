@@ -38,10 +38,10 @@ use url::Url;
 use super::{
     cdp::{
         auto_login_profile, check_manual_login_settled, close_extra_page_tabs_on_port,
-        find_browser_binary, focus_pid_window, is_pid_alive, media_root, purge_profile_dir,
-        random_hex, read_quota_over_cdp, run_chat_over_cdp, run_media_over_cdp,
-        sanitize_profile_id, spawn_profile_browser, terminate_pid_tree, BrowserHandle,
-        MuseDriverError,
+        find_browser_binary, focus_pid_window, inject_profile_cookies, is_pid_alive, media_root,
+        purge_profile_dir, random_hex, read_quota_over_cdp, refresh_cookie_session,
+        run_chat_over_cdp, run_media_over_cdp, sanitize_profile_id, spawn_profile_browser,
+        terminate_pid_tree, AutoLoginOutcome, BrowserHandle, MuseDriverError,
     },
     otp::extract_otp_host,
 };
@@ -87,6 +87,7 @@ struct ProfileRuntime {
     label: String,
     email: String,
     otp_url: String,
+    auth_mode: String,
     enabled: bool,
     profile_state: String,
     display_name: String,
@@ -95,6 +96,7 @@ struct ProfileRuntime {
     last_error: String,
     cookies: HashMap<String, String>,
     cookie_expires: HashMap<String, i64>,
+    cookies_dirty: bool,
     busy: bool,
     handle: Option<BrowserHandle>,
     login_running: bool,
@@ -808,15 +810,29 @@ impl MusePoolManager {
         account_id: &str,
         minimized: bool,
     ) -> Result<BrowserHandle, MuseDriverError> {
-        let existing = {
+        let (existing, cookies, cookie_expires, cookies_dirty) = {
             let st = self.state.lock().await;
-            st.profiles
-                .get(account_id)
-                .and_then(|p| p.handle.clone())
+            if let Some(p) = st.profiles.get(account_id) {
+                (
+                    p.handle.clone(),
+                    p.cookies.clone(),
+                    p.cookie_expires.clone(),
+                    p.cookies_dirty,
+                )
+            } else {
+                (None, HashMap::new(), HashMap::new(), false)
+            }
         };
         if let Some(h) = existing {
             if is_pid_alive(h.pid) {
                 close_extra_page_tabs_on_port(h.cdp_port).await;
+                if cookies_dirty && cookies.contains_key("hatch_sess") {
+                    inject_profile_cookies(&h, &cookies, &cookie_expires, true).await?;
+                    let mut st = self.state.lock().await;
+                    if let Some(prof) = st.profiles.get_mut(account_id) {
+                        prof.cookies_dirty = false;
+                    }
+                }
                 if !minimized {
                     focus_pid_window(h.pid, false);
                 }
@@ -824,9 +840,18 @@ impl MusePoolManager {
             }
         }
         let spawned = spawn_profile_browser(account_id, minimized).await?;
-        let mut st = self.state.lock().await;
-        if let Some(prof) = st.profiles.get_mut(account_id) {
-            prof.handle = Some(spawned.clone());
+        {
+            let mut st = self.state.lock().await;
+            if let Some(prof) = st.profiles.get_mut(account_id) {
+                prof.handle = Some(spawned.clone());
+            }
+        }
+        if cookies.contains_key("hatch_sess") {
+            inject_profile_cookies(&spawned, &cookies, &cookie_expires, cookies_dirty).await?;
+            let mut st = self.state.lock().await;
+            if let Some(prof) = st.profiles.get_mut(account_id) {
+                prof.cookies_dirty = false;
+            }
         }
         Ok(spawned)
     }
@@ -895,29 +920,11 @@ impl MusePoolManager {
         });
     }
 
-    async fn run_profile_login(&self, account_id: &str) -> Result<Value, MuseDriverError> {
-        let (email, otp_url) = {
-            let mut st = self.state.lock().await;
-            let Some(prof) = st.profiles.get_mut(account_id) else {
-                return Err(MuseDriverError::new(
-                    format!("Không tìm thấy profile '{account_id}'"),
-                    "not_found",
-                    404,
-                ));
-            };
-            prof.profile_state = "logging_in".to_string();
-            prof.last_error.clear();
-            prof.login_running = true;
-            (prof.email.clone(), prof.otp_url.clone())
-        };
-        self.push_profiles_sync().await;
-
-        let res = async {
-            let handle = self.ensure_browser_handle(account_id, true).await?;
-            auto_login_profile(&handle, &email, &otp_url).await
-        }
-        .await;
-
+    async fn finalize_auth_outcome(
+        &self,
+        account_id: &str,
+        res: Result<AutoLoginOutcome, MuseDriverError>,
+    ) -> Result<Value, MuseDriverError> {
         let mut need_watcher = false;
         let sync_payload = {
             let mut st = self.state.lock().await;
@@ -939,6 +946,7 @@ impl MusePoolManager {
                     if !outcome.cookies.is_empty() {
                         prof.cookies = outcome.cookies;
                         prof.cookie_expires = outcome.cookie_expires;
+                        prof.cookies_dirty = false;
                     }
                     if prof.profile_state == "active" {
                         prof.quota_exhausted = false;
@@ -973,6 +981,52 @@ impl MusePoolManager {
         }
         self.push_profiles_sync().await;
         Ok(sync_payload)
+    }
+
+    async fn run_profile_login(&self, account_id: &str) -> Result<Value, MuseDriverError> {
+        let (email, otp_url) = {
+            let mut st = self.state.lock().await;
+            let Some(prof) = st.profiles.get_mut(account_id) else {
+                return Err(MuseDriverError::new(
+                    format!("Không tìm thấy profile '{account_id}'"),
+                    "not_found",
+                    404,
+                ));
+            };
+            prof.profile_state = "logging_in".to_string();
+            prof.last_error.clear();
+            prof.login_running = true;
+            (prof.email.clone(), prof.otp_url.clone())
+        };
+        self.push_profiles_sync().await;
+
+        let res = async {
+            let handle = self.ensure_browser_handle(account_id, true).await?;
+            auto_login_profile(&handle, &email, &otp_url).await
+        }
+        .await;
+
+        self.finalize_auth_outcome(account_id, res).await
+    }
+
+    async fn renew_cookie_profile(&self, account_id: &str) -> Result<Value, MuseDriverError> {
+        {
+            let mut st = self.state.lock().await;
+            let Some(prof) = st.profiles.get_mut(account_id) else {
+                return Err(MuseDriverError::new(
+                    format!("Không tìm thấy profile '{account_id}'"),
+                    "not_found",
+                    404,
+                ));
+            };
+            prof.login_running = true;
+        }
+        let res = async {
+            let handle = self.ensure_browser_handle(account_id, true).await?;
+            refresh_cookie_session(&handle).await
+        }
+        .await;
+        self.finalize_auth_outcome(account_id, res).await
     }
 
     async fn apply_gateway_sync(&self, body: &Value) -> Value {
@@ -1034,6 +1088,13 @@ impl MusePoolManager {
                     }
                 }
 
+                let mode = if raw_mode == "cookie"
+                    || (raw_email.is_empty() && cookies.contains_key("hatch_sess"))
+                {
+                    "cookie".to_string()
+                } else {
+                    "companion_profile".to_string()
+                };
                 if let Some(existing) = st.profiles.get_mut(&aid) {
                     if !raw_label.is_empty() {
                         existing.label = raw_label;
@@ -1044,22 +1105,34 @@ impl MusePoolManager {
                     if !raw_otp.is_empty() {
                         existing.otp_url = raw_otp;
                     }
+                    existing.auth_mode = mode.clone();
                     existing.enabled = raw_enabled;
                     if raw_status == "active" && existing.quota_exhausted && existing.profile_state == "active" {
                         existing.quota_exhausted = false;
                     }
-                    if existing.cookies.is_empty() && !cookies.is_empty() {
+                    let sess_changed = !cookies.is_empty()
+                        && (existing.cookies.is_empty()
+                            || (mode == "cookie"
+                                && existing.cookies.get("hatch_sess") != cookies.get("hatch_sess")));
+                    if sess_changed {
                         existing.cookies = cookies;
                         existing.cookie_expires = cookie_expires;
+                        existing.cookies_dirty = true;
+                        if mode == "cookie" && existing.cookies.contains_key("hatch_sess") {
+                            existing.profile_state = "active".to_string();
+                            existing.quota_exhausted = false;
+                            existing.last_error.clear();
+                        }
                     }
                 } else {
+                    let has_sess = cookies.contains_key("hatch_sess");
                     let pstate = raw
                         .get("profile_state")
                         .and_then(|v| v.as_str())
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| {
-                            if cookies.contains_key("hatch_sess") {
+                            if has_sess {
                                 "active".to_string()
                             } else {
                                 "provisioning".to_string()
@@ -1067,7 +1140,7 @@ impl MusePoolManager {
                         });
                     let need_login = st.enabled
                         && raw_enabled
-                        && raw_mode == "companion_profile"
+                        && mode == "companion_profile"
                         && pstate == "provisioning"
                         && !raw_email.is_empty()
                         && !raw_otp.is_empty();
@@ -1076,6 +1149,7 @@ impl MusePoolManager {
                         label: raw_label,
                         email: raw_email,
                         otp_url: raw_otp,
+                        auth_mode: mode,
                         enabled: raw_enabled,
                         profile_state: pstate,
                         display_name: raw_disp,
@@ -1084,6 +1158,7 @@ impl MusePoolManager {
                         last_error: String::new(),
                         cookies,
                         cookie_expires,
+                        cookies_dirty: has_sess,
                         busy: false,
                         handle: None,
                         login_running: false,
@@ -1628,6 +1703,35 @@ impl MusePoolManager {
             return json_resp(200, json!({"data": data}));
         }
 
+        if path.starts_with("/admin/accounts/")
+            && !path["/admin/accounts/".len()..].contains('/')
+            && method == "PATCH"
+        {
+            let aid = path["/admin/accounts/".len()..].trim_matches('/');
+            let pid_to_stop = {
+                let mut st = self.state.lock().await;
+                let Some(p) = st.profiles.get_mut(aid) else {
+                    return json_resp(
+                        404,
+                        json!({"error": {"code": "not_found", "message": "account not found"}}),
+                    );
+                };
+                if let Some(en) = body.get("enabled").and_then(|v| v.as_bool()) {
+                    p.enabled = en;
+                }
+                if !p.enabled && !p.busy && p.auth_mode == "cookie" {
+                    p.handle.take().map(|h| h.pid)
+                } else {
+                    None
+                }
+            };
+            if let Some(pid) = pid_to_stop {
+                let _ = tokio::task::spawn_blocking(move || terminate_pid_tree(pid)).await;
+            }
+            self.cond.notify_waiters();
+            return json_resp(200, json!({"ok": true}));
+        }
+
         if path.starts_with("/admin/accounts/") && path.ends_with("/reset") && method == "POST" {
             let aid = path["/admin/accounts/".len()..path.len() - "/reset".len()].trim_matches('/');
             self.release_profile(aid, Some(false), Some("active"), Some(""))
@@ -1637,7 +1741,19 @@ impl MusePoolManager {
 
         if path.starts_with("/admin/accounts/") && path.ends_with("/renew") && method == "POST" {
             let aid = path["/admin/accounts/".len()..path.len() - "/renew".len()].trim_matches('/');
-            return match self.run_profile_login(aid).await {
+            let is_cookie_mode = {
+                let st = self.state.lock().await;
+                st.profiles
+                    .get(aid)
+                    .map(|p| p.auth_mode == "cookie" || p.email.is_empty())
+                    .unwrap_or(false)
+            };
+            let res = if is_cookie_mode {
+                self.renew_cookie_profile(aid).await
+            } else {
+                self.run_profile_login(aid).await
+            };
+            return match res {
                 Ok(prof) => {
                     let ok = prof.get("profile_state").and_then(|v| v.as_str()) == Some("active");
                     let err = prof.get("last_error").and_then(|v| v.as_str()).unwrap_or("");
