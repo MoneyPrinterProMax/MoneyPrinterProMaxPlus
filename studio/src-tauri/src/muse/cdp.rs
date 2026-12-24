@@ -478,6 +478,167 @@ pub async fn close_extra_page_tabs_on_port(cdp_port: u16) -> bool {
     false
 }
 
+fn persisted_handle_path(pdir: &Path) -> PathBuf {
+    pdir.join(".mppmp_browser.json")
+}
+
+fn save_handle_to_dir(pdir: &Path, handle: &BrowserHandle) {
+    let _ = fs::create_dir_all(pdir);
+    let raw = json!({
+        "cdp_port": handle.cdp_port,
+        "pid": handle.pid,
+    })
+    .to_string();
+    let _ = fs::write(persisted_handle_path(pdir), raw);
+}
+
+fn load_handle_from_dir(pdir: &Path) -> Option<BrowserHandle> {
+    let raw = fs::read_to_string(persisted_handle_path(pdir)).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let port_u64 = val.get("cdp_port").and_then(|v| v.as_u64())?;
+    let cdp_port = u16::try_from(port_u64).ok().filter(|p| *p > 0)?;
+    let pid = val
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .and_then(|p| u32::try_from(p).ok())
+        .unwrap_or(0);
+    Some(BrowserHandle { cdp_port, pid })
+}
+
+pub fn save_persisted_browser_handle(account_id: &str, handle: &BrowserHandle) {
+    if let Ok(pdir) = profile_dir_for(account_id) {
+        save_handle_to_dir(&pdir, handle);
+    }
+}
+
+pub fn load_persisted_browser_handle(account_id: &str) -> Option<BrowserHandle> {
+    let pdir = profile_dir_for(account_id).ok()?;
+    load_handle_from_dir(&pdir)
+}
+
+pub fn is_profile_lockfile_held(pdir: &Path) -> bool {
+    let lf = pdir.join("lockfile");
+    if !lf.exists() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&lf)
+            .is_err()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn ensure_profile_dir_unlocked(account_id: &str, pdir: &Path) {
+    if !is_profile_lockfile_held(pdir) {
+        let _ = fs::remove_file(persisted_handle_path(pdir));
+        return;
+    }
+    if let Some(saved) = load_persisted_browser_handle(account_id) {
+        if saved.pid > 0 {
+            terminate_pid_tree(saved.pid);
+            let wait_end = Instant::now() + Duration::from_millis(800);
+            while Instant::now() < wait_end && is_profile_lockfile_held(pdir) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    #[cfg(windows)]
+    if is_profile_lockfile_held(pdir) && pdir.to_string_lossy().contains("muse-profiles") {
+        use std::os::windows::process::CommandExt;
+        let ps = "$t = $env:MPPMP_TARGET_PDIR; Get-CimInstance Win32_Process -Filter \"Name = 'msedge.exe' OR Name = 'chrome.exe'\" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($t) } | ForEach-Object { & taskkill /F /T /PID $_.ProcessId | Out-Null }";
+        let _ = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+            .env("MPPMP_TARGET_PDIR", pdir.to_string_lossy().to_string())
+            .creation_flags(0x0800_0000)
+            .output();
+        let wait_end = Instant::now() + Duration::from_millis(1200);
+        while Instant::now() < wait_end && is_profile_lockfile_held(pdir) {
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+    let _ = fs::remove_file(persisted_handle_path(pdir));
+}
+
+pub async fn resolve_browser_pid(cdp_port: u16) -> Option<u32> {
+    if cdp_port == 0 {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .no_proxy()
+        .build()
+        .ok()?;
+    let ver: Value = client
+        .get(format!("http://127.0.0.1:{cdp_port}/json/version"))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    let ws_url = ver
+        .get("webSocketDebuggerUrl")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())?;
+    let mut cfg = WebSocketConfig::default();
+    cfg.max_message_size = Some(8 * 1024 * 1024);
+    let (mut ws, _) = tokio::time::timeout(
+        Duration::from_secs(4),
+        connect_async_with_config(ws_url, Some(cfg), false),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let req = json!({
+        "id": 1,
+        "method": "SystemInfo.getProcessInfo",
+        "params": {},
+    })
+    .to_string();
+    ws.send(Message::from(req)).await.ok()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut found = None;
+    while Instant::now() < deadline {
+        let remain = deadline.saturating_duration_since(Instant::now());
+        let Ok(Some(Ok(msg))) = tokio::time::timeout(remain, ws.next()).await else {
+            break;
+        };
+        let Message::Text(text) = msg else { continue };
+        let Ok(val) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if val.get("id").and_then(|v| v.as_u64()) == Some(1) {
+            if let Some(procs) = val
+                .get("result")
+                .and_then(|r| r.get("processInfo"))
+                .and_then(|v| v.as_array())
+            {
+                found = procs.iter().find_map(|p| {
+                    if p.get("type").and_then(|v| v.as_str()) == Some("browser") {
+                        p.get("id")
+                            .and_then(|v| v.as_u64())
+                            .and_then(|n| u32::try_from(n).ok())
+                    } else {
+                        None
+                    }
+                });
+            }
+            break;
+        }
+    }
+    let _ = ws.close(None).await;
+    found
+}
+
 pub async fn spawn_profile_browser(
     account_id: &str,
     minimized: bool,
@@ -492,6 +653,7 @@ pub async fn spawn_profile_browser(
             )
         })?;
         let pdir = profile_dir_for(&aid_owned)?;
+        ensure_profile_dir_unlocked(&aid_owned, &pdir);
         seed_clean_profile_preferences(&pdir)?;
         let port = pick_free_port()?;
 
@@ -505,6 +667,7 @@ pub async fn spawn_profile_browser(
             "--disable-extensions".to_string(),
             "--disable-sync".to_string(),
             "--disable-background-mode".to_string(),
+            "--edge-skip-compat-layer-relaunch".to_string(),
             "--hide-crash-restore-bubble".to_string(),
             "--disable-session-crashed-bubble".to_string(),
             "--disable-background-timer-throttling".to_string(),
@@ -546,13 +709,19 @@ pub async fn spawn_profile_browser(
         .map_err(|e| MuseDriverError::new(e.to_string(), "http_error", 500))?;
 
     let deadline = Instant::now() + Duration::from_secs(18);
+    let mut child_reaped = false;
     while Instant::now() < deadline {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(MuseDriverError::new(
-                format!("Trình duyệt profile {account_id} thoát sớm ({status})"),
-                "browser_exited",
-                502,
-            ));
+        if !child_reaped {
+            if let Ok(Some(status)) = child.try_wait() {
+                child_reaped = true;
+                if !status.success() {
+                    return Err(MuseDriverError::new(
+                        format!("Trình duyệt profile {account_id} thoát sớm ({status})"),
+                        "browser_exited",
+                        502,
+                    ));
+                }
+            }
         }
         if let Ok(resp) = client.get(format!("http://127.0.0.1:{port}/json/list")).send().await {
             if resp.status().is_success() {
@@ -565,15 +734,24 @@ pub async fn spawn_profile_browser(
                     });
                     if has_usable {
                         // Detach Child handle so Drop doesn't wait; we clean up via terminate_pid_tree.
-                        std::mem::forget(child);
-                        let _ = close_extra_page_tabs_with_client(&client, port).await;
-                        if minimized {
-                            focus_pid_window(pid, true);
+                        if !child_reaped {
+                            std::mem::forget(child);
                         }
-                        return Ok(BrowserHandle {
+                        let _ = close_extra_page_tabs_with_client(&client, port).await;
+                        let real_pid = resolve_browser_pid(port).await.unwrap_or(pid);
+                        let handle = BrowserHandle {
                             cdp_port: port,
-                            pid,
-                        });
+                            pid: real_pid,
+                        };
+                        save_persisted_browser_handle(account_id, &handle);
+                        if minimized {
+                            if let Ok(cdp) = open_page_cdp(port).await {
+                                cdp.set_window_minimized(true).await;
+                                cdp.close().await;
+                            }
+                            focus_pid_window(real_pid, true);
+                        }
+                        return Ok(handle);
                     }
                 }
             }
@@ -581,9 +759,11 @@ pub async fn spawn_profile_browser(
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
 
-    let _ = child.kill();
-    let _ = child.wait();
-    terminate_pid_tree(pid);
+    if !child_reaped {
+        let _ = child.kill();
+        let _ = child.wait();
+        terminate_pid_tree(pid);
+    }
     Err(MuseDriverError::new(
         "Hết thời gian chờ cổng CDP của trình duyệt",
         "cdp_timeout",
@@ -2766,5 +2946,42 @@ mod tests {
             assert!(d >= Duration::from_millis(800));
             assert!(d <= Duration::from_millis(1600));
         }
+    }
+
+    #[test]
+    fn persists_and_detects_profile_lockfile_state() {
+        let tmp = std::env::temp_dir().join(format!("mppm_test_lock_{}", random_hex(6)));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let h = BrowserHandle {
+            cdp_port: 56763,
+            pid: 14668,
+        };
+        save_handle_to_dir(&tmp, &h);
+        let loaded = load_handle_from_dir(&tmp).unwrap();
+        assert_eq!(loaded.cdp_port, 56763);
+        assert_eq!(loaded.pid, 14668);
+
+        let lf = tmp.join("lockfile");
+        assert!(!is_profile_lockfile_held(&tmp));
+        fs::write(&lf, b"").unwrap();
+        assert!(!is_profile_lockfile_held(&tmp));
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let guard = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&lf)
+                .unwrap();
+            assert!(is_profile_lockfile_held(&tmp));
+            drop(guard);
+            assert!(!is_profile_lockfile_held(&tmp));
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

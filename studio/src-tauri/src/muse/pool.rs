@@ -39,9 +39,11 @@ use super::{
     cdp::{
         auto_login_profile, check_manual_login_settled, close_extra_page_tabs_on_port,
         find_browser_binary, focus_pid_window, inject_profile_cookies, is_pid_alive, jitter_ms,
-        media_root, purge_profile_dir, random_hex, read_quota_over_cdp, refresh_cookie_session,
-        run_chat_over_cdp, run_media_over_cdp, sanitize_profile_id, spawn_profile_browser,
-        terminate_pid_tree, AutoLoginOutcome, BrowserHandle, MuseDriverError,
+        load_persisted_browser_handle, media_root, open_page_cdp, purge_profile_dir, random_hex,
+        read_quota_over_cdp, refresh_cookie_session, resolve_browser_pid, run_chat_over_cdp,
+        run_media_over_cdp, sanitize_profile_id, save_persisted_browser_handle,
+        spawn_profile_browser, terminate_pid_tree, AutoLoginOutcome, BrowserHandle,
+        MuseDriverError,
     },
     otp::extract_otp_host,
 };
@@ -504,6 +506,10 @@ impl MusePoolManager {
             .ensure_browser_handle(&clean_id, minimize)
             .await
             .map_err(|e| e.message)?;
+        if let Ok(cdp) = open_page_cdp(handle.cdp_port).await {
+            cdp.set_window_minimized(minimize).await;
+            cdp.close().await;
+        }
         focus_pid_window(handle.pid, minimize);
         let need_watch = {
             let st = self.state.lock().await;
@@ -825,31 +831,46 @@ impl MusePoolManager {
             }
         };
         let mut force_inject = cookies_dirty;
-        if let Some(h) = existing {
-            if is_pid_alive(h.pid) {
-                if close_extra_page_tabs_on_port(h.cdp_port).await {
-                    if cookies_dirty && cookies.contains_key("hatch_sess") {
-                        inject_profile_cookies(&h, &cookies, &cookie_expires, true).await?;
-                        let mut st = self.state.lock().await;
-                        if let Some(prof) = st.profiles.get_mut(account_id) {
-                            prof.cookies_dirty = false;
-                        }
+        let candidate = existing.or_else(|| load_persisted_browser_handle(account_id));
+        if let Some(mut h) = candidate {
+            if close_extra_page_tabs_on_port(h.cdp_port).await {
+                if h.pid == 0 || !is_pid_alive(h.pid) {
+                    if let Some(real_pid) = resolve_browser_pid(h.cdp_port).await {
+                        h.pid = real_pid;
                     }
-                    if !minimized {
-                        focus_pid_window(h.pid, false);
-                    }
-                    return Ok(h);
                 }
-                let dead_pid = h.pid;
                 {
                     let mut st = self.state.lock().await;
                     if let Some(prof) = st.profiles.get_mut(account_id) {
-                        prof.handle = None;
+                        prof.handle = Some(h.clone());
                     }
                 }
-                let _ = tokio::task::spawn_blocking(move || terminate_pid_tree(dead_pid)).await;
-                force_inject = true;
+                save_persisted_browser_handle(account_id, &h);
+                if cookies_dirty && cookies.contains_key("hatch_sess") {
+                    inject_profile_cookies(&h, &cookies, &cookie_expires, true).await?;
+                    let mut st = self.state.lock().await;
+                    if let Some(prof) = st.profiles.get_mut(account_id) {
+                        prof.cookies_dirty = false;
+                    }
+                }
+                if let Ok(cdp) = open_page_cdp(h.cdp_port).await {
+                    cdp.set_window_minimized(minimized).await;
+                    cdp.close().await;
+                }
+                focus_pid_window(h.pid, minimized);
+                return Ok(h);
             }
+            let dead_pid = h.pid;
+            {
+                let mut st = self.state.lock().await;
+                if let Some(prof) = st.profiles.get_mut(account_id) {
+                    prof.handle = None;
+                }
+            }
+            if dead_pid > 0 {
+                let _ = tokio::task::spawn_blocking(move || terminate_pid_tree(dead_pid)).await;
+            }
+            force_inject = true;
         }
         let spawned = spawn_profile_browser(account_id, minimized).await?;
         {

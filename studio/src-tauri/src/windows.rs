@@ -34,8 +34,8 @@ use windows_sys::Win32::{
             IsIconic, IsWindowVisible, MessageBoxW, PostMessageW, SendMessageW,
             SetForegroundWindow, ShowWindow, ShowWindowAsync, HICON, HTCAPTION, ICON_BIG,
             ICON_SMALL, IDOK, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL,
-            SM_CXSMICON, SM_CYSMICON, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_NCLBUTTONDOWN,
-            WM_SETICON,
+            SM_CXSMICON, SM_CYSMICON, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL,
+            WM_NCLBUTTONDOWN, WM_SETICON,
         },
     },
 };
@@ -267,7 +267,7 @@ pub fn focus_pid_windows(pid: u32, minimize: bool) -> bool {
     unsafe {
         EnumWindows(Some(enum_cb), (&mut ctx as *mut EnumCtx) as LPARAM);
     }
-    let cmd = if minimize { SW_MINIMIZE } else { SW_RESTORE };
+    let cmd = if minimize { SW_SHOWMINNOACTIVE } else { SW_RESTORE };
     for &hwnd in &ctx.hwnds {
         unsafe {
             ShowWindowAsync(hwnd, cmd);
