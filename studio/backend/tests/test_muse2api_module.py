@@ -336,19 +336,11 @@ def test_security_boundaries_and_mcp_module_control(
         == 403
     )
 
-    # MCP token MUST be blocked on raw cookie add & delete.
+    # MCP token remains blocked on bridge-pairing, while gaining muse2api account/profile management.
     mcp_headers = {"Authorization": f"Bearer {mcp_tok}"}
     assert (
         client.post(
-            "/api/studio/modules/muse2api/accounts",
-            headers=mcp_headers,
-            json={"label": "x", "cookies": {"hatch_sess": "z"}},
-        ).status_code
-        == 403
-    )
-    assert (
-        client.delete(
-            f"/api/studio/modules/muse2api/accounts/{acc_id}",
+            "/api/studio/modules/muse2api/bridge-pairing",
             headers=mcp_headers,
         ).status_code
         == 403
@@ -443,6 +435,68 @@ def test_security_boundaries_and_mcp_module_control(
     )
     assert dis_res.status_code == 200
     assert json.loads(dis_res.json()["result"]["content"][0]["text"])["enabled"] is False
+
+    # MCP agent CAN add a manual cookie account, rename/toggle it, and delete it (without leaking raw cookies).
+    mcp_add = client.post(
+        "/mcp",
+        headers=rpc_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "studio_manage_module",
+                "arguments": {
+                    "action": "add_account",
+                    "label": "mcp-acc",
+                    "cookies": "hatch_sess=secret_mcp_sess; __Host-hatch_one_tap=secret_tap",
+                    "activate": False,
+                },
+            },
+        },
+    )
+    assert mcp_add.status_code == 200
+    mcp_add_payload = json.loads(mcp_add.json()["result"]["content"][0]["text"])
+    assert mcp_add_payload["account"]["label"] == "mcp-acc"
+    assert mcp_add_payload["account"]["cookie_count"] == 2
+    assert "secret_mcp_sess" not in json.dumps(mcp_add_payload)
+    mcp_acc_id = mcp_add_payload["account"]["id"]
+
+    mcp_patch = client.post(
+        "/mcp",
+        headers=rpc_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "studio_manage_module",
+                "arguments": {
+                    "action": "patch_account",
+                    "account_id": mcp_acc_id,
+                    "label": "mcp-acc-renamed",
+                },
+            },
+        },
+    )
+    assert mcp_patch.status_code == 200
+    assert json.loads(mcp_patch.json()["result"]["content"][0]["text"])["account"]["label"] == "mcp-acc-renamed"
+
+    mcp_del = client.post(
+        "/mcp",
+        headers=rpc_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "studio_manage_module",
+                "arguments": {"action": "delete_account", "account_id": mcp_acc_id},
+            },
+        },
+    )
+    assert mcp_del.status_code == 200
+    assert json.loads(mcp_del.json()["result"]["content"][0]["text"])["deleted"] == mcp_acc_id
 
 
 def test_flow_image_hybrid_video_llm_and_zero_quota_cost(
@@ -2044,52 +2098,117 @@ def test_tauri_desktop_session_token_companion_profile_pool_and_external_api(
         == 200
     )
 
-    # 4. MCP token must be rejected on profile mutations and external_api config/test routes.
+    # 4. MCP bridge-pairing remains forbidden (403), while MCP CAN batch-import 4-column cookie+OTP profiles & manage external_api.
     mcp_headers = {"Authorization": f"Bearer {mcp_tok}"}
     assert (
         client.post(
-            "/api/studio/modules/muse2api/accounts/batch",
-            headers=mcp_headers,
-            json={"accounts_text": "x@tuan89.site | https://tuan89.site/?email=x%40tuan89.site"},
-        ).status_code
-        == 403
-    )
-    assert (
-        client.patch(
-            f"/api/studio/modules/muse2api/accounts/{acc1['id']}",
-            headers=mcp_headers,
-            json={"label": "Hack"},
-        ).status_code
-        == 403
-    )
-    assert (
-        client.post(
-            f"/api/studio/modules/muse2api/accounts/{acc1['id']}/login",
+            "/api/studio/modules/muse2api/bridge-pairing",
             headers=mcp_headers,
         ).status_code
         == 403
     )
-    assert (
-        client.post(
-            f"/api/studio/modules/muse2api/accounts/{acc1['id']}/focus",
-            headers=mcp_headers,
-        ).status_code
-        == 403
+
+    mcp_init = client.post(
+        "/mcp",
+        headers=mcp_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test"}},
+        },
     )
+    assert mcp_init.status_code == 200
+    mcp_rpc_h = {**mcp_headers, "Mcp-Session-Id": mcp_init.headers["Mcp-Session-Id"]}
+
+    mcp_batch = client.post(
+        "/mcp",
+        headers=mcp_rpc_h,
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "studio_manage_module",
+                "arguments": {
+                    "action": "add_accounts_batch",
+                    "accounts_text": (
+                        "toan1@toan59.site|https://toan59.site/inbox?email=toan1%40toan59.site|38TFMW|hatch_sess=s_t1; __Host-hatch_one_tap=tap_1\n"
+                        "toan2@toan59.site|https://toan59.site/inbox?email=toan2%40toan59.site|JV32G5|hatch_sess=s_t2; __Host-hatch_one_tap=tap_2"
+                    ),
+                    "activate": True,
+                },
+            },
+        },
+    )
+    assert mcp_batch.status_code == 200
+    batch_payload = json.loads(mcp_batch.json()["result"]["content"][0]["text"])
+    imported = batch_payload["accounts"]
+    assert len(imported) == 2
+    assert all(a["profile_state"] == "active" and a["cookie_count"] == 2 and a["otp_host"] == "toan59.site" for a in imported)
+    assert "38TFMW" not in json.dumps(batch_payload)
+    assert "s_t1" not in json.dumps(batch_payload)
+    assert sum(1 for a in batch_payload["status"]["accounts"] if a.get("profile_state") == "active") >= 2
+    disk_after_batch = muse2api_manager._accounts_file().read_text(encoding="utf-8")
+    assert "otp_pin_enc" in disk_after_batch
+    assert "38TFMW" not in disk_after_batch
+
+    with monkeypatch.context() as mp_ext2:
+        mp_ext2.setattr(muse2api_manager.httpx, "Client", _FakeExtHttpxClient)
+        mcp_cfg = client.post(
+            "/mcp",
+            headers=mcp_rpc_h,
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "studio_manage_module",
+                    "arguments": {
+                        "action": "configure",
+                        "execution_target": "external_api",
+                        "external_api": {"base_url": "https://muse-proxy.example.com", "api_key": "k2"},
+                    },
+                },
+            },
+        )
+        assert mcp_cfg.status_code == 200
+        assert json.loads(mcp_cfg.json()["result"]["content"][0]["text"])["execution_target"] == "external_api"
+        mcp_probe = client.post(
+            "/mcp",
+            headers=mcp_rpc_h,
+            json={
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "studio_manage_module", "arguments": {"action": "test_external_api"}},
+            },
+        )
+        assert mcp_probe.status_code == 200
+        assert json.loads(mcp_probe.json()["result"]["content"][0]["text"])["ok"] is True
+
+    # Cleanup temporary MCP accounts & restore worker mode before WS companion assertions.
+    for imp in imported:
+        assert (
+            client.post(
+                "/mcp",
+                headers=mcp_rpc_h,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {"name": "studio_manage_module", "arguments": {"action": "delete_account", "account_id": imp["id"]}},
+                },
+            ).status_code
+            == 200
+        )
     assert (
         client.patch(
             "/api/studio/modules/muse2api/config",
-            headers=mcp_headers,
-            json={"external_api": {"base_url": "https://evil.example.com"}},
+            headers=tauri_headers,
+            json={"execution_target": "worker"},
         ).status_code
-        == 403
-    )
-    assert (
-        client.post(
-            "/api/studio/modules/muse2api/external-api/test",
-            headers=mcp_headers,
-        ).status_code
-        == 403
+        == 200
     )
 
     # 5. Companion WS tunnel sync, 4403 extension guard, auto-label, concurrency, partial quota, rename & purge.

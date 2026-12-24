@@ -628,10 +628,15 @@ def _extract_otp_host(otp_url: str) -> str:
         return ""
 
 
+def _looks_like_cookie_payload(segment: str) -> bool:
+    s = segment.strip()
+    return bool(s) and ("=" in s or s.startswith(("{", "[")))
+
+
 def parse_profile_account_lines(
     raw_lines: str, *, label_prefix: str = ""
-) -> list[dict[str, str]]:
-    """Parse batch lines (`email | otp_url` or `label | email | otp_url`) with SSRF validation."""
+) -> list[dict[str, Any]]:
+    """Parse batch lines (`email | otp_url [| pin] [| cookies]` or `label | ...`) with SSRF validation."""
     raw = str(raw_lines or "").strip()
     if not raw:
         raise StudioHttpError(
@@ -639,25 +644,70 @@ def parse_profile_account_lines(
         )
     prefix = str(label_prefix or "").strip()[:40]
     ordered_emails: list[str] = []
-    by_email: dict[str, dict[str, str]] = {}
+    by_email: dict[str, dict[str, Any]] = {}
 
     for line_no, raw_line in enumerate(raw.splitlines(), start=1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
         line = re.sub(r"^\d+\.\s+", "", line)
-        parts = [p.strip() for p in line.split("|")] if "|" in line else line.split()
-        if len(parts) == 2:
-            raw_label = prefix
-            raw_email, raw_otp_url = parts[0], parts[1]
-        elif len(parts) == 3:
-            raw_label, raw_email, raw_otp_url = parts[0], parts[1], parts[2]
+        if "|" in line:
+            first_pipe = [p.strip() for p in line.split("|", 2)]
+            if _EMAIL_RE.match(first_pipe[0].lower()):
+                parts = [p.strip() for p in line.split("|", 3)]
+                raw_label = prefix
+                raw_email, raw_otp_url = parts[0], parts[1]
+                tail = parts[2:]
+            else:
+                parts = [p.strip() for p in line.split("|", 4)]
+                if len(parts) < 3:
+                    raise StudioHttpError(
+                        400,
+                        f"Dòng {line_no} sai định dạng; cần `email | link OTP` hoặc `nhãn | email | link OTP`",
+                        "INVALID_ACCOUNT_LINE",
+                    )
+                raw_label, raw_email, raw_otp_url = parts[0], parts[1], parts[2]
+                tail = parts[3:]
         else:
-            raise StudioHttpError(
-                400,
-                f"Dòng {line_no} sai định dạng; cần `email | link OTP` hoặc `nhãn | email | link OTP`",
-                "INVALID_ACCOUNT_LINE",
-            )
+            parts = line.split()
+            if len(parts) == 2:
+                raw_label = prefix
+                raw_email, raw_otp_url = parts[0], parts[1]
+                tail = []
+            elif len(parts) == 3:
+                raw_label, raw_email, raw_otp_url = parts[0], parts[1], parts[2]
+                tail = []
+            else:
+                raise StudioHttpError(
+                    400,
+                    f"Dòng {line_no} sai định dạng; cần `email | link OTP` hoặc `nhãn | email | link OTP`",
+                    "INVALID_ACCOUNT_LINE",
+                )
+
+        otp_pin = ""
+        raw_cookies = ""
+        if len(tail) == 1:
+            seg = tail[0]
+            if seg:
+                if _looks_like_cookie_payload(seg):
+                    raw_cookies = seg
+                else:
+                    otp_pin = seg[:64]
+        elif len(tail) == 2:
+            otp_pin = tail[0][:64]
+            raw_cookies = tail[1]
+
+        cookies: dict[str, str] = {}
+        cookie_expires: dict[str, int] = {}
+        if raw_cookies:
+            cookies, cookie_expires = _parse_cookie_input(raw_cookies)
+            if not cookies.get("hatch_sess"):
+                raise StudioHttpError(
+                    400,
+                    f"Dòng {line_no} thiếu cookie bắt buộc hatch_sess",
+                    "INVALID_COOKIES",
+                )
+
         clean_email = raw_email.strip().lower()
         if not _EMAIL_RE.match(clean_email):
             raise StudioHttpError(
@@ -671,6 +721,9 @@ def parse_profile_account_lines(
             "label": clean_label,
             "email": clean_email,
             "otp_url": clean_otp_url,
+            "otp_pin": otp_pin,
+            "cookies": cookies,
+            "cookie_expires": cookie_expires,
         }
 
     if not ordered_emails:
@@ -1329,6 +1382,12 @@ def _sync_payload(
                 item["otp_url"] = security.decrypt_secret(enc_otp)
             except Exception:
                 item["otp_url"] = ""
+        enc_pin = str(item.pop("otp_pin_enc", "") or "").strip()
+        if enc_pin:
+            try:
+                item["otp_pin"] = security.decrypt_secret(enc_pin)
+            except Exception:
+                item["otp_pin"] = ""
         worker_accounts.append(item)
     payload = {
         "enabled": bool(state.get("enabled", True)),
@@ -2894,16 +2953,27 @@ def add_profile_accounts_batch(
         for item in parsed:
             email = item["email"]
             enc_url = security.encrypt_secret(item["otp_url"])
+            enc_pin = security.encrypt_secret(item["otp_pin"]) if item["otp_pin"] else ""
             otp_host = _extract_otp_host(item["otp_url"])
+            item_cookies = dict(item.get("cookies") or {})
+            item_expires = dict(item.get("cookie_expires") or {})
+            has_sess = bool(item_cookies.get("hatch_sess"))
             existing = by_email.get(email)
             if existing is not None:
                 if item["label"]:
                     existing["label"] = item["label"]
                 existing["otp_url_enc"] = enc_url
+                if enc_pin:
+                    existing["otp_pin_enc"] = enc_pin
                 existing["otp_host"] = otp_host
                 existing["enabled"] = bool(activate)
                 existing["status"] = "active"
-                existing["profile_state"] = "provisioning"
+                if has_sess:
+                    existing["cookies"] = item_cookies
+                    existing["cookie_expires"] = item_expires
+                    existing["profile_state"] = "active"
+                else:
+                    existing["profile_state"] = "provisioning"
                 existing["quota_exhausted"] = False
                 existing["last_error"] = ""
                 saved_docs.append(dict(existing))
@@ -2913,15 +2983,16 @@ def add_profile_accounts_batch(
                     "label": item["label"] or email.split("@")[0],
                     "email": email,
                     "otp_url_enc": enc_url,
+                    "otp_pin_enc": enc_pin,
                     "otp_host": otp_host,
                     "auth_mode": "companion_profile",
-                    "profile_state": "provisioning",
+                    "profile_state": "active" if has_sess else "provisioning",
                     "display_name": "",
                     "quota_exhausted": False,
                     "enabled": bool(activate),
                     "status": "active",
-                    "cookies": {},
-                    "cookie_expires": {},
+                    "cookies": item_cookies,
+                    "cookie_expires": item_expires,
                     "created_at": now,
                     "last_used_at": 0.0,
                     "cooldown_until": 0.0,

@@ -474,6 +474,8 @@ export function App() {
       void queryClient.invalidateQueries({ queryKey: ["studio-settings"] });
       void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
       void queryClient.invalidateQueries({ queryKey: ["flow-generators"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-module-muse2api"] });
+      void queryClient.invalidateQueries({ queryKey: ["studio-module-wavespeed"] });
     }
 
     if (!followAgent) return;

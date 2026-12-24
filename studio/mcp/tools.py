@@ -1185,10 +1185,11 @@ _BASE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_manage_module",
         "description": (
-            "Inspect, enable/disable, configure models/concurrency ('wavespeed'), check upstream GitHub "
-            "updates/update/rollback/restart ('muse2api'), probe balance/quota without spending credits, "
-            "or switch active account from standby list ('wavespeed' or 'muse2api'). "
-            "Raw API key / cookie upload and deletion remain restricted to Web UI 2FA."
+            "Inspect, enable/disable, configure models/concurrency ('wavespeed') or execution target & "
+            "3rd-party external API ('muse2api'), check upstream GitHub updates/update/rollback/restart "
+            "('muse2api'), probe balance/quota without spending credits, add/batch-import/rename/toggle/"
+            "delete/login/focus/switch accounts ('muse2api'), or switch WaveSpeed accounts. "
+            "WaveSpeed raw API keys and Muse bridge pairing remain restricted to Web UI."
         ),
         "inputSchema": {
             "type": "object",
@@ -1212,6 +1213,13 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                         "test_account",
                         "renew_accounts",
                         "select_account",
+                        "add_account",
+                        "add_accounts_batch",
+                        "patch_account",
+                        "delete_account",
+                        "login_account",
+                        "focus_account",
+                        "test_external_api",
                     ],
                     "default": "status",
                 },
@@ -1224,9 +1232,41 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "default": "",
                     "description": (
-                        "Optional account ID for action='test_account' or 'renew_accounts'; "
-                        "required when action='select_account'."
+                        "Optional account ID for 'test_account'/'renew_accounts'; required for "
+                        "'select_account', 'patch_account', 'delete_account', 'login_account', and 'focus_account'."
                     ),
+                },
+                "label": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Account label for action='add_account' or 'patch_account'.",
+                },
+                "cookies": {
+                    "type": ["string", "object"],
+                    "description": "Raw cookie header string or JSON cookie map for action='add_account'.",
+                },
+                "accounts_text": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Multi-line 'email | otp_url [| pin] [| cookies]' text for action='add_accounts_batch'.",
+                },
+                "label_prefix": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional label prefix for action='add_accounts_batch'.",
+                },
+                "activate": {
+                    "type": "boolean",
+                    "description": "Whether new account(s) become active immediately for 'add_account' or 'add_accounts_batch'.",
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable or disable account when action='patch_account'.",
+                },
+                "minimize": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Minimize instead of focusing browser window when action='focus_account'.",
                 },
                 "i2v_model": {
                     "type": "string",
@@ -1251,8 +1291,12 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 },
                 "execution_target": {
                     "type": "string",
-                    "enum": ["local", "worker"],
-                    "description": "Where muse2api runs Chromium ('local' on gateway host or 'worker' over connected PC tunnel) when module_id='muse2api' and action='configure'.",
+                    "enum": ["local", "worker", "external_api"],
+                    "description": "Where muse2api runs ('local', 'worker', or 'external_api') when module_id='muse2api' and action='configure'.",
+                },
+                "external_api": {
+                    "type": "object",
+                    "description": "3rd-party Muse API config (base_url, api_key, video_model, image_model, chat_model, max_concurrency, supports_end_frame, etc.) when module_id='muse2api' and action='configure'.",
                 },
             },
             "additionalProperties": False,
@@ -2969,12 +3013,22 @@ async def _handle_manage_module(
     if action == "configure":
         if module_id == "muse2api":
             target = str(args.get("execution_target") or "").strip().lower()
-            if not target:
-                raise McpToolError("Provide execution_target ('local' or 'worker') when configuring 'muse2api'")
+            ext_api = args.get("external_api")
+            patch_body_muse: dict[str, Any] = {}
+            if target:
+                patch_body_muse["execution_target"] = target
+            if ext_api is not None:
+                if not isinstance(ext_api, dict):
+                    raise McpToolError("external_api must be a JSON object")
+                patch_body_muse["external_api"] = ext_api
+            if not patch_body_muse:
+                raise McpToolError(
+                    "Provide execution_target ('local', 'worker', or 'external_api') and/or external_api when configuring 'muse2api'"
+                )
             return await requester.request_json(
                 "PATCH",
                 f"{base}/config",
-                json_body={"execution_target": target},
+                json_body=patch_body_muse,
             )
         if module_id != "wavespeed":
             raise McpToolError(f"Action 'configure' is not supported for module '{module_id}'")
@@ -3012,6 +3066,65 @@ async def _handle_manage_module(
         account_id = str(args.get("account_id") or "").strip()
         path = f"{base}/accounts/{quote(account_id, safe='')}/renew" if account_id else f"{base}/accounts/renew"
         return await requester.request_json("POST", path)
+    if action == "add_account":
+        cookies = args.get("cookies")
+        if not cookies:
+            raise McpToolError("cookies is required for action='add_account'")
+        body_add: dict[str, Any] = {
+            "label": str(args.get("label") or "").strip(),
+            "cookies": cookies,
+        }
+        if args.get("activate") is not None:
+            body_add["activate"] = bool(args["activate"])
+        return await requester.request_json("POST", f"{base}/accounts", json_body=body_add)
+    if action == "add_accounts_batch":
+        accounts_text = str(args.get("accounts_text") or "").strip()
+        if not accounts_text:
+            raise McpToolError("accounts_text is required for action='add_accounts_batch'")
+        body_batch: dict[str, Any] = {
+            "accounts_text": accounts_text,
+            "label_prefix": str(args.get("label_prefix") or "").strip(),
+        }
+        if args.get("activate") is not None:
+            body_batch["activate"] = bool(args["activate"])
+        return await requester.request_json("POST", f"{base}/accounts/batch", json_body=body_batch)
+    if action == "patch_account":
+        account_id = str(args.get("account_id") or "").strip()
+        if not account_id:
+            raise McpToolError("account_id is required for action='patch_account'")
+        body_patch: dict[str, Any] = {}
+        if args.get("label") is not None and str(args["label"]).strip():
+            body_patch["label"] = str(args["label"]).strip()
+        if args.get("enabled") is not None:
+            body_patch["enabled"] = bool(args["enabled"])
+        if not body_patch:
+            raise McpToolError("Provide label and/or enabled for action='patch_account'")
+        return await requester.request_json(
+            "PATCH",
+            f"{base}/accounts/{quote(account_id, safe='')}",
+            json_body=body_patch,
+        )
+    if action == "delete_account":
+        account_id = str(args.get("account_id") or "").strip()
+        if not account_id:
+            raise McpToolError("account_id is required for action='delete_account'")
+        return await requester.request_json("DELETE", f"{base}/accounts/{quote(account_id, safe='')}")
+    if action == "login_account":
+        account_id = str(args.get("account_id") or "").strip()
+        if not account_id:
+            raise McpToolError("account_id is required for action='login_account'")
+        return await requester.request_json("POST", f"{base}/accounts/{quote(account_id, safe='')}/login")
+    if action == "focus_account":
+        account_id = str(args.get("account_id") or "").strip()
+        if not account_id:
+            raise McpToolError("account_id is required for action='focus_account'")
+        return await requester.request_json(
+            "POST",
+            f"{base}/accounts/{quote(account_id, safe='')}/focus",
+            json_body={"minimize": bool(args.get("minimize", False))},
+        )
+    if action == "test_external_api":
+        return await requester.request_json("POST", f"{base}/external-api/test")
     raise McpToolError(f"Unsupported module action: {action}")
 
 

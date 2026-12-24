@@ -1112,13 +1112,15 @@ impl MusePoolManager {
                     }
                     let sess_changed = !cookies.is_empty()
                         && (existing.cookies.is_empty()
-                            || (mode == "cookie"
-                                && existing.cookies.get("hatch_sess") != cookies.get("hatch_sess")));
+                            || existing.cookies.get("hatch_sess") != cookies.get("hatch_sess"));
                     if sess_changed {
                         existing.cookies = cookies;
                         existing.cookie_expires = cookie_expires;
                         existing.cookies_dirty = true;
-                        if mode == "cookie" && existing.cookies.contains_key("hatch_sess") {
+                        if existing.cookies.contains_key("hatch_sess")
+                            && (mode == "cookie"
+                                || raw.get("profile_state").and_then(|v| v.as_str()) == Some("active"))
+                        {
                             existing.profile_state = "active".to_string();
                             existing.quota_exhausted = false;
                             existing.last_error.clear();

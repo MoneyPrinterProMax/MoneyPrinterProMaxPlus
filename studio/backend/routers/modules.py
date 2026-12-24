@@ -31,7 +31,7 @@ class Muse2ApiAccountCreateRequest(BaseModel):
 
 
 class Muse2ApiAccountBatchCreateRequest(BaseModel):
-    accounts_text: str = Field(min_length=3, max_length=32768)
+    accounts_text: str = Field(min_length=3, max_length=262144)
     label_prefix: str = Field(default="", max_length=40)
     activate: bool = True
 
@@ -80,7 +80,7 @@ def get_muse2api_status() -> dict[str, Any]:
 def patch_muse2api_config(body: Muse2ApiConfigPatchRequest, request: Request) -> dict[str, Any]:
     """Enable/disable, switch execution target ('local' | 'worker' | 'external_api'), or update 3rd-party Muse API config."""
     if body.external_api is not None:
-        auth_router.require_human_approval_session(request)
+        auth_router.require_session_or_mcp(request)
     status = muse2api_manager.patch_config(
         enabled=body.enabled,
         execution_target=body.execution_target,
@@ -92,8 +92,8 @@ def patch_muse2api_config(body: Muse2ApiConfigPatchRequest, request: Request) ->
 
 @router.post("/modules/muse2api/external-api/test")
 def test_muse2api_external_api(request: Request) -> dict[str, Any]:
-    """Verify configured 3rd-party Muse API reachability and credentials (human session only)."""
-    auth_router.require_human_approval_session(request)
+    """Verify configured 3rd-party Muse API reachability and credentials (human session or MCP)."""
+    auth_router.require_session_or_mcp(request)
     res = muse2api_manager.test_external_api()
     clear_catalog_cache()
     return res
@@ -182,8 +182,8 @@ def test_one_muse2api_account(account_id: str) -> dict[str, Any]:
 
 @router.post("/modules/muse2api/accounts")
 def add_muse2api_account(body: Muse2ApiAccountCreateRequest, request: Request) -> dict[str, Any]:
-    """Store a muse.ai cookie session (human browser session only; blocked for MCP/workers)."""
-    auth_router.require_human_approval_session(request)
+    """Store a muse.ai cookie session (human session or MCP; blocked for workers)."""
+    auth_router.require_session_or_mcp(request)
     account = muse2api_manager.add_account(body.label, body.cookies, activate=body.activate)
     clear_catalog_cache()
     return {"account": account, "status": muse2api_manager.get_module_status()}
@@ -193,8 +193,8 @@ def add_muse2api_account(body: Muse2ApiAccountCreateRequest, request: Request) -
 def add_muse2api_accounts_batch(
     body: Muse2ApiAccountBatchCreateRequest, request: Request
 ) -> dict[str, Any]:
-    """Add batch `email | otp_url` accounts as isolated browser profiles (human session only)."""
-    auth_router.require_human_approval_session(request)
+    """Add batch profile/cookie accounts as isolated browser profiles (human session or MCP)."""
+    auth_router.require_session_or_mcp(request)
     accounts = muse2api_manager.add_profile_accounts_batch(
         body.accounts_text,
         label_prefix=body.label_prefix,
@@ -208,8 +208,8 @@ def add_muse2api_accounts_batch(
 def patch_muse2api_account(
     account_id: str, body: Muse2ApiAccountPatchRequest, request: Request
 ) -> dict[str, Any]:
-    """Rename or enable/disable one muse.ai account/profile (human session only)."""
-    auth_router.require_human_approval_session(request)
+    """Rename or enable/disable one muse.ai account/profile (human session or MCP)."""
+    auth_router.require_session_or_mcp(request)
     account = muse2api_manager.patch_account(
         account_id,
         label=body.label,
@@ -221,8 +221,8 @@ def patch_muse2api_account(
 
 @router.post("/modules/muse2api/accounts/{account_id}/login")
 def login_muse2api_account(account_id: str, request: Request) -> dict[str, Any]:
-    """Trigger automated OTP login for an isolated muse.ai browser profile (human session only)."""
-    auth_router.require_human_approval_session(request)
+    """Trigger automated OTP login for an isolated muse.ai browser profile (human session or MCP)."""
+    auth_router.require_session_or_mcp(request)
     res = muse2api_manager.trigger_profile_login(account_id)
     clear_catalog_cache()
     return res
@@ -234,8 +234,8 @@ def focus_muse2api_account(
     request: Request,
     body: Muse2ApiProfileFocusRequest | None = None,
 ) -> dict[str, Any]:
-    """Bring an isolated muse.ai profile window to the foreground for manual human verification."""
-    auth_router.require_human_approval_session(request)
+    """Bring an isolated muse.ai profile window to the foreground (or minimize) via human session or MCP."""
+    auth_router.require_session_or_mcp(request)
     return muse2api_manager.focus_profile_window(
         account_id, minimize=bool(body.minimize if body else False)
     )
@@ -252,8 +252,8 @@ def select_muse2api_account(account_id: str) -> dict[str, Any]:
 
 @router.delete("/modules/muse2api/accounts/{account_id}")
 def delete_muse2api_account(account_id: str, request: Request) -> dict[str, Any]:
-    """Remove a muse.ai cookie session (human browser session only; blocked for MCP/workers)."""
-    auth_router.require_human_approval_session(request)
+    """Remove a muse.ai account/profile (human session or MCP; blocked for workers)."""
+    auth_router.require_session_or_mcp(request)
     res = muse2api_manager.delete_account(account_id)
     clear_catalog_cache()
     return {**res, "status": muse2api_manager.get_module_status()}

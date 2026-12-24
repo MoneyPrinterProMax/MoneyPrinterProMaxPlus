@@ -1947,7 +1947,7 @@ export function ModulesSettingsForm({
                           />
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-[11px] text-muted-foreground">
-                              Mỗi dòng một tài khoản email | link OTP
+                              Mỗi dòng email | link OTP (kèm | mã | cookie nếu có)
                             </span>
                             <AppButton
                               type="submit"

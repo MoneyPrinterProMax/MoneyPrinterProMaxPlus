@@ -357,6 +357,30 @@ def require_human_approval_session(request: Request) -> str:
     return "local_owner"
 
 
+def require_session_or_mcp(request: Request) -> str:
+    """Allow owner browser/Tauri sessions and authenticated MCP agents, while blocking worker tokens."""
+    auth_kind = getattr(request.state, "auth_kind", "")
+    is_mcp_internal = request.headers.get("x-studio-mcp-internal", "").strip() == "1"
+    if auth_kind == "worker":
+        raise StudioHttpError(
+            403,
+            "Token worker không có quyền quản lý tài khoản hoặc cấu hình module",
+            "FORBIDDEN_TOKEN_SCOPE",
+        )
+    if auth_kind == "mcp" or is_mcp_internal:
+        return "mcp_agent"
+    if os.environ.get("STUDIO_ROLE", "").strip().lower() == "gateway" or user_count() > 0:
+        user = getattr(request.state, "auth_user", None)
+        if auth_kind != "session" or not isinstance(user, dict):
+            raise StudioHttpError(
+                403,
+                "Thao tác này trên máy chủ yêu cầu phiên đăng nhập hoặc MCP hợp lệ",
+                "HUMAN_WEB_SESSION_REQUIRED",
+            )
+        return str(user.get("username") or user.get("id") or "owner")
+    return "local_owner"
+
+
 def _require_web_session_user(request: Request) -> dict[str, Any]:
     user = getattr(request.state, "auth_user", None)
     auth_kind = getattr(request.state, "auth_kind", "")
