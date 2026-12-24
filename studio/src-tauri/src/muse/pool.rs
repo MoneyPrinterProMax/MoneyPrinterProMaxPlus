@@ -823,20 +823,31 @@ impl MusePoolManager {
                 (None, HashMap::new(), HashMap::new(), false)
             }
         };
+        let mut force_inject = cookies_dirty;
         if let Some(h) = existing {
             if is_pid_alive(h.pid) {
-                close_extra_page_tabs_on_port(h.cdp_port).await;
-                if cookies_dirty && cookies.contains_key("hatch_sess") {
-                    inject_profile_cookies(&h, &cookies, &cookie_expires, true).await?;
+                if close_extra_page_tabs_on_port(h.cdp_port).await {
+                    if cookies_dirty && cookies.contains_key("hatch_sess") {
+                        inject_profile_cookies(&h, &cookies, &cookie_expires, true).await?;
+                        let mut st = self.state.lock().await;
+                        if let Some(prof) = st.profiles.get_mut(account_id) {
+                            prof.cookies_dirty = false;
+                        }
+                    }
+                    if !minimized {
+                        focus_pid_window(h.pid, false);
+                    }
+                    return Ok(h);
+                }
+                let dead_pid = h.pid;
+                {
                     let mut st = self.state.lock().await;
                     if let Some(prof) = st.profiles.get_mut(account_id) {
-                        prof.cookies_dirty = false;
+                        prof.handle = None;
                     }
                 }
-                if !minimized {
-                    focus_pid_window(h.pid, false);
-                }
-                return Ok(h);
+                let _ = tokio::task::spawn_blocking(move || terminate_pid_tree(dead_pid)).await;
+                force_inject = true;
             }
         }
         let spawned = spawn_profile_browser(account_id, minimized).await?;
@@ -847,7 +858,7 @@ impl MusePoolManager {
             }
         }
         if cookies.contains_key("hatch_sess") {
-            inject_profile_cookies(&spawned, &cookies, &cookie_expires, cookies_dirty).await?;
+            inject_profile_cookies(&spawned, &cookies, &cookie_expires, force_inject).await?;
             let mut st = self.state.lock().await;
             if let Some(prof) = st.profiles.get_mut(account_id) {
                 prof.cookies_dirty = false;

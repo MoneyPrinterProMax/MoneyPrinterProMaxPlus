@@ -328,6 +328,7 @@ fn seed_clean_profile_preferences(pdir: &Path) -> Result<(), MuseDriverError> {
         )
     })?;
     let _ = fs::write(&marker, b"1");
+    let _ = fs::write(pdir.join("First Run"), b"");
 
     for stale_dir in ["Sessions", "Sessions_Encrypted"] {
         let target = def_dir.join(stale_dir);
@@ -386,22 +387,26 @@ fn select_primary_page<'a>(pages: &[&'a Value]) -> Option<&'a Value> {
         .or_else(|| pages.first().copied())
 }
 
-async fn close_extra_page_tabs_with_client(client: &reqwest::Client, cdp_port: u16) {
+async fn close_extra_page_tabs_with_client(client: &reqwest::Client, cdp_port: u16) -> bool {
     let Ok(resp) = client
         .get(format!("http://127.0.0.1:{cdp_port}/json/list"))
         .send()
         .await
     else {
-        return;
+        return false;
     };
     let Ok(list) = resp.json::<Vec<Value>>().await else {
-        return;
+        return false;
     };
     let usable: Vec<&Value> = list
         .iter()
         .filter(|t| {
             t.get("type").and_then(|v| v.as_str()) == Some("page")
                 && !is_internal_extension_url(t.get("url").and_then(|v| v.as_str()).unwrap_or(""))
+                && t.get("webSocketDebuggerUrl")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
         })
         .collect();
     let keep_id = select_primary_page(&usable)
@@ -409,7 +414,7 @@ async fn close_extra_page_tabs_with_client(client: &reqwest::Client, cdp_port: u
         .unwrap_or("")
         .to_string();
     if keep_id.is_empty() {
-        return;
+        return false;
     }
     for item in &list {
         if item.get("type").and_then(|v| v.as_str()) != Some("page") {
@@ -423,16 +428,18 @@ async fn close_extra_page_tabs_with_client(client: &reqwest::Client, cdp_port: u
                 .await;
         }
     }
+    true
 }
 
-pub async fn close_extra_page_tabs_on_port(cdp_port: u16) {
+pub async fn close_extra_page_tabs_on_port(cdp_port: u16) -> bool {
     if let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .no_proxy()
         .build()
     {
-        close_extra_page_tabs_with_client(&client, cdp_port).await;
+        return close_extra_page_tabs_with_client(&client, cdp_port).await;
     }
+    false
 }
 
 pub async fn spawn_profile_browser(
@@ -461,6 +468,7 @@ pub async fn spawn_profile_browser(
             "--no-default-browser-check".to_string(),
             "--disable-extensions".to_string(),
             "--disable-sync".to_string(),
+            "--disable-background-mode".to_string(),
             "--hide-crash-restore-bubble".to_string(),
             "--disable-session-crashed-bubble".to_string(),
             "--disable-background-timer-throttling".to_string(),
@@ -522,7 +530,7 @@ pub async fn spawn_profile_browser(
                     if has_usable {
                         // Detach Child handle so Drop doesn't wait; we clean up via terminate_pid_tree.
                         std::mem::forget(child);
-                        close_extra_page_tabs_with_client(&client, port).await;
+                        let _ = close_extra_page_tabs_with_client(&client, port).await;
                         if minimized {
                             focus_pid_window(pid, true);
                         }
@@ -1486,19 +1494,74 @@ pub async fn check_manual_login_settled(handle: &BrowserHandle) -> Option<AutoLo
     None
 }
 
+#[derive(Debug, Clone)]
+struct ParsedRefImage {
+    mime: String,
+    filename: String,
+    b64: String,
+    bytes: Vec<u8>,
+}
+
+fn parse_reference_data_urls(refs: &[String]) -> Result<Vec<ParsedRefImage>, MuseDriverError> {
+    let mut out = Vec::new();
+    for raw in refs.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let Some(rest) = raw.strip_prefix("data:") else {
+            continue;
+        };
+        let Some((meta, b64)) = rest.split_once(";base64,") else {
+            continue;
+        };
+        let mime_part = meta
+            .split(';')
+            .next()
+            .unwrap_or("image/png")
+            .trim()
+            .to_ascii_lowercase();
+        let ext = if mime_part.contains("jpeg") || mime_part.contains("jpg") {
+            "jpg"
+        } else if mime_part.contains("webp") {
+            "webp"
+        } else {
+            "png"
+        };
+        let clean_b64: String = b64.trim().chars().filter(|c| !c.is_whitespace()).collect();
+        let bytes = BASE64
+            .decode(&clean_b64)
+            .map_err(|e| MuseDriverError::new(format!("Ảnh tham chiếu base64 lỗi: {e}"), "bad_ref_image", 400))?;
+        let mime = if mime_part.is_empty() {
+            format!("image/{ext}")
+        } else {
+            mime_part
+        };
+        let idx = out.len();
+        out.push(ParsedRefImage {
+            mime,
+            filename: format!("ref_{idx}.{ext}"),
+            b64: clean_b64,
+            bytes,
+        });
+    }
+    Ok(out)
+}
+
 async fn ensure_ready_thread(cdp: &CdpSession, timeout_sec: f64) -> Result<(), MuseDriverError> {
     let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 8.0).await;
     cdp.call("Page.navigate", json!({"url": MUSE_NEW_URL}), 15.0)
         .await?;
-    let deadline = Instant::now() + Duration::from_secs_f64(timeout_sec);
-    let mut tried_wake = false;
+    let nav_start = Instant::now();
+    let deadline = nav_start + Duration::from_secs_f64(timeout_sec);
+    let mut wake_at: Option<Instant> = None;
+    let mut ready_on_new = false;
+    let mut last_vm_conn = false;
+
     while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
         let st = cdp
             .call_muse("domPageState", json!([]), 10.0)
             .await
             .unwrap_or_else(|_| json!({}));
         let url_now = st.get("href").and_then(|v| v.as_str()).unwrap_or("");
+        let path = st.get("path").and_then(|v| v.as_str()).unwrap_or("");
         let head = st.get("head").and_then(|v| v.as_str()).unwrap_or("");
         if is_human_checkpoint(url_now, head) {
             return Err(MuseDriverError::new(
@@ -1534,14 +1597,24 @@ async fn ensure_ready_thread(cdp: &CdpSession, timeout_sec: f64) -> Result<(), M
             continue;
         }
         let ready = st.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-        let vm_conn = st.get("vmConnected").and_then(|v| v.as_bool()).unwrap_or(false);
-        let warming = st.get("warmingUp").and_then(|v| v.as_bool()).unwrap_or(false);
-        if ready && (vm_conn || !warming) {
-            return Ok(());
-        }
         let connecting = st.get("connecting").and_then(|v| v.as_bool()).unwrap_or(false);
-        if !tried_wake && connecting {
-            tried_wake = true;
+        let warming = st.get("warmingUp").and_then(|v| v.as_bool()).unwrap_or(false);
+        let idle_vm = st.get("idleVm").and_then(|v| v.as_bool()).unwrap_or(false);
+        let vm_conn = st.get("vmConnected").and_then(|v| v.as_bool()).unwrap_or(false);
+        last_vm_conn = vm_conn;
+
+        if (ready && path == "/thread/new")
+            || (wake_at.is_some_and(|w| w.elapsed() > Duration::from_secs(18))
+                && idle_vm
+                && !warming
+                && has_input
+                && path == "/thread/new")
+        {
+            ready_on_new = true;
+            break;
+        }
+        if wake_at.is_none() && connecting && nav_start.elapsed() > Duration::from_millis(2500) {
+            wake_at = Some(Instant::now());
             if let Ok(wake) = cdp.call_muse("domRenewSessionInPage", json!([]), 10.0).await {
                 let status = wake.get("status").and_then(|v| v.as_u64()).unwrap_or(200);
                 if status == 401 || status == 403 {
@@ -1554,85 +1627,116 @@ async fn ensure_ready_thread(cdp: &CdpSession, timeout_sec: f64) -> Result<(), M
             }
         }
     }
-    Err(MuseDriverError::new(
-        "Trang muse.ai chưa sẵn sàng để sinh media",
-        "cdp_page_not_ready",
-        502,
-    ))
+    if !ready_on_new {
+        return Err(MuseDriverError::new(
+            "Trang muse.ai chưa sẵn sàng để sinh media",
+            "cdp_page_not_ready",
+            502,
+        ));
+    }
+
+    let vm_start = Instant::now();
+    let vm_deadline = vm_start + Duration::from_secs(20);
+    let mut vm_connected = last_vm_conn;
+    while !vm_connected && Instant::now() < vm_deadline {
+        if wake_at.is_none() && vm_start.elapsed() > Duration::from_secs(3) {
+            wake_at = Some(Instant::now());
+            if let Ok(wake) = cdp.call_muse("domRenewSessionInPage", json!([]), 10.0).await {
+                let status = wake.get("status").and_then(|v| v.as_u64()).unwrap_or(200);
+                if status == 401 || status == 403 {
+                    return Err(MuseDriverError::new(
+                        "Phiên muse.ai hết hạn khi đánh thức VM",
+                        "upstream_auth_error",
+                        status as u16,
+                    ));
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        if let Ok(st) = cdp.call_muse("domPageState", json!([]), 10.0).await {
+            vm_connected = st.get("vmConnected").and_then(|v| v.as_bool()).unwrap_or(false);
+        }
+    }
+    let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 8.0).await;
+    Ok(())
 }
 
 async fn attach_reference_files(cdp: &CdpSession, refs: &[String]) -> Result<(), MuseDriverError> {
-    let clean_refs: Vec<String> = refs
-        .iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if clean_refs.is_empty() {
+    let parsed = parse_reference_data_urls(refs)?;
+    if parsed.is_empty() {
         return Ok(());
     }
     let tmp_dir = tempfile::Builder::new()
         .prefix("mppm-cmp-")
         .tempdir()
         .map_err(|e| MuseDriverError::new(e.to_string(), "tempdir_error", 500))?;
-    let mut tmp_paths = Vec::new();
-    for (idx, raw) in clean_refs.iter().enumerate() {
-        let Some(rest) = raw.strip_prefix("data:") else {
-            continue;
-        };
-        let Some((meta, b64)) = rest.split_once(";base64,") else {
-            continue;
-        };
-        let low = meta.to_ascii_lowercase();
-        let ext = if low.contains("jpeg") || low.contains("jpg") {
-            "jpg"
-        } else if low.contains("webp") {
-            "webp"
-        } else {
-            "png"
-        };
-        let bytes = BASE64
-            .decode(b64.trim())
-            .map_err(|e| MuseDriverError::new(format!("Ảnh tham chiếu base64 lỗi: {e}"), "bad_ref_image", 400))?;
-        let out = tmp_dir.path().join(format!("ref_{idx}.{ext}"));
-        fs::write(&out, &bytes)
+    let mut tmp_paths = Vec::with_capacity(parsed.len());
+    let mut dom_items = Vec::with_capacity(parsed.len());
+    for item in &parsed {
+        let out = tmp_dir.path().join(&item.filename);
+        fs::write(&out, &item.bytes)
             .map_err(|e| MuseDriverError::new(e.to_string(), "write_ref_error", 500))?;
         tmp_paths.push(out.to_string_lossy().to_string());
-    }
-    if tmp_paths.is_empty() {
-        return Ok(());
+        dom_items.push(json!({
+            "b64": item.b64,
+            "mime": item.mime,
+            "filename": item.filename,
+        }));
     }
 
-    let eval_res = cdp
-        .call(
-            "Runtime.evaluate",
-            json!({
-                "expression": r#"(() => {
-                  return Array.from(document.querySelectorAll('input[type="file"]'))
-                    .find(el => !el.closest('[role="dialog"], [aria-modal="true"]'))
-                    || document.querySelector('input[type="file"]');
-                })()"#,
-                "returnByValue": false,
-            }),
-            15.0,
-        )
-        .await?;
-
-    let obj_id = eval_res
-        .get("result")
-        .and_then(|r| r.get("objectId"))
-        .and_then(|s| s.as_str())
-        .unwrap_or("")
-        .to_string();
-    let mut node_id = 0_i64;
-    if !obj_id.is_empty() {
-        if let Ok(req_node) = cdp
-            .call("DOM.requestNode", json!({"objectId": obj_id}), 10.0)
+    let mut obj_id = String::new();
+    let find_deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < find_deadline {
+        if let Ok(eval_res) = cdp
+            .call(
+                "Runtime.evaluate",
+                json!({
+                    "expression": r#"(() => {
+                      return Array.from(document.querySelectorAll('input[type="file"]'))
+                        .find(el => !el.closest('[role="dialog"], [aria-modal="true"]'))
+                        || document.querySelector('input[type="file"]');
+                    })()"#,
+                    "returnByValue": false,
+                }),
+                10.0,
+            )
             .await
         {
-            node_id = req_node.get("nodeId").and_then(|v| v.as_i64()).unwrap_or(0);
+            if let Some(oid) = eval_res
+                .get("result")
+                .and_then(|r| r.get("objectId"))
+                .and_then(|s| s.as_str())
+            {
+                if !oid.is_empty() {
+                    obj_id = oid.to_string();
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    // Pass Runtime objectId directly because DOM.requestNode fails with nodeId=0 without DOM.getDocument.
+    let mut attached = false;
+    if !obj_id.is_empty() {
+        attached = cdp
+            .call(
+                "DOM.setFileInputFiles",
+                json!({"objectId": obj_id, "files": tmp_paths}),
+                20.0,
+            )
+            .await
+            .is_ok();
+    }
+    if !attached {
+        if let Ok(dom_res) = cdp
+            .call_muse("domAttachFiles", json!([dom_items.clone()]), 15.0)
+            .await
+        {
+            attached = dom_res.get("ok").and_then(|b| b.as_bool()) == Some(true);
         }
     }
-    if node_id <= 0 {
+    if !attached {
         return Err(MuseDriverError::new(
             "Không tìm thấy input đính kèm ảnh trên muse.ai",
             "no_file_input",
@@ -1640,27 +1744,29 @@ async fn attach_reference_files(cdp: &CdpSession, refs: &[String]) -> Result<(),
         ));
     }
 
-    cdp.call(
-        "DOM.setFileInputFiles",
-        json!({"nodeId": node_id, "files": tmp_paths}),
-        20.0,
-    )
-    .await?;
-
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(350)).await;
+    let wait_start = Instant::now();
+    let wait_deadline = wait_start + Duration::from_secs(20);
+    let mut reattached = false;
+    while Instant::now() < wait_deadline {
+        tokio::time::sleep(Duration::from_millis(300)).await;
         let att = cdp
             .call_muse("domComposerAttachmentState", json!([]), 8.0)
             .await
             .unwrap_or_else(|_| json!({}));
         let cnt = att.get("previewCount").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let uploading = att.get("uploading").and_then(|v| v.as_bool()).unwrap_or(false);
-        if cnt >= tmp_paths.len() && !uploading {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+        if cnt >= parsed.len() && !uploading {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
             return Ok(());
         }
+        if !reattached && cnt == 0 && wait_start.elapsed() >= Duration::from_secs(5) {
+            reattached = true;
+            let _ = cdp
+                .call_muse("domAttachFiles", json!([dom_items.clone()]), 15.0)
+                .await;
+        }
     }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
     Ok(())
 }
 
@@ -1773,8 +1879,8 @@ pub async fn run_media_over_cdp<F>(
 where
     F: FnMut(u8),
 {
-    let timeout_sec = if kind == "video" { 420.0 } else { 210.0 };
-    let grace_sec = if kind == "video" { 18.0 } else { 8.0 };
+    let timeout_sec = if kind == "video" { 500.0 } else { 240.0 };
+    let grace_sec = if kind == "video" { 20.0 } else { 8.0 };
 
     let cdp = open_page_cdp(handle.cdp_port).await?;
     let res = run_media_inner(
@@ -1810,7 +1916,7 @@ async fn run_media_inner<F>(
 where
     F: FnMut(u8),
 {
-    ensure_ready_thread(cdp, 45.0).await?;
+    ensure_ready_thread(cdp, 75.0).await?;
     let shared = shared_muse_js();
     let prompt_json = serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".to_string());
     let kind_json = serde_json::to_string(kind).unwrap_or_else(|_| "\"video\"".to_string());
@@ -1847,6 +1953,8 @@ where
     let mut retried_delivery = false;
     let mut retried_missing = false;
     let mut asked = false;
+    let mut probed_text_reply = false;
+    let mut empty_bubble_since: Option<Instant> = None;
     let mut hydrate_idx = 0usize;
     let chosen_att: Value;
 
@@ -1949,7 +2057,12 @@ where
             }
             retried_delivery = true;
             still_sending_since = None;
-            ensure_ready_thread(cdp, 45.0).await?;
+            empty_bubble_since = None;
+            text_done_at = None;
+            pending_since = None;
+            hydrate_idx = 0;
+            probed_text_reply = false;
+            ensure_ready_thread(cdp, 75.0).await?;
             let base2 = cdp
                 .call_muse("domChatState", json!([]), 12.0)
                 .await
@@ -1981,7 +2094,12 @@ where
                 ));
             }
             retried_missing = true;
-            ensure_ready_thread(cdp, 45.0).await?;
+            empty_bubble_since = None;
+            text_done_at = None;
+            pending_since = None;
+            hydrate_idx = 0;
+            probed_text_reply = false;
+            ensure_ready_thread(cdp, 75.0).await?;
             let base2 = cdp
                 .call_muse("domChatState", json!([]), 12.0)
                 .await
@@ -2042,6 +2160,7 @@ where
         }
 
         if has_pending {
+            empty_bubble_since = None;
             text_done_at = None;
             if generating {
                 pending_since = None;
@@ -2073,16 +2192,61 @@ where
         }
         pending_since = None;
 
+        if has_new_agent && clean_text.is_empty() && !generating {
+            let ebs = *empty_bubble_since.get_or_insert_with(Instant::now);
+            if ebs.elapsed().as_secs_f64() >= 5.0 {
+                if let Some(found) = probe_media(cdp, kind, base_atts, base_perf, true).await {
+                    chosen_att = found;
+                    break;
+                }
+                if !asked {
+                    asked = true;
+                    empty_bubble_since = None;
+                    text_done_at = None;
+                    pending_since = None;
+                    hydrate_idx = 0;
+                    probed_text_reply = false;
+                    base_count = agent_cnt;
+                    send_prompt_cdp(
+                        cdp,
+                        &format!("Please attach the final {kind} file here in the chat, as a single attachment."),
+                    )
+                    .await?;
+                    continue;
+                }
+                return Err(MuseDriverError::new(
+                    format!("muse.ai trả về phản hồi rỗng không có tệp {kind}"),
+                    "empty_media_reply",
+                    502,
+                ));
+            }
+            continue;
+        }
+        empty_bubble_since = None;
+
         if (has_new_agent || !clean_text.is_empty()) && !generating {
             let tda = *text_done_at.get_or_insert_with(Instant::now);
-            if tda.elapsed().as_secs_f64() >= grace_sec {
+            if kind == "video"
+                && !probed_text_reply
+                && tda.elapsed().as_secs_f64() >= 4.0
+            {
+                probed_text_reply = true;
                 if let Some(found) = probe_media(cdp, kind, base_atts, base_perf, false).await {
+                    chosen_att = found;
+                    break;
+                }
+            }
+            if tda.elapsed().as_secs_f64() >= grace_sec {
+                if let Some(found) = probe_media(cdp, kind, base_atts, base_perf, true).await {
                     chosen_att = found;
                     break;
                 }
                 if !asked {
                     asked = true;
                     text_done_at = None;
+                    pending_since = None;
+                    hydrate_idx = 0;
+                    probed_text_reply = false;
                     base_count = agent_cnt;
                     send_prompt_cdp(
                         cdp,
@@ -2213,7 +2377,7 @@ fn prune_media_dir(dir: &Path, keep: usize) {
 
 pub async fn read_quota_over_cdp(handle: &BrowserHandle) -> Result<Value, MuseDriverError> {
     let cdp = open_page_cdp(handle.cdp_port).await?;
-    ensure_ready_thread(&cdp, 25.0).await?;
+    ensure_ready_thread(&cdp, 30.0).await?;
 
     let mut out = json!({"found": false});
     let clicked = cdp
@@ -2303,7 +2467,7 @@ pub async fn run_chat_over_cdp(
         })
         .unwrap_or_default();
 
-    ensure_ready_thread(&cdp, 45.0).await?;
+    ensure_ready_thread(&cdp, 75.0).await?;
     let base = cdp
         .call_muse("domChatState", json!([]), 12.0)
         .await
@@ -2401,6 +2565,7 @@ mod tests {
         seed_clean_profile_preferences(&tmp).unwrap();
 
         assert!(tmp.join(".mppmp_isolated").is_file());
+        assert!(tmp.join("First Run").is_file());
         assert!(!tmp.join("Default").join("Sync Data").exists());
         assert!(!tmp.join("Default").join("Sessions").exists());
         let raw = fs::read_to_string(tmp.join("Default").join("Preferences")).unwrap();
@@ -2451,5 +2616,29 @@ mod tests {
         let fbp = params.iter().find(|p| p["name"] == "_fbp").unwrap();
         assert_eq!(fbp["httpOnly"], false);
         assert_eq!(fbp["expires"], (now_sec + 30 * 86_400) as f64);
+    }
+
+    #[test]
+    fn parses_reference_data_urls_for_cdp_and_dom_fallback() {
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        let refs = vec![
+            "".to_string(),
+            "https://example.com/ignored.png".to_string(),
+            format!("data:image/png;base64,{png_b64}"),
+            format!("data:image/jpeg;base64,{png_b64}"),
+            format!("data:image/webp;base64,{png_b64}"),
+        ];
+        let parsed = parse_reference_data_urls(&refs).unwrap();
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].mime, "image/png");
+        assert_eq!(parsed[0].filename, "ref_0.png");
+        assert_eq!(parsed[0].b64, png_b64);
+        assert!(!parsed[0].bytes.is_empty());
+
+        assert_eq!(parsed[1].mime, "image/jpeg");
+        assert_eq!(parsed[1].filename, "ref_1.jpg");
+
+        assert_eq!(parsed[2].mime, "image/webp");
+        assert_eq!(parsed[2].filename, "ref_2.webp");
     }
 }
