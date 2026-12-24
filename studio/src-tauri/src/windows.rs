@@ -11,7 +11,7 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, POINT, WPARAM},
+    Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, POINT, WPARAM},
     System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -19,7 +19,10 @@ use windows_sys::Win32::{
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         LibraryLoader::GetModuleHandleW,
-        Threading::{CreateMutexW, CREATE_NO_WINDOW},
+        Threading::{
+            CreateMutexW, GetExitCodeProcess, OpenProcess, CREATE_NO_WINDOW,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
     },
     UI::{
         Controls::LoadIconWithScaleDown,
@@ -29,9 +32,10 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             DestroyIcon, EnumWindows, FindWindowW, GetCursorPos, GetWindowThreadProcessId,
             IsIconic, IsWindowVisible, MessageBoxW, PostMessageW, SendMessageW,
-            SetForegroundWindow, ShowWindow, HICON, HTCAPTION, ICON_BIG, ICON_SMALL, IDOK,
-            MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL, SM_CXSMICON,
-            SM_CYSMICON, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_NCLBUTTONDOWN, WM_SETICON,
+            SetForegroundWindow, ShowWindow, ShowWindowAsync, HICON, HTCAPTION, ICON_BIG,
+            ICON_SMALL, IDOK, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL,
+            SM_CXSMICON, SM_CYSMICON, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_NCLBUTTONDOWN,
+            WM_SETICON,
         },
     },
 };
@@ -219,6 +223,23 @@ pub fn open_path(target: &str) {
     };
 }
 
+pub fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    const STILL_ACTIVE: u32 = 259;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut exit_code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        CloseHandle(handle);
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
+}
+
 pub fn focus_pid_windows(pid: u32, minimize: bool) -> bool {
     struct EnumCtx {
         pid: u32,
@@ -249,7 +270,7 @@ pub fn focus_pid_windows(pid: u32, minimize: bool) -> bool {
     let cmd = if minimize { SW_MINIMIZE } else { SW_RESTORE };
     for &hwnd in &ctx.hwnds {
         unsafe {
-            ShowWindow(hwnd, cmd);
+            ShowWindowAsync(hwnd, cmd);
             if !minimize {
                 SetForegroundWindow(hwnd);
             }

@@ -1,7 +1,13 @@
-const SHELL_CACHE = "mppm-shell-v4";
+const SHELL_CACHE = "mppm-shell-v5";
 const SHELL_ASSETS = ["/", "/manifest.webmanifest", "/favicon.png", "/icons/icon-192.png"];
+const IS_TAURI =
+  self.location.hostname === "tauri.localhost" || self.location.protocol === "tauri:";
 
 self.addEventListener("install", (event) => {
+  if (IS_TAURI) {
+    self.skipWaiting();
+    return;
+  }
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
@@ -13,14 +19,21 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== SHELL_CACHE).map((key) => caches.delete(key))),
-    ),
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => IS_TAURI || key !== SHELL_CACHE)
+            .map((key) => caches.delete(key)),
+        ),
+      )
+      .then(() => (IS_TAURI ? self.registration.unregister() : self.clients.claim())),
   );
-  self.clients.claim();
 });
 
 function shouldBypass(request, url) {
+  if (IS_TAURI) return true;
   if (request.method !== "GET") return true;
   if (url.origin !== self.location.origin) return true;
   if (request.headers.has("range")) return true;
@@ -61,7 +74,8 @@ self.addEventListener("fetch", (event) => {
       caches.match(event.request).then((cached) => {
         if (cached) return cached;
         return fetch(event.request).then((response) => {
-          if (response.ok) {
+          const contentType = (response.headers.get("content-type") || "").toLowerCase();
+          if (response.ok && !contentType.includes("text/html")) {
             const copy = response.clone();
             caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy)).catch(() => undefined);
           }

@@ -175,13 +175,7 @@ pub fn random_hex(n_bytes: usize) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn find_browser_binary() -> Option<PathBuf> {
-    if let Ok(configured) = std::env::var("MUSE2API_CHROMIUM_PATH") {
-        let p = PathBuf::from(configured.trim());
-        if p.is_file() {
-            return Some(p);
-        }
-    }
+fn scan_browser_binary() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     {
@@ -219,6 +213,17 @@ pub fn find_browser_binary() -> Option<PathBuf> {
     None
 }
 
+pub fn find_browser_binary() -> Option<PathBuf> {
+    static BROWSER_BIN_CACHE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    if let Ok(configured) = std::env::var("MUSE2API_CHROMIUM_PATH") {
+        let p = PathBuf::from(configured.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    BROWSER_BIN_CACHE.get_or_init(scan_browser_binary).clone()
+}
+
 fn pick_free_port() -> Result<u16, MuseDriverError> {
     let sock = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|e| MuseDriverError::new(format!("Không mở được cổng nội bộ: {e}"), "port_error", 500))?;
@@ -251,18 +256,7 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let out = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .creation_flags(0x0800_0000)
-            .output();
-        match out {
-            Ok(res) => {
-                let txt = String::from_utf8_lossy(&res.stdout);
-                txt.contains(&pid.to_string())
-            }
-            Err(_) => false,
-        }
+        crate::windows::is_process_alive(pid)
     }
     #[cfg(not(windows))]
     {
@@ -445,54 +439,60 @@ pub async fn spawn_profile_browser(
     account_id: &str,
     minimized: bool,
 ) -> Result<BrowserHandle, MuseDriverError> {
-    let browser_bin = find_browser_binary().ok_or_else(|| {
-        MuseDriverError::new(
-            "Không tìm thấy Microsoft Edge hoặc Chrome trên máy",
-            "missing_chromium",
-            400,
-        )
-    })?;
-    let pdir = profile_dir_for(account_id)?;
-    seed_clean_profile_preferences(&pdir)?;
-    let port = pick_free_port()?;
+    let aid_owned = account_id.to_string();
+    let (port, mut child) = tokio::task::spawn_blocking(move || -> Result<(u16, std::process::Child), MuseDriverError> {
+        let browser_bin = find_browser_binary().ok_or_else(|| {
+            MuseDriverError::new(
+                "Không tìm thấy Microsoft Edge hoặc Chrome trên máy",
+                "missing_chromium",
+                400,
+            )
+        })?;
+        let pdir = profile_dir_for(&aid_owned)?;
+        seed_clean_profile_preferences(&pdir)?;
+        let port = pick_free_port()?;
 
-    let mut cmd = std::process::Command::new(browser_bin);
-    cmd.args([
-        format!("--user-data-dir={}", pdir.display()),
-        format!("--remote-debugging-port={port}"),
-        "--remote-allow-origins=*".to_string(),
-        "--no-first-run".to_string(),
-        "--no-default-browser-check".to_string(),
-        "--disable-extensions".to_string(),
-        "--disable-sync".to_string(),
-        "--hide-crash-restore-bubble".to_string(),
-        "--disable-session-crashed-bubble".to_string(),
-        "--disable-background-timer-throttling".to_string(),
-        "--disable-renderer-backgrounding".to_string(),
-        "--disable-backgrounding-occluded-windows".to_string(),
-        "--disable-features=CalculateNativeWinOcclusion,msImplicitSignin,msEdgeAccountConsistency".to_string(),
-        "--window-size=1100,820".to_string(),
-    ]);
-    if minimized {
-        cmd.arg("--start-minimized");
-    }
-    cmd.arg(MUSE_NEW_URL)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0000_0200); // CREATE_NEW_PROCESS_GROUP
-    }
+        let mut cmd = std::process::Command::new(browser_bin);
+        cmd.args([
+            format!("--user-data-dir={}", pdir.display()),
+            format!("--remote-debugging-port={port}"),
+            "--remote-allow-origins=*".to_string(),
+            "--no-first-run".to_string(),
+            "--no-default-browser-check".to_string(),
+            "--disable-extensions".to_string(),
+            "--disable-sync".to_string(),
+            "--hide-crash-restore-bubble".to_string(),
+            "--disable-session-crashed-bubble".to_string(),
+            "--disable-background-timer-throttling".to_string(),
+            "--disable-renderer-backgrounding".to_string(),
+            "--disable-backgrounding-occluded-windows".to_string(),
+            "--disable-features=CalculateNativeWinOcclusion,msImplicitSignin,msEdgeAccountConsistency".to_string(),
+            "--window-size=1100,820".to_string(),
+        ]);
+        if minimized {
+            cmd.arg("--start-minimized");
+        }
+        cmd.arg(MUSE_NEW_URL)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0000_0200); // CREATE_NEW_PROCESS_GROUP
+        }
 
-    let mut child = cmd.spawn().map_err(|e| {
-        MuseDriverError::new(
-            format!("Không khởi chạy được trình duyệt Edge/Chrome: {e}"),
-            "browser_spawn_failed",
-            502,
-        )
-    })?;
+        let child = cmd.spawn().map_err(|e| {
+            MuseDriverError::new(
+                format!("Không khởi chạy được trình duyệt Edge/Chrome: {e}"),
+                "browser_spawn_failed",
+                502,
+            )
+        })?;
+        Ok((port, child))
+    })
+    .await
+    .map_err(|e| MuseDriverError::new(format!("Lỗi tác vụ nền mở trình duyệt: {e}"), "spawn_join_error", 500))??;
     let pid = child.id();
 
     let client = reqwest::Client::builder()
@@ -2268,5 +2268,12 @@ mod tests {
         assert_eq!(parsed["signin"]["allowed"], false);
         assert_eq!(parsed["sync"]["requested"], false);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detects_live_and_dead_pids() {
+        assert!(!is_pid_alive(0));
+        #[cfg(windows)]
+        assert!(is_pid_alive(std::process::id()));
     }
 }

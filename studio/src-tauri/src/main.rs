@@ -327,10 +327,10 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_muse_worker_state(
+async fn get_muse_worker_state(
     pool: State<'_, muse::pool::MusePoolManager>,
-) -> muse::pool::LocalMuseWorkerState {
-    pool.get_local_state_blocking()
+) -> Result<muse::pool::LocalMuseWorkerState, String> {
+    pool.block_on_get_state().await
 }
 
 #[tauri::command]
@@ -346,7 +346,7 @@ async fn connect_muse_worker(
 async fn disconnect_muse_worker(
     pool: State<'_, muse::pool::MusePoolManager>,
 ) -> Result<muse::pool::LocalMuseWorkerState, String> {
-    Ok(pool.block_on_disconnect().await)
+    pool.block_on_disconnect().await
 }
 
 #[tauri::command]
@@ -394,6 +394,18 @@ fn main() {
         windows::InstanceLock::SecondaryFocused => return,
         other => other,
     };
+
+    #[cfg(windows)]
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        let sw_dir = PathBuf::from(local_app_data)
+            .join("dev.pegacorn.moneyprinterpromaxplus")
+            .join("EBWebView")
+            .join("Default")
+            .join("Service Worker");
+        if sw_dir.exists() {
+            let _ = fs::remove_dir_all(&sw_dir);
+        }
+    }
 
     let backend: BackendState = Arc::default();
     let connection: SharedConnection = Arc::default();

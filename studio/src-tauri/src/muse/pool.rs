@@ -185,6 +185,7 @@ struct PoolState {
     pinned_commit: String,
     profiles: HashMap<String, ProfileRuntime>,
     tasks: HashMap<String, MediaTaskRecord>,
+    active_tasks_flag: Arc<AtomicBool>,
     sticky_id: String,
     logs: VecDeque<String>,
     runtime_error: String,
@@ -196,6 +197,14 @@ struct PoolState {
 }
 
 impl PoolState {
+    fn refresh_active_flag(&self) {
+        let any = self
+            .tasks
+            .values()
+            .any(|t| t.status == "queued" || t.status == "running");
+        self.active_tasks_flag.store(any, Ordering::Relaxed);
+    }
+
     fn push_log(&mut self, msg: &str) {
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -376,21 +385,24 @@ pub struct MusePoolManager {
     cond: Arc<Notify>,
     tunnel_wake: Arc<Notify>,
     generation: Arc<AtomicU64>,
+    active_tasks_flag: Arc<AtomicBool>,
 }
 
 impl MusePoolManager {
     pub fn new() -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(3)
+            .worker_threads(4)
             .enable_all()
             .build()
             .expect("create tokio runtime for MusePoolManager");
         let cfg = load_or_init_config();
+        let active_tasks_flag = Arc::new(AtomicBool::new(false));
         let state = PoolState {
             enabled: true,
             pinned_commit: DEFAULT_PINNED_COMMIT.to_string(),
             profiles: HashMap::new(),
             tasks: HashMap::new(),
+            active_tasks_flag: Arc::clone(&active_tasks_flag),
             sticky_id: String::new(),
             logs: VecDeque::with_capacity(60),
             runtime_error: String::new(),
@@ -406,6 +418,7 @@ impl MusePoolManager {
             cond: Arc::new(Notify::new()),
             tunnel_wake: Arc::new(Notify::new()),
             generation: Arc::new(AtomicU64::new(0)),
+            active_tasks_flag,
         };
         let loop_mgr = mgr.clone();
         mgr.rt.spawn(async move {
@@ -419,21 +432,16 @@ impl MusePoolManager {
     }
 
     pub fn has_active_tasks(&self) -> bool {
-        let mgr = self.clone();
-        self.rt.block_on(async move {
-            let st = mgr.state.lock().await;
-            st.tasks
-                .values()
-                .any(|t| t.status == "queued" || t.status == "running")
-        })
+        self.active_tasks_flag.load(Ordering::Relaxed)
     }
 
-    pub fn get_local_state_blocking(&self) -> LocalMuseWorkerState {
+    pub async fn block_on_get_state(&self) -> Result<LocalMuseWorkerState, String> {
         let mgr = self.clone();
-        self.rt.block_on(async move {
+        let handle = self.rt.spawn(async move {
             let st = mgr.state.lock().await;
             st.build_local_ui_state()
-        })
+        });
+        handle.await.map_err(|e| e.to_string())
     }
 
     pub async fn connect_worker(
@@ -545,10 +553,10 @@ impl MusePoolManager {
         handle.await.map_err(|e| e.to_string())?
     }
 
-    pub async fn block_on_disconnect(&self) -> LocalMuseWorkerState {
+    pub async fn block_on_disconnect(&self) -> Result<LocalMuseWorkerState, String> {
         let mgr = self.clone();
         let handle = self.rt.spawn(async move { mgr.disconnect_worker(true).await });
-        handle.await.unwrap_or_else(|_| self.get_local_state_blocking())
+        handle.await.map_err(|e| e.to_string())
     }
 
     pub async fn block_on_focus(&self, account_id: String, minimize: bool) -> Result<Value, String> {
@@ -1314,6 +1322,7 @@ impl MusePoolManager {
             }
         }
 
+        self.active_tasks_flag.store(true, Ordering::Relaxed);
         let mgr = self.clone();
         let kind_owned = kind.to_string();
         let tid_owned = tid.clone();
@@ -1323,6 +1332,7 @@ impl MusePoolManager {
                 let cutoff = now.saturating_sub(3600);
                 st.tasks.retain(|_, v| v.created_at >= cutoff);
                 st.tasks.insert(tid_owned.clone(), rec);
+                st.refresh_active_flag();
             }
             mgr.execute_media_task(&tid_owned, &kind_owned, &prompt, &size, duration, &refs, &cancel_flag)
                 .await;
@@ -1356,6 +1366,7 @@ impl MusePoolManager {
                 if let Some(t) = st.tasks.get_mut(tid) {
                     t.status = "cancelled".to_string();
                 }
+                st.refresh_active_flag();
                 return;
             }
             let pid = match self.acquire_profile(&tried_ids, cancel_flag, 420.0).await {
@@ -1435,6 +1446,7 @@ impl MusePoolManager {
                         t.status = "succeeded".to_string();
                         t.result = Some(result_json);
                     }
+                    st.refresh_active_flag();
                     st.push_log(&format!("Hoàn tất {tid} -> {} ({prof_label})", out.filename));
                     break Ok(());
                 }
@@ -1445,6 +1457,7 @@ impl MusePoolManager {
                         if let Some(t) = st.tasks.get_mut(tid) {
                             t.status = "cancelled".to_string();
                         }
+                        st.refresh_active_flag();
                         return;
                     }
                     if exc.code == "upstream_quota_exhausted"
@@ -1499,6 +1512,7 @@ impl MusePoolManager {
                     t.status = "failed".to_string();
                     t.error = Some(json!({"code": err.code, "message": err.message}));
                 }
+                st.refresh_active_flag();
                 st.push_log(&format!("Lỗi {tid}: {}", err.message));
             }
             self.push_profiles_sync().await;
@@ -1723,6 +1737,7 @@ impl MusePoolManager {
             } else {
                 false
             };
+            st.refresh_active_flag();
             return json_resp(200, json!({"cancelled": cancelled}));
         }
 

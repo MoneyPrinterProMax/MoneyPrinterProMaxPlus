@@ -23,6 +23,28 @@
       } catch {
         document.documentElement.dataset.theme = "dark";
       }
+      try {
+        if (
+          window.location.hostname === "tauri.localhost" ||
+          window.location.protocol === "tauri:" ||
+          "__TAURI_INTERNALS__" in window
+        ) {
+          if ("serviceWorker" in navigator) {
+            navigator.serviceWorker
+              .getRegistrations()
+              .then((regs) => regs.forEach((r) => void r.unregister()))
+              .catch(() => {});
+          }
+          if ("caches" in window) {
+            caches
+              .keys()
+              .then((keys) => keys.forEach((k) => void caches.delete(k)))
+              .catch(() => {});
+          }
+        }
+      } catch {
+        // Ignore service worker cleanup errors.
+      }
     </script>
   </head>
   <body>
