@@ -122,6 +122,12 @@ describe("MPPMP Muse Bridge core helpers", () => {
         "video",
       ),
     ).toBeNull();
+    expect(
+      pickMediaUrl(
+        ["https://muse.ai/images/avatars/mascot.mp4", "https://muse.ai/animations/idle.mp4"],
+        "video",
+      ),
+    ).toBeNull();
     expect(makeMediaFilename("image", "image/png")).toMatch(/^img_[0-9a-f]{16}\.png$/);
     expect(makeMediaFilename("video", "video/mp4")).toMatch(/^vid_[0-9a-f]{16}\.mp4$/);
 

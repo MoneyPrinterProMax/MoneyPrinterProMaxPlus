@@ -1880,6 +1880,7 @@ async fn ensure_ready_thread(cdp: &CdpSession, timeout_sec: f64) -> Result<(), M
         }
     }
     let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 8.0).await;
+    let _ = cdp.call_muse("domResetCapturedMedia", json!([]), 5.0).await;
     tokio::time::sleep(jitter_ms(900, 1850)).await;
     Ok(())
 }
@@ -2832,6 +2833,7 @@ mod tests {
         assert!(js.contains("function buildMediaPrompt("));
         assert!(js.contains("function domClickRetryGeneration("));
         assert!(js.contains("function isTransientMediaFailure("));
+        assert!(js.contains("function domResetCapturedMedia()"));
         assert!(!js.lines().any(|l| l.starts_with("export ")));
     }
 

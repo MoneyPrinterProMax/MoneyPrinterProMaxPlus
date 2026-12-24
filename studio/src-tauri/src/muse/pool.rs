@@ -48,7 +48,7 @@ use super::{
     otp::extract_otp_host,
 };
 
-const INSTALLED_VERSION: &str = "1.1.1-tauri-ext";
+const INSTALLED_VERSION: &str = "1.1.2-tauri-ext";
 const DEFAULT_PINNED_COMMIT: &str = "c975324ad7e62af2fc8f0490cedd23937a4613d2";
 
 type TunnelSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;

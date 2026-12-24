@@ -39,6 +39,7 @@ import {
   domPageState,
   domReadQuotaDialog,
   domRenewSessionInPage,
+  domResetCapturedMedia,
   domSubmitEnter,
 } from "./muse_dom.js";
 
@@ -176,7 +177,7 @@ function buildWorkerInfo(hasBrowserLogin = null) {
     source_installed: true,
     has_previous_version: false,
     installed_commit: String(workerState.pinned_commit || ""),
-    installed_version: "1.0.11-ext",
+    installed_version: "1.0.12-ext",
     previous_commit: "",
     chromium_available: true,
     running: isReady,
@@ -497,6 +498,7 @@ async function openFreshThread(tabId) {
     state = (await execMain(tabId, domPageState).catch(() => ({}))) || {};
   }
   await execMain(tabId, domCloseQuotaDialog).catch(() => {});
+  await execMain(tabId, domResetCapturedMedia).catch(() => {});
   await sleepJitter(900, 1850);
 }
 

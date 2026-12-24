@@ -363,6 +363,7 @@ export function pickMediaUrl(links, kind) {
     if (otherExtRe.test(path)) return 0;
     if (/\.metaaivm\.com\b/i.test(low) || low.startsWith("sandbox://")) return 0;
     if (
+      /\/(?:avatars?|animations?|mascots?|icons?|landing|favicon)\//i.test(path) ||
       /^https?:\/\/(?:[^/]+\.)?muse\.ai\/(?:_next\/|api\/(?:hatch|falco|consent|marketing|session)|images\/|manifest\.json|thread|login|settings)(?:\/|$|\?)/i.test(
         u,
       )

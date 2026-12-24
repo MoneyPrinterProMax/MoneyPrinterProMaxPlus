@@ -198,29 +198,71 @@ export function domIsInputEmpty() {
   return !(inputEl.innerText || inputEl.textContent || "").trim();
 }
 
+export function domResetCapturedMedia() {
+  window.__mppmpCapturedVideoUrl = "";
+  window.__mppmpCapturedVideoBlob = null;
+  window.__mppmpCapturedFromAnchor = false;
+  window.__mppmpDownloading = false;
+  window.__mppmpDownloadFailed = false;
+  return true;
+}
+
 export function domChatState() {
-  if (!window.__mppmpUrlHookInstalled) {
-    window.__mppmpUrlHookInstalled = true;
+  if (!window.__mppmpUrlHookV2Installed) {
+    window.__mppmpUrlHookV2Installed = true;
+    if (!(window.__mppmpRecentBlobs instanceof Map)) {
+      window.__mppmpRecentBlobs = new Map();
+    }
     const origCreate = URL.createObjectURL.bind(URL);
     const origClick = HTMLAnchorElement.prototype.click;
     URL.createObjectURL = function (obj) {
       const u = origCreate(obj);
-      const tp = String(obj?.type || "").toLowerCase();
-      if (
-        window.__mppmpDownloading &&
-        obj instanceof Blob &&
-        !tp.startsWith("image/") &&
-        (tp.startsWith("video/") ||
-          ((!tp || tp === "application/octet-stream") && obj.size > 500_000))
-      ) {
-        window.__mppmpCapturedVideoUrl = u;
-        window.__mppmpCapturedThreadHref = location.href;
-        window.__mppmpDownloadFailed = false;
+      if (window.__mppmpProbingVideo) {
+        return u;
+      }
+      if (obj instanceof Blob) {
+        window.__mppmpRecentBlobs.set(u, obj);
+        while (window.__mppmpRecentBlobs.size > 12) {
+          const oldest = window.__mppmpRecentBlobs.keys().next().value;
+          window.__mppmpRecentBlobs.delete(oldest);
+        }
+        const tp = String(obj.type || "").toLowerCase();
+        const qualifies =
+          window.__mppmpDownloading &&
+          !window.__mppmpCapturedFromAnchor &&
+          !tp.startsWith("image/") &&
+          obj.size >= 450_000 &&
+          (tp.startsWith("video/") || !tp || tp === "application/octet-stream");
+        if (qualifies) {
+          window.__mppmpCapturedVideoUrl = u;
+          window.__mppmpCapturedVideoBlob = obj;
+          window.__mppmpCapturedThreadHref = location.href;
+          window.__mppmpDownloadFailed = false;
+        } else if (window.__mppmpCapturedVideoUrl === u && !window.__mppmpCapturedFromAnchor) {
+          window.__mppmpCapturedVideoUrl = "";
+          window.__mppmpCapturedVideoBlob = null;
+        }
       }
       return u;
     };
     HTMLAnchorElement.prototype.click = function () {
       if (window.__mppmpDownloading && this.hasAttribute("download")) {
+        const href = String(this.href || "").trim();
+        const dlName = String(this.getAttribute("download") || "").toLowerCase();
+        const blob =
+          window.__mppmpRecentBlobs instanceof Map ? window.__mppmpRecentBlobs.get(href) || null : null;
+        const tp = String(blob?.type || "").toLowerCase();
+        const looksImage =
+          tp.startsWith("image/") || /\.(png|jpe?g|webp|gif|avif|svg)$/i.test(dlName);
+        if (href && !looksImage && (!blob || blob.size >= 300_000)) {
+          window.__mppmpCapturedVideoUrl = href;
+          if (blob) {
+            window.__mppmpCapturedVideoBlob = blob;
+          }
+          window.__mppmpCapturedFromAnchor = true;
+          window.__mppmpCapturedThreadHref = location.href;
+          window.__mppmpDownloadFailed = false;
+        }
         return;
       }
       return origClick.apply(this, arguments);
@@ -393,11 +435,17 @@ export function domChatState() {
     }
   }
 
+  const isMascotVideo = (el) =>
+    !el ||
+    el.hasAttribute("data-hatch-avatar-layer") ||
+    Boolean(el.closest("[data-hatch-avatar-layer], header, nav, aside")) ||
+    (el.videoWidth > 0 && el.videoHeight > 0 && Math.max(el.videoWidth, el.videoHeight) <= 540);
+
   const attachments = [];
   for (const a of cards) {
     const tid = a.getAttribute("data-testid") || (durInnermost.includes(a) ? "duration-card-video" : "");
-    const v = a.querySelector("video:not([data-hatch-avatar-layer])");
-    const vSource = v ? v.querySelector("source") : a.querySelector("source");
+    const v = [...a.querySelectorAll("video")].find((el) => !isMascotVideo(el)) || null;
+    const vSource = v ? v.querySelector("source") : null;
     const dlLink = a.querySelector("a[download]");
     const aLink = dlLink || a.querySelector("a[href]");
     const i = a.querySelector("img");
@@ -442,6 +490,7 @@ export function domChatState() {
   }
   if (lastEl) {
     for (const v of lastEl.querySelectorAll("video:not([data-hatch-avatar-layer])")) {
+      if (isMascotVideo(v)) continue;
       if (v.closest('[data-testid^="hatch-chat-attachment-presentation"]')) continue;
       const vSource = v.querySelector("source");
       attachments.push({
@@ -454,7 +503,7 @@ export function domChatState() {
     }
   }
   for (const dlg of document.querySelectorAll('[data-hatch-media-lightbox="true"]')) {
-    const v = dlg.querySelector("video:not([data-hatch-avatar-layer])");
+    const v = [...dlg.querySelectorAll("video")].find((el) => !isMascotVideo(el)) || null;
     if (v && v.loop) continue;
     const vSource = v ? v.querySelector("source") : dlg.querySelector("source");
     const dl = dlg.querySelector("a[download]");
@@ -489,6 +538,8 @@ export function domChatState() {
     window.__mppmpCapturedThreadHref !== location.href
   ) {
     window.__mppmpCapturedVideoUrl = "";
+    window.__mppmpCapturedVideoBlob = null;
+    window.__mppmpCapturedFromAnchor = false;
     window.__mppmpDownloading = false;
     window.__mppmpDownloadFailed = false;
   }
@@ -582,28 +633,61 @@ export function domDenyApprovals() {
 }
 
 export function domHydratePendingVideo(baseAtts = 0, allowClick = false) {
-  if (!window.__mppmpUrlHookInstalled) {
-    window.__mppmpUrlHookInstalled = true;
+  if (!window.__mppmpUrlHookV2Installed) {
+    window.__mppmpUrlHookV2Installed = true;
+    if (!(window.__mppmpRecentBlobs instanceof Map)) {
+      window.__mppmpRecentBlobs = new Map();
+    }
     const origCreate = URL.createObjectURL.bind(URL);
     const origClick = HTMLAnchorElement.prototype.click;
     URL.createObjectURL = function (obj) {
       const u = origCreate(obj);
-      const tp = String(obj?.type || "").toLowerCase();
-      if (
-        window.__mppmpDownloading &&
-        obj instanceof Blob &&
-        !tp.startsWith("image/") &&
-        (tp.startsWith("video/") ||
-          ((!tp || tp === "application/octet-stream") && obj.size > 500_000))
-      ) {
-        window.__mppmpCapturedVideoUrl = u;
-        window.__mppmpCapturedThreadHref = location.href;
-        window.__mppmpDownloadFailed = false;
+      if (window.__mppmpProbingVideo) {
+        return u;
+      }
+      if (obj instanceof Blob) {
+        window.__mppmpRecentBlobs.set(u, obj);
+        while (window.__mppmpRecentBlobs.size > 12) {
+          const oldest = window.__mppmpRecentBlobs.keys().next().value;
+          window.__mppmpRecentBlobs.delete(oldest);
+        }
+        const tp = String(obj.type || "").toLowerCase();
+        const qualifies =
+          window.__mppmpDownloading &&
+          !window.__mppmpCapturedFromAnchor &&
+          !tp.startsWith("image/") &&
+          obj.size >= 450_000 &&
+          (tp.startsWith("video/") || !tp || tp === "application/octet-stream");
+        if (qualifies) {
+          window.__mppmpCapturedVideoUrl = u;
+          window.__mppmpCapturedVideoBlob = obj;
+          window.__mppmpCapturedThreadHref = location.href;
+          window.__mppmpDownloadFailed = false;
+        } else if (window.__mppmpCapturedVideoUrl === u && !window.__mppmpCapturedFromAnchor) {
+          window.__mppmpCapturedVideoUrl = "";
+          window.__mppmpCapturedVideoBlob = null;
+        }
       }
       return u;
     };
     HTMLAnchorElement.prototype.click = function () {
       if (window.__mppmpDownloading && this.hasAttribute("download")) {
+        const href = String(this.href || "").trim();
+        const dlName = String(this.getAttribute("download") || "").toLowerCase();
+        const blob =
+          window.__mppmpRecentBlobs instanceof Map ? window.__mppmpRecentBlobs.get(href) || null : null;
+        const tp = String(blob?.type || "").toLowerCase();
+        const looksImage =
+          tp.startsWith("image/") || /\.(png|jpe?g|webp|gif|avif|svg)$/i.test(dlName);
+        if (href && !looksImage && (!blob || blob.size >= 300_000)) {
+          window.__mppmpCapturedVideoUrl = href;
+          if (blob) {
+            window.__mppmpCapturedVideoBlob = blob;
+          }
+          window.__mppmpCapturedFromAnchor = true;
+          window.__mppmpCapturedThreadHref = location.href;
+          window.__mppmpDownloadFailed = false;
+        }
         return;
       }
       return origClick.apply(this, arguments);
@@ -677,6 +761,8 @@ export function domHydratePendingVideo(baseAtts = 0, allowClick = false) {
     window.__mppmpCapturedThreadHref !== location.href
   ) {
     window.__mppmpCapturedVideoUrl = "";
+    window.__mppmpCapturedVideoBlob = null;
+    window.__mppmpCapturedFromAnchor = false;
     window.__mppmpDownloading = false;
     window.__mppmpDownloadFailed = false;
   }
@@ -967,10 +1053,17 @@ export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
     return "";
   };
 
+  const isMascotVideo = (el) =>
+    !el ||
+    el.hasAttribute("data-hatch-avatar-layer") ||
+    Boolean(el.closest("[data-hatch-avatar-layer], header, nav, aside")) ||
+    (el.videoWidth > 0 && el.videoHeight > 0 && Math.max(el.videoWidth, el.videoHeight) <= 540);
+
   for (const dlg of document.querySelectorAll('[data-hatch-media-lightbox="true"]')) {
-    for (const m of dlg.querySelectorAll("video:not([data-hatch-avatar-layer]), video:not([data-hatch-avatar-layer]) source")) {
-      if (m.loop) continue;
-      push(m.currentSrc || m.src || "");
+    for (const v of dlg.querySelectorAll("video:not([data-hatch-avatar-layer])")) {
+      if (v.loop || isMascotVideo(v)) continue;
+      const vSource = v.querySelector("source");
+      push(v.currentSrc || v.src || (vSource && vSource.src) || "");
     }
     for (const a of dlg.querySelectorAll("a[download], a[href]")) {
       push(a.href || "");
@@ -1003,8 +1096,10 @@ export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
     }
   }
   for (const card of cards.slice().reverse()) {
-    for (const m of card.querySelectorAll("video:not([data-hatch-avatar-layer]), source")) {
-      push(m.currentSrc || m.src || "");
+    for (const v of card.querySelectorAll("video:not([data-hatch-avatar-layer])")) {
+      if (isMascotVideo(v)) continue;
+      const vSource = v.querySelector("source");
+      push(v.currentSrc || v.src || (vSource && vSource.src) || "");
     }
     const cardWrap = card.querySelector("[data-hatch-video-wrapper]") || card;
     push(cardWrap?.getAttribute?.("data-hatch-video-src") || "");
@@ -1039,8 +1134,10 @@ export function domLastBubbleMedia(kind = "video", basePerfCount = 0) {
       }
     }
     for (const scope of scopes) {
-      for (const m of scope.querySelectorAll("video:not([data-hatch-avatar-layer]), source")) {
-        push(m.currentSrc || m.src || "");
+      for (const v of scope.querySelectorAll("video:not([data-hatch-avatar-layer])")) {
+        if (isMascotVideo(v)) continue;
+        const vSource = v.querySelector("source");
+        push(v.currentSrc || v.src || (vSource && vSource.src) || "");
       }
       for (const a of scope.querySelectorAll("a[download], a[href]")) {
         push(a.href || "");
@@ -1092,20 +1189,72 @@ export async function domFetchAsBase64(url, expectedKind = "") {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 90000);
   try {
-    const r = await fetch(url, { signal: ctrl.signal });
-    if (!r.ok) {
-      return { ok: false, err: `HTTP ${r.status}` };
+    let b = null;
+    let headerMime = "";
+    if (
+      expectedKind === "video" &&
+      url &&
+      url === window.__mppmpCapturedVideoUrl &&
+      window.__mppmpCapturedVideoBlob instanceof Blob
+    ) {
+      b = window.__mppmpCapturedVideoBlob;
+    } else {
+      const r = await fetch(url, { signal: ctrl.signal });
+      if (!r.ok) {
+        return { ok: false, err: `HTTP ${r.status}` };
+      }
+      headerMime = r.headers.get("content-type") || "";
+      b = await r.blob();
     }
-    const b = await r.blob();
-    const mime = (b.type || r.headers.get("content-type") || "").toLowerCase();
+    const mime = (b.type || headerMime).toLowerCase();
+    const clearCaptured = () => {
+      if (url && url === window.__mppmpCapturedVideoUrl) {
+        window.__mppmpCapturedVideoUrl = "";
+        window.__mppmpCapturedVideoBlob = null;
+        window.__mppmpCapturedFromAnchor = false;
+      }
+    };
     if (
       expectedKind === "video" &&
       (mime.startsWith("image/") ||
         mime.includes("text/html") ||
         mime.includes("application/json") ||
-        b.size < 4096)
+        b.size < 300_000)
     ) {
+      clearCaptured();
       return { ok: false, err: `unexpected-video-payload:${mime || "unknown"}:${b.size}` };
+    }
+    if (expectedKind === "video") {
+      const dims = await new Promise((resolve) => {
+        const vid = document.createElement("video");
+        window.__mppmpProbingVideo = true;
+        const probeUrl = URL.createObjectURL(b);
+        window.__mppmpProbingVideo = false;
+        let done = false;
+        const finish = (res) => {
+          if (done) return;
+          done = true;
+          clearTimeout(t);
+          try {
+            vid.removeAttribute("src");
+            vid.load();
+          } catch {
+            // Ignore cleanup errors.
+          }
+          URL.revokeObjectURL(probeUrl);
+          resolve(res);
+        };
+        const t = setTimeout(() => finish({ w: 0, h: 0 }), 2500);
+        vid.preload = "metadata";
+        vid.muted = true;
+        vid.onloadedmetadata = () => finish({ w: vid.videoWidth || 0, h: vid.videoHeight || 0 });
+        vid.onerror = () => finish({ w: 0, h: 0 });
+        vid.src = probeUrl;
+      });
+      if (dims.w > 0 && dims.h > 0 && Math.max(dims.w, dims.h) <= 540) {
+        clearCaptured();
+        return { ok: false, err: `unexpected-avatar-video:${dims.w}x${dims.h}` };
+      }
     }
     const buf = new Uint8Array(await b.arrayBuffer());
     let s = "";
@@ -1116,6 +1265,7 @@ export async function domFetchAsBase64(url, expectedKind = "") {
   } catch (err) {
     return { ok: false, err: String(err) };
   } finally {
+    window.__mppmpProbingVideo = false;
     clearTimeout(timer);
   }
 }
