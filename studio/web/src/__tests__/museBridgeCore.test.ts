@@ -6,6 +6,7 @@ import {
   extractEssentialMuseCookies,
   flattenChatMessages,
   htmlBubbleToText,
+  isTransientMediaFailure,
   LOGIN_HINTS,
   makeMediaFilename,
   normalizeGatewayUrl,
@@ -13,6 +14,7 @@ import {
   parseUsageText,
   pickMediaUrl,
   REGION_BLOCK_HINTS,
+  randomJitterMs,
 } from "../../../extension/muse-bridge/muse_core.js";
 
 describe("MPPMP Muse Bridge core helpers", () => {
@@ -130,7 +132,24 @@ describe("MPPMP Muse Bridge core helpers", () => {
       ),
     ).toContain("video generation isn't available for your account");
     expect(detectMediaRefusal("Here is your generated video", "video")).toBeNull();
+    expect(
+      isTransientMediaFailure(
+        "The video didn't generate this time - the model was overloaded, so there's no MP4 yet. Your start and end frames and the full hands/tool-only foam cannon prompt are saved and ready to retry.",
+      ),
+    ).toBe(true);
+    expect(isTransientMediaFailure("Here is your generated video")).toBe(false);
+    expect(
+      isTransientMediaFailure(
+        "The generation was blocked because video generation isn't available for your account",
+      ),
+    ).toBe(false);
     expect(LOGIN_HINTS).toContain("authentication required");
+    expect(randomJitterMs(500, 500)).toBe(500);
+    for (let i = 0; i < 20; i += 1) {
+      const sample = randomJitterMs(800, 1600);
+      expect(sample).toBeGreaterThanOrEqual(800);
+      expect(sample).toBeLessThanOrEqual(1600);
+    }
     expect(LOGIN_HINTS).toContain("unauthorized");
     expect(REGION_BLOCK_HINTS).toContain("not available in your country");
     expect(REGION_BLOCK_HINTS).toContain("unsupported region");

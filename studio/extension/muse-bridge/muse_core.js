@@ -242,6 +242,14 @@ export function detectMediaRefusal(text, kind = "video") {
   return null;
 }
 
+export function isTransientMediaFailure(text) {
+  const cleaned = String(text || "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return false;
+  return /\b(?:didn['\u2019]t generate(?:\s+this\s+time)?|couldn['\u2019]t generate(?:\s+this\s+time)?|failed to generate|(?:model|server|system|service)\s+(?:was|is)\s+overloaded|temporarily overloaded|high demand|ready to retry|try again in a moment)\b/i.test(
+    cleaned,
+  );
+}
+
 export function htmlBubbleToText(html, fallbackText = "") {
   const raw = String(html || "").trim();
   if (!raw) return String(fallbackText || "").trim();
@@ -405,4 +413,11 @@ export function uint8ArrayToBase64(bytes) {
 
 export function textToBase64(text) {
   return uint8ArrayToBase64(new TextEncoder().encode(String(text || "")));
+}
+
+export function randomJitterMs(minMs, maxMs) {
+  const lo = Math.max(0, Math.floor(Number(minMs) || 0));
+  const hi = Math.max(lo, Math.floor(Number(maxMs) || lo));
+  if (hi <= lo) return lo;
+  return lo + Math.floor(Math.random() * (hi - lo + 1));
 }

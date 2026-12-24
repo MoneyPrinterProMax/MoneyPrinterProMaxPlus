@@ -175,6 +175,42 @@ pub fn random_hex(n_bytes: usize) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn random_u64() -> u64 {
+    let mut buf = [0u8; 8];
+    if getrandom::getrandom(&mut buf).is_ok() {
+        u64::from_le_bytes(buf)
+    } else {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0)
+    }
+}
+
+pub fn jitter_ms(min_ms: u64, max_ms: u64) -> Duration {
+    if max_ms <= min_ms {
+        return Duration::from_millis(min_ms);
+    }
+    Duration::from_millis(min_ms + (random_u64() % (max_ms - min_ms + 1)))
+}
+
+async fn sleep_jitter_cancellable(
+    min_ms: u64,
+    max_ms: u64,
+    cancel_flag: &AtomicBool,
+) -> Result<(), MuseDriverError> {
+    let total = jitter_ms(min_ms, max_ms);
+    let start = Instant::now();
+    while start.elapsed() < total {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err(MuseDriverError::new("Đã hủy tác vụ", "cancelled", 499));
+        }
+        let rem = total.saturating_sub(start.elapsed());
+        tokio::time::sleep(rem.min(Duration::from_millis(400))).await;
+    }
+    Ok(())
+}
+
 fn scan_browser_binary() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
@@ -963,14 +999,19 @@ pub async fn type_into_react_input(cdp: &CdpSession, selector_js: &str, value: &
         )
         .await;
 
-    for ev_type in ["mousePressed", "mouseReleased"] {
+    let jx = x + ((random_u64() % 5) as f64 - 2.0);
+    let jy = y + ((random_u64() % 5) as f64 - 2.0);
+    for (idx, ev_type) in ["mousePressed", "mouseReleased"].iter().enumerate() {
+        if idx > 0 {
+            tokio::time::sleep(jitter_ms(45, 110)).await;
+        }
         if cdp
             .call(
                 "Input.dispatchMouseEvent",
                 json!({
                     "type": ev_type,
-                    "x": x,
-                    "y": y,
+                    "x": jx,
+                    "y": jy,
                     "button": "left",
                     "clickCount": 1
                 }),
@@ -1022,8 +1063,9 @@ pub async fn type_into_react_input(cdp: &CdpSession, selector_js: &str, value: &
         {
             return false;
         }
+        tokio::time::sleep(jitter_ms(35, 95)).await;
     }
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    tokio::time::sleep(jitter_ms(480, 980)).await;
     true
 }
 
@@ -1041,7 +1083,7 @@ pub async fn auto_login_profile(
         let _ = cdp
             .call("Page.navigate", json!({"url": MUSE_NEW_URL}), 15.0)
             .await;
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(jitter_ms(3000, 4400)).await;
         snap = read_dom_snapshot(&cdp).await;
     }
 
@@ -1081,7 +1123,7 @@ pub async fn auto_login_profile(
         if has_inputs || url_now.contains("auth.meta.com") {
             break;
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(jitter_ms(1100, 1700)).await;
         snap = read_dom_snapshot(&cdp).await;
     }
 
@@ -1228,13 +1270,13 @@ pub async fn auto_login_profile(
                 }
             }
             otp_submitted = true;
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::time::sleep(jitter_ms(3000, 4400)).await;
             continue;
         }
 
         if body_low.contains("save your login info") {
             click_button_matching(&cdp, "/^(Save|Not now)$/i").await;
-            tokio::time::sleep(Duration::from_millis(2500)).await;
+            tokio::time::sleep(jitter_ms(2600, 3800)).await;
             continue;
         }
 
@@ -1284,32 +1326,32 @@ pub async fn auto_login_profile(
                 }
             }
             email_submitted = true;
-            tokio::time::sleep(Duration::from_millis(2500)).await;
+            tokio::time::sleep(jitter_ms(2600, 3800)).await;
             continue;
         }
 
         if !has_email_input && !is_code_screen {
             if click_button_matching(&cdp, "/use mobile number or email address|use phone or email|continue with email/i").await {
-                tokio::time::sleep(Duration::from_millis(1200)).await;
+                tokio::time::sleep(jitter_ms(1400, 2200)).await;
                 continue;
             }
             if click_button_matching(&cdp, "/use another account/i").await {
-                tokio::time::sleep(Duration::from_millis(1200)).await;
+                tokio::time::sleep(jitter_ms(1400, 2200)).await;
                 continue;
             }
             if (url_now.contains("muse.ai") && (email_submitted || otp_submitted || inputs.is_empty()))
                 && click_button_matching(&cdp, "/^(Continue|Accept|Agree|Get started|Next|Skip|Log in)$/i").await
             {
-                tokio::time::sleep(Duration::from_millis(1800)).await;
+                tokio::time::sleep(jitter_ms(2000, 3000)).await;
                 continue;
             }
         }
         if otp_submitted && click_button_matching(&cdp, "/^(Continue|Next|Submit)$/i").await {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::sleep(jitter_ms(2000, 3000)).await;
             continue;
         }
 
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(jitter_ms(1100, 1700)).await;
     }
 
     cdp.close().await;
@@ -1555,7 +1597,7 @@ async fn ensure_ready_thread(cdp: &CdpSession, timeout_sec: f64) -> Result<(), M
     let mut last_vm_conn = false;
 
     while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        tokio::time::sleep(jitter_ms(380, 620)).await;
         let st = cdp
             .call_muse("domPageState", json!([]), 10.0)
             .await
@@ -1652,12 +1694,13 @@ async fn ensure_ready_thread(cdp: &CdpSession, timeout_sec: f64) -> Result<(), M
                 }
             }
         }
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        tokio::time::sleep(jitter_ms(380, 620)).await;
         if let Ok(st) = cdp.call_muse("domPageState", json!([]), 10.0).await {
             vm_connected = st.get("vmConnected").and_then(|v| v.as_bool()).unwrap_or(false);
         }
     }
     let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 8.0).await;
+    tokio::time::sleep(jitter_ms(900, 1850)).await;
     Ok(())
 }
 
@@ -1717,6 +1760,7 @@ async fn attach_reference_files(cdp: &CdpSession, refs: &[String]) -> Result<(),
     }
 
     // Pass Runtime objectId directly because DOM.requestNode fails with nodeId=0 without DOM.getDocument.
+    tokio::time::sleep(jitter_ms(350, 750)).await;
     let mut attached = false;
     if !obj_id.is_empty() {
         attached = cdp
@@ -1748,7 +1792,7 @@ async fn attach_reference_files(cdp: &CdpSession, refs: &[String]) -> Result<(),
     let wait_deadline = wait_start + Duration::from_secs(20);
     let mut reattached = false;
     while Instant::now() < wait_deadline {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(jitter_ms(320, 520)).await;
         let att = cdp
             .call_muse("domComposerAttachmentState", json!([]), 8.0)
             .await
@@ -1756,7 +1800,7 @@ async fn attach_reference_files(cdp: &CdpSession, refs: &[String]) -> Result<(),
         let cnt = att.get("previewCount").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let uploading = att.get("uploading").and_then(|v| v.as_bool()).unwrap_or(false);
         if cnt >= parsed.len() && !uploading {
-            tokio::time::sleep(Duration::from_millis(1200)).await;
+            tokio::time::sleep(jitter_ms(1800, 3100)).await;
             return Ok(());
         }
         if !reattached && cnt == 0 && wait_start.elapsed() >= Duration::from_secs(5) {
@@ -1766,11 +1810,12 @@ async fn attach_reference_files(cdp: &CdpSession, refs: &[String]) -> Result<(),
                 .await;
         }
     }
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    tokio::time::sleep(jitter_ms(1800, 3100)).await;
     Ok(())
 }
 
 async fn send_prompt_cdp(cdp: &CdpSession, prompt: &str) -> Result<(), MuseDriverError> {
+    tokio::time::sleep(jitter_ms(300, 650)).await;
     let filled = cdp.call_muse("domFillText", json!([prompt]), 12.0).await?;
     if filled.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         let err = filled.get("err").and_then(|v| v.as_str()).unwrap_or("");
@@ -1780,6 +1825,7 @@ async fn send_prompt_cdp(cdp: &CdpSession, prompt: &str) -> Result<(), MuseDrive
             502,
         ));
     }
+    tokio::time::sleep(jitter_ms(850, 1750)).await;
     let deadline = Instant::now() + Duration::from_secs(12);
     while Instant::now() < deadline {
         let res = cdp
@@ -1789,7 +1835,7 @@ async fn send_prompt_cdp(cdp: &CdpSession, prompt: &str) -> Result<(), MuseDrive
         if res.as_str() == Some("clicked") {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        tokio::time::sleep(jitter_ms(280, 480)).await;
     }
     let _ = cdp.call_muse("domSubmitEnter", json!([]), 8.0).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1952,6 +1998,7 @@ where
     let mut text_done_at: Option<Instant> = None;
     let mut retried_delivery = false;
     let mut retried_missing = false;
+    let mut overload_retries = 0usize;
     let mut asked = false;
     let mut probed_text_reply = false;
     let mut empty_bubble_since: Option<Instant> = None;
@@ -1973,7 +2020,7 @@ where
         }
         on_progress(((elapsed / timeout_sec) * 100.0).min(95.0) as u8);
 
-        tokio::time::sleep(Duration::from_millis(750)).await;
+        tokio::time::sleep(jitter_ms(1100, 1750)).await;
         let st = cdp
             .call_muse("domChatState", json!([]), 15.0)
             .await
@@ -2159,6 +2206,70 @@ where
             }
         }
 
+        let retryable_failure = st
+            .get("retryableFailure")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let is_transient_fail = if retryable_failure {
+            true
+        } else if has_new_agent && !clean_text.is_empty() && !generating {
+            let clean_json =
+                serde_json::to_string(&clean_text).unwrap_or_else(|_| "\"\"".to_string());
+            let expr =
+                format!("(() => {{ {shared}; return isTransientMediaFailure({clean_json}); }})()");
+            cdp.eval_js(&expr, 8.0)
+                .await
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if has_new_agent && !generating && !has_pending && is_transient_fail {
+            if overload_retries >= 2 {
+                let snip: String = clean_text.chars().take(180).collect();
+                return Err(MuseDriverError::new(
+                    format!("Mô hình muse.ai đang quá tải sau 2 lần tự thử lại: {snip}"),
+                    "upstream_overloaded",
+                    503,
+                ));
+            }
+            let (b_min, b_max) = if overload_retries == 0 {
+                (8_000_u64, 13_500)
+            } else {
+                (18_000_u64, 26_000)
+            };
+            if let Err(err) = sleep_jitter_cancellable(b_min, b_max, cancel_flag).await {
+                let _ = cdp.call_muse("domClickStop", json!([]), 5.0).await;
+                return Err(err);
+            }
+            overload_retries += 1;
+            base_count = agent_cnt;
+            base_atts = all_atts.len();
+            base_perf = st
+                .get("perfCount")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(base_perf as u64) as usize;
+            still_sending_since = None;
+            empty_bubble_since = None;
+            text_done_at = None;
+            pending_since = None;
+            hydrate_idx = 0;
+            probed_text_reply = false;
+            started_at = Instant::now();
+            tokio::time::sleep(jitter_ms(500, 1100)).await;
+            let clicked = cdp
+                .call_muse("domClickRetryGeneration", json!([]), 8.0)
+                .await
+                .ok()
+                .and_then(|v| v.get("clicked").and_then(|b| b.as_bool()))
+                .unwrap_or(false);
+            if !clicked {
+                send_prompt_cdp(cdp, &format!("Retry generating the {kind}.")).await?;
+            }
+            continue;
+        }
+
         if has_pending {
             empty_bubble_since = None;
             text_done_at = None;
@@ -2207,6 +2318,7 @@ where
                     hydrate_idx = 0;
                     probed_text_reply = false;
                     base_count = agent_cnt;
+                    tokio::time::sleep(jitter_ms(700, 1400)).await;
                     send_prompt_cdp(
                         cdp,
                         &format!("Please attach the final {kind} file here in the chat, as a single attachment."),
@@ -2248,6 +2360,7 @@ where
                     hydrate_idx = 0;
                     probed_text_reply = false;
                     base_count = agent_cnt;
+                    tokio::time::sleep(jitter_ms(700, 1400)).await;
                     send_prompt_cdp(
                         cdp,
                         &format!("Please attach the final {kind} file here in the chat, as a single attachment."),
@@ -2380,6 +2493,7 @@ pub async fn read_quota_over_cdp(handle: &BrowserHandle) -> Result<Value, MuseDr
     ensure_ready_thread(&cdp, 30.0).await?;
 
     let mut out = json!({"found": false});
+    tokio::time::sleep(jitter_ms(350, 750)).await;
     let clicked = cdp
         .call_muse("domClickQuotaEntry", json!([]), 8.0)
         .await
@@ -2394,7 +2508,7 @@ pub async fn read_quota_over_cdp(handle: &BrowserHandle) -> Result<Value, MuseDr
 
     let mut opened = false;
     for _ in 0..15 {
-        tokio::time::sleep(Duration::from_millis(180)).await;
+        tokio::time::sleep(jitter_ms(220, 380)).await;
         if cdp
             .call_muse("domClickQuotaMenuItem", json!([]), 5.0)
             .await
@@ -2410,7 +2524,7 @@ pub async fn read_quota_over_cdp(handle: &BrowserHandle) -> Result<Value, MuseDr
         let shared = shared_muse_js();
         let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(jitter_ms(300, 520)).await;
             let txt = cdp
                 .call_muse("domReadQuotaDialog", json!([]), 5.0)
                 .await
@@ -2481,7 +2595,7 @@ pub async fn run_chat_over_cdp(
     let mut stable = 0u32;
 
     while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        tokio::time::sleep(jitter_ms(420, 720)).await;
         let st = cdp
             .call_muse("domChatState", json!([]), 12.0)
             .await
@@ -2536,6 +2650,8 @@ mod tests {
         let js = shared_muse_js();
         assert!(js.contains("function domPageState()"));
         assert!(js.contains("function buildMediaPrompt("));
+        assert!(js.contains("function domClickRetryGeneration("));
+        assert!(js.contains("function isTransientMediaFailure("));
         assert!(!js.lines().any(|l| l.starts_with("export ")));
     }
 
@@ -2640,5 +2756,15 @@ mod tests {
 
         assert_eq!(parsed[2].mime, "image/webp");
         assert_eq!(parsed[2].filename, "ref_2.webp");
+    }
+
+    #[test]
+    fn generates_bounded_jitter_durations() {
+        assert_eq!(jitter_ms(500, 500), Duration::from_millis(500));
+        for _ in 0..32 {
+            let d = jitter_ms(800, 1600);
+            assert!(d >= Duration::from_millis(800));
+            assert!(d <= Duration::from_millis(1600));
+        }
     }
 }

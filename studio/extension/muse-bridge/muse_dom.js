@@ -362,8 +362,13 @@ export function domChatState() {
 
   const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')];
   const lastEl = bubbles.length ? bubbles[bubbles.length - 1] : null;
-  const lastText = lastEl ? (lastEl.innerText || "").trim() : "";
-  const lastHtml = lastEl ? lastEl.innerHTML || "" : "";
+  const mdEl = lastEl ? lastEl.querySelector("[data-hatch-markdown-streaming]") : null;
+  const isBubbleStreaming = mdEl
+    ? mdEl.getAttribute("data-hatch-markdown-streaming") === "true"
+    : false;
+  const contentEl = mdEl || lastEl;
+  const lastText = contentEl ? (contentEl.innerText || "").trim() : "";
+  const lastHtml = contentEl ? contentEl.innerHTML || "" : "";
 
   const presCards = [
     ...document.querySelectorAll('[data-testid^="hatch-chat-attachment-presentation"]'),
@@ -506,6 +511,22 @@ export function domChatState() {
   const hasFinishedReply = /\bhere(?:'s| is)\b|\bi(?:'ve| have)\s+(?:generated|created|attached)/i.test(
     lastText,
   );
+  const retryBtn = lastEl
+    ? [...lastEl.querySelectorAll("[data-copy-exclude] button, button")].find(
+        (b) =>
+          b.offsetParent !== null &&
+          !b.disabled &&
+          b.getAttribute("aria-disabled") !== "true" &&
+          /\b(?:retry(?:\s+generating)?|try\s+again)\b/i.test((b.innerText || "").trim()),
+      )
+    : null;
+  const transientFailure =
+    !isBubbleStreaming &&
+    (Boolean(retryBtn) ||
+      /\b(?:didn['\u2019]t generate(?:\s+this\s+time)?|couldn['\u2019]t generate(?:\s+this\s+time)?|failed to generate|(?:model|server|system|service)\s+(?:was|is)\s+overloaded|temporarily overloaded|high demand|ready to retry|try again in a moment)\b/i.test(
+        lastText,
+      ));
+  const hasStopBtn = Boolean(document.querySelector('button[aria-label*="Stop" i]'));
   const perfCount =
     window.performance && window.performance.getEntriesByType
       ? window.performance.getEntriesByType("resource").length
@@ -515,12 +536,16 @@ export function domChatState() {
     lastText,
     lastHtml,
     generating:
-      Boolean(document.querySelector('button[aria-label*="Stop" i]')) ||
+      hasStopBtn ||
+      isBubbleStreaming ||
       (!hasFinishedReply &&
+        !transientFailure &&
         cards.length === 0 &&
         /\b(?:preparing video project|(?:generating|rendering|animating|creating)\s+(?:[\w-]+\s+){0,5}video|is responding)\b/i.test(
           liveTail,
         )),
+    retryableFailure: Boolean(transientFailure && !hasStopBtn),
+    hasRetryButton: Boolean(retryBtn),
     approval: Boolean(document.querySelector('[data-testid="hatch-inline-approval-card"]')),
     attachments,
     tail,
@@ -1222,4 +1247,21 @@ export async function domRenewSessionInPage() {
   } catch (err) {
     return { ok: false, error: String(err) };
   }
+}
+
+export function domClickRetryGeneration() {
+  const bubbles = [...document.querySelectorAll('div[class*="hatch-agent-bubble-bg"]')];
+  const lastEl = bubbles.length ? bubbles[bubbles.length - 1] : null;
+  if (!lastEl) return { clicked: false };
+  const btn = [...lastEl.querySelectorAll("[data-copy-exclude] button, button")].find(
+    (b) =>
+      b.offsetParent !== null &&
+      !b.disabled &&
+      b.getAttribute("aria-disabled") !== "true" &&
+      /\b(?:retry(?:\s+generating)?|try\s+again)\b/i.test((b.innerText || "").trim()),
+  );
+  if (!btn) return { clicked: false };
+  const label = (btn.innerText || "").trim();
+  btn.click();
+  return { clicked: true, label };
 }

@@ -6,6 +6,7 @@ import {
   extractEssentialMuseCookies,
   flattenChatMessages,
   htmlBubbleToText,
+  isTransientMediaFailure,
   LOGIN_HINTS,
   makeMediaFilename,
   normalizeGatewayUrl,
@@ -13,6 +14,7 @@ import {
   parseUsageText,
   pickMediaUrl,
   QUOTA_HINTS,
+  randomJitterMs,
   REGION_BLOCK_HINTS,
   STALL_HINTS,
   textToBase64,
@@ -23,6 +25,7 @@ import {
   domChatState,
   domClickQuotaEntry,
   domClickQuotaMenuItem,
+  domClickRetryGeneration,
   domClickSend,
   domClickStop,
   domCloseQuotaDialog,
@@ -104,6 +107,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function sleepJitter(minMs, maxMs) {
+  return sleep(randomJitterMs(minMs, maxMs));
+}
+
 async function loadBundledDefaultUrl() {
   try {
     const res = await fetch(chrome.runtime.getURL("default_config.json"));
@@ -169,7 +176,7 @@ function buildWorkerInfo(hasBrowserLogin = null) {
     source_installed: true,
     has_previous_version: false,
     installed_commit: String(workerState.pinned_commit || ""),
-    installed_version: "1.0.10-ext",
+    installed_version: "1.0.11-ext",
     previous_commit: "",
     chromium_available: true,
     running: isReady,
@@ -490,6 +497,7 @@ async function openFreshThread(tabId) {
     state = (await execMain(tabId, domPageState).catch(() => ({}))) || {};
   }
   await execMain(tabId, domCloseQuotaDialog).catch(() => {});
+  await sleepJitter(900, 1850);
 }
 
 async function resolveImageRef(ref) {
@@ -521,6 +529,7 @@ async function attachImages(tabId, imageRefs) {
     });
   }
   if (!loaded.length) return;
+  await sleepJitter(350, 750);
   const res = await execMain(tabId, domAttachFiles, [loaded]);
   if (!res?.ok) {
     throw new Error(`Đính kèm ảnh tham chiếu thất bại: ${res?.err || "unknown"}`);
@@ -529,10 +538,10 @@ async function attachImages(tabId, imageRefs) {
   const waitDeadline = waitStart + 20_000;
   let reattached = false;
   while (Date.now() < waitDeadline) {
-    await sleep(300);
+    await sleepJitter(320, 520);
     const st = (await execMain(tabId, domComposerAttachmentState).catch(() => ({}))) || {};
     if ((st.previewCount || 0) >= loaded.length && !st.uploading) {
-      await sleep(1_200);
+      await sleepJitter(1800, 3100);
       return;
     }
     if (!reattached && (st.previewCount || 0) === 0 && Date.now() - waitStart >= 5_000) {
@@ -540,19 +549,21 @@ async function attachImages(tabId, imageRefs) {
       await execMain(tabId, domAttachFiles, [loaded]).catch(() => null);
     }
   }
-  await sleep(1_200);
+  await sleepJitter(1800, 3100);
 }
 
 async function sendPrompt(tabId, prompt) {
+  await sleepJitter(300, 650);
   const filled = await execMain(tabId, domFillText, [prompt]);
   if (!filled?.ok) {
     throw new Error(`Không nhập được prompt vào muse.ai: ${filled?.err || "unknown"}`);
   }
+  await sleepJitter(850, 1750);
   const clickDeadline = Date.now() + 15_000;
   while (Date.now() < clickDeadline) {
     const status = await execMain(tabId, domClickSend);
     if (status === "clicked") return;
-    await sleep(120);
+    await sleepJitter(280, 480);
   }
   await execMain(tabId, domSubmitEnter);
   await sleep(450);
@@ -624,7 +635,7 @@ async function runChatCompletion(body) {
       const elapsed = Date.now() - startedAt;
       if (elapsed > 180_000) throw new Error("muse.ai phản hồi quá thời gian chờ");
       if (!gotFirst && elapsed > 90_000) throw new Error("muse.ai không bắt đầu trả lời");
-      await sleep(200);
+      await sleepJitter(350, 620);
       const st = await readCheckedChatState(tabId);
       if (st.approval) {
         await execMain(tabId, domDenyApprovals);
@@ -683,6 +694,7 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
   let probedTextReply = false;
   let retriedDelivery = false;
   let retriedMissing = false;
+  let overloadRetries = 0;
   let stillSendingSince = null;
   let textDoneAt = null;
   let pendingSince = null;
@@ -746,7 +758,7 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
         `Sinh ${kind === "video" ? "video" : "ảnh"} trên muse.ai quá thời gian chờ (gen=${Boolean(lastSt?.generating)}, bubbles=${lastSt?.agentCount || 0}, pending=${lastPending}, note=${note})`,
       );
     }
-    await sleep(600);
+    await sleepJitter(1100, 1750);
     const st = await readCheckedChatState(tabId);
     lastSt = st;
     const noProgressYet =
@@ -825,6 +837,50 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
         err.code = "upstream_feature_unavailable";
         throw err;
       }
+    }
+
+    if (
+      hasNewAgent &&
+      !st.generating &&
+      !hasPending &&
+      (st.retryableFailure || isTransientMediaFailure(text))
+    ) {
+      if (overloadRetries >= 2) {
+        const err = new Error(
+          `Mô hình muse.ai đang quá tải sau ${overloadRetries} lần tự thử lại: ${text.slice(0, 180)}`,
+        );
+        err.statusCode = 503;
+        err.code = "upstream_overloaded";
+        throw err;
+      }
+      const waitMs =
+        overloadRetries === 0 ? randomJitterMs(8_000, 13_500) : randomJitterMs(18_000, 26_000);
+      for (let waited = 0; waited < waitMs; waited += 500) {
+        if (ctx.cancelled) {
+          await execMain(tabId, domClickStop).catch(() => {});
+          const err = new Error("Đã hủy tác vụ");
+          err.cancelled = true;
+          throw err;
+        }
+        await sleep(500);
+      }
+      overloadRetries += 1;
+      baseCount = st.agentCount || 0;
+      baseAtts = (st.attachments || []).length;
+      basePerfCount = st.perfCount || 0;
+      stillSendingSince = null;
+      emptyBubbleSince = null;
+      textDoneAt = null;
+      pendingSince = null;
+      hydrateAttempts = 0;
+      probedTextReply = false;
+      effectiveStart = Date.now();
+      await sleepJitter(500, 1100);
+      const r = await execMain(tabId, domClickRetryGeneration).catch(() => null);
+      if (!r?.clicked) {
+        await sendPrompt(tabId, `Retry generating the ${kind}.`);
+      }
+      continue;
     }
 
     let pendingElapsed = 0;

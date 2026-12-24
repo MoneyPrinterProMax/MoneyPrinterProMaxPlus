@@ -38,15 +38,15 @@ use url::Url;
 use super::{
     cdp::{
         auto_login_profile, check_manual_login_settled, close_extra_page_tabs_on_port,
-        find_browser_binary, focus_pid_window, inject_profile_cookies, is_pid_alive, media_root,
-        purge_profile_dir, random_hex, read_quota_over_cdp, refresh_cookie_session,
+        find_browser_binary, focus_pid_window, inject_profile_cookies, is_pid_alive, jitter_ms,
+        media_root, purge_profile_dir, random_hex, read_quota_over_cdp, refresh_cookie_session,
         run_chat_over_cdp, run_media_over_cdp, sanitize_profile_id, spawn_profile_browser,
         terminate_pid_tree, AutoLoginOutcome, BrowserHandle, MuseDriverError,
     },
     otp::extract_otp_host,
 };
 
-const INSTALLED_VERSION: &str = "1.1.0-tauri-ext";
+const INSTALLED_VERSION: &str = "1.1.1-tauri-ext";
 const DEFAULT_PINNED_COMMIT: &str = "c975324ad7e62af2fc8f0490cedd23937a4613d2";
 
 type TunnelSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
@@ -101,6 +101,7 @@ struct ProfileRuntime {
     handle: Option<BrowserHandle>,
     login_running: bool,
     watcher_running: bool,
+    last_finished_at: Option<Instant>,
 }
 
 impl ProfileRuntime {
@@ -1176,6 +1177,7 @@ impl MusePoolManager {
                         handle: None,
                         login_running: false,
                         watcher_running: false,
+                        last_finished_at: None,
                     };
                     st.profiles.insert(aid.clone(), prof);
                     if need_login {
@@ -1207,9 +1209,13 @@ impl MusePoolManager {
         for (gid, pid_opt) in gone_pids {
             let _ = tokio::task::spawn_blocking(move || purge_profile_dir(&gid, pid_opt)).await;
         }
-        for aid in to_login {
+        for (idx, aid) in to_login.into_iter().enumerate() {
             let mgr = self.clone();
+            let stagger = Duration::from_millis((idx as u64) * 3_200) + jitter_ms(400, 1_600);
             self.rt.spawn(async move {
+                if !stagger.is_zero() {
+                    tokio::time::sleep(stagger).await;
+                }
                 let _ = mgr.run_profile_login(&aid).await;
             });
         }
@@ -1313,6 +1319,7 @@ impl MusePoolManager {
             let clear_sticky = quota_exhausted == Some(true) && st.sticky_id == account_id;
             if let Some(p) = st.profiles.get_mut(account_id) {
                 p.busy = false;
+                p.last_finished_at = Some(Instant::now());
                 if let Some(qex) = quota_exhausted {
                     p.quota_exhausted = qex;
                 }
@@ -1460,12 +1467,21 @@ impl MusePoolManager {
             let pid = match self.acquire_profile(&tried_ids, cancel_flag, 420.0).await {
                 Ok(id) => id,
                 Err(acq_err) => {
-                    let chosen_err = if acq_err.code == "upstream_quota_exhausted" && last_err.is_some() {
-                        MuseDriverError::new(
-                            "Tất cả profile trong Pool đã hết quota - hãy thêm profile mới hoặc chờ hồi quota",
-                            "upstream_quota_exhausted",
-                            429,
-                        )
+                    let chosen_err = if acq_err.code == "upstream_quota_exhausted" {
+                        match last_err {
+                            Some(prev)
+                                if prev.code != "upstream_quota_exhausted"
+                                    && prev.code != "upstream_feature_unavailable" =>
+                            {
+                                prev
+                            }
+                            Some(_) => MuseDriverError::new(
+                                "Tất cả profile trong Pool đã hết quota - hãy thêm profile mới hoặc chờ hồi quota",
+                                "upstream_quota_exhausted",
+                                429,
+                            ),
+                            None => acq_err,
+                        }
                     } else if tried_ids.is_empty() {
                         last_err.unwrap_or(acq_err)
                     } else {
@@ -1476,16 +1492,40 @@ impl MusePoolManager {
             };
             tried_ids.insert(pid.clone());
 
-            let prof_label = {
+            let (prof_label, prev_finished) = {
                 let mut st = self.state.lock().await;
-                let lbl = st
+                let (lbl, last_fin) = st
                     .profiles
                     .get(&pid)
-                    .map(|p| if p.label.is_empty() { p.id.clone() } else { p.label.clone() })
-                    .unwrap_or_else(|| pid.clone());
+                    .map(|p| {
+                        let name = if p.label.is_empty() {
+                            p.id.clone()
+                        } else {
+                            p.label.clone()
+                        };
+                        (name, p.last_finished_at)
+                    })
+                    .unwrap_or_else(|| (pid.clone(), None));
                 st.push_log(&format!("Dùng {lbl} để tạo {kind} ({tid})"));
-                lbl
+                (lbl, last_fin)
             };
+
+            if let Some(last_fin) = prev_finished {
+                let target_gap = jitter_ms(3_500, 6_500);
+                while last_fin.elapsed() < target_gap {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        self.release_profile(&pid, None, Some("active"), None).await;
+                        let mut st = self.state.lock().await;
+                        if let Some(t) = st.tasks.get_mut(tid) {
+                            t.status = "cancelled".to_string();
+                        }
+                        st.refresh_active_flag();
+                        return;
+                    }
+                    let rem = target_gap.saturating_sub(last_fin.elapsed());
+                    tokio::time::sleep(rem.min(Duration::from_millis(400))).await;
+                }
+            }
 
             let step_res = async {
                 let handle = self.ensure_browser_handle(&pid, true).await?;
@@ -1582,6 +1622,19 @@ impl MusePoolManager {
                         )
                         .await;
                         self.start_manual_watcher(&pid).await;
+                        self.push_profiles_sync().await;
+                        last_err = Some(exc);
+                        continue;
+                    }
+                    if exc.code == "upstream_overloaded" {
+                        {
+                            let mut st = self.state.lock().await;
+                            st.push_log(&format!(
+                                "{prof_label} gặp quá tải mô hình -> thử profile khác nếu còn"
+                            ));
+                        }
+                        self.release_profile(&pid, None, Some("active"), Some(&exc.message))
+                            .await;
                         self.push_profiles_sync().await;
                         last_err = Some(exc);
                         continue;
