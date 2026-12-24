@@ -48,7 +48,7 @@ use super::{
     otp::extract_otp_host,
 };
 
-const INSTALLED_VERSION: &str = "1.1.2-tauri-ext";
+const INSTALLED_VERSION: &str = "1.1.3-tauri-ext";
 const DEFAULT_PINNED_COMMIT: &str = "c975324ad7e62af2fc8f0490cedd23937a4613d2";
 
 type TunnelSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
@@ -113,6 +113,14 @@ impl ProfileRuntime {
             && (self.profile_state == "active" || self.profile_state == "busy")
     }
 
+    fn can_auto_promote_from_standby(&self) -> bool {
+        !self.enabled
+            && self.auth_mode == "cookie"
+            && !self.quota_exhausted
+            && (self.profile_state == "active" || self.profile_state == "busy")
+            && self.cookies.contains_key("hatch_sess")
+    }
+
     fn effective_state(&self) -> &str {
         if self.busy {
             "busy"
@@ -127,6 +135,8 @@ impl ProfileRuntime {
         json!({
             "id": self.id,
             "label": self.label,
+            "enabled": self.enabled,
+            "auth_mode": self.auth_mode,
             "display_name": self.display_name,
             "email": self.email,
             "otp_host": extract_otp_host(&self.otp_url),
@@ -1140,8 +1150,25 @@ impl MusePoolManager {
                     }
                     existing.auth_mode = mode.clone();
                     existing.enabled = raw_enabled;
-                    if raw_status == "active" && existing.quota_exhausted && existing.profile_state == "active" {
+                    let force_switch = body
+                        .get("force_switch")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let raw_pstate = raw
+                        .get("profile_state")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let raw_q_ex = raw.get("quota_exhausted").and_then(|v| v.as_bool());
+                    if raw_status == "active"
+                        && !existing.busy
+                        && (existing.quota_exhausted || existing.profile_state == "quota_exhausted")
+                        && (raw_q_ex == Some(false)
+                            || raw_pstate == "active"
+                            || (force_switch && raw_enabled))
+                    {
                         existing.quota_exhausted = false;
+                        existing.profile_state = "active".to_string();
+                        existing.last_error.clear();
                     }
                     let sess_changed = !cookies.is_empty()
                         && (existing.cookies.is_empty()
@@ -1270,7 +1297,8 @@ impl MusePoolManager {
             if cancel_flag.load(Ordering::Relaxed) {
                 return Err(MuseDriverError::new("Đã hủy tác vụ", "cancelled", 499));
             }
-            {
+            let mut promoted_sync = false;
+            let picked: Result<Option<String>, MuseDriverError> = {
                 let mut st = self.state.lock().await;
                 let candidate_ids: Vec<String> = st
                     .profiles
@@ -1279,43 +1307,94 @@ impl MusePoolManager {
                     .map(|p| p.id.clone())
                     .collect();
                 if candidate_ids.is_empty() {
-                    let has_enabled = st.profiles.values().any(|p| p.enabled);
-                    let all_manual = has_enabled
-                        && st.profiles
-                            .values()
-                            .filter(|p| p.enabled)
-                            .all(|p| p.profile_state == "needs_manual_action");
-                    if all_manual {
-                        return Err(MuseDriverError::new(
-                            "Tất cả profile đang chờ xác minh tay - bấm Hiện cửa sổ trên Studio",
-                            "upstream_auth_error",
-                            401,
+                    let mut standby_ids: Vec<String> = st
+                        .profiles
+                        .values()
+                        .filter(|p| {
+                            !tried_ids.contains(&p.id)
+                                && p.can_auto_promote_from_standby()
+                                && !p.busy
+                        })
+                        .map(|p| p.id.clone())
+                        .collect();
+                    standby_ids.sort();
+                    if let Some(chosen_id) = standby_ids.into_iter().next() {
+                        let mut promoted_lbl = chosen_id.clone();
+                        for p in st.profiles.values_mut() {
+                            if p.auth_mode == "cookie" {
+                                p.enabled = p.id == chosen_id;
+                            }
+                        }
+                        if let Some(p) = st.profiles.get_mut(&chosen_id) {
+                            p.busy = true;
+                            p.profile_state = "busy".to_string();
+                            if !p.label.is_empty() {
+                                promoted_lbl = p.label.clone();
+                            }
+                        }
+                        st.sticky_id = chosen_id.clone();
+                        st.push_log(&format!(
+                            "Tự động chuyển sang tài khoản dự phòng {promoted_lbl}"
                         ));
-                    }
-                    return Err(MuseDriverError::new(
-                        "Tất cả profile muse.ai đã hết quota hoặc chưa sẵn sàng",
-                        "upstream_quota_exhausted",
-                        429,
-                    ));
-                }
-                let idle_ids: Vec<String> = candidate_ids
-                    .iter()
-                    .filter(|id| st.profiles.get(*id).map(|p| !p.busy).unwrap_or(false))
-                    .cloned()
-                    .collect();
-                if !idle_ids.is_empty() {
-                    let chosen_id = if idle_ids.contains(&st.sticky_id) {
-                        st.sticky_id.clone()
+                        promoted_sync = true;
+                        Ok(Some(chosen_id))
                     } else {
-                        idle_ids[0].clone()
-                    };
-                    st.sticky_id = chosen_id.clone();
-                    if let Some(p) = st.profiles.get_mut(&chosen_id) {
-                        p.busy = true;
-                        p.profile_state = "busy".to_string();
+                        let has_enabled = st.profiles.values().any(|p| p.enabled);
+                        let all_manual = has_enabled
+                            && st
+                                .profiles
+                                .values()
+                                .filter(|p| p.enabled)
+                                .all(|p| p.profile_state == "needs_manual_action");
+                        if all_manual {
+                            Err(MuseDriverError::new(
+                                "Tất cả profile đang chờ xác minh tay - bấm Hiện cửa sổ trên Studio",
+                                "upstream_auth_error",
+                                401,
+                            ))
+                        } else {
+                            Err(MuseDriverError::new(
+                                "Tất cả profile muse.ai đã hết quota hoặc chưa sẵn sàng",
+                                "upstream_quota_exhausted",
+                                429,
+                            ))
+                        }
+                    }
+                } else {
+                    let idle_ids: Vec<String> = candidate_ids
+                        .iter()
+                        .filter(|id| st.profiles.get(*id).map(|p| !p.busy).unwrap_or(false))
+                        .cloned()
+                        .collect();
+                    if !idle_ids.is_empty() {
+                        let chosen_id = if idle_ids.contains(&st.sticky_id) {
+                            st.sticky_id.clone()
+                        } else {
+                            idle_ids[0].clone()
+                        };
+                        st.sticky_id = chosen_id.clone();
+                        if let Some(p) = st.profiles.get_mut(&chosen_id) {
+                            p.busy = true;
+                            p.profile_state = "busy".to_string();
+                        }
+                        Ok(Some(chosen_id))
+                    } else {
+                        Ok(None)
+                    }
+                }
+            };
+            match picked {
+                Ok(Some(chosen_id)) => {
+                    if promoted_sync {
+                        let sync_mgr = self.clone();
+                        self.rt.spawn(async move {
+                            sync_mgr.push_profiles_sync().await;
+                        });
                     }
                     return Ok(chosen_id);
                 }
+                Ok(None) => {}
+                Err(err) => return Err(err),
             }
             if Instant::now() >= deadline {
                 return Err(MuseDriverError::new(
@@ -2002,5 +2081,111 @@ impl MergeUiState for LocalMuseWorkerState {
             self.gateway_url = prev.gateway_url;
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_profile(
+        id: &str,
+        auth_mode: &str,
+        enabled: bool,
+        quota_exhausted: bool,
+        has_sess: bool,
+    ) -> ProfileRuntime {
+        let mut cookies = HashMap::new();
+        if has_sess {
+            cookies.insert("hatch_sess".to_string(), format!("sess_{id}"));
+        }
+        ProfileRuntime {
+            id: id.to_string(),
+            label: id.to_string(),
+            email: format!("{id}@example.com"),
+            otp_url: String::new(),
+            auth_mode: auth_mode.to_string(),
+            enabled,
+            profile_state: if quota_exhausted {
+                "quota_exhausted".to_string()
+            } else {
+                "active".to_string()
+            },
+            display_name: String::new(),
+            quota_exhausted,
+            quota: None,
+            last_error: String::new(),
+            cookies,
+            cookie_expires: HashMap::new(),
+            cookies_dirty: false,
+            busy: false,
+            handle: None,
+            login_running: false,
+            watcher_running: false,
+            last_finished_at: None,
+        }
+    }
+
+    #[test]
+    fn auto_promotes_standby_cookie_profile_without_touching_disabled_pool_profiles() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let active_tasks_flag = Arc::new(AtomicBool::new(false));
+        let mut profiles = HashMap::new();
+        profiles.insert(
+            "acc_a".to_string(),
+            dummy_profile("acc_a", "cookie", true, true, true),
+        );
+        profiles.insert(
+            "acc_b".to_string(),
+            dummy_profile("acc_b", "cookie", false, false, true),
+        );
+        profiles.insert(
+            "acc_disabled_pool".to_string(),
+            dummy_profile("acc_disabled_pool", "companion_profile", false, false, true),
+        );
+        let state = PoolState {
+            enabled: true,
+            pinned_commit: DEFAULT_PINNED_COMMIT.to_string(),
+            profiles,
+            tasks: HashMap::new(),
+            active_tasks_flag: Arc::clone(&active_tasks_flag),
+            sticky_id: "acc_a".to_string(),
+            logs: VecDeque::with_capacity(16),
+            runtime_error: String::new(),
+            config: PersistedWorkerConfig::default(),
+            ws_connected: false,
+            ws_session_id: String::new(),
+            ws_last_error: String::new(),
+            ws_sink: None,
+        };
+        let mgr = MusePoolManager {
+            rt: Arc::new(rt),
+            state: Arc::new(Mutex::new(state)),
+            cond: Arc::new(Notify::new()),
+            tunnel_wake: Arc::new(Notify::new()),
+            generation: Arc::new(AtomicU64::new(0)),
+            active_tasks_flag,
+        };
+
+        let cancel = AtomicBool::new(false);
+        let tried = HashSet::from(["acc_a".to_string()]);
+        let picked = mgr
+            .rt
+            .clone()
+            .block_on(mgr.acquire_profile(&tried, &cancel, 2.0))
+            .expect("should auto-promote standby cookie account");
+        assert_eq!(picked, "acc_b");
+
+        let st = mgr.rt.clone().block_on(mgr.state.lock());
+        assert!(!st.profiles["acc_a"].enabled);
+        assert!(st.profiles["acc_b"].enabled);
+        assert!(st.profiles["acc_b"].busy);
+        assert!(!st.profiles["acc_disabled_pool"].enabled);
+        let sync_b = st.profiles["acc_b"].to_sync_payload();
+        assert_eq!(sync_b["enabled"], true);
+        assert_eq!(sync_b["auth_mode"], "cookie");
     }
 }

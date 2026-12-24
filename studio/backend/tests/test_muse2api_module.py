@@ -8,6 +8,7 @@ import io
 import json
 import os
 import threading
+import time
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -2390,3 +2391,175 @@ def test_tauri_desktop_session_token_companion_profile_pool_and_external_api(
     # 6. Logout revokes Tauri mppm_sess_ token immediately.
     assert client.post("/api/studio/auth/logout", headers=tauri_headers).status_code == 200
     assert client.get("/api/studio/bootstrap", headers=tauri_headers).status_code == 401
+
+
+def test_worker_standby_cookie_auto_failover_and_profile_promotion(
+    module_env: tuple[TestClient, Path],
+):
+    client, _tmp_path = module_env
+    cur = muse2api_manager._current_dir()
+    (cur / "src" / "muse2api").mkdir(parents=True, exist_ok=True)
+    (cur / "src" / "muse2api" / "app.py").write_text("", encoding="utf-8")
+
+    client.patch("/api/studio/modules/muse2api/config", json={"execution_target": "worker"})
+    acc1 = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "cookie-1", "cookies": {"hatch_sess": "s1", "hatch_native_auth_device": "d1"}},
+    ).json()["account"]
+    acc2 = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "cookie-2", "cookies": {"hatch_sess": "s2", "hatch_native_auth_device": "d2"}},
+    ).json()["account"]
+    acc3 = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "cookie-3", "cookies": {"hatch_sess": "s3", "hatch_native_auth_device": "d3"}},
+    ).json()["account"]
+
+    # Ensure acc1 is active and acc2/acc3 are standby.
+    assert acc1["is_active"] is True
+    assert acc2["is_active"] is False
+    assert acc3["is_active"] is False
+
+    wrk_tok = client.post("/api/studio/auth/tokens", json={"name": "CMP", "kind": "worker"}).json()["raw_token"]
+    fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+    sync_payloads: list[dict[str, Any]] = []
+    video_attempts = 0
+    stop_pump = threading.Event()
+
+    with client.websocket_connect(
+        "/api/studio/worker/muse2api-tunnel",
+        headers={"Authorization": f"Bearer {wrk_tok}"},
+    ) as ws:
+        ws.send_json(
+            {
+                "type": "hello",
+                "worker_id": "cmp_failover01",
+                "hostname": "WIN11-TEST",
+                "info": {
+                    "source_installed": True,
+                    "has_previous_version": False,
+                    "installed_commit": muse2api_manager.DEFAULT_PINNED_COMMIT,
+                    "installed_version": "1.1.3-tauri-ext",
+                    "chromium_available": True,
+                    "running": True,
+                    "runtime_error": "",
+                    "logs": [],
+                },
+            }
+        )
+
+        def _pump() -> None:
+            nonlocal video_attempts
+            while not stop_pump.is_set():
+                try:
+                    req = ws.receive_json()
+                except Exception:
+                    break
+                if not isinstance(req, dict) or req.get("type") != "http_request":
+                    continue
+                path = req["path"]
+                status_code = 200
+                body_bytes = b"{}"
+                headers_out = {"content-type": "application/json"}
+                if path == "/__worker__/sync":
+                    sync_payloads.append(req.get("json") or {})
+                    body_bytes = b'{"ok":true,"info":{"running":true}}'
+                elif path == "/admin/accounts":
+                    status_code = 503
+                elif path == "/v1/videos":
+                    video_attempts += 1
+                    if video_attempts == 1:
+                        status_code = 429
+                        body_bytes = json.dumps(
+                            {
+                                "error": {
+                                    "code": "upstream_quota_exhausted",
+                                    "message": "Phiên VM muse.ai hết hạn mức tải video",
+                                }
+                            }
+                        ).encode("utf-8")
+                    else:
+                        body_bytes = json.dumps({"id": "vid_ok_2"}).encode("utf-8")
+                elif path == "/v1/videos/vid_ok_2":
+                    body_bytes = json.dumps(
+                        {
+                            "id": "vid_ok_2",
+                            "status": "succeeded",
+                            "result": {"url": "http://127.0.0.1:23264/v1/media/vid_0123456789abcdef.mp4"},
+                        }
+                    ).encode("utf-8")
+                elif path == "/v1/media/vid_0123456789abcdef.mp4":
+                    headers_out = {"content-type": "video/mp4"}
+                    body_bytes = fake_mp4
+                ws.send_json(
+                    {
+                        "type": "http_response",
+                        "req_id": req["req_id"],
+                        "status": status_code,
+                        "headers": headers_out,
+                        "body_b64": base64.b64encode(body_bytes).decode(),
+                    }
+                )
+
+        t_pump = threading.Thread(target=_pump, daemon=True)
+        t_pump.start()
+        try:
+            # Wait briefly for initial hello sync frame to complete.
+            deadline = time.monotonic() + 3.0
+            while not sync_payloads and time.monotonic() < deadline:
+                time.sleep(0.05)
+
+            dest = cur / "auto_failover.mp4"
+            cost = muse2api_manager.generate_video(
+                prompt="Test failover prompt",
+                aspect="9:16",
+                duration_sec=8,
+                start_image=None,
+                end_image=None,
+                dest_path=dest,
+                cancel_event=threading.Event(),
+            )
+            assert cost["pricing_source"] == "module_quota"
+            assert cost["model_id"] == "muse-video"
+            assert dest.is_file() and dest.read_bytes() == fake_mp4
+            assert video_attempts == 2
+            assert any(p.get("force_switch") for p in sync_payloads)
+
+            st_after = client.get("/api/studio/modules/muse2api/status").json()
+            assert st_after["active_account_id"] == acc2["id"]
+            acc1_view = next(a for a in st_after["accounts"] if a["id"] == acc1["id"])
+            acc2_view = next(a for a in st_after["accounts"] if a["id"] == acc2["id"])
+            assert acc1_view["quota_exhausted"] is True
+            assert acc1_view["is_active"] is False
+            assert acc2_view["is_active"] is True
+            assert st_after["quota_exhausted"] is False
+
+            # Worker-side in-process cookie promotion updates Gateway active account via _merge_companion_profiles.
+            muse2api_manager._merge_companion_profiles(
+                [
+                    {
+                        "id": acc2["id"],
+                        "enabled": False,
+                        "profile_state": "quota_exhausted",
+                        "quota_exhausted": True,
+                    },
+                    {
+                        "id": acc3["id"],
+                        "enabled": True,
+                        "profile_state": "busy",
+                        "quota_exhausted": False,
+                    },
+                ]
+            )
+            st_merged = client.get("/api/studio/modules/muse2api/status").json()
+            assert st_merged["active_account_id"] == acc3["id"]
+            acc2_m = next(a for a in st_merged["accounts"] if a["id"] == acc2["id"])
+            assert acc2_m["quota_exhausted"] is True
+            assert acc2_m["is_active"] is False
+        finally:
+            stop_pump.set()
+            try:
+                ws.close()
+            except Exception:
+                pass
+            t_pump.join(timeout=3.0)

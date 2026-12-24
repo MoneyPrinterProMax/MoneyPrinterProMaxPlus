@@ -924,7 +924,7 @@ def _summarize_account(
     otp_host = str(acc.get("otp_host") or d_acc.get("otp_host") or "").strip()
     quota_flag = bool(
         (auth_mode == "cookie" and state and str(state.get("quota_exhausted_account_id") or "") == acc_id)
-        or (auth_mode == "companion_profile" and (profile_state == "quota_exhausted" or bool(acc.get("quota_exhausted") or d_acc.get("quota_exhausted"))))
+        or (profile_state == "quota_exhausted" or bool(acc.get("quota_exhausted") or d_acc.get("quota_exhausted")))
         or (quota_info and isinstance(quota_info.get("used_pct"), (int, float)) and quota_info["used_pct"] >= 100.0)
         or (
             status_val == "cooling"
@@ -1573,6 +1573,7 @@ def _merge_companion_profiles(incoming_profiles: list[dict[str, Any]]) -> bool:
         return False
     any_healthy = False
     changed = False
+    promoted_cookie_id = ""
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
         for acc in accounts:
@@ -1582,6 +1583,8 @@ def _merge_companion_profiles(incoming_profiles: list[dict[str, Any]]) -> bool:
                 if _is_pool_profile(acc) and bool(acc.get("enabled")) and not acc.get("quota_exhausted"):
                     any_healthy = True
                 continue
+            if not _is_pool_profile(acc) and upd.get("enabled") is True and not bool(acc.get("enabled")):
+                promoted_cookie_id = aid
             pstate = str(upd.get("profile_state") or "").strip()
             if pstate in _VALID_PROFILE_STATES:
                 acc["profile_state"] = pstate
@@ -1617,6 +1620,9 @@ def _merge_companion_profiles(incoming_profiles: list[dict[str, Any]]) -> bool:
                 changed = True
             if bool(acc.get("enabled")) and not acc.get("quota_exhausted"):
                 any_healthy = True
+        if promoted_cookie_id:
+            _normalize_single_active(accounts, preferred_id=promoted_cookie_id)
+            changed = True
         if changed:
             _write_accounts_unlocked(accounts)
     if any_healthy:
@@ -2411,7 +2417,13 @@ def _handle_quota_exhausted(detail: str) -> NoReturn:
     snap = _account_summary_snapshot(state)
     active_id = snap["active_account_id"] or "active"
     active_label = snap["active_account_label"] or "muse.ai"
-    standby_count = int(snap["standby_account_count"])
+    available_standby = sum(
+        1
+        for a in snap["accounts"]
+        if not a["is_active"]
+        and not a.get("quota_exhausted")
+        and str(a.get("status") or "active") != "invalid"
+    )
     now = _now()
     notify_key = f"{active_id}:{int(now // 1800)}"
     should_notify = notify_key != str(state.get("last_notified_quota_key") or "")
@@ -2446,10 +2458,10 @@ def _handle_quota_exhausted(detail: str) -> NoReturn:
         except Exception:
             pass
 
-    if standby_count > 0:
+    if available_standby > 0:
         msg = (
             f"Tài khoản muse.ai '{active_label}' đã hết quota "
-            f"(còn {standby_count} tài khoản dự phòng - vào Cài đặt -> Module để đổi tài khoản)"
+            f"(còn {available_standby} tài khoản dự phòng - vào Cài đặt -> Module để đổi tài khoản)"
         )
     else:
         msg = (
@@ -2457,6 +2469,74 @@ def _handle_quota_exhausted(detail: str) -> NoReturn:
             "vào Cài đặt -> Module để thêm hoặc đổi tài khoản khác"
         )
     raise StudioHttpError(429, msg, "MUSE2API_QUOTA_EXCEEDED")
+
+
+def _try_auto_failover_worker_account(detail: str, tried_ids: set[str]) -> str | None:
+    """In worker mode, promote the next healthy standby account and sync when quota hits."""
+    if get_execution_target() != "worker":
+        return None
+    clean_detail = str(detail or "muse.ai account quota exhausted").strip()[:200]
+    chosen_id: str | None = None
+    chosen_label = ""
+    with _ACCOUNTS_LOCK:
+        accounts = _read_accounts_unlocked()
+        cur_active = next(
+            (a for a in accounts if bool(a.get("enabled")) and not _is_pool_profile(a)),
+            None,
+        )
+        changed = False
+        if cur_active is not None:
+            cur_id = str(cur_active.get("id") or "").strip()
+            if cur_id:
+                tried_ids.add(cur_id)
+            cur_active["quota_exhausted"] = True
+            cur_active["profile_state"] = "quota_exhausted"
+            cur_active["status"] = "cooling"
+            cur_active["last_error"] = clean_detail
+            changed = True
+
+        cand = next(
+            (
+                a
+                for a in accounts
+                if str(a.get("id") or "").strip()
+                and str(a.get("id") or "").strip() not in tried_ids
+                and not bool(a.get("quota_exhausted"))
+                and str(a.get("status") or "active") != "invalid"
+                and str(a.get("profile_state") or "active")
+                not in {"quota_exhausted", "needs_manual_action", "error"}
+                and (_is_pool_profile(a) or bool((a.get("cookies") or {}).get("hatch_sess")))
+            ),
+            None,
+        )
+        if cand is not None:
+            chosen_id = str(cand["id"]).strip()
+            chosen_label = str(cand.get("label") or chosen_id)
+            if cur_active is not None:
+                cur_active["enabled"] = False
+            _normalize_single_active(accounts, preferred_id=chosen_id)
+            cand["enabled"] = True
+            cand["status"] = "active"
+            cand["quota_exhausted"] = False
+            cand["cooldown_until"] = 0.0
+            cand["last_error"] = ""
+            if str(cand.get("profile_state") or "") == "quota_exhausted":
+                cand["profile_state"] = "active"
+            tried_ids.add(chosen_id)
+            changed = True
+        if changed:
+            _write_accounts_unlocked(accounts)
+
+    if chosen_id is None:
+        return None
+    _clear_quota_exhausted()
+    logger.info("Tự động chuyển muse.ai sang tài khoản dự phòng %s", chosen_label)
+    try:
+        sync_worker_accounts_and_config(force=True, force_switch=True)
+    except StudioHttpError as exc:
+        if exc.code != "WORKER_OFFLINE":
+            raise
+    return chosen_id
 
 
 def _raise_if_quota_exhausted(status_code: int, code: str, detail: str) -> None:
@@ -2863,6 +2943,9 @@ def select_account(account_id: str) -> dict[str, Any]:
                 raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
             _normalize_single_active(accounts, preferred_id=clean_id)
             target["status"] = "active"
+            target["quota_exhausted"] = False
+            if str(target.get("profile_state") or "") == "quota_exhausted":
+                target["profile_state"] = "active"
             target["cooldown_until"] = 0.0
             target["last_error"] = None
             _write_accounts_unlocked(accounts)
@@ -2904,6 +2987,9 @@ def select_account(account_id: str) -> dict[str, Any]:
                 raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
             _normalize_single_active(accounts, preferred_id=clean_id)
             target["status"] = "active"
+            target["quota_exhausted"] = False
+            if str(target.get("profile_state") or "") == "quota_exhausted":
+                target["profile_state"] = "active"
             target["cooldown_until"] = 0.0
             target["last_error"] = None
             _write_accounts_unlocked(accounts)
@@ -3793,110 +3879,133 @@ def _submit_and_poll_task(
     timeout_sec: float,
     kind_label: str,
 ) -> dict[str, Any]:
+    cur_api_key, cur_admin_key = api_key, admin_key
+    tried_failover_ids: set[str] = set()
+    deadline = time.monotonic() + timeout_sec
     with _http_client(90.0) as client:
-        try:
-            submit_resp = client.post(
-                f"{MUSE2API_BASE_URL}{submit_path}",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json=payload,
-            )
-        except httpx.TimeoutException as exc:
-            raise StudioHttpError(
-                504,
-                f"Đường hầm muse2api quá thời gian chờ khi gửi lệnh {kind_label} (kiểm tra kết nối Extension và VPN): {exc}",
-                "GENERATOR_TIMEOUT",
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise StudioHttpError(
-                502,
-                f"Lỗi kết nối đường hầm muse2api khi gửi lệnh {kind_label}: {exc}",
-                f"MUSE2API_{kind_label.upper()}_FAILED",
-            ) from exc
-        if submit_resp.status_code >= 400:
-            code, detail = _parse_upstream_error(submit_resp)
-            _raise_if_quota_exhausted(submit_resp.status_code, code, detail)
-            _raise_if_feature_unavailable(submit_resp.status_code, code, detail)
-            _raise_if_auth_or_region_error(submit_resp.status_code, code, detail)
-            raise StudioHttpError(
-                502,
-                f"muse2api {kind_label} lỗi ({submit_resp.status_code}): {detail[:280]}",
-                f"MUSE2API_{kind_label.upper()}_FAILED",
-            )
-        task_id = str(submit_resp.json().get("id") or "").strip()
-        if not task_id:
-            raise StudioHttpError(
-                502, f"muse2api không trả về task_id {kind_label}", f"MUSE2API_{kind_label.upper()}_FAILED"
-            )
-
-        deadline = time.monotonic() + timeout_sec
-        consecutive_poll_errors = 0
-        while True:
-            if cancel_event.is_set():
-                try:
-                    client.post(
-                        f"{MUSE2API_BASE_URL}/admin/tasks/{task_id}/cancel",
-                        headers={"Authorization": f"Bearer {admin_key}"},
-                        timeout=5.0,
-                    )
-                except Exception:
-                    pass
-                raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
-            if time.monotonic() > deadline:
-                try:
-                    client.post(
-                        f"{MUSE2API_BASE_URL}/admin/tasks/{task_id}/cancel",
-                        headers={"Authorization": f"Bearer {admin_key}"},
-                        timeout=5.0,
-                    )
-                except Exception:
-                    pass
-                raise StudioHttpError(504, f"muse2api {kind_label} quá thời gian chờ", "GENERATOR_TIMEOUT")
-
+        for _attempt in range(_MAX_ACCOUNTS + 1):
             try:
-                poll_resp = client.get(
-                    f"{MUSE2API_BASE_URL}{poll_prefix}/{task_id}",
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    timeout=20.0,
+                submit_resp = client.post(
+                    f"{MUSE2API_BASE_URL}{submit_path}",
+                    headers={"Authorization": f"Bearer {cur_api_key}"},
+                    json=payload,
                 )
+            except httpx.TimeoutException as exc:
+                raise StudioHttpError(
+                    504,
+                    f"Đường hầm muse2api quá thời gian chờ khi gửi lệnh {kind_label} (kiểm tra kết nối Extension và VPN): {exc}",
+                    "GENERATOR_TIMEOUT",
+                ) from exc
             except httpx.HTTPError as exc:
-                consecutive_poll_errors += 1
-                if consecutive_poll_errors <= 4 and time.monotonic() <= deadline and not cancel_event.is_set():
-                    time.sleep(2.0)
-                    continue
                 raise StudioHttpError(
                     502,
-                    f"Mất kết nối đường hầm muse2api khi chờ {kind_label}: {exc}",
+                    f"Lỗi kết nối đường hầm muse2api khi gửi lệnh {kind_label}: {exc}",
                     f"MUSE2API_{kind_label.upper()}_FAILED",
                 ) from exc
+            if submit_resp.status_code >= 400:
+                code, detail = _parse_upstream_error(submit_resp)
+                if (
+                    _is_quota_error(submit_resp.status_code, code, detail)
+                    and not cancel_event.is_set()
+                    and _try_auto_failover_worker_account(detail, tried_failover_ids)
+                ):
+                    cur_api_key, cur_admin_key = _get_keys(_load_state())
+                    continue
+                _raise_if_quota_exhausted(submit_resp.status_code, code, detail)
+                _raise_if_feature_unavailable(submit_resp.status_code, code, detail)
+                _raise_if_auth_or_region_error(submit_resp.status_code, code, detail)
+                raise StudioHttpError(
+                    502,
+                    f"muse2api {kind_label} lỗi ({submit_resp.status_code}): {detail[:280]}",
+                    f"MUSE2API_{kind_label.upper()}_FAILED",
+                )
+            task_id = str(submit_resp.json().get("id") or "").strip()
+            if not task_id:
+                raise StudioHttpError(
+                    502, f"muse2api không trả về task_id {kind_label}", f"MUSE2API_{kind_label.upper()}_FAILED"
+                )
+
             consecutive_poll_errors = 0
-            if poll_resp.status_code >= 400:
-                raise StudioHttpError(
-                    502,
-                    f"muse2api poll {kind_label} lỗi ({poll_resp.status_code})",
-                    f"MUSE2API_{kind_label.upper()}_FAILED",
-                )
-            task_view = poll_resp.json()
-            status = str(task_view.get("status") or "").lower()
-            if status == "succeeded":
-                _clear_quota_exhausted()
-                return dict(task_view.get("result") or {})
-            if status in {"failed", "cancelled"}:
-                err_obj = task_view.get("error") or {}
-                err_code = str(err_obj.get("code") or "") if isinstance(err_obj, dict) else ""
-                err_msg = (
-                    err_obj.get("message")
-                    if isinstance(err_obj, dict)
-                    else str(err_obj)
-                ) or status
-                _raise_if_quota_exhausted(0, err_code, str(err_msg))
-                _raise_if_feature_unavailable(0, err_code, str(err_msg))
-                _raise_if_auth_or_region_error(0, err_code, str(err_msg))
-                raise StudioHttpError(
-                    502,
-                    f"muse2api {kind_label} thất bại: {str(err_msg)[:320]}",
-                    f"MUSE2API_{kind_label.upper()}_FAILED",
-                )
-            time.sleep(1.5)
+            retry_failover = False
+            while True:
+                if cancel_event.is_set():
+                    try:
+                        client.post(
+                            f"{MUSE2API_BASE_URL}/admin/tasks/{task_id}/cancel",
+                            headers={"Authorization": f"Bearer {cur_admin_key}"},
+                            timeout=5.0,
+                        )
+                    except Exception:
+                        pass
+                    raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
+                if time.monotonic() > deadline:
+                    try:
+                        client.post(
+                            f"{MUSE2API_BASE_URL}/admin/tasks/{task_id}/cancel",
+                            headers={"Authorization": f"Bearer {cur_admin_key}"},
+                            timeout=5.0,
+                        )
+                    except Exception:
+                        pass
+                    raise StudioHttpError(504, f"muse2api {kind_label} quá thời gian chờ", "GENERATOR_TIMEOUT")
+
+                try:
+                    poll_resp = client.get(
+                        f"{MUSE2API_BASE_URL}{poll_prefix}/{task_id}",
+                        headers={"Authorization": f"Bearer {cur_api_key}"},
+                        timeout=20.0,
+                    )
+                except httpx.HTTPError as exc:
+                    consecutive_poll_errors += 1
+                    if consecutive_poll_errors <= 4 and time.monotonic() <= deadline and not cancel_event.is_set():
+                        time.sleep(2.0)
+                        continue
+                    raise StudioHttpError(
+                        502,
+                        f"Mất kết nối đường hầm muse2api khi chờ {kind_label}: {exc}",
+                        f"MUSE2API_{kind_label.upper()}_FAILED",
+                    ) from exc
+                consecutive_poll_errors = 0
+                if poll_resp.status_code >= 400:
+                    raise StudioHttpError(
+                        502,
+                        f"muse2api poll {kind_label} lỗi ({poll_resp.status_code})",
+                        f"MUSE2API_{kind_label.upper()}_FAILED",
+                    )
+                task_view = poll_resp.json()
+                status = str(task_view.get("status") or "").lower()
+                if status == "succeeded":
+                    _clear_quota_exhausted()
+                    return dict(task_view.get("result") or {})
+                if status in {"failed", "cancelled"}:
+                    err_obj = task_view.get("error") or {}
+                    err_code = str(err_obj.get("code") or "") if isinstance(err_obj, dict) else ""
+                    err_msg = (
+                        err_obj.get("message")
+                        if isinstance(err_obj, dict)
+                        else str(err_obj)
+                    ) or status
+                    if (
+                        status == "failed"
+                        and _is_quota_error(0, err_code, str(err_msg))
+                        and not cancel_event.is_set()
+                        and _try_auto_failover_worker_account(str(err_msg), tried_failover_ids)
+                    ):
+                        cur_api_key, cur_admin_key = _get_keys(_load_state())
+                        retry_failover = True
+                        break
+                    _raise_if_quota_exhausted(0, err_code, str(err_msg))
+                    _raise_if_feature_unavailable(0, err_code, str(err_msg))
+                    _raise_if_auth_or_region_error(0, err_code, str(err_msg))
+                    raise StudioHttpError(
+                        502,
+                        f"muse2api {kind_label} thất bại: {str(err_msg)[:320]}",
+                        f"MUSE2API_{kind_label.upper()}_FAILED",
+                    )
+                time.sleep(1.5)
+            if retry_failover:
+                continue
+    raise StudioHttpError(429, "Tất cả tài khoản muse.ai đã hết quota", "MUSE2API_QUOTA_EXCEEDED")
 
 
 def _external_api_headers(ext_dec: dict[str, Any]) -> dict[str, str]:
@@ -4387,16 +4496,28 @@ def chat_completion(prompt: str, *, model: str = "", request_timeout: float | No
             )
     else:
         api_key, _ = _get_keys(state)
-        with _http_client(timeout, state=state) as client:
-            resp = client.post(
-                f"{MUSE2API_BASE_URL}/v1/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model.strip() or "muse-spark-1.3",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "stream": False,
-                },
-            )
+        tried_failover_ids: set[str] = set()
+        for _attempt in range(_MAX_ACCOUNTS + 1):
+            with _http_client(timeout, state=state) as client:
+                resp = client.post(
+                    f"{MUSE2API_BASE_URL}/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json={
+                        "model": model.strip() or "muse-spark-1.3",
+                        "messages": [{"role": "user", "content": prompt}],
+                        "stream": False,
+                    },
+                )
+            if resp.status_code < 400:
+                break
+            code, detail = _parse_upstream_error(resp)
+            if _is_quota_error(resp.status_code, code, detail) and _try_auto_failover_worker_account(
+                detail, tried_failover_ids
+            ):
+                state = _load_state()
+                api_key, _ = _get_keys(state)
+                continue
+            break
     if resp.status_code >= 400:
         code, detail = _parse_upstream_error(resp)
         _raise_if_quota_exhausted(resp.status_code, code, detail)
