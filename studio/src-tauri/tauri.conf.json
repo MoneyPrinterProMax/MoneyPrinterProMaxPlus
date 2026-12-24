@@ -20,12 +20,12 @@
         "minHeight": 640,
         "maximized": false,
         "center": true,
-        "decorations": false,
+        "decorations": true,
         "shadow": true
       }
     ],
     "security": {
-      "csp": "default-src 'self' blob: http://127.0.0.1:* http://localhost:* asset: http://asset.localhost https://asset.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https://*.ts.net asset: http://asset.localhost https://asset.localhost; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https://*.ts.net asset: http://asset.localhost https://asset.localhost; connect-src 'self' http://127.0.0.1:* http://localhost:* https://*.ts.net ipc: http://ipc.localhost",
+      "csp": "default-src 'self' blob: http://127.0.0.1:* http://localhost:* asset: http://asset.localhost https://asset.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https://mppmp.pegacorn.dev https://*.pegacorn.dev https://*.r2.cloudflarestorage.com https://*.r2.dev https://*.ts.net asset: http://asset.localhost https://asset.localhost; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https://mppmp.pegacorn.dev https://*.pegacorn.dev https://*.r2.cloudflarestorage.com https://*.r2.dev https://*.ts.net asset: http://asset.localhost https://asset.localhost; connect-src 'self' http://127.0.0.1:* http://localhost:* https://mppmp.pegacorn.dev wss://mppmp.pegacorn.dev https://*.pegacorn.dev wss://*.pegacorn.dev https://*.r2.cloudflarestorage.com https://*.r2.dev https://*.ts.net ipc: http://ipc.localhost",
       "assetProtocol": {
         "enable": true,
         "scope": ["$DOCUMENT/**", "$APPLOCALDATA/**", "$TEMP/**"]

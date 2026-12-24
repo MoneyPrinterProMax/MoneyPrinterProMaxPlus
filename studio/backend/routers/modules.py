@@ -17,6 +17,7 @@ router = APIRouter()
 class Muse2ApiConfigPatchRequest(BaseModel):
     enabled: bool | None = None
     execution_target: str | None = Field(default=None, max_length=16)
+    otp_config: dict[str, Any] | None = None
 
 
 class Muse2ApiUpdateRequest(BaseModel):
@@ -27,6 +28,21 @@ class Muse2ApiAccountCreateRequest(BaseModel):
     label: str = Field(default="", max_length=80)
     cookies: dict[str, Any] | str | list[dict[str, Any]]
     activate: bool | None = None
+
+
+class Muse2ApiAccountBatchCreateRequest(BaseModel):
+    accounts_text: str = Field(min_length=3, max_length=32768)
+    label_prefix: str = Field(default="", max_length=40)
+    activate: bool = True
+
+
+class Muse2ApiAccountPatchRequest(BaseModel):
+    label: str | None = Field(default=None, max_length=80)
+    enabled: bool | None = None
+
+
+class Muse2ApiProfileFocusRequest(BaseModel):
+    minimize: bool = False
 
 
 class WaveSpeedConfigPatchRequest(BaseModel):
@@ -61,11 +77,14 @@ def get_muse2api_status() -> dict[str, Any]:
 
 
 @router.patch("/modules/muse2api/config")
-def patch_muse2api_config(body: Muse2ApiConfigPatchRequest) -> dict[str, Any]:
-    """Enable/disable or switch execution target ('local' | 'worker') for muse2api."""
+def patch_muse2api_config(body: Muse2ApiConfigPatchRequest, request: Request) -> dict[str, Any]:
+    """Enable/disable, switch execution target ('local' | 'worker'), or update encrypted OTP API config."""
+    if body.otp_config is not None:
+        auth_router.require_human_approval_session(request)
     status = muse2api_manager.patch_config(
         enabled=body.enabled,
         execution_target=body.execution_target,
+        otp_config=body.otp_config,
     )
     clear_catalog_cache()
     return status
@@ -159,6 +178,58 @@ def add_muse2api_account(body: Muse2ApiAccountCreateRequest, request: Request) -
     account = muse2api_manager.add_account(body.label, body.cookies, activate=body.activate)
     clear_catalog_cache()
     return {"account": account, "status": muse2api_manager.get_module_status()}
+
+
+@router.post("/modules/muse2api/accounts/batch")
+def add_muse2api_accounts_batch(
+    body: Muse2ApiAccountBatchCreateRequest, request: Request
+) -> dict[str, Any]:
+    """Add batch `email | otp_url` accounts as isolated browser profiles (human session only)."""
+    auth_router.require_human_approval_session(request)
+    accounts = muse2api_manager.add_profile_accounts_batch(
+        body.accounts_text,
+        label_prefix=body.label_prefix,
+        activate=body.activate,
+    )
+    clear_catalog_cache()
+    return {"accounts": accounts, "status": muse2api_manager.get_module_status()}
+
+
+@router.patch("/modules/muse2api/accounts/{account_id}")
+def patch_muse2api_account(
+    account_id: str, body: Muse2ApiAccountPatchRequest, request: Request
+) -> dict[str, Any]:
+    """Rename or enable/disable one muse.ai account/profile (human session only)."""
+    auth_router.require_human_approval_session(request)
+    account = muse2api_manager.patch_account(
+        account_id,
+        label=body.label,
+        enabled=body.enabled,
+    )
+    clear_catalog_cache()
+    return {"account": account, "status": muse2api_manager.get_module_status()}
+
+
+@router.post("/modules/muse2api/accounts/{account_id}/login")
+def login_muse2api_account(account_id: str, request: Request) -> dict[str, Any]:
+    """Trigger automated OTP login for an isolated muse.ai browser profile (human session only)."""
+    auth_router.require_human_approval_session(request)
+    res = muse2api_manager.trigger_profile_login(account_id)
+    clear_catalog_cache()
+    return res
+
+
+@router.post("/modules/muse2api/accounts/{account_id}/focus")
+def focus_muse2api_account(
+    account_id: str,
+    request: Request,
+    body: Muse2ApiProfileFocusRequest | None = None,
+) -> dict[str, Any]:
+    """Bring an isolated muse.ai profile window to the foreground for manual human verification."""
+    auth_router.require_human_approval_session(request)
+    return muse2api_manager.focus_profile_window(
+        account_id, minimize=bool(body.minimize if body else False)
+    )
 
 
 @router.post("/modules/muse2api/accounts/{account_id}/select")

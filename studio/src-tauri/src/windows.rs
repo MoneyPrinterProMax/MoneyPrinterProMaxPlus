@@ -27,11 +27,11 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON},
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
-            DestroyIcon, FindWindowW, GetCursorPos, IsIconic, IsWindowVisible, MessageBoxW,
-            PostMessageW, SendMessageW, SetForegroundWindow, ShowWindow, HICON, HTCAPTION,
-            ICON_BIG, ICON_SMALL, IDOK, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK,
-            MB_OKCANCEL, SM_CXSMICON, SM_CYSMICON, SW_RESTORE, SW_SHOWNORMAL, WM_NCLBUTTONDOWN,
-            WM_SETICON,
+            DestroyIcon, EnumWindows, FindWindowW, GetCursorPos, GetWindowThreadProcessId,
+            IsIconic, IsWindowVisible, MessageBoxW, PostMessageW, SendMessageW,
+            SetForegroundWindow, ShowWindow, HICON, HTCAPTION, ICON_BIG, ICON_SMALL, IDOK,
+            MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL, SM_CXSMICON,
+            SM_CYSMICON, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_NCLBUTTONDOWN, WM_SETICON,
         },
     },
 };
@@ -217,6 +217,45 @@ pub fn open_path(target: &str) {
             SW_SHOWNORMAL,
         )
     };
+}
+
+pub fn focus_pid_windows(pid: u32, minimize: bool) -> bool {
+    struct EnumCtx {
+        pid: u32,
+        hwnds: Vec<HWND>,
+    }
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut EnumCtx);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut proc_id: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut proc_id);
+        if proc_id == ctx.pid {
+            ctx.hwnds.push(hwnd);
+        }
+        1
+    }
+    if pid == 0 {
+        return false;
+    }
+    let mut ctx = EnumCtx {
+        pid,
+        hwnds: Vec::new(),
+    };
+    unsafe {
+        EnumWindows(Some(enum_cb), (&mut ctx as *mut EnumCtx) as LPARAM);
+    }
+    let cmd = if minimize { SW_MINIMIZE } else { SW_RESTORE };
+    for &hwnd in &ctx.hwnds {
+        unsafe {
+            ShowWindow(hwnd, cmd);
+            if !minimize {
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+    !ctx.hwnds.is_empty()
 }
 
 pub fn start_drag(window: &tauri::WebviewWindow) -> Result<(), String> {

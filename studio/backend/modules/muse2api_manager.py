@@ -27,6 +27,8 @@ from typing import Any, NoReturn
 
 import hashlib
 import httpx
+import ipaddress
+import socket
 from PIL import Image, UnidentifiedImageError
 
 from app import paths
@@ -53,6 +55,21 @@ _KV_DOC_KEY = "muse2api"
 _REQUIRED_SESSION_COOKIES = ("hatch_sess", "hatch_native_auth_device")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _SAFE_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_TEMPLATE_VAR_RE = re.compile(r"\{\{\w+\}\}")
+_VALID_OTP_MODES = frozenset({"auto", "custom_api"})
+_VALID_OTP_METHODS = frozenset({"GET", "POST"})
+_VALID_PROFILE_STATES = frozenset(
+    {
+        "provisioning",
+        "logging_in",
+        "needs_manual_action",
+        "active",
+        "busy",
+        "quota_exhausted",
+        "error",
+    }
+)
 _SAFE_MEDIA_VIDEO_RE = re.compile(r"^vid_[0-9a-f]{16}\.(mp4|webm|mov)$", re.IGNORECASE)
 _SAFE_MEDIA_IMAGE_RE = re.compile(r"^img_[0-9a-f]{16}\.(png|jpg|jpeg|webp)$", re.IGNORECASE)
 _VERSION_RE = re.compile(r'^__version__\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
@@ -315,6 +332,19 @@ def _http_client(timeout: float, *, state: dict[str, Any] | None = None) -> Any:
     return httpx.Client(timeout=timeout)
 
 
+def _default_otp_config() -> dict[str, Any]:
+    return {
+        "mode": "auto",
+        "method": "GET",
+        "url_template": "",
+        "headers_json": "",
+        "body_template": "",
+        "code_jmespath": "",
+        "code_regex": "",
+        "api_key_enc": "",
+    }
+
+
 def _default_state() -> dict[str, Any]:
     return {
         "enabled": True,
@@ -336,6 +366,7 @@ def _default_state() -> dict[str, Any]:
         "quota_exhausted_message": "",
         "quota_exhausted_at": 0.0,
         "last_notified_quota_key": "",
+        "otp_config": _default_otp_config(),
         "api_key_enc": security.encrypt_secret(secrets.token_urlsafe(32)),
         "admin_key_enc": security.encrypt_secret(secrets.token_urlsafe(32)),
     }
@@ -354,7 +385,16 @@ def _load_state() -> dict[str, Any]:
         defaults = _default_state()
         for key, val in defaults.items():
             if key not in state:
-                state[key] = val
+                state[key] = dict(val) if isinstance(val, dict) else val
+                changed = True
+        if not isinstance(state.get("otp_config"), dict):
+            state["otp_config"] = _default_otp_config()
+            changed = True
+        else:
+            otp_merged = dict(_default_otp_config())
+            otp_merged.update(state["otp_config"])
+            if otp_merged != state["otp_config"]:
+                state["otp_config"] = otp_merged
                 changed = True
         for key in ("api_key_enc", "admin_key_enc"):
             try:
@@ -515,19 +555,188 @@ def _parse_cookie_input(raw_cookies: Any) -> tuple[dict[str, str], dict[str, int
     return cookies, expires
 
 
+def _is_forbidden_otp_ip(
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_private: bool
+) -> bool:
+    if addr.is_link_local or addr.is_multicast or addr.is_unspecified:
+        return True
+    if addr.is_loopback or addr.is_private:
+        if isinstance(addr, ipaddress.IPv4Address) and addr in ipaddress.ip_network("100.64.0.0/10"):
+            return False
+        return not allow_private
+    return False
+
+
+def validate_otp_target_url(raw_url: str, *, allow_template_vars: bool = False) -> str:
+    """Validate an OTP HTTP(S) endpoint or URL template against private/loopback SSRF targets."""
+    cleaned = str(raw_url or "").strip()
+    if not cleaned:
+        raise StudioHttpError(400, "URL nhận OTP không được để trống", "INVALID_OTP_URL")
+    if len(cleaned) > 2048:
+        raise StudioHttpError(400, "URL nhận OTP quá dài", "INVALID_OTP_URL")
+    probe = _TEMPLATE_VAR_RE.sub("placeholder", cleaned) if allow_template_vars else cleaned
+    try:
+        parsed = urlsplit(probe)
+    except ValueError as exc:
+        raise StudioHttpError(400, f"URL nhận OTP không hợp lệ: {exc}", "INVALID_OTP_URL") from exc
+    host = (parsed.hostname or "").strip().lower()
+    if parsed.scheme.lower() not in {"http", "https"} or not host:
+        raise StudioHttpError(
+            400,
+            "URL nhận OTP phải bắt đầu bằng http:// hoặc https://",
+            "INVALID_OTP_URL",
+        )
+    allow_private = os.environ.get("STUDIO_ALLOW_PRIVATE_PROVIDERS", "").strip() == "1"
+    if host == "localhost" and not allow_private:
+        raise StudioHttpError(400, "URL nhận OTP không được trỏ tới localhost", "INVALID_OTP_URL")
+    try:
+        lit_ip = ipaddress.ip_address(host)
+    except ValueError:
+        lit_ip = None
+    if lit_ip is not None:
+        if _is_forbidden_otp_ip(lit_ip, allow_private=allow_private):
+            raise StudioHttpError(
+                400, "URL nhận OTP không được trỏ tới địa chỉ nội bộ", "INVALID_OTP_URL"
+            )
+        return cleaned
+    if host != "placeholder":
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            return cleaned
+        for info in infos:
+            try:
+                addr = ipaddress.ip_address(info[4][0])
+            except ValueError:
+                continue
+            if _is_forbidden_otp_ip(addr, allow_private=allow_private):
+                raise StudioHttpError(
+                    400, "URL nhận OTP không được trỏ tới địa chỉ nội bộ", "INVALID_OTP_URL"
+                )
+    return cleaned
+
+
+def _extract_otp_host(otp_url: str) -> str:
+    try:
+        return (urlsplit(str(otp_url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def parse_profile_account_lines(
+    raw_lines: str, *, label_prefix: str = ""
+) -> list[dict[str, str]]:
+    """Parse batch lines (`email | otp_url` or `label | email | otp_url`) with SSRF validation."""
+    raw = str(raw_lines or "").strip()
+    if not raw:
+        raise StudioHttpError(
+            400, "Vui lòng nhập ít nhất 1 dòng `email | link OTP`", "EMPTY_ACCOUNTS"
+        )
+    prefix = str(label_prefix or "").strip()[:40]
+    ordered_emails: list[str] = []
+    by_email: dict[str, dict[str, str]] = {}
+
+    for line_no, raw_line in enumerate(raw.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        line = re.sub(r"^\d+\.\s+", "", line)
+        parts = [p.strip() for p in line.split("|")] if "|" in line else line.split()
+        if len(parts) == 2:
+            raw_label = prefix
+            raw_email, raw_otp_url = parts[0], parts[1]
+        elif len(parts) == 3:
+            raw_label, raw_email, raw_otp_url = parts[0], parts[1], parts[2]
+        else:
+            raise StudioHttpError(
+                400,
+                f"Dòng {line_no} sai định dạng; cần `email | link OTP` hoặc `nhãn | email | link OTP`",
+                "INVALID_ACCOUNT_LINE",
+            )
+        clean_email = raw_email.strip().lower()
+        if not _EMAIL_RE.match(clean_email):
+            raise StudioHttpError(
+                400, f"Dòng {line_no} có email không hợp lệ: {raw_email}", "INVALID_EMAIL"
+            )
+        clean_otp_url = validate_otp_target_url(raw_otp_url)
+        clean_label = str(raw_label or prefix).strip()[:80]
+        if clean_email not in by_email:
+            ordered_emails.append(clean_email)
+        by_email[clean_email] = {
+            "label": clean_label,
+            "email": clean_email,
+            "otp_url": clean_otp_url,
+        }
+
+    if not ordered_emails:
+        raise StudioHttpError(400, "Không tìm thấy tài khoản hợp lệ nào", "EMPTY_ACCOUNTS")
+    if len(ordered_emails) > _MAX_ACCOUNTS:
+        raise StudioHttpError(
+            400, f"Chỉ nhập tối đa {_MAX_ACCOUNTS} tài khoản mỗi lần", "MAX_ACCOUNTS_REACHED"
+        )
+    return [by_email[em] for em in ordered_emails]
+
+
+def _public_otp_config(state: dict[str, Any]) -> dict[str, Any]:
+    raw = state.get("otp_config") if isinstance(state.get("otp_config"), dict) else {}
+    return {
+        "mode": str(raw.get("mode") or "auto"),
+        "method": str(raw.get("method") or "GET"),
+        "url_template": str(raw.get("url_template") or ""),
+        "headers_json": str(raw.get("headers_json") or ""),
+        "body_template": str(raw.get("body_template") or ""),
+        "code_jmespath": str(raw.get("code_jmespath") or ""),
+        "code_regex": str(raw.get("code_regex") or ""),
+        "has_api_key": bool(str(raw.get("api_key_enc") or "").strip()),
+    }
+
+
+def _decrypted_otp_config_for_worker(state: dict[str, Any]) -> dict[str, Any]:
+    pub = _public_otp_config(state)
+    raw = state.get("otp_config") if isinstance(state.get("otp_config"), dict) else {}
+    api_key = ""
+    enc = str(raw.get("api_key_enc") or "").strip()
+    if enc:
+        try:
+            api_key = security.decrypt_secret(enc)
+        except Exception:
+            api_key = ""
+    pub.pop("has_api_key", None)
+    pub["api_key"] = api_key
+    return pub
+
+
+def _is_pool_profile(acc: dict[str, Any]) -> bool:
+    return str(acc.get("auth_mode") or "cookie").strip().lower() == "companion_profile"
+
+
 def _normalize_single_active(accounts: list[dict[str, Any]], preferred_id: str = "") -> bool:
-    """Keep at most one active (enabled=True) account; others stay on manual standby."""
+    """Keep cookie accounts single-active while allowing multiple companion_profile accounts enabled."""
     changed = False
-    found_active = False
+    found_cookie_active = False
+    preferred_acc = (
+        next((a for a in accounts if str(a.get("id") or "") == preferred_id), None)
+        if preferred_id
+        else None
+    )
+    prefer_pool = bool(preferred_acc and _is_pool_profile(preferred_acc))
     for acc in accounts:
         aid = str(acc.get("id") or "")
+        if _is_pool_profile(acc):
+            if preferred_id and aid == preferred_id and not bool(acc.get("enabled", False)):
+                acc["enabled"] = True
+                changed = True
+            continue
+        if prefer_pool:
+            continue
         if preferred_id:
             target_enabled = aid == preferred_id
         else:
             want_enabled = bool(acc.get("enabled", False))
-            target_enabled = want_enabled and not found_active
+            target_enabled = want_enabled and not found_cookie_active
             if target_enabled:
-                found_active = True
+                found_cookie_active = True
         if bool(acc.get("enabled", False)) != target_enabled:
             acc["enabled"] = target_enabled
             changed = True
@@ -595,8 +804,13 @@ def _summarize_account(
     from_disk_cookies: dict[str, Any] | None = None,
     from_disk_expires: dict[str, Any] | None = None,
     from_disk_meta: dict[str, Any] | None = None,
+    disk_acc: dict[str, Any] | None = None,
     state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    d_acc = disk_acc if isinstance(disk_acc, dict) else acc
+    auth_mode = str(acc.get("auth_mode") or d_acc.get("auth_mode") or "cookie").strip().lower()
+    if auth_mode not in {"companion_profile", "cookie"}:
+        auth_mode = "cookie"
     raw_cookies = from_disk_cookies if from_disk_cookies is not None else (acc.get("cookies") or {})
     if isinstance(raw_cookies, dict) and raw_cookies:
         cookie_keys = set(raw_cookies.keys())
@@ -604,7 +818,11 @@ def _summarize_account(
         cookie_keys = {str(k) for k in acc["cookie_names"] if k}
     else:
         cookie_keys = set()
-    missing = [name for name in _REQUIRED_SESSION_COOKIES if name not in cookie_keys]
+    missing = (
+        [name for name in _REQUIRED_SESSION_COOKIES if name not in cookie_keys]
+        if auth_mode == "cookie"
+        else []
+    )
     raw_exp = from_disk_expires if from_disk_expires is not None else (acc.get("cookie_expires") or {})
     exp_vals = [
         int(v)
@@ -624,12 +842,24 @@ def _summarize_account(
     )
     quota_info = _summarize_quota((acc_meta or {}).get("quota"))
     acc_id = str(acc.get("id") or "")
-    status_val = str(acc.get("status") or "active")
-    is_active = bool(acc.get("enabled", False))
+    status_val = str(acc.get("status") or d_acc.get("status") or "active")
+    is_active = bool(acc.get("enabled", d_acc.get("enabled", False)))
     cooldown_until = float(acc.get("cooldown_until") or 0.0)
-    last_error = str(acc.get("last_error") or "")
+    raw_last_error = acc.get("last_error")
+    last_error = str(
+        raw_last_error if raw_last_error is not None else (d_acc.get("last_error") or "")
+    )
+    profile_state = str(
+        acc.get("profile_state")
+        or d_acc.get("profile_state")
+        or ("active" if auth_mode == "cookie" else "provisioning")
+    ).strip()
+    display_name = str(acc.get("display_name") or d_acc.get("display_name") or "").strip()
+    email = str(acc.get("email") or d_acc.get("email") or "").strip()
+    otp_host = str(acc.get("otp_host") or d_acc.get("otp_host") or "").strip()
     quota_flag = bool(
-        (state and str(state.get("quota_exhausted_account_id") or "") == acc_id)
+        (auth_mode == "cookie" and state and str(state.get("quota_exhausted_account_id") or "") == acc_id)
+        or (auth_mode == "companion_profile" and (profile_state == "quota_exhausted" or bool(acc.get("quota_exhausted") or d_acc.get("quota_exhausted"))))
         or (quota_info and isinstance(quota_info.get("used_pct"), (int, float)) and quota_info["used_pct"] >= 100.0)
         or (
             status_val == "cooling"
@@ -641,21 +871,26 @@ def _summarize_account(
     )
     return {
         "id": acc_id,
-        "label": str(acc.get("label") or ""),
+        "label": str(d_acc.get("label") or acc.get("label") or ""),
         "enabled": is_active,
         "is_active": is_active,
         "status": status_val,
+        "auth_mode": auth_mode,
+        "profile_state": profile_state,
+        "display_name": display_name,
+        "email": email,
+        "otp_host": otp_host,
         "quota_exhausted": quota_flag,
         "quota": quota_info,
         "cooldown_until": cooldown_until,
         "cookie_count": len(cookie_keys),
-        "has_required_cookies": len(missing) == 0,
+        "has_required_cookies": len(missing) == 0 or auth_mode == "companion_profile",
         "missing_cookies": missing,
         "earliest_expiry": earliest_expiry,
-        "last_used_at": float(acc.get("last_used_at") or 0.0),
+        "last_used_at": float(acc.get("last_used_at") or d_acc.get("last_used_at") or 0.0),
         "last_error": last_error,
-        "success_count": int(acc.get("success_count") or 0),
-        "fail_count": int(acc.get("fail_count") or 0),
+        "success_count": int(acc.get("success_count") or d_acc.get("success_count") or 0),
+        "fail_count": int(acc.get("fail_count") or d_acc.get("fail_count") or 0),
     }
 
 
@@ -697,6 +932,7 @@ def list_accounts_public(
                                 from_disk_cookies=disk_acc.get("cookies"),
                                 from_disk_expires=disk_acc.get("cookie_expires"),
                                 from_disk_meta=disk_acc.get("meta"),
+                                disk_acc=disk_acc,
                                 state=cur_state,
                             )
                         )
@@ -730,23 +966,76 @@ def _enabled_account_count(*, prefer_local: bool = False) -> int:
 
 def _account_summary_snapshot(state: dict[str, Any], *, prefer_disk: bool = False) -> dict[str, Any]:
     accounts = list_accounts_public(prefer_disk=prefer_disk, state=state)
-    active = next((a for a in accounts if a["is_active"]), None)
-    standby_count = sum(1 for a in accounts if not a["is_active"])
+    enabled_accounts = [
+        a for a in accounts if a.get("enabled") and str(a.get("status") or "active") != "invalid"
+    ]
+    has_pool = any(a.get("auth_mode") == "companion_profile" for a in enabled_accounts)
     quota_id = str(state.get("quota_exhausted_account_id") or "")
     quota_msg = str(state.get("quota_exhausted_message") or "")
-    quota_exhausted = bool(
-        (active and active["quota_exhausted"])
-        or (active and quota_id and quota_id == active["id"])
-        or (not active and quota_id and accounts)
+    if has_pool:
+        healthy = [
+            a
+            for a in enabled_accounts
+            if not a.get("quota_exhausted")
+            and a.get("profile_state") not in {"quota_exhausted", "needs_manual_action", "error"}
+        ]
+        active = (
+            healthy[0]
+            if healthy
+            else (
+                next((a for a in enabled_accounts if not a.get("quota_exhausted")), None)
+                or (enabled_accounts[0] if enabled_accounts else None)
+            )
+        )
+        standby_count = sum(1 for a in accounts if not a.get("enabled"))
+        quota_exhausted = bool(enabled_accounts) and all(
+            bool(a.get("quota_exhausted")) for a in enabled_accounts
+        )
+    else:
+        active = next((a for a in accounts if a["is_active"]), None)
+        standby_count = sum(1 for a in accounts if not a["is_active"])
+        quota_exhausted = bool(
+            (active and active["quota_exhausted"])
+            or (active and quota_id and quota_id == active["id"])
+            or (not active and quota_id and accounts)
+        )
+    manual_action_count = sum(
+        1 for a in accounts if a.get("enabled") and a.get("profile_state") == "needs_manual_action"
     )
     return {
         "accounts": accounts,
         "active_account_id": active["id"] if active else "",
         "active_account_label": (active["label"] or active["id"]) if active else "",
         "standby_account_count": standby_count,
+        "manual_action_count": manual_action_count,
         "quota_exhausted": quota_exhausted,
         "quota_message": quota_msg if quota_exhausted else "",
     }
+
+
+def get_pool_concurrency() -> int:
+    """Return safe concurrent generation cap across healthy connected Muse profiles (1..4)."""
+    state = _load_state()
+    if not state.get("enabled", True) or get_execution_target(state) != "worker":
+        return 1
+    tunnel = muse2api_tunnel.hub.get_tunnel_snapshot()
+    if not tunnel["connected"] or not str(tunnel.get("worker_id") or "").startswith("cmp_"):
+        return 1
+    remote_info = tunnel.get("remote_info") or {}
+    if isinstance(remote_info.get("pool_ready_count"), int):
+        ready_cnt = int(remote_info["pool_ready_count"])
+        if ready_cnt > 0:
+            return max(1, min(4, ready_cnt))
+    accounts = list_accounts_public(prefer_disk=True, state=state)
+    usable = sum(
+        1
+        for a in accounts
+        if a.get("auth_mode") == "companion_profile"
+        and a.get("enabled")
+        and not a.get("quota_exhausted")
+        and a.get("profile_state") in {"active", "busy", "provisioning", "logging_in"}
+    )
+    return max(1, min(4, usable))
 
 
 def _pipe_reader(pipe: Any) -> None:
@@ -1009,12 +1298,23 @@ def _sync_payload(
         accounts = _read_accounts_unlocked()
         if _normalize_single_active(accounts):
             _write_accounts_unlocked(accounts)
+    worker_accounts: list[dict[str, Any]] = []
+    for raw in accounts:
+        item = dict(raw)
+        enc_otp = str(item.pop("otp_url_enc", "") or "").strip()
+        if enc_otp:
+            try:
+                item["otp_url"] = security.decrypt_secret(enc_otp)
+            except Exception:
+                item["otp_url"] = ""
+        worker_accounts.append(item)
     payload = {
         "enabled": bool(state.get("enabled", True)),
         "pinned_commit": str(state.get("installed_commit") or "") or DEFAULT_PINNED_COMMIT,
         "api_key": api_key,
         "admin_key": admin_key,
-        "accounts": accounts,
+        "otp_config": _decrypted_otp_config_for_worker(state),
+        "accounts": worker_accounts,
         "start_if_ready": bool(start_if_ready),
         "allow_standby": bool(allow_standby),
     }
@@ -1180,6 +1480,86 @@ def _on_worker_tunnel_connected(_session_id: str) -> None:
             )
     except Exception as exc:
         logger.warning("Initial muse2api worker sync skipped: %s", exc)
+
+
+def _merge_companion_profiles(incoming_profiles: list[dict[str, Any]]) -> bool:
+    """Apply worker-reported companion_profile runtime states/cookies/display names to accounts.json."""
+    by_id = {
+        str(p.get("id") or "").strip(): p
+        for p in incoming_profiles
+        if isinstance(p, dict) and str(p.get("id") or "").strip()
+    }
+    if not by_id:
+        return False
+    any_healthy = False
+    changed = False
+    with _ACCOUNTS_LOCK:
+        accounts = _read_accounts_unlocked()
+        for acc in accounts:
+            aid = str(acc.get("id") or "").strip()
+            upd = by_id.get(aid)
+            if upd is None:
+                if _is_pool_profile(acc) and bool(acc.get("enabled")) and not acc.get("quota_exhausted"):
+                    any_healthy = True
+                continue
+            pstate = str(upd.get("profile_state") or "").strip()
+            if pstate in _VALID_PROFILE_STATES:
+                acc["profile_state"] = pstate
+                changed = True
+            disp = str(upd.get("display_name") or "").strip()[:80]
+            if disp:
+                acc["display_name"] = disp
+                cur_label = str(acc.get("label") or "").strip()
+                email_val = str(acc.get("email") or "").strip()
+                email_prefix = email_val.split("@")[0] if email_val else ""
+                if not cur_label or cur_label in {email_val, email_prefix, "muse.ai"}:
+                    acc["label"] = disp
+                changed = True
+            if isinstance(upd.get("cookies"), dict) and upd["cookies"]:
+                acc["cookies"] = dict(upd["cookies"])
+                changed = True
+            if isinstance(upd.get("cookie_expires"), dict) and upd["cookie_expires"]:
+                acc["cookie_expires"] = dict(upd["cookie_expires"])
+                changed = True
+            q_ex = upd.get("quota_exhausted")
+            if isinstance(q_ex, bool):
+                acc["quota_exhausted"] = q_ex
+                acc["status"] = "cooling" if q_ex else "active"
+                changed = True
+            if isinstance(upd.get("quota"), dict) and upd["quota"]:
+                meta = dict(acc.get("meta")) if isinstance(acc.get("meta"), dict) else {}
+                meta["quota"] = dict(upd["quota"])
+                meta["source"] = "companion"
+                acc["meta"] = meta
+                changed = True
+            if "last_error" in upd:
+                acc["last_error"] = str(upd.get("last_error") or "")[:240]
+                changed = True
+            if bool(acc.get("enabled")) and not acc.get("quota_exhausted"):
+                any_healthy = True
+        if changed:
+            _write_accounts_unlocked(accounts)
+    if any_healthy:
+        _clear_quota_exhausted()
+    return changed
+
+
+def _on_worker_companion_profiles(_session_id: str, frame: dict[str, Any]) -> dict[str, Any]:
+    """Handle push sync_companion_profiles frames from the desktop Muse worker."""
+    try:
+        raw_profiles = frame.get("profiles")
+        plist = raw_profiles if isinstance(raw_profiles, list) else []
+        _merge_companion_profiles(plist)
+        info = frame.get("info")
+        if isinstance(info, dict) and info:
+            with muse2api_tunnel.hub._lock:
+                if muse2api_tunnel.hub._session is not None:
+                    muse2api_tunnel.hub._session.remote_info.update(info)
+                    muse2api_tunnel.hub._session.last_seen_at = time.time()
+        return {"ok": True}
+    except Exception as exc:
+        logger.warning("Companion profile sync failed: %s", exc)
+        return {"ok": False, "error": str(exc)[:200]}
 
 
 def _on_worker_browser_account(_session_id: str, frame: dict[str, Any]) -> dict[str, Any]:
@@ -1673,13 +2053,92 @@ def rollback_source() -> dict[str, Any]:
         return get_module_status()
 
 
+def _validate_and_encode_otp_config(
+    raw_cfg: dict[str, Any], existing_cfg: dict[str, Any]
+) -> dict[str, Any]:
+    if not isinstance(raw_cfg, dict):
+        raise StudioHttpError(400, "otp_config phải là JSON object", "INVALID_OTP_CONFIG")
+    mode = str(raw_cfg.get("mode", existing_cfg.get("mode") or "auto")).strip().lower()
+    if mode not in _VALID_OTP_MODES:
+        raise StudioHttpError(
+            400, "Chế độ OTP phải là 'auto' hoặc 'custom_api'", "INVALID_OTP_CONFIG"
+        )
+    method = str(raw_cfg.get("method", existing_cfg.get("method") or "GET")).strip().upper()
+    if method not in _VALID_OTP_METHODS:
+        raise StudioHttpError(
+            400, "Phương thức OTP API phải là GET hoặc POST", "INVALID_OTP_CONFIG"
+        )
+    url_tpl = str(
+        raw_cfg.get("url_template", existing_cfg.get("url_template") or "")
+    ).strip()[:1024]
+    if mode == "custom_api":
+        if not url_tpl:
+            raise StudioHttpError(
+                400, "Chế độ API OTP tùy chỉnh cần URL mẫu", "INVALID_OTP_CONFIG"
+            )
+        validate_otp_target_url(url_tpl, allow_template_vars=True)
+    elif url_tpl:
+        validate_otp_target_url(url_tpl, allow_template_vars=True)
+
+    headers_json = str(
+        raw_cfg.get("headers_json", existing_cfg.get("headers_json") or "")
+    ).strip()[:2048]
+    if headers_json:
+        try:
+            parsed_hdrs = json.loads(headers_json)
+            if not isinstance(parsed_hdrs, dict):
+                raise ValueError("Headers JSON phải là object {...}")
+        except ValueError as exc:
+            raise StudioHttpError(
+                400, f"Headers JSON của OTP API không hợp lệ: {exc}", "INVALID_OTP_CONFIG"
+            ) from exc
+
+    body_template = str(
+        raw_cfg.get("body_template", existing_cfg.get("body_template") or "")
+    ).strip()[:2048]
+    code_jmespath = str(
+        raw_cfg.get("code_jmespath", existing_cfg.get("code_jmespath") or "")
+    ).strip()[:256]
+    code_regex = str(
+        raw_cfg.get("code_regex", existing_cfg.get("code_regex") or "")
+    ).strip()[:256]
+    if code_regex:
+        try:
+            re.compile(code_regex)
+        except re.error as exc:
+            raise StudioHttpError(
+                400, f"Regex trích xuất OTP không hợp lệ: {exc}", "INVALID_OTP_CONFIG"
+            ) from exc
+
+    api_key_enc = str(existing_cfg.get("api_key_enc") or "")
+    if raw_cfg.get("clear_api_key"):
+        api_key_enc = ""
+    elif "api_key" in raw_cfg and raw_cfg["api_key"] is not None:
+        raw_key = str(raw_cfg["api_key"]).strip()
+        if raw_key:
+            api_key_enc = security.encrypt_secret(raw_key)
+
+    return {
+        "mode": mode,
+        "method": method,
+        "url_template": url_tpl,
+        "headers_json": headers_json,
+        "body_template": body_template,
+        "code_jmespath": code_jmespath,
+        "code_regex": code_regex,
+        "api_key_enc": api_key_enc,
+    }
+
+
 def patch_config(
     *,
     enabled: bool | None = None,
     execution_target: str | None = None,
+    otp_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Update enabled flag and/or execution_target ('local' | 'worker') cleanly."""
+    """Update enabled flag, execution_target ('local' | 'worker'), and/or encrypted otp_config."""
     global _RUNTIME_ERROR, _RESTART_FAILURES
+    state_before = _load_state()
     updates: dict[str, Any] = {}
     clean_target = ""
     if execution_target is not None:
@@ -1704,6 +2163,13 @@ def patch_config(
         updates["execution_target"] = clean_target
     if enabled is not None:
         updates["enabled"] = bool(enabled)
+    if otp_config is not None:
+        existing_otp = (
+            state_before.get("otp_config")
+            if isinstance(state_before.get("otp_config"), dict)
+            else _default_otp_config()
+        )
+        updates["otp_config"] = _validate_and_encode_otp_config(otp_config, existing_otp)
     if updates:
         _save_state_updates(updates)
 
@@ -2298,8 +2764,176 @@ def _validate_account_id(account_id: str) -> str:
     return clean
 
 
+def add_profile_accounts_batch(
+    raw_lines: str,
+    *,
+    label_prefix: str = "",
+    activate: bool = True,
+) -> list[dict[str, Any]]:
+    """Add or update isolated companion_profile accounts with encrypted otp_url_enc."""
+    parsed = parse_profile_account_lines(raw_lines, label_prefix=label_prefix)
+    state = _load_state()
+    if get_execution_target(state) != "worker" and (
+        not detect_chromium_path()
+        or os.environ.get("STUDIO_ROLE", "").strip().lower() == "gateway"
+    ):
+        _save_state_updates({"execution_target": "worker"})
+        state = _load_state()
+
+    now = _now()
+    saved_docs: list[dict[str, Any]] = []
+    with _ACCOUNTS_LOCK:
+        accounts = _read_accounts_unlocked()
+        by_email = {
+            str(acc.get("email") or "").strip().lower(): acc
+            for acc in accounts
+            if _is_pool_profile(acc) and str(acc.get("email") or "").strip()
+        }
+        new_count = sum(1 for item in parsed if item["email"] not in by_email)
+        if len(accounts) + new_count > _MAX_ACCOUNTS:
+            raise StudioHttpError(
+                400, f"Chỉ lưu tối đa {_MAX_ACCOUNTS} tài khoản muse.ai", "MAX_ACCOUNTS_REACHED"
+            )
+        for item in parsed:
+            email = item["email"]
+            enc_url = security.encrypt_secret(item["otp_url"])
+            otp_host = _extract_otp_host(item["otp_url"])
+            existing = by_email.get(email)
+            if existing is not None:
+                if item["label"]:
+                    existing["label"] = item["label"]
+                existing["otp_url_enc"] = enc_url
+                existing["otp_host"] = otp_host
+                existing["enabled"] = bool(activate)
+                existing["status"] = "active"
+                existing["profile_state"] = "provisioning"
+                existing["quota_exhausted"] = False
+                existing["last_error"] = ""
+                saved_docs.append(dict(existing))
+            else:
+                doc = {
+                    "id": f"acc_{uuid.uuid4().hex[:10]}",
+                    "label": item["label"] or email.split("@")[0],
+                    "email": email,
+                    "otp_url_enc": enc_url,
+                    "otp_host": otp_host,
+                    "auth_mode": "companion_profile",
+                    "profile_state": "provisioning",
+                    "display_name": "",
+                    "quota_exhausted": False,
+                    "enabled": bool(activate),
+                    "status": "active",
+                    "cookies": {},
+                    "cookie_expires": {},
+                    "created_at": now,
+                    "last_used_at": 0.0,
+                    "cooldown_until": 0.0,
+                    "last_error": "",
+                    "success_count": 0,
+                    "fail_count": 0,
+                    "meta": {"source": "companion"},
+                }
+                accounts.append(doc)
+                by_email[email] = doc
+                saved_docs.append(dict(doc))
+        _write_accounts_unlocked(accounts)
+
+    if activate:
+        _clear_quota_exhausted()
+    fresh_state = _load_state()
+    _maybe_boot_after_account_change(fresh_state, force_switch=False)
+    return [_summarize_account(doc, state=fresh_state) for doc in saved_docs]
+
+
+def patch_account(
+    account_id: str,
+    *,
+    label: str | None = None,
+    enabled: bool | None = None,
+) -> dict[str, Any]:
+    """Update display label or enabled state of a saved muse.ai account/profile."""
+    clean_id = _validate_account_id(account_id)
+    with _ACCOUNTS_LOCK:
+        accounts = _read_accounts_unlocked()
+        target = next((acc for acc in accounts if str(acc.get("id") or "") == clean_id), None)
+        if target is None:
+            raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
+        if label is not None:
+            target["label"] = str(label).strip()[:80]
+        if enabled is not None:
+            target["enabled"] = bool(enabled)
+            if not _is_pool_profile(target) and bool(enabled):
+                _normalize_single_active(accounts, preferred_id=clean_id)
+        _write_accounts_unlocked(accounts)
+        updated_doc = dict(target)
+
+    fresh_state = _load_state()
+    _maybe_boot_after_account_change(fresh_state, force_switch=False)
+    return _summarize_account(updated_doc, state=fresh_state)
+
+
+def _ensure_companion_worker_account(account_id: str) -> dict[str, Any]:
+    clean_id = _validate_account_id(account_id)
+    state = _load_state()
+    if get_execution_target(state) != "worker":
+        raise StudioHttpError(
+            400, "Thao tác profile chỉ hỗ trợ khi kết nối Worker / App Desktop", "WORKER_REQUIRED"
+        )
+    if not muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
+        raise StudioHttpError(503, unready_reason_vi("awaiting_worker"), "WORKER_OFFLINE")
+    accounts = list_accounts_public(prefer_disk=True, state=state)
+    target = next((a for a in accounts if a["id"] == clean_id), None)
+    if target is None:
+        raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
+    sync_worker_accounts_and_config(
+        state=state, start_if_ready=False, allow_standby=True, force=False, timeout=25.0
+    )
+    return target
+
+
+def trigger_profile_login(account_id: str) -> dict[str, Any]:
+    """Ask connected desktop Muse worker to run OTP auto-login for one profile."""
+    clean_id = _validate_account_id(account_id)
+    _ensure_companion_worker_account(clean_id)
+    try:
+        resp = muse2api_tunnel.hub.request_over_tunnel(
+            "POST", f"/__worker__/profiles/{clean_id}/login", timeout=90.0
+        )
+    except httpx.HTTPError as exc:
+        raise StudioHttpError(503, f"Không kết nối được Worker muse2api: {exc}", "WORKER_OFFLINE") from exc
+    if resp.status_code >= 400:
+        code, detail = _parse_upstream_error(resp)
+        raise StudioHttpError(
+            resp.status_code, detail or "Đăng nhập OTP trên Worker thất bại", code or "PROFILE_LOGIN_FAILED"
+        )
+    data = resp.json() if resp.content else {}
+    if isinstance(data, dict) and isinstance(data.get("profile"), dict):
+        _merge_companion_profiles([data["profile"]])
+    return {"ok": bool(data.get("ok", True)) if isinstance(data, dict) else True, "status": get_module_status()}
+
+
+def focus_profile_window(account_id: str, *, minimize: bool = False) -> dict[str, Any]:
+    """Bring an isolated Edge profile window to foreground (or minimize it) on the Worker desktop."""
+    clean_id = _validate_account_id(account_id)
+    _ensure_companion_worker_account(clean_id)
+    action = "minimize" if minimize else "focus"
+    try:
+        resp = muse2api_tunnel.hub.request_over_tunnel(
+            "POST", f"/__worker__/profiles/{clean_id}/{action}", timeout=15.0
+        )
+    except httpx.HTTPError as exc:
+        raise StudioHttpError(503, f"Không kết nối được Worker muse2api: {exc}", "WORKER_OFFLINE") from exc
+    if resp.status_code >= 400:
+        code, detail = _parse_upstream_error(resp)
+        raise StudioHttpError(
+            resp.status_code, detail or "Không thể hiện cửa sổ profile", code or "PROFILE_FOCUS_FAILED"
+        )
+    data = resp.json() if resp.content else {}
+    return {"ok": True, "account_id": clean_id, "minimized": bool(minimize), **(data if isinstance(data, dict) else {})}
+
+
 def delete_account(account_id: str) -> dict[str, Any]:
-    """Delete a muse.ai account and stop headless Chromium when no active accounts remain."""
+    """Delete a muse.ai account and stop/purge its isolated browser profile if connected."""
     clean_id = _validate_account_id(account_id)
     state = _load_state()
 
@@ -2313,6 +2947,12 @@ def delete_account(account_id: str) -> dict[str, Any]:
         if str(state.get("quota_exhausted_account_id") or "") == clean_id:
             _clear_quota_exhausted()
         if muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
+            try:
+                muse2api_tunnel.hub.request_over_tunnel(
+                    "POST", f"/__worker__/profiles/{clean_id}/purge", timeout=10.0
+                )
+            except Exception as exc:
+                logger.debug("Worker profile purge skipped: %s", exc)
             try:
                 sync_worker_accounts_and_config(
                     state=state,
@@ -2763,6 +3403,7 @@ def get_bootstrap_summary() -> dict[str, Any]:
         "active_account_id": snap["active_account_id"],
         "active_account_label": snap["active_account_label"],
         "standby_account_count": snap["standby_account_count"],
+        "manual_action_count": snap["manual_action_count"],
         "quota_exhausted": snap["quota_exhausted"],
         "quota_message": snap["quota_message"],
         "chromium_available": chromium_ok,
@@ -2870,8 +3511,10 @@ def get_module_status() -> dict[str, Any]:
         "active_account_id": snap["active_account_id"],
         "active_account_label": snap["active_account_label"],
         "standby_account_count": snap["standby_account_count"],
+        "manual_action_count": snap["manual_action_count"],
         "quota_exhausted": snap["quota_exhausted"],
         "quota_message": snap["quota_message"],
+        "otp_config": _public_otp_config(state),
         "accounts": snap["accounts"],
         "logs": logs,
     }
@@ -3286,6 +3929,7 @@ def install_muse2api_module() -> None:
     state = _load_state()
     muse2api_tunnel.hub.set_on_connected(_on_worker_tunnel_connected)
     muse2api_tunnel.hub.set_on_browser_account(_on_worker_browser_account)
+    muse2api_tunnel.hub.set_on_companion_profiles(_on_worker_companion_profiles)
     if (
         not os.environ.get("PYTEST_CURRENT_TEST")
         and os.environ.get("STUDIO_FORCE_LOCAL_MUSE2API", "").strip() != "1"
@@ -3332,6 +3976,7 @@ def _reset_for_tests() -> None:
     muse2api_tunnel.hub.reset_for_tests()
     muse2api_tunnel.hub.set_on_connected(None)
     muse2api_tunnel.hub.set_on_browser_account(None)
+    muse2api_tunnel.hub.set_on_companion_profiles(None)
     with _LOGS_LOCK:
         _LOG_LINES.clear()
     _RUNTIME_ERROR = ""

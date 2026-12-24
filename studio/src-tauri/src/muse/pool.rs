@@ -1,0 +1,1794 @@
+//! Native Rust multi-profile Muse coordinator and Studio Gateway WebSocket tunnel.
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use futures_util::{
+    stream::{SplitSink, SplitStream},
+    SinkExt, StreamExt,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::{
+    net::TcpStream,
+    runtime::Runtime,
+    sync::{Mutex, Notify},
+};
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{
+        client::IntoClientRequest,
+        http::HeaderValue,
+        protocol::WebSocketConfig,
+        Message,
+    },
+    MaybeTlsStream, WebSocketStream,
+};
+use url::Url;
+
+use super::{
+    cdp::{
+        auto_login_profile, check_manual_login_settled, find_browser_binary, focus_pid_window,
+        is_pid_alive, media_root, purge_profile_dir, random_hex, read_quota_over_cdp,
+        run_chat_over_cdp, run_media_over_cdp, sanitize_profile_id, spawn_profile_browser,
+        terminate_pid_tree, BrowserHandle, MuseDriverError,
+    },
+    otp::{extract_otp_host, OtpConfig},
+};
+
+const INSTALLED_VERSION: &str = "1.1.0-tauri-ext";
+const DEFAULT_PINNED_COMMIT: &str = "c975324ad7e62af2fc8f0490cedd23937a4613d2";
+
+type TunnelSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
+type TunnelStream = SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PersistedWorkerConfig {
+    #[serde(default)]
+    gateway_url: String,
+    #[serde(default)]
+    worker_token: String,
+    #[serde(default)]
+    worker_id: String,
+    #[serde(default)]
+    hostname: String,
+    #[serde(default)]
+    manual_disconnect: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalMuseWorkerState {
+    pub connected: bool,
+    pub gateway_url: String,
+    pub worker_id: String,
+    pub has_token: bool,
+    pub last_error: String,
+    pub chromium_available: bool,
+    pub profile_count: usize,
+    pub ready_count: usize,
+    pub manual_action_count: usize,
+    pub busy_task_count: usize,
+}
+
+#[derive(Debug, Clone)]
+struct ProfileRuntime {
+    id: String,
+    label: String,
+    email: String,
+    otp_url: String,
+    enabled: bool,
+    profile_state: String,
+    display_name: String,
+    quota_exhausted: bool,
+    quota: Option<Value>,
+    last_error: String,
+    cookies: HashMap<String, String>,
+    cookie_expires: HashMap<String, i64>,
+    busy: bool,
+    handle: Option<BrowserHandle>,
+    login_running: bool,
+    watcher_running: bool,
+}
+
+impl ProfileRuntime {
+    fn is_healthy_for_work(&self) -> bool {
+        self.enabled
+            && !self.quota_exhausted
+            && (self.profile_state == "active" || self.profile_state == "busy")
+    }
+
+    fn effective_state(&self) -> &str {
+        if self.busy {
+            "busy"
+        } else if self.quota_exhausted {
+            "quota_exhausted"
+        } else {
+            &self.profile_state
+        }
+    }
+
+    fn to_sync_payload(&self) -> Value {
+        json!({
+            "id": self.id,
+            "label": self.label,
+            "display_name": self.display_name,
+            "email": self.email,
+            "otp_host": extract_otp_host(&self.otp_url),
+            "profile_state": self.effective_state(),
+            "quota_exhausted": self.quota_exhausted,
+            "quota": self.quota,
+            "last_error": self.last_error,
+            "cookies": self.cookies,
+            "cookie_expires": self.cookie_expires,
+            "status": if self.quota_exhausted { "cooling" } else { "active" },
+        })
+    }
+
+    fn to_admin_view(&self) -> Value {
+        json!({
+            "id": self.id,
+            "label": self.label,
+            "enabled": self.enabled,
+            "status": if self.quota_exhausted { "cooling" } else { "active" },
+            "profile_state": self.effective_state(),
+            "display_name": self.display_name,
+            "email": self.email,
+            "meta": {
+                "quota": self.quota,
+                "source": "companion",
+            },
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct MediaTaskRecord {
+    id: String,
+    object: String,
+    status: String,
+    progress: u8,
+    created_at: u64,
+    model: String,
+    result: Option<Value>,
+    error: Option<Value>,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+impl MediaTaskRecord {
+    fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "object": self.object,
+            "status": self.status,
+            "progress": self.progress,
+            "created_at": self.created_at,
+            "model": self.model,
+            "result": self.result,
+            "error": self.error,
+        })
+    }
+}
+
+struct PoolState {
+    enabled: bool,
+    pinned_commit: String,
+    otp_config: OtpConfig,
+    profiles: HashMap<String, ProfileRuntime>,
+    tasks: HashMap<String, MediaTaskRecord>,
+    sticky_id: String,
+    logs: VecDeque<String>,
+    runtime_error: String,
+    config: PersistedWorkerConfig,
+    ws_connected: bool,
+    ws_session_id: String,
+    ws_last_error: String,
+    ws_sink: Option<Arc<Mutex<TunnelSink>>>,
+}
+
+impl PoolState {
+    fn push_log(&mut self, msg: &str) {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() % 86_400)
+            .unwrap_or(0);
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let s = secs % 60;
+        if self.logs.len() >= 60 {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(format!("[{h:02}:{m:02}:{s:02}] {msg}"));
+    }
+
+    fn build_worker_info(&self) -> Value {
+        let ready_cnt = self
+            .profiles
+            .values()
+            .filter(|p| p.is_healthy_for_work())
+            .count();
+        let manual_cnt = self
+            .profiles
+            .values()
+            .filter(|p| p.profile_state == "needs_manual_action")
+            .count();
+        let chrom_ok = find_browser_binary().is_some();
+        json!({
+            "source_installed": true,
+            "has_previous_version": false,
+            "installed_commit": self.pinned_commit,
+            "installed_version": INSTALLED_VERSION,
+            "previous_commit": "",
+            "chromium_available": chrom_ok,
+            "running": self.enabled && (ready_cnt > 0 || chrom_ok),
+            "runtime_error": self.runtime_error,
+            "pool_total_count": self.profiles.len(),
+            "pool_ready_count": ready_cnt,
+            "pool_manual_action_count": manual_cnt,
+            "pool_profiles": self.profiles.values().map(|p| p.to_sync_payload()).collect::<Vec<_>>(),
+            "logs": self.logs.iter().cloned().collect::<Vec<_>>(),
+        })
+    }
+
+    fn build_local_ui_state(&self) -> LocalMuseWorkerState {
+        let ready_cnt = self
+            .profiles
+            .values()
+            .filter(|p| p.is_healthy_for_work())
+            .count();
+        let manual_cnt = self
+            .profiles
+            .values()
+            .filter(|p| p.profile_state == "needs_manual_action")
+            .count();
+        let busy_cnt = self
+            .tasks
+            .values()
+            .filter(|t| t.status == "queued" || t.status == "running")
+            .count();
+        LocalMuseWorkerState {
+            connected: self.ws_connected,
+            gateway_url: self.config.gateway_url.clone(),
+            worker_id: self.config.worker_id.clone(),
+            has_token: !self.config.worker_token.trim().is_empty(),
+            last_error: self.ws_last_error.clone(),
+            chromium_available: find_browser_binary().is_some(),
+            profile_count: self.profiles.len(),
+            ready_count: ready_cnt,
+            manual_action_count: manual_cnt,
+            busy_task_count: busy_cnt,
+        }
+    }
+}
+
+fn config_path() -> PathBuf {
+    if let Ok(custom) = std::env::var("MPPMP_MUSE_WORKER_CONFIG") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("MPPMP").join("muse-worker.json")
+}
+
+fn load_or_init_config() -> PersistedWorkerConfig {
+    let path = config_path();
+    let mut cfg = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<PersistedWorkerConfig>(&s).ok())
+        .unwrap_or_default();
+    let mut changed = false;
+    if !cfg.worker_id.starts_with("cmp_") {
+        cfg.worker_id = format!("cmp_{}", random_hex(6));
+        changed = true;
+    }
+    if cfg.hostname.trim().is_empty() {
+        let comp = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "Windows".to_string());
+        cfg.hostname = format!("{comp} · MPPMP Desktop");
+        changed = true;
+    }
+    if changed {
+        save_config(&cfg);
+    }
+    cfg
+}
+
+fn save_config(cfg: &PersistedWorkerConfig) {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(raw) = serde_json::to_string_pretty(cfg) {
+        let _ = fs::write(&path, raw);
+    }
+}
+
+fn normalize_gateway_url(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    if s.is_empty() {
+        return String::new();
+    }
+    if s.to_ascii_lowercase().starts_with("wss://") {
+        s = format!("https://{}", &s[6..]);
+    } else if s.to_ascii_lowercase().starts_with("ws://") {
+        s = format!("http://{}", &s[5..]);
+    }
+    if !s.contains("://") {
+        let low = s.to_ascii_lowercase();
+        let prefix = if low.starts_with("localhost") || low.starts_with("127.0.0.1") {
+            "http://"
+        } else {
+            "https://"
+        };
+        s = format!("{prefix}{s}");
+    }
+    let Ok(parsed) = Url::parse(&s) else {
+        return String::new();
+    };
+    let origin = parsed.origin();
+    if !origin.is_tuple() {
+        return String::new();
+    }
+    origin.ascii_serialization().trim_end_matches('/').to_string()
+}
+
+fn build_ws_tunnel_url(gateway_url: &str) -> Option<String> {
+    let base = normalize_gateway_url(gateway_url);
+    if base.is_empty() {
+        return None;
+    }
+    let ws = if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        return None;
+    };
+    Some(format!("{ws}/api/studio/worker/muse2api-tunnel"))
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[derive(Clone)]
+pub struct MusePoolManager {
+    rt: Arc<Runtime>,
+    state: Arc<Mutex<PoolState>>,
+    cond: Arc<Notify>,
+    tunnel_wake: Arc<Notify>,
+    generation: Arc<AtomicU64>,
+}
+
+impl MusePoolManager {
+    pub fn new() -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(3)
+            .enable_all()
+            .build()
+            .expect("create tokio runtime for MusePoolManager");
+        let cfg = load_or_init_config();
+        let state = PoolState {
+            enabled: true,
+            pinned_commit: DEFAULT_PINNED_COMMIT.to_string(),
+            otp_config: OtpConfig::default(),
+            profiles: HashMap::new(),
+            tasks: HashMap::new(),
+            sticky_id: String::new(),
+            logs: VecDeque::with_capacity(60),
+            runtime_error: String::new(),
+            config: cfg,
+            ws_connected: false,
+            ws_session_id: String::new(),
+            ws_last_error: String::new(),
+            ws_sink: None,
+        };
+        let mgr = Self {
+            rt: Arc::new(rt),
+            state: Arc::new(Mutex::new(state)),
+            cond: Arc::new(Notify::new()),
+            tunnel_wake: Arc::new(Notify::new()),
+            generation: Arc::new(AtomicU64::new(0)),
+        };
+        let loop_mgr = mgr.clone();
+        mgr.rt.spawn(async move {
+            loop_mgr.tunnel_supervisor().await;
+        });
+        mgr
+    }
+
+    pub fn start_if_configured(&self) {
+        self.tunnel_wake.notify_one();
+    }
+
+    pub fn has_active_tasks(&self) -> bool {
+        let mgr = self.clone();
+        self.rt.block_on(async move {
+            let st = mgr.state.lock().await;
+            st.tasks
+                .values()
+                .any(|t| t.status == "queued" || t.status == "running")
+        })
+    }
+
+    pub fn get_local_state_blocking(&self) -> LocalMuseWorkerState {
+        let mgr = self.clone();
+        self.rt.block_on(async move {
+            let st = mgr.state.lock().await;
+            st.build_local_ui_state()
+        })
+    }
+
+    pub async fn connect_worker(
+        &self,
+        gateway_url: String,
+        worker_token: String,
+    ) -> Result<LocalMuseWorkerState, String> {
+        let clean_url = normalize_gateway_url(&gateway_url);
+        let clean_tok = worker_token.trim().to_string();
+        if clean_url.is_empty() {
+            return Err("URL máy chủ Studio không hợp lệ".to_string());
+        }
+        if clean_tok.is_empty() {
+            return Err("Thiếu worker_token để kết nối Muse".to_string());
+        }
+        let ui_state = {
+            let mut st = self.state.lock().await;
+            st.config.gateway_url = clean_url;
+            st.config.worker_token = clean_tok;
+            st.config.manual_disconnect = false;
+            save_config(&st.config);
+            st.ws_last_error.clear();
+            st.push_log("Đang kết nối Muse Worker từ Tauri...");
+            st.build_local_ui_state()
+        };
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.tunnel_wake.notify_one();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        Ok(self.state.lock().await.build_local_ui_state().max_with(ui_state))
+    }
+
+    pub async fn disconnect_worker(&self, clear_token: bool) -> LocalMuseWorkerState {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        let sink_to_close = {
+            let mut st = self.state.lock().await;
+            st.config.manual_disconnect = true;
+            if clear_token {
+                st.config.worker_token.clear();
+            }
+            save_config(&st.config);
+            st.ws_connected = false;
+            st.ws_session_id.clear();
+            st.push_log("Đã ngắt kết nối Muse Worker");
+            st.ws_sink.take()
+        };
+        if let Some(sink) = sink_to_close {
+            let mut w = sink.lock().await;
+            let _ = w.close().await;
+        }
+        self.tunnel_wake.notify_one();
+        self.state.lock().await.build_local_ui_state()
+    }
+
+    pub async fn focus_profile(&self, account_id: &str, minimize: bool) -> Result<Value, String> {
+        let clean_id = sanitize_profile_id(account_id).map_err(|e| e.message)?;
+        let handle = self
+            .ensure_browser_handle(&clean_id, minimize)
+            .await
+            .map_err(|e| e.message)?;
+        focus_pid_window(handle.pid, minimize);
+        let need_watch = {
+            let st = self.state.lock().await;
+            st.profiles
+                .get(&clean_id)
+                .map(|p| p.profile_state == "needs_manual_action")
+                .unwrap_or(false)
+        };
+        if need_watch {
+            self.start_manual_watcher(&clean_id).await;
+        }
+        Ok(json!({"ok": true, "account_id": clean_id, "minimized": minimize}))
+    }
+
+    pub fn shutdown_blocking(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        let mgr = self.clone();
+        self.rt.block_on(async move {
+            let (sink, pids): (Option<Arc<Mutex<TunnelSink>>>, Vec<u32>) = {
+                let mut st = mgr.state.lock().await;
+                for t in st.tasks.values() {
+                    t.cancel_flag.store(true, Ordering::Relaxed);
+                }
+                let pids = st
+                    .profiles
+                    .values()
+                    .filter_map(|p| p.handle.as_ref().map(|h| h.pid))
+                    .collect();
+                (st.ws_sink.take(), pids)
+            };
+            if let Some(s) = sink {
+                let mut w = s.lock().await;
+                let _ = w.close().await;
+            }
+            for pid in pids {
+                terminate_pid_tree(pid);
+            }
+        });
+    }
+
+    pub async fn block_on_connect(
+        &self,
+        gateway_url: String,
+        worker_token: String,
+    ) -> Result<LocalMuseWorkerState, String> {
+        let mgr = self.clone();
+        let handle = self.rt.spawn(async move {
+            mgr.connect_worker(gateway_url, worker_token).await
+        });
+        handle.await.map_err(|e| e.to_string())?
+    }
+
+    pub async fn block_on_disconnect(&self) -> LocalMuseWorkerState {
+        let mgr = self.clone();
+        let handle = self.rt.spawn(async move { mgr.disconnect_worker(true).await });
+        handle.await.unwrap_or_else(|_| self.get_local_state_blocking())
+    }
+
+    pub async fn block_on_focus(&self, account_id: String, minimize: bool) -> Result<Value, String> {
+        let mgr = self.clone();
+        let handle = self.rt.spawn(async move { mgr.focus_profile(&account_id, minimize).await });
+        handle.await.map_err(|e| e.to_string())?
+    }
+
+    async fn send_ws_frame(&self, frame: &Value) -> bool {
+        let sink_opt = {
+            let st = self.state.lock().await;
+            if !st.ws_connected {
+                None
+            } else {
+                st.ws_sink.clone()
+            }
+        };
+        let Some(sink) = sink_opt else {
+            return false;
+        };
+        let txt = frame.to_string();
+        let mut w = sink.lock().await;
+        w.send(Message::from(txt)).await.is_ok()
+    }
+
+    async fn push_profiles_sync(&self) {
+        let payload = {
+            let st = self.state.lock().await;
+            if !st.ws_connected {
+                return;
+            }
+            json!({
+                "type": "sync_companion_profiles",
+                "req_id": random_hex(16),
+                "profiles": st.profiles.values().map(|p| p.to_sync_payload()).collect::<Vec<_>>(),
+                "info": st.build_worker_info(),
+            })
+        };
+        let _ = self.send_ws_frame(&payload).await;
+    }
+
+    async fn tunnel_supervisor(&self) {
+        let mut backoff = 1.5_f64;
+        loop {
+            let gen_start = self.generation.load(Ordering::SeqCst);
+            let (ws_url_opt, token, worker_id, hostname, hello_info, manual_off) = {
+                let st = self.state.lock().await;
+                (
+                    build_ws_tunnel_url(&st.config.gateway_url),
+                    st.config.worker_token.trim().to_string(),
+                    st.config.worker_id.clone(),
+                    st.config.hostname.clone(),
+                    st.build_worker_info(),
+                    st.config.manual_disconnect,
+                )
+            };
+
+            let Some(ws_url) = ws_url_opt.filter(|_| !token.is_empty() && !manual_off) else {
+                self.tunnel_wake.notified().await;
+                backoff = 1.5;
+                continue;
+            };
+
+            let req_opt = ws_url.as_str().into_client_request().ok().and_then(|mut req| {
+                let auth_val = HeaderValue::from_str(&format!("Bearer {token}")).ok()?;
+                req.headers_mut().insert("Authorization", auth_val);
+                Some(req)
+            });
+
+            let Some(req) = req_opt else {
+                {
+                    let mut st = self.state.lock().await;
+                    st.ws_last_error = "Cấu hình URL/Token WebSocket không hợp lệ".to_string();
+                }
+                tokio::select! {
+                    _ = self.tunnel_wake.notified() => {},
+                    _ = tokio::time::sleep(Duration::from_secs(10)) => {},
+                }
+                continue;
+            };
+
+            let mut ws_cfg = WebSocketConfig::default();
+            ws_cfg.max_message_size = Some(134_217_728);
+            ws_cfg.max_frame_size = Some(67_108_864);
+
+            match tokio::time::timeout(
+                Duration::from_secs(20),
+                connect_async_with_config(req, Some(ws_cfg), false),
+            )
+            .await
+            {
+                Ok(Ok((ws, _))) => {
+                    let (mut sink, mut stream): (TunnelSink, TunnelStream) = ws.split();
+                    let hello = json!({
+                        "type": "hello",
+                        "token": token,
+                        "worker_id": worker_id,
+                        "hostname": hostname,
+                        "info": hello_info,
+                    })
+                    .to_string();
+                    if sink.send(Message::from(hello)).await.is_err() {
+                        continue;
+                    }
+                    let sink_arc = Arc::new(Mutex::new(sink));
+                    {
+                        let mut st = self.state.lock().await;
+                        st.ws_sink = Some(Arc::clone(&sink_arc));
+                        st.ws_last_error.clear();
+                    }
+                    backoff = 1.5;
+
+                    let ping_mgr = self.clone();
+                    let ping_sink = Arc::clone(&sink_arc);
+                    let ping_gen = gen_start;
+                    let ping_task = self.rt.spawn(async move {
+                        loop {
+                            tokio::time::sleep(Duration::from_secs(20)).await;
+                            if ping_mgr.generation.load(Ordering::SeqCst) != ping_gen {
+                                break;
+                            }
+                            let frame = {
+                                let st = ping_mgr.state.lock().await;
+                                json!({"type": "ping", "info": st.build_worker_info()}).to_string()
+                            };
+                            let mut w = ping_sink.lock().await;
+                            if w.send(Message::from(frame)).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+
+                    loop {
+                        if self.generation.load(Ordering::SeqCst) != gen_start {
+                            break;
+                        }
+                        tokio::select! {
+                            _ = self.tunnel_wake.notified() => {
+                                if self.generation.load(Ordering::SeqCst) != gen_start {
+                                    break;
+                                }
+                            }
+                            maybe_msg = stream.next() => {
+                                let Some(item) = maybe_msg else { break };
+                                let Ok(msg) = item else { break };
+                                let text = match msg {
+                                    Message::Text(t) => t.to_string(),
+                                    Message::Close(_) => break,
+                                    _ => continue,
+                                };
+                                let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+                                    continue;
+                                };
+                                let ftype = frame.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                                if ftype == "hello_ack" {
+                                    let sid = frame.get("session_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let report = {
+                                        let mut st = self.state.lock().await;
+                                        st.ws_connected = true;
+                                        st.ws_session_id = sid.clone();
+                                        st.push_log(&format!("Đã nối đường hầm ({sid})"));
+                                        json!({"type": "status_report", "info": st.build_worker_info()})
+                                    };
+                                    let mut w = sink_arc.lock().await;
+                                    let _ = w.send(Message::from(report.to_string())).await;
+                                } else if ftype == "http_request" {
+                                    let req_mgr = self.clone();
+                                    let req_sink = Arc::clone(&sink_arc);
+                                    self.rt.spawn(async move {
+                                        req_mgr.serve_ws_http(req_sink, frame).await;
+                                    });
+                                }
+                            }
+                        }
+                    }
+
+                    ping_task.abort();
+                    {
+                        let mut st = self.state.lock().await;
+                        st.ws_connected = false;
+                        st.ws_session_id.clear();
+                        st.ws_sink = None;
+                    }
+                }
+                Ok(Err(e)) => {
+                    let mut st = self.state.lock().await;
+                    let msg: String = e.to_string().chars().take(180).collect();
+                    st.ws_last_error = msg.clone();
+                    st.push_log(&format!("Mất kết nối tunnel: {msg}"));
+                }
+                Err(_) => {
+                    let mut st = self.state.lock().await;
+                    st.ws_last_error = "Hết thời gian kết nối WebSocket tunnel".to_string();
+                    st.push_log("Hết thời gian kết nối tunnel");
+                }
+            }
+
+            if self.generation.load(Ordering::SeqCst) != gen_start {
+                backoff = 1.5;
+                continue;
+            }
+            tokio::select! {
+                _ = self.tunnel_wake.notified() => {
+                    backoff = 1.5;
+                }
+                _ = tokio::time::sleep(Duration::from_secs_f64(backoff)) => {
+                    backoff = (backoff * 1.6).min(30.0);
+                }
+            }
+        }
+    }
+
+    async fn serve_ws_http(&self, sink: Arc<Mutex<TunnelSink>>, frame: Value) {
+        let req_id = frame
+            .get("req_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if req_id.is_empty() {
+            return;
+        }
+        let method = frame
+            .get("method")
+            .and_then(|v| v.as_str())
+            .unwrap_or("GET")
+            .to_ascii_uppercase();
+        let path = frame
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("/")
+            .to_string();
+        let body = frame.get("json").cloned().unwrap_or(Value::Null);
+
+        let (status, headers, raw_bytes) = self.handle_rpc(&method, &path, &body).await;
+        let out = json!({
+            "type": "http_response",
+            "req_id": req_id,
+            "status": status,
+            "headers": headers,
+            "body_b64": BASE64.encode(&raw_bytes),
+        })
+        .to_string();
+        let mut w = sink.lock().await;
+        let _ = w.send(Message::from(out)).await;
+    }
+
+    async fn ensure_browser_handle(
+        &self,
+        account_id: &str,
+        minimized: bool,
+    ) -> Result<BrowserHandle, MuseDriverError> {
+        let existing = {
+            let st = self.state.lock().await;
+            st.profiles
+                .get(account_id)
+                .and_then(|p| p.handle.clone())
+        };
+        if let Some(h) = existing {
+            if is_pid_alive(h.pid) {
+                if !minimized {
+                    focus_pid_window(h.pid, false);
+                }
+                return Ok(h);
+            }
+        }
+        let spawned = spawn_profile_browser(account_id, minimized).await?;
+        let mut st = self.state.lock().await;
+        if let Some(prof) = st.profiles.get_mut(account_id) {
+            prof.handle = Some(spawned.clone());
+        }
+        Ok(spawned)
+    }
+
+    async fn start_manual_watcher(&self, account_id: &str) {
+        {
+            let mut st = self.state.lock().await;
+            let Some(prof) = st.profiles.get_mut(account_id) else {
+                return;
+            };
+            if prof.watcher_running || prof.profile_state != "needs_manual_action" {
+                return;
+            }
+            prof.watcher_running = true;
+        }
+        let mgr = self.clone();
+        let aid = account_id.to_string();
+        self.rt.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let (still_waiting, handle_opt) = {
+                    let st = mgr.state.lock().await;
+                    match st.profiles.get(&aid) {
+                        Some(p) => (p.profile_state == "needs_manual_action", p.handle.clone()),
+                        None => (false, None),
+                    }
+                };
+                if !still_waiting {
+                    break;
+                }
+                let Some(handle) = handle_opt else {
+                    continue;
+                };
+                if let Some(outcome) = check_manual_login_settled(&handle).await {
+                    if outcome.profile_state == "active" {
+                        {
+                            let mut st = mgr.state.lock().await;
+                            if let Some(p) = st.profiles.get_mut(&aid) {
+                                p.profile_state = "active".to_string();
+                                p.last_error.clear();
+                                p.quota_exhausted = false;
+                                p.cookies = outcome.cookies;
+                                p.cookie_expires = outcome.cookie_expires;
+                                p.watcher_running = false;
+                                if !outcome.display_name.is_empty() {
+                                    p.display_name = outcome.display_name.clone();
+                                    let prefix = p.email.split('@').next().unwrap_or("");
+                                    if p.label.is_empty() || p.label == p.email || p.label == prefix {
+                                        p.label = outcome.display_name;
+                                    }
+                                }
+                                let lbl = if p.label.is_empty() { aid.clone() } else { p.label.clone() };
+                                st.push_log(&format!("Xác minh xong profile {lbl}"));
+                            }
+                        }
+                        mgr.cond.notify_waiters();
+                        mgr.push_profiles_sync().await;
+                        return;
+                    }
+                }
+            }
+            let mut st = mgr.state.lock().await;
+            if let Some(p) = st.profiles.get_mut(&aid) {
+                p.watcher_running = false;
+            }
+        });
+    }
+
+    async fn run_profile_login(&self, account_id: &str) -> Result<Value, MuseDriverError> {
+        let (email, otp_url, otp_cfg) = {
+            let mut st = self.state.lock().await;
+            let otp_cfg = st.otp_config.clone();
+            let Some(prof) = st.profiles.get_mut(account_id) else {
+                return Err(MuseDriverError::new(
+                    format!("Không tìm thấy profile '{account_id}'"),
+                    "not_found",
+                    404,
+                ));
+            };
+            prof.profile_state = "logging_in".to_string();
+            prof.last_error.clear();
+            prof.login_running = true;
+            (prof.email.clone(), prof.otp_url.clone(), otp_cfg)
+        };
+        self.push_profiles_sync().await;
+
+        let res = async {
+            let handle = self.ensure_browser_handle(account_id, true).await?;
+            auto_login_profile(&handle, &email, &otp_url, Some(&otp_cfg)).await
+        }
+        .await;
+
+        let mut need_watcher = false;
+        let sync_payload = {
+            let mut st = self.state.lock().await;
+            let Some(prof) = st.profiles.get_mut(account_id) else {
+                return Err(MuseDriverError::new("Profile đã bị xóa", "not_found", 404));
+            };
+            prof.login_running = false;
+            match res {
+                Ok(outcome) => {
+                    prof.profile_state = outcome.profile_state.clone();
+                    prof.last_error = outcome.error.clone();
+                    if !outcome.display_name.is_empty() {
+                        prof.display_name = outcome.display_name.clone();
+                        let prefix = prof.email.split('@').next().unwrap_or("");
+                        if prof.label.is_empty() || prof.label == prof.email || prof.label == prefix {
+                            prof.label = outcome.display_name;
+                        }
+                    }
+                    if !outcome.cookies.is_empty() {
+                        prof.cookies = outcome.cookies;
+                        prof.cookie_expires = outcome.cookie_expires;
+                    }
+                    if prof.profile_state == "active" {
+                        prof.quota_exhausted = false;
+                    } else if prof.profile_state == "needs_manual_action" {
+                        need_watcher = true;
+                    }
+                }
+                Err(err) => {
+                    prof.profile_state = "error".to_string();
+                    prof.last_error = err.message.chars().take(220).collect();
+                }
+            }
+            let payload = prof.to_sync_payload();
+            let log_lbl = if prof.label.is_empty() {
+                account_id.to_string()
+            } else {
+                prof.label.clone()
+            };
+            let pstate = prof.profile_state.clone();
+            let lerr = prof.last_error.clone();
+            match pstate.as_str() {
+                "active" => st.push_log(&format!("Profile {log_lbl} đã sẵn sàng")),
+                "needs_manual_action" => st.push_log(&format!("Profile {log_lbl} cần xác minh tay")),
+                _ => st.push_log(&format!("Đăng nhập {log_lbl}: {lerr}")),
+            }
+            payload
+        };
+
+        self.cond.notify_waiters();
+        if need_watcher {
+            self.start_manual_watcher(account_id).await;
+        }
+        self.push_profiles_sync().await;
+        Ok(sync_payload)
+    }
+
+    async fn apply_gateway_sync(&self, body: &Value) -> Value {
+        let mut to_login: Vec<String> = Vec::new();
+        let gone_pids: Vec<(String, Option<u32>)>;
+        let info = {
+            let mut st = self.state.lock().await;
+            st.enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            if let Some(pin) = body.get("pinned_commit").and_then(|v| v.as_str()) {
+                if !pin.is_empty() {
+                    st.pinned_commit = pin.to_string();
+                }
+            }
+            if let Some(ocfg) = body.get("otp_config") {
+                if let Ok(parsed) = serde_json::from_value::<OtpConfig>(ocfg.clone()) {
+                    st.otp_config = parsed;
+                }
+            }
+
+            let empty_arr = Vec::new();
+            let incoming = body
+                .get("accounts")
+                .and_then(|v| v.as_array())
+                .unwrap_or(&empty_arr);
+            let mut incoming_ids: HashSet<String> = HashSet::new();
+
+            for raw in incoming {
+                let Some(aid) = raw.get("id").and_then(|v| v.as_str()).map(|s| s.trim().to_string()) else {
+                    continue;
+                };
+                if aid.is_empty() {
+                    continue;
+                }
+                incoming_ids.insert(aid.clone());
+                let raw_label = raw.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let raw_email = raw.get("email").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let raw_otp = raw.get("otp_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let _ = raw.get("auth_mode");
+                let raw_mode = raw
+                    .get("auth_mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("companion_profile");
+                let raw_enabled = raw.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                let raw_disp = raw
+                    .get("display_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let raw_status = raw.get("status").and_then(|v| v.as_str()).unwrap_or("active");
+                let mut cookies: HashMap<String, String> = HashMap::new();
+                if let Some(cmap) = raw.get("cookies").and_then(|v| v.as_object()) {
+                    for (k, v) in cmap {
+                        if let Some(s) = v.as_str() {
+                            cookies.insert(k.clone(), s.to_string());
+                        }
+                    }
+                }
+                let mut cookie_expires: HashMap<String, i64> = HashMap::new();
+                if let Some(emap) = raw.get("cookie_expires").and_then(|v| v.as_object()) {
+                    for (k, v) in emap {
+                        if let Some(n) = v.as_i64() {
+                            cookie_expires.insert(k.clone(), n);
+                        }
+                    }
+                }
+
+                if let Some(existing) = st.profiles.get_mut(&aid) {
+                    if !raw_label.is_empty() {
+                        existing.label = raw_label;
+                    }
+                    if !raw_email.is_empty() {
+                        existing.email = raw_email;
+                    }
+                    if !raw_otp.is_empty() {
+                        existing.otp_url = raw_otp;
+                    }
+                    existing.enabled = raw_enabled;
+                    if raw_status == "active" && existing.quota_exhausted && existing.profile_state == "active" {
+                        existing.quota_exhausted = false;
+                    }
+                    if existing.cookies.is_empty() && !cookies.is_empty() {
+                        existing.cookies = cookies;
+                        existing.cookie_expires = cookie_expires;
+                    }
+                } else {
+                    let pstate = raw
+                        .get("profile_state")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| {
+                            if cookies.contains_key("hatch_sess") {
+                                "active".to_string()
+                            } else {
+                                "provisioning".to_string()
+                            }
+                        });
+                    let need_login = st.enabled
+                        && raw_enabled
+                        && raw_mode == "companion_profile"
+                        && pstate == "provisioning"
+                        && !raw_email.is_empty()
+                        && !raw_otp.is_empty();
+                    let prof = ProfileRuntime {
+                        id: aid.clone(),
+                        label: raw_label,
+                        email: raw_email,
+                        otp_url: raw_otp,
+                        enabled: raw_enabled,
+                        profile_state: pstate,
+                        display_name: raw_disp,
+                        quota_exhausted: raw_status == "cooling",
+                        quota: None,
+                        last_error: String::new(),
+                        cookies,
+                        cookie_expires,
+                        busy: false,
+                        handle: None,
+                        login_running: false,
+                        watcher_running: false,
+                    };
+                    st.profiles.insert(aid.clone(), prof);
+                    if need_login {
+                        to_login.push(aid);
+                    }
+                }
+            }
+
+            let gone_ids: Vec<String> = st
+                .profiles
+                .keys()
+                .filter(|k| !incoming_ids.contains(*k))
+                .cloned()
+                .collect();
+            let mut removed = Vec::new();
+            for gid in gone_ids {
+                if let Some(p) = st.profiles.remove(&gid) {
+                    if st.sticky_id == gid {
+                        st.sticky_id.clear();
+                    }
+                    removed.push((gid, p.handle.map(|h| h.pid)));
+                }
+            }
+            gone_pids = removed;
+            st.build_worker_info()
+        };
+
+        self.cond.notify_waiters();
+        for (gid, pid_opt) in gone_pids {
+            let _ = tokio::task::spawn_blocking(move || purge_profile_dir(&gid, pid_opt)).await;
+        }
+        for aid in to_login {
+            let mgr = self.clone();
+            self.rt.spawn(async move {
+                let _ = mgr.run_profile_login(&aid).await;
+            });
+        }
+        json!({"ok": true, "info": info})
+    }
+
+    async fn purge_profile(&self, account_id: &str) -> Value {
+        let pid_opt = {
+            let mut st = self.state.lock().await;
+            if st.sticky_id == account_id {
+                st.sticky_id.clear();
+            }
+            st.profiles
+                .remove(account_id)
+                .and_then(|p| p.handle.map(|h| h.pid))
+        };
+        let aid = account_id.to_string();
+        let _ = tokio::task::spawn_blocking(move || purge_profile_dir(&aid, pid_opt)).await;
+        self.cond.notify_waiters();
+        json!({"purged": account_id})
+    }
+
+    async fn acquire_profile(
+        &self,
+        tried_ids: &HashSet<String>,
+        cancel_flag: &AtomicBool,
+        wait_timeout_sec: f64,
+    ) -> Result<String, MuseDriverError> {
+        let deadline = Instant::now() + Duration::from_secs_f64(wait_timeout_sec);
+        loop {
+            if cancel_flag.load(Ordering::Relaxed) {
+                return Err(MuseDriverError::new("Đã hủy tác vụ", "cancelled", 499));
+            }
+            {
+                let mut st = self.state.lock().await;
+                let candidate_ids: Vec<String> = st
+                    .profiles
+                    .values()
+                    .filter(|p| !tried_ids.contains(&p.id) && p.is_healthy_for_work())
+                    .map(|p| p.id.clone())
+                    .collect();
+                if candidate_ids.is_empty() {
+                    let has_enabled = st.profiles.values().any(|p| p.enabled);
+                    let all_manual = has_enabled
+                        && st.profiles
+                            .values()
+                            .filter(|p| p.enabled)
+                            .all(|p| p.profile_state == "needs_manual_action");
+                    if all_manual {
+                        return Err(MuseDriverError::new(
+                            "Tất cả profile đang chờ xác minh tay - bấm Hiện cửa sổ trên Studio",
+                            "upstream_auth_error",
+                            401,
+                        ));
+                    }
+                    return Err(MuseDriverError::new(
+                        "Tất cả profile muse.ai đã hết quota hoặc chưa sẵn sàng",
+                        "upstream_quota_exhausted",
+                        429,
+                    ));
+                }
+                let idle_ids: Vec<String> = candidate_ids
+                    .iter()
+                    .filter(|id| st.profiles.get(*id).map(|p| !p.busy).unwrap_or(false))
+                    .cloned()
+                    .collect();
+                if !idle_ids.is_empty() {
+                    let chosen_id = if idle_ids.contains(&st.sticky_id) {
+                        st.sticky_id.clone()
+                    } else {
+                        idle_ids[0].clone()
+                    };
+                    st.sticky_id = chosen_id.clone();
+                    if let Some(p) = st.profiles.get_mut(&chosen_id) {
+                        p.busy = true;
+                        p.profile_state = "busy".to_string();
+                    }
+                    return Ok(chosen_id);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(MuseDriverError::new(
+                    "Tất cả profile đều đang bận quá thời gian chờ",
+                    "timeout",
+                    504,
+                ));
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.cond.notified()).await;
+        }
+    }
+
+    async fn release_profile(
+        &self,
+        account_id: &str,
+        quota_exhausted: Option<bool>,
+        next_state: Option<&str>,
+        last_error: Option<&str>,
+    ) {
+        {
+            let mut st = self.state.lock().await;
+            let clear_sticky = quota_exhausted == Some(true) && st.sticky_id == account_id;
+            if let Some(p) = st.profiles.get_mut(account_id) {
+                p.busy = false;
+                if let Some(qex) = quota_exhausted {
+                    p.quota_exhausted = qex;
+                }
+                if let Some(ns) = next_state {
+                    p.profile_state = ns.to_string();
+                } else if !p.quota_exhausted && p.profile_state == "busy" {
+                    p.profile_state = "active".to_string();
+                }
+                if let Some(err) = last_error {
+                    p.last_error = err.to_string();
+                }
+            }
+            if clear_sticky {
+                st.sticky_id.clear();
+            }
+        }
+        self.cond.notify_waiters();
+    }
+
+    fn launch_media_task(&self, kind: &str, body: &Value) -> Value {
+        let now = now_secs();
+        let tid = format!(
+            "{}_{}",
+            if kind == "video" { "vid" } else { "img" },
+            random_hex(8)
+        );
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let model = body
+            .get("model")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if kind == "video" {
+                "muse-video"
+            } else {
+                "muse-image"
+            })
+            .to_string();
+        let rec = MediaTaskRecord {
+            id: tid.clone(),
+            object: if kind == "video" { "video" } else { "image.task" }.to_string(),
+            status: "queued".to_string(),
+            progress: 0,
+            created_at: now,
+            model,
+            result: None,
+            error: None,
+            cancel_flag: Arc::clone(&cancel_flag),
+        };
+        let preview = rec.to_json();
+
+        let prompt = body
+            .get("prompt")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let size = body
+            .get("size")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let duration = body
+            .get("duration")
+            .or_else(|| body.get("seconds"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let mut refs: Vec<String> = Vec::new();
+        if kind == "image" {
+            if let Some(arr) = body.get("image").and_then(|v| v.as_array()) {
+                for item in arr.iter().take(4) {
+                    if let Some(s) = item.as_str() {
+                        if !s.is_empty() {
+                            refs.push(s.to_string());
+                        }
+                    }
+                }
+            } else if let Some(s) = body.get("image").and_then(|v| v.as_str()) {
+                if !s.is_empty() {
+                    refs.push(s.to_string());
+                }
+            }
+        } else {
+            if let Some(s) = body
+                .get("image")
+                .or_else(|| body.get("input_reference"))
+                .and_then(|v| v.as_str())
+            {
+                if !s.is_empty() {
+                    refs.push(s.to_string());
+                }
+            }
+            if let Some(s) = body.get("end_image").and_then(|v| v.as_str()) {
+                if !s.is_empty() {
+                    refs.push(s.to_string());
+                }
+            }
+        }
+
+        let mgr = self.clone();
+        let kind_owned = kind.to_string();
+        let tid_owned = tid.clone();
+        self.rt.spawn(async move {
+            {
+                let mut st = mgr.state.lock().await;
+                let cutoff = now.saturating_sub(3600);
+                st.tasks.retain(|_, v| v.created_at >= cutoff);
+                st.tasks.insert(tid_owned.clone(), rec);
+            }
+            mgr.execute_media_task(&tid_owned, &kind_owned, &prompt, &size, duration, &refs, &cancel_flag)
+                .await;
+        });
+        preview
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_media_task(
+        &self,
+        tid: &str,
+        kind: &str,
+        prompt: &str,
+        size: &str,
+        duration: Value,
+        refs: &[String],
+        cancel_flag: &AtomicBool,
+    ) {
+        {
+            let mut st = self.state.lock().await;
+            if let Some(t) = st.tasks.get_mut(tid) {
+                t.status = "running".to_string();
+            }
+        }
+        let mut tried_ids: HashSet<String> = HashSet::new();
+        let mut last_err: Option<MuseDriverError> = None;
+
+        let final_res: Result<(), MuseDriverError> = loop {
+            if cancel_flag.load(Ordering::Relaxed) {
+                let mut st = self.state.lock().await;
+                if let Some(t) = st.tasks.get_mut(tid) {
+                    t.status = "cancelled".to_string();
+                }
+                return;
+            }
+            let pid = match self.acquire_profile(&tried_ids, cancel_flag, 420.0).await {
+                Ok(id) => id,
+                Err(acq_err) => {
+                    let chosen_err = if acq_err.code == "upstream_quota_exhausted" && last_err.is_some() {
+                        MuseDriverError::new(
+                            "Tất cả profile trong Pool đã hết quota - hãy thêm profile mới hoặc chờ hồi quota",
+                            "upstream_quota_exhausted",
+                            429,
+                        )
+                    } else if tried_ids.is_empty() {
+                        last_err.unwrap_or(acq_err)
+                    } else {
+                        acq_err
+                    };
+                    break Err(chosen_err);
+                }
+            };
+            tried_ids.insert(pid.clone());
+
+            let prof_label = {
+                let mut st = self.state.lock().await;
+                let lbl = st
+                    .profiles
+                    .get(&pid)
+                    .map(|p| if p.label.is_empty() { p.id.clone() } else { p.label.clone() })
+                    .unwrap_or_else(|| pid.clone());
+                st.push_log(&format!("Dùng {lbl} để tạo {kind} ({tid})"));
+                lbl
+            };
+
+            let step_res = async {
+                let handle = self.ensure_browser_handle(&pid, true).await?;
+                run_media_over_cdp(
+                    &handle,
+                    kind,
+                    prompt,
+                    size,
+                    duration.clone(),
+                    refs,
+                    cancel_flag,
+                    |pct| {
+                        let tid_s = tid.to_string();
+                        if let Ok(mut st) = self.state.try_lock() {
+                            if let Some(t) = st.tasks.get_mut(&tid_s) {
+                                t.progress = pct;
+                            }
+                        };
+                    },
+                )
+                .await
+            }
+            .await;
+
+            match step_res {
+                Ok(out) => {
+                    self.release_profile(&pid, Some(false), Some("active"), Some("")).await;
+                    self.push_profiles_sync().await;
+                    let local_url = format!("http://127.0.0.1:23264/v1/media/{}", out.filename);
+                    let result_json = if kind == "image" {
+                        json!({
+                            "created": now_secs(),
+                            "data": [{"url": local_url, "revised_prompt": prompt}],
+                        })
+                    } else {
+                        json!({
+                            "url": local_url,
+                            "mime": out.mime,
+                            "width": out.width,
+                            "height": out.height,
+                        })
+                    };
+                    let mut st = self.state.lock().await;
+                    if let Some(t) = st.tasks.get_mut(tid) {
+                        t.progress = 100;
+                        t.status = "succeeded".to_string();
+                        t.result = Some(result_json);
+                    }
+                    st.push_log(&format!("Hoàn tất {tid} -> {} ({prof_label})", out.filename));
+                    break Ok(());
+                }
+                Err(exc) => {
+                    if exc.code == "cancelled" || cancel_flag.load(Ordering::Relaxed) {
+                        self.release_profile(&pid, None, Some("active"), None).await;
+                        let mut st = self.state.lock().await;
+                        if let Some(t) = st.tasks.get_mut(tid) {
+                            t.status = "cancelled".to_string();
+                        }
+                        return;
+                    }
+                    if exc.code == "upstream_quota_exhausted"
+                        || exc.code == "upstream_feature_unavailable"
+                        || exc.status_code == 429
+                        || exc.status_code == 403
+                    {
+                        if exc.code == "upstream_region_blocked" {
+                            self.release_profile(&pid, None, Some("active"), Some(&exc.message))
+                                .await;
+                            break Err(exc);
+                        }
+                        {
+                            let mut st = self.state.lock().await;
+                            st.push_log(&format!("{prof_label} hết quota/quyền -> tự chuyển profile khác"));
+                        }
+                        self.release_profile(
+                            &pid,
+                            Some(true),
+                            Some("quota_exhausted"),
+                            Some(&exc.message),
+                        )
+                        .await;
+                        self.push_profiles_sync().await;
+                        last_err = Some(exc);
+                        continue;
+                    }
+                    if exc.code == "upstream_auth_error" {
+                        self.release_profile(
+                            &pid,
+                            None,
+                            Some("needs_manual_action"),
+                            Some(&exc.message),
+                        )
+                        .await;
+                        self.start_manual_watcher(&pid).await;
+                        self.push_profiles_sync().await;
+                        last_err = Some(exc);
+                        continue;
+                    }
+                    self.release_profile(&pid, None, Some("active"), Some(&exc.message))
+                        .await;
+                    break Err(exc);
+                }
+            }
+        };
+
+        if let Err(err) = final_res {
+            {
+                let mut st = self.state.lock().await;
+                if let Some(t) = st.tasks.get_mut(tid) {
+                    t.status = "failed".to_string();
+                    t.error = Some(json!({"code": err.code, "message": err.message}));
+                }
+                st.push_log(&format!("Lỗi {tid}: {}", err.message));
+            }
+            self.push_profiles_sync().await;
+        }
+    }
+
+    async fn handle_rpc(
+        &self,
+        method: &str,
+        path: &str,
+        body: &Value,
+    ) -> (u16, Value, Vec<u8>) {
+        let json_resp = |status: u16, payload: Value| -> (u16, Value, Vec<u8>) {
+            (
+                status,
+                json!({"content-type": "application/json"}),
+                payload.to_string().into_bytes(),
+            )
+        };
+
+        if method == "GET" && path == "/healthz" {
+            return json_resp(
+                200,
+                json!({"ok": true, "driver": "tauri-rust-cdp", "version": INSTALLED_VERSION}),
+            );
+        }
+
+        if method == "GET" && path.starts_with("/v1/media/") {
+            let clean = path["/v1/media/".len()..]
+                .split(['/', '?'])
+                .next()
+                .unwrap_or("");
+            let valid = (clean.starts_with("vid_") || clean.starts_with("img_"))
+                && !clean.contains("..")
+                && !clean.contains('\\');
+            if !valid {
+                return json_resp(404, json!({"detail": "media not found"}));
+            }
+            let fpath = media_root().join(clean);
+            let Ok(bytes) = fs::read(&fpath) else {
+                return json_resp(404, json!({"detail": "media not found"}));
+            };
+            let ext = fpath
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let mime = match ext.as_str() {
+                "mp4" => "video/mp4",
+                "webm" => "video/webm",
+                "mov" => "video/quicktime",
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                _ => "application/octet-stream",
+            };
+            return (200, json!({"content-type": mime}), bytes);
+        }
+
+        if path == "/__worker__/sync" && method == "POST" {
+            return json_resp(200, self.apply_gateway_sync(body).await);
+        }
+
+        if path == "/__worker__/status" {
+            let st = self.state.lock().await;
+            return json_resp(200, json!({"ok": true, "info": st.build_worker_info()}));
+        }
+
+        if path == "/__worker__/restart" && method == "POST" {
+            let info = {
+                let mut st = self.state.lock().await;
+                for p in st.profiles.values_mut() {
+                    if !p.busy && p.profile_state == "quota_exhausted" {
+                        p.quota_exhausted = false;
+                        p.profile_state = "active".to_string();
+                    }
+                }
+                st.push_log("Đã làm mới trạng thái Muse Pool");
+                st.build_worker_info()
+            };
+            return json_resp(200, json!({"ok": true, "info": info}));
+        }
+
+        if path.starts_with("/__worker__/profiles/") && method == "POST" {
+            let rest = &path["/__worker__/profiles/".len()..];
+            let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+            if parts.len() == 2 {
+                let (aid, action) = (parts[0], parts[1]);
+                if action == "login" {
+                    return match self.run_profile_login(aid).await {
+                        Ok(prof) => json_resp(200, json!({"ok": true, "profile": prof})),
+                        Err(e) => json_resp(
+                            e.status_code,
+                            json!({"error": {"code": e.code, "message": e.message}}),
+                        ),
+                    };
+                }
+                if action == "focus" || action == "minimize" {
+                    return match self.focus_profile(aid, action == "minimize").await {
+                        Ok(res) => json_resp(200, res),
+                        Err(msg) => json_resp(404, json!({"error": {"code": "not_found", "message": msg}})),
+                    };
+                }
+                if action == "purge" {
+                    return json_resp(200, self.purge_profile(aid).await);
+                }
+            }
+        }
+
+        if path == "/admin/accounts" && method == "GET" {
+            let st = self.state.lock().await;
+            let data: Vec<Value> = st.profiles.values().map(|p| p.to_admin_view()).collect();
+            return json_resp(200, json!({"data": data}));
+        }
+
+        if path.starts_with("/admin/accounts/") && path.ends_with("/reset") && method == "POST" {
+            let aid = path["/admin/accounts/".len()..path.len() - "/reset".len()].trim_matches('/');
+            self.release_profile(aid, Some(false), Some("active"), Some(""))
+                .await;
+            return json_resp(200, json!({"status": "active"}));
+        }
+
+        if path.starts_with("/admin/accounts/") && path.ends_with("/renew") && method == "POST" {
+            let aid = path["/admin/accounts/".len()..path.len() - "/renew".len()].trim_matches('/');
+            return match self.run_profile_login(aid).await {
+                Ok(prof) => {
+                    let ok = prof.get("profile_state").and_then(|v| v.as_str()) == Some("active");
+                    let err = prof.get("last_error").and_then(|v| v.as_str()).unwrap_or("");
+                    json_resp(if ok { 200 } else { 401 }, json!({"ok": ok, "error": err}))
+                }
+                Err(e) => json_resp(
+                    e.status_code,
+                    json!({"ok": false, "error": e.message}),
+                ),
+            };
+        }
+
+        if path.starts_with("/admin/accounts/") && path.ends_with("/quota") && method == "GET" {
+            let aid = path["/admin/accounts/".len()..path.len() - "/quota".len()].trim_matches('/');
+            let busy = {
+                let st = self.state.lock().await;
+                let Some(p) = st.profiles.get(aid) else {
+                    return json_resp(404, json!({"error": {"code": "not_found", "message": "account not found"}}));
+                };
+                p.busy
+            };
+            if busy {
+                return json_resp(409, json!({"error": {"code": "busy", "message": "profile busy"}}));
+            }
+            let handle = match self.ensure_browser_handle(aid, true).await {
+                Ok(h) => h,
+                Err(e) => {
+                    return json_resp(
+                        e.status_code,
+                        json!({"error": {"code": e.code, "message": e.message}}),
+                    )
+                }
+            };
+            let q = match read_quota_over_cdp(&handle).await {
+                Ok(val) => val,
+                Err(e) => {
+                    return json_resp(
+                        e.status_code,
+                        json!({"error": {"code": e.code, "message": e.message}}),
+                    )
+                }
+            };
+            {
+                let mut st = self.state.lock().await;
+                if let Some(p) = st.profiles.get_mut(aid) {
+                    p.quota = Some(q.clone());
+                    if let Some(pct) = q.get("weekly_used_pct").and_then(|v| v.as_f64()) {
+                        if pct >= 100.0 {
+                            p.quota_exhausted = true;
+                            p.profile_state = "quota_exhausted".to_string();
+                        }
+                    }
+                }
+            }
+            self.push_profiles_sync().await;
+            return json_resp(200, json!({"account_id": aid, "quota": q}));
+        }
+
+        if path == "/v1/videos" && method == "POST" {
+            return json_resp(200, self.launch_media_task("video", body));
+        }
+
+        if path.starts_with("/v1/videos/") && method == "GET" {
+            let tid = path["/v1/videos/".len()..].split('?').next().unwrap_or("");
+            let st = self.state.lock().await;
+            return match st.tasks.get(tid) {
+                Some(t) => json_resp(200, t.to_json()),
+                None => json_resp(404, json!({"error": {"code": "not_found", "message": "task not found"}})),
+            };
+        }
+
+        if path == "/v1/images/generations" && method == "POST" {
+            return json_resp(200, self.launch_media_task("image", body));
+        }
+
+        if path.starts_with("/v1/images/generations/") && method == "GET" {
+            let tid = path["/v1/images/generations/".len()..]
+                .split('?')
+                .next()
+                .unwrap_or("");
+            let st = self.state.lock().await;
+            return match st.tasks.get(tid) {
+                Some(t) => json_resp(200, t.to_json()),
+                None => json_resp(404, json!({"error": {"code": "not_found", "message": "task not found"}})),
+            };
+        }
+
+        if path.starts_with("/admin/tasks/") && path.ends_with("/cancel") && method == "POST" {
+            let tid = path["/admin/tasks/".len()..path.len() - "/cancel".len()].trim_matches('/');
+            let mut st = self.state.lock().await;
+            let cancelled = if let Some(t) = st.tasks.get_mut(tid) {
+                t.cancel_flag.store(true, Ordering::Relaxed);
+                if t.status == "queued" {
+                    t.status = "cancelled".to_string();
+                }
+                true
+            } else {
+                false
+            };
+            return json_resp(200, json!({"cancelled": cancelled}));
+        }
+
+        if path == "/v1/chat/completions" && method == "POST" {
+            let msgs = body.get("messages").cloned().unwrap_or_else(|| json!([]));
+            let model = body
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("muse-spark-1.3")
+                .to_string();
+            let cancel = AtomicBool::new(false);
+            let pid = match self.acquire_profile(&HashSet::new(), &cancel, 60.0).await {
+                Ok(id) => id,
+                Err(e) => {
+                    return json_resp(
+                        e.status_code,
+                        json!({"error": {"code": e.code, "message": e.message}}),
+                    )
+                }
+            };
+            let chat_res = async {
+                let handle = self.ensure_browser_handle(&pid, true).await?;
+                run_chat_over_cdp(&handle, msgs).await
+            }
+            .await;
+            self.release_profile(&pid, None, Some("active"), None).await;
+            return match chat_res {
+                Ok(reply) => json_resp(
+                    200,
+                    json!({
+                        "id": format!("chatcmpl-{}", random_hex(12)),
+                        "object": "chat.completion",
+                        "created": now_secs(),
+                        "model": model,
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
+                    }),
+                ),
+                Err(e) => json_resp(
+                    e.status_code,
+                    json!({"error": {"code": e.code, "message": e.message}}),
+                ),
+            };
+        }
+
+        json_resp(
+            404,
+            json!({"error": {"code": "not_found", "message": format!("Unsupported route {path}")}}),
+        )
+    }
+}
+
+trait MergeUiState {
+    fn max_with(self, prev: LocalMuseWorkerState) -> LocalMuseWorkerState;
+}
+
+impl MergeUiState for LocalMuseWorkerState {
+    fn max_with(mut self, prev: LocalMuseWorkerState) -> LocalMuseWorkerState {
+        if self.gateway_url.is_empty() {
+            self.gateway_url = prev.gateway_url;
+        }
+        self
+    }
+}

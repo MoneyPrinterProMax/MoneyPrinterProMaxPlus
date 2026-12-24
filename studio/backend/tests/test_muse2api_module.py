@@ -1832,3 +1832,323 @@ def test_feature_unavailable_timeout_cancel_and_extension_end_frame(
         )
     assert exc_submit_to.value.status_code == 504
     assert exc_submit_to.value.code == "GENERATOR_TIMEOUT"
+
+
+def test_tauri_desktop_session_token_companion_profile_pool_and_otp_config(
+    module_env: tuple[TestClient, Path],
+) -> None:
+    from starlette.websockets import WebSocketDisconnect
+
+    client, _ = module_env
+    pair_res = client.post("/api/studio/modules/muse2api/bridge-pairing")
+    assert pair_res.status_code == 200
+    wrk_tok = pair_res.json()["worker_token"]
+    mcp_tok = client.post("/api/studio/auth/tokens", json={"name": "Agent", "kind": "mcp"}).json()["raw_token"]
+
+    # 1. Tauri desktop session token is returned only when X-Tauri-Desktop: 1 + allowed Tauri origin.
+    client.cookies.clear()
+    web_login = client.post(
+        "/api/studio/auth/login",
+        headers={"Origin": "http://tauri.localhost"},
+        json={"username": _ADMIN_USER, "password": _ADMIN_PASS},
+    )
+    assert web_login.status_code == 200
+    assert "session_token" not in web_login.json()
+
+    client.cookies.clear()
+    tauri_login = client.post(
+        "/api/studio/auth/login",
+        headers={"Origin": "http://tauri.localhost", "X-Tauri-Desktop": "1"},
+        json={"username": _ADMIN_USER, "password": _ADMIN_PASS},
+    )
+    assert tauri_login.status_code == 200
+    sess_tok = str(tauri_login.json().get("session_token") or "")
+    assert sess_tok.startswith("mppm_sess_")
+
+    # Fresh header-only Tauri auth (no cookie jar).
+    client.cookies.clear()
+    tauri_headers = {"X-Studio-Token": sess_tok, "Origin": "http://tauri.localhost"}
+    status_res = client.get("/api/studio/auth/status", headers=tauri_headers)
+    assert status_res.status_code == 200
+    assert status_res.json()["authenticated"] is True
+
+    # 2. Batch profile import with SSRF guard & encrypted otp_url_enc on disk.
+    ssrf_batch = client.post(
+        "/api/studio/modules/muse2api/accounts/batch",
+        headers=tauri_headers,
+        json={"accounts_text": "bad@tuan89.site | http://127.0.0.1:8080/otp"},
+    )
+    assert ssrf_batch.status_code == 400
+
+    batch_res = client.post(
+        "/api/studio/modules/muse2api/accounts/batch",
+        headers=tauri_headers,
+        json={
+            "accounts_text": (
+                "user1@tuan89.site | https://tuan89.site/?email=user1%40tuan89.site\n"
+                "Custom Acc | user2@tuan89.site | https://tuan89.site/?email=user2%40tuan89.site"
+            ),
+            "label_prefix": "",
+            "activate": True,
+        },
+    )
+    assert batch_res.status_code == 200
+    created = batch_res.json()["accounts"]
+    assert len(created) == 2
+    acc1 = next(a for a in created if a["email"] == "user1@tuan89.site")
+    acc2 = next(a for a in created if a["email"] == "user2@tuan89.site")
+    assert acc1["auth_mode"] == "companion_profile"
+    assert acc1["otp_host"] == "tuan89.site"
+    assert acc2["label"] == "Custom Acc"
+
+    disk_raw = muse2api_manager._accounts_file().read_text(encoding="utf-8")
+    assert "otp_url_enc" in disk_raw
+    assert "user1%40tuan89.site" not in disk_raw
+    public_status = client.get("/api/studio/modules/muse2api/status", headers=tauri_headers).json()
+    assert "tuan89.site/?" not in json.dumps(public_status)
+
+    # 3. Encrypted custom OTP API config + SSRF rejection.
+    ssrf_cfg = client.patch(
+        "/api/studio/modules/muse2api/config",
+        headers=tauri_headers,
+        json={"otp_config": {"mode": "custom_api", "method": "POST", "url_template": "http://127.0.0.1/otp"}},
+    )
+    assert ssrf_cfg.status_code == 400
+
+    cfg_res = client.patch(
+        "/api/studio/modules/muse2api/config",
+        headers=tauri_headers,
+        json={
+            "otp_config": {
+                "mode": "custom_api",
+                "method": "POST",
+                "url_template": "https://otp.example.com/v1/code",
+                "api_key": "secret_otp_key",
+                "code_jmespath": "data.code",
+            }
+        },
+    )
+    assert cfg_res.status_code == 200
+    assert cfg_res.json()["otp_config"]["has_api_key"] is True
+    assert "secret_otp_key" not in json.dumps(cfg_res.json())
+
+    # 4. MCP token must be rejected on profile mutations and otp_config writes.
+    mcp_headers = {"Authorization": f"Bearer {mcp_tok}"}
+    assert (
+        client.post(
+            "/api/studio/modules/muse2api/accounts/batch",
+            headers=mcp_headers,
+            json={"accounts_text": "x@tuan89.site | https://tuan89.site/?email=x%40tuan89.site"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            f"/api/studio/modules/muse2api/accounts/{acc1['id']}",
+            headers=mcp_headers,
+            json={"label": "Hack"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/studio/modules/muse2api/accounts/{acc1['id']}/login",
+            headers=mcp_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/studio/modules/muse2api/accounts/{acc1['id']}/focus",
+            headers=mcp_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            "/api/studio/modules/muse2api/config",
+            headers=mcp_headers,
+            json={"otp_config": {"mode": "auto"}},
+        ).status_code
+        == 403
+    )
+
+    # 5. Companion WS tunnel sync, 4403 extension guard, auto-label, concurrency, partial quota, rename & purge.
+    with client.websocket_connect(
+        "/api/studio/worker/muse2api-tunnel",
+        headers={"Authorization": f"Bearer {wrk_tok}"},
+    ) as ws_cmp:
+        ws_cmp.send_json(
+            {
+                "type": "hello",
+                "token": wrk_tok,
+                "worker_id": "cmp_tauri1",
+                "hostname": "Tauri-PC",
+                "info": {
+                    "source_installed": True,
+                    "installed_version": "1.0.0-tauri",
+                    "chromium_available": True,
+                    "running": True,
+                },
+            }
+        )
+        assert ws_cmp.receive_json()["type"] == "hello_ack"
+
+        sync_frame = ws_cmp.receive_json()
+        assert sync_frame["type"] == "http_request"
+        assert sync_frame["path"] == "/__worker__/sync"
+        sync_payload = sync_frame["json"]
+        assert sync_payload["otp_config"]["api_key"] == "secret_otp_key"
+        synced_acc1 = next(a for a in sync_payload["accounts"] if a["id"] == acc1["id"])
+        assert synced_acc1["otp_url"] == "https://tuan89.site/?email=user1%40tuan89.site"
+        ws_cmp.send_json(
+            {
+                "type": "http_response",
+                "req_id": sync_frame["req_id"],
+                "status": 200,
+                "headers": {"content-type": "application/json"},
+                "body_b64": base64.b64encode(b'{"ok":true,"info":{"running":true}}').decode(),
+            }
+        )
+
+        sync_acks: dict[str, dict[str, Any]] = {}
+        sync_ack_ev = threading.Event()
+        ws_send_lock = threading.Lock()
+        tunnel_calls: list[str] = []
+        stop_pump = threading.Event()
+
+        def _send_ws(payload_obj: dict[str, Any]) -> None:
+            with ws_send_lock:
+                ws_cmp.send_json(payload_obj)
+
+        def _cmp_pump() -> None:
+            while not stop_pump.is_set():
+                try:
+                    frame = ws_cmp.receive_json()
+                except Exception:
+                    break
+                if not isinstance(frame, dict):
+                    continue
+                ftype = frame.get("type")
+                if ftype == "http_request":
+                    path = frame["path"]
+                    tunnel_calls.append(path)
+                    if path == "/admin/accounts":
+                        status_code, body_bytes = 503, b"{}"
+                    elif path == "/__worker__/sync":
+                        status_code = 200
+                        body_bytes = b'{"ok":true,"info":{"running":true}}'
+                    elif path.endswith("/purge"):
+                        status_code, body_bytes = 200, b'{"purged":true}'
+                    else:
+                        status_code, body_bytes = 200, b"{}"
+                    _send_ws(
+                        {
+                            "type": "http_response",
+                            "req_id": frame["req_id"],
+                            "status": status_code,
+                            "headers": {"content-type": "application/json"},
+                            "body_b64": base64.b64encode(body_bytes).decode(),
+                        }
+                    )
+                elif ftype == "companion_profiles_synced":
+                    sync_acks[str(frame.get("req_id") or "")] = frame
+                    sync_ack_ev.set()
+
+        t_pump = threading.Thread(target=_cmp_pump, daemon=True)
+        t_pump.start()
+        try:
+            def _push_profiles(req_id: str, profiles: list[dict[str, Any]], info: dict[str, Any] | None = None) -> None:
+                sync_ack_ev.clear()
+                msg: dict[str, Any] = {
+                    "type": "sync_companion_profiles",
+                    "req_id": req_id,
+                    "profiles": profiles,
+                }
+                if info is not None:
+                    msg["info"] = info
+                _send_ws(msg)
+                assert sync_ack_ev.wait(timeout=5.0)
+                assert sync_acks[req_id].get("ok") is True
+
+            # Legacy extension connection must be rejected with close code 4403 while cmp_ worker is active.
+            with pytest.raises(WebSocketDisconnect) as exc_ws:
+                with client.websocket_connect(
+                    "/api/studio/worker/muse2api-tunnel",
+                    headers={"Origin": "chrome-extension://abcdefghijklmnop"},
+                ) as ws_ext:
+                    ws_ext.send_json({"type": "hello", "token": wrk_tok, "worker_id": "ext_legacy1"})
+                    ws_ext.receive_json()
+            assert exc_ws.value.code == 4403
+
+            # Worker reports active profile states + display names via sync_companion_profiles.
+            _push_profiles(
+                "prof-sync-1",
+                [
+                    {
+                        "id": acc1["id"],
+                        "profile_state": "active",
+                        "display_name": "Isabella",
+                        "cookies": {"hatch_sess": "s1", "hatch_native_auth_device": "d1"},
+                        "quota_exhausted": False,
+                    },
+                    {
+                        "id": acc2["id"],
+                        "profile_state": "active",
+                        "display_name": "Liam",
+                        "cookies": {"hatch_sess": "s2", "hatch_native_auth_device": "d2"},
+                        "quota_exhausted": False,
+                    },
+                ],
+                {"pool_ready_count": 2, "running": True},
+            )
+
+            st_synced = client.get("/api/studio/modules/muse2api/status", headers=tauri_headers).json()
+            acc1_after = next(a for a in st_synced["accounts"] if a["id"] == acc1["id"])
+            acc2_after = next(a for a in st_synced["accounts"] if a["id"] == acc2["id"])
+            assert acc1_after["label"] == "Isabella"
+            assert acc2_after["label"] == "Custom Acc"
+            assert muse2api_manager.get_pool_concurrency() == 2
+
+            # Marking only acc1 quota_exhausted keeps module-level quota_exhausted=False while acc2 is active.
+            _push_profiles(
+                "prof-sync-2",
+                [{"id": acc1["id"], "profile_state": "quota_exhausted", "quota_exhausted": True}],
+                {"pool_ready_count": 1},
+            )
+            st_partial = client.get("/api/studio/modules/muse2api/status", headers=tauri_headers).json()
+            assert st_partial["quota_exhausted"] is False
+
+            # Custom PATCH label persists across subsequent sync_companion_profiles.
+            ren_res = client.patch(
+                f"/api/studio/modules/muse2api/accounts/{acc1['id']}",
+                headers=tauri_headers,
+                json={"label": "My VIP Acc"},
+            )
+            assert ren_res.status_code == 200
+            assert ren_res.json()["account"]["label"] == "My VIP Acc"
+            _push_profiles(
+                "prof-sync-3",
+                [{"id": acc1["id"], "profile_state": "active", "display_name": "OtherName"}],
+            )
+            st_kept = client.get("/api/studio/modules/muse2api/status", headers=tauri_headers).json()
+            assert next(a for a in st_kept["accounts"] if a["id"] == acc1["id"])["label"] == "My VIP Acc"
+
+            # Deleting acc1 dispatches POST /__worker__/profiles/{id}/purge over the tunnel.
+            del_res = client.delete(
+                f"/api/studio/modules/muse2api/accounts/{acc1['id']}",
+                headers=tauri_headers,
+            )
+            assert del_res.status_code == 200
+            assert f"/__worker__/profiles/{acc1['id']}/purge" in tunnel_calls
+        finally:
+            stop_pump.set()
+            try:
+                ws_cmp.close()
+            except Exception:
+                pass
+            t_pump.join(timeout=3.0)
+
+    # 6. Logout revokes Tauri mppm_sess_ token immediately.
+    assert client.post("/api/studio/auth/logout", headers=tauri_headers).status_code == 200
+    assert client.get("/api/studio/bootstrap", headers=tauri_headers).status_code == 401

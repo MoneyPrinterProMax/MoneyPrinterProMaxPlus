@@ -22,6 +22,7 @@ import { SocialAnalyticsPanel } from "./features/tasks/SocialAnalyticsPanel";
 import { TasksPage } from "./features/tasks/TasksPage";
 import {
   ApiError,
+  createMuse2ApiBridgePairing,
   fetchAuthStatus,
   fetchBootstrap,
   fetchCatalogs,
@@ -41,9 +42,11 @@ import {
   type BackendInfo,
   clearRemoteBackend,
   getBackendInfo,
+  invokeTauri,
   isTauriRuntime,
   LOCAL_SERVER_ID,
   resetBackendInfoCache,
+  saveActiveBackendToken,
 } from "./shared/tauri";
 import { toast } from "./shared/toastStore";
 
@@ -336,11 +339,74 @@ export function App() {
 
   useEffect(() => {
     function handleUnauthorized() {
+      if (isTauriRuntime() && backendInfo?.token?.startsWith("mppm_sess_")) {
+        saveActiveBackendToken("");
+        void getBackendInfo().then((info) => setBackendInfo(info));
+      }
       void queryClient.invalidateQueries({ queryKey: ["studio-auth-status"] });
     }
     window.addEventListener("mppm:auth-unauthorized", handleUnauthorized);
     return () => window.removeEventListener("mppm:auth-unauthorized", handleUnauthorized);
-  }, [queryClient]);
+  }, [backendInfo, queryClient]);
+
+  const museAutoPairedRef = useRef("");
+  useEffect(() => {
+    if (
+      !isDesktop ||
+      !studioQueriesEnabled ||
+      isGateError ||
+      !bootstrapQuery.data ||
+      bootstrapQuery.data.modules?.muse2api?.enabled === false
+    ) {
+      return;
+    }
+    const targetUrl = (backendInfo?.baseUrl || "").replace(/\/+$/, "");
+    const workerAlreadyOnline = Boolean(
+      bootstrapQuery.data.modules?.muse2api?.worker_connected &&
+        bootstrapQuery.data.modules?.muse2api?.worker_id?.startsWith("cmp_"),
+    );
+    const pairKey = `${serverKey}:${targetUrl}:${workerAlreadyOnline ? "on" : "off"}`;
+    if (museAutoPairedRef.current === pairKey) return;
+
+    let cancelled = false;
+    void invokeTauri<{ connected: boolean; gatewayUrl: string; hasToken: boolean }>(
+      "get_muse_worker_state",
+    )
+      .then(async (localState) => {
+        if (cancelled) return;
+        const urlMatches = !targetUrl || localState.gatewayUrl.replace(/\/+$/, "") === targetUrl;
+        if (localState.connected && localState.hasToken && urlMatches && workerAlreadyOnline) {
+          museAutoPairedRef.current = pairKey;
+          return;
+        }
+        museAutoPairedRef.current = pairKey;
+        const pair = await createMuse2ApiBridgePairing();
+        if (cancelled) return;
+        await invokeTauri("connect_muse_worker", {
+          gatewayUrl: pair.gateway_url || targetUrl,
+          workerToken: pair.worker_token,
+        });
+        window.setTimeout(() => {
+          void queryClient.invalidateQueries({ queryKey: ["studio-bootstrap"] });
+          void queryClient.invalidateQueries({ queryKey: ["studio-module-muse2api"] });
+        }, 1_000);
+      })
+      .catch(() => {
+        // Ignore silent auto-bridge failure; user can reconnect manually in Settings -> Module.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    backendInfo?.baseUrl,
+    bootstrapQuery.data,
+    isDesktop,
+    isGateError,
+    queryClient,
+    serverKey,
+    studioQueriesEnabled,
+  ]);
 
   useEffect(() => {
     if (!bootstrapQuery.error) return;

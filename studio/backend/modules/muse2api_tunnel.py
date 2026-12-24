@@ -160,6 +160,7 @@ class Muse2ApiWorkerTunnelHub:
         self._session: _TunnelSession | None = None
         self._on_connected: Callable[[str], None] | None = None
         self._on_browser_account: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
+        self._on_companion_profiles: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
 
     def set_on_connected(self, cb: Callable[[str], None] | None) -> None:
         with self._lock:
@@ -170,6 +171,12 @@ class Muse2ApiWorkerTunnelHub:
     ) -> None:
         with self._lock:
             self._on_browser_account = cb
+
+    def set_on_companion_profiles(
+        self, cb: Callable[[str, dict[str, Any]], dict[str, Any]] | None
+    ) -> None:
+        with self._lock:
+            self._on_companion_profiles = cb
 
     def get_tunnel_snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -333,6 +340,25 @@ async def _run_browser_account_sync(
         pass
 
 
+async def _run_companion_profiles_sync(
+    cb: Callable[[str, dict[str, Any]], dict[str, Any]] | None,
+    session: _TunnelSession,
+    frame: dict[str, Any],
+) -> None:
+    req_id = str(frame.get("req_id") or "")
+    if cb is None:
+        resp_payload: dict[str, Any] = {"ok": False, "error": "Sync handler unavailable"}
+    else:
+        try:
+            resp_payload = await asyncio.to_thread(cb, session.session_id, frame)
+        except Exception as exc:
+            resp_payload = {"ok": False, "error": str(getattr(exc, "message", exc))[:200]}
+    try:
+        await session.send_frame({"type": "companion_profiles_synced", "req_id": req_id, **resp_payload})
+    except Exception:
+        pass
+
+
 async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
     """Authenticate Worker WebSocket connection (headers or first hello frame) and relay RPC frames."""
     if not _is_ws_origin_allowed(websocket):
@@ -381,6 +407,15 @@ async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
     hostname = str(hello.get("hostname") or "windows-worker").strip()[:128]
     raw_info = hello.get("info") if isinstance(hello.get("info"), dict) else {}
 
+    cur_snap = hub.get_tunnel_snapshot()
+    if (
+        cur_snap["connected"]
+        and str(cur_snap["worker_id"]).startswith("cmp_")
+        and worker_id.startswith("ext_")
+    ):
+        await websocket.close(code=4403, reason="COMPANION_ACTIVE")
+        return
+
     session = _TunnelSession(
         session_id=session_id,
         worker_id=worker_id,
@@ -406,6 +441,7 @@ async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
     with hub._lock:
         on_connected = hub._on_connected
         on_browser_account = hub._on_browser_account
+        on_companion_profiles = hub._on_companion_profiles
     if on_connected is not None:
         threading.Thread(
             target=on_connected,
@@ -429,6 +465,12 @@ async def handle_worker_tunnel_ws(websocket: WebSocket) -> None:
                 # Run off-loop so initial /__worker__/sync can exchange RPC frames on this WS.
                 task = asyncio.create_task(
                     _run_browser_account_sync(on_browser_account, session, frame)
+                )
+                bg_tasks.add(task)
+                task.add_done_callback(bg_tasks.discard)
+            elif ftype == "sync_companion_profiles":
+                task = asyncio.create_task(
+                    _run_companion_profiles_sync(on_companion_profiles, session, frame)
                 )
                 bg_tasks.add(task)
                 task.add_done_callback(bg_tasks.discard)

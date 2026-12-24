@@ -17,6 +17,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
+mod muse;
 #[cfg(windows)]
 mod windows;
 
@@ -325,6 +326,39 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+fn get_muse_worker_state(
+    pool: State<'_, muse::pool::MusePoolManager>,
+) -> muse::pool::LocalMuseWorkerState {
+    pool.get_local_state_blocking()
+}
+
+#[tauri::command]
+async fn connect_muse_worker(
+    gateway_url: String,
+    worker_token: String,
+    pool: State<'_, muse::pool::MusePoolManager>,
+) -> Result<muse::pool::LocalMuseWorkerState, String> {
+    pool.block_on_connect(gateway_url, worker_token).await
+}
+
+#[tauri::command]
+async fn disconnect_muse_worker(
+    pool: State<'_, muse::pool::MusePoolManager>,
+) -> Result<muse::pool::LocalMuseWorkerState, String> {
+    Ok(pool.block_on_disconnect().await)
+}
+
+#[tauri::command]
+async fn focus_muse_profile_local(
+    account_id: String,
+    minimize: Option<bool>,
+    pool: State<'_, muse::pool::MusePoolManager>,
+) -> Result<serde_json::Value, String> {
+    pool.block_on_focus(account_id, minimize.unwrap_or(false))
+        .await
+}
+
 fn navigation_guard_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("navigation-guard")
         .on_navigation(|_webview, url| match url.scheme() {
@@ -364,6 +398,10 @@ fn main() {
     let backend: BackendState = Arc::default();
     let connection: SharedConnection = Arc::default();
     let remote_mode = Arc::new(AtomicBool::new(false));
+    let muse_pool = muse::pool::MusePoolManager::new();
+    let muse_pool_for_setup = muse_pool.clone();
+    let muse_pool_for_window = muse_pool.clone();
+    let muse_pool_for_exit = muse_pool.clone();
     let backend_for_setup = backend.clone();
     let connection_for_setup = connection.clone();
     let remote_mode_for_setup = remote_mode.clone();
@@ -372,14 +410,20 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(navigation_guard_plugin())
         .manage(connection)
+        .manage(muse_pool)
         .invoke_handler(tauri::generate_handler![
             get_backend_info,
             pick_storage_directory,
             open_path_in_explorer,
             open_external_url,
-            start_window_drag
+            start_window_drag,
+            get_muse_worker_state,
+            connect_muse_worker,
+            disconnect_muse_worker,
+            focus_muse_profile_local
         ])
         .setup(move |app| {
+            muse_pool_for_setup.start_if_configured();
             let resources = app.path().resource_dir()?;
             let log_path = app.path().app_log_dir()?.join("studio-backend.log");
             let data = std::env::var_os("MPT_HOME")
@@ -485,9 +529,9 @@ fn main() {
                 }
                 #[cfg(windows)]
                 WindowEvent::CloseRequested { api, .. } => {
-                    if !remote_mode_for_window.load(Ordering::Relaxed)
-                        && !windows::confirm_exit(window)
-                    {
+                    let must_confirm = !remote_mode_for_window.load(Ordering::Relaxed)
+                        || muse_pool_for_window.has_active_tasks();
+                    if must_confirm && !windows::confirm_exit(window) {
                         api.prevent_close();
                     }
                 }
@@ -518,6 +562,7 @@ fn main() {
         }
         RunEvent::Exit => {
             let _ = app_handle;
+            muse_pool_for_exit.shutdown_blocking();
             if let Ok(mut guard) = backend.lock() {
                 guard.take();
             }

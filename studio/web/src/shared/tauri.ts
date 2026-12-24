@@ -35,8 +35,29 @@ const SERVER_PROFILES_STORAGE_KEY = "mppm-server-profiles";
 const REMOTE_BACKEND_STORAGE_KEY = "mppm-remote-backend";
 let cachedBackendInfo: Promise<BackendInfo> | null = null;
 
+type TauriInternals = {
+  invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+};
+
+function getTauriInternals(): TauriInternals | null {
+  if (typeof window === "undefined") return null;
+  const raw = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
+  return raw && typeof raw.invoke === "function" ? raw : null;
+}
+
 export function isTauriRuntime(): boolean {
-  return false;
+  return getTauriInternals() !== null;
+}
+
+export async function invokeTauri<T = unknown>(
+  cmd: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  const tauri = getTauriInternals();
+  if (!tauri) {
+    throw new Error("Chỉ hỗ trợ trong ứng dụng Desktop Tauri");
+  }
+  return tauri.invoke<T>(cmd, args);
 }
 
 export function normalizeBackendUrl(raw: string): string {
@@ -323,6 +344,38 @@ export function resetBackendInfoCache(): void {
   cachedBackendInfo = null;
 }
 
+export function saveActiveBackendToken(token: string): void {
+  const cleanToken = token.trim();
+  const explicitStored = hasExplicitStoredConfig();
+  const envUrl = resolveEnvBackendUrl();
+  if (!explicitStored && envUrl) {
+    const id = isLoopbackBackendUrl(envUrl) ? LOCAL_SERVER_ID : "remote-1";
+    upsertServerProfile(
+      {
+        id,
+        name: defaultServerName(envUrl),
+        baseUrl: envUrl,
+        token: cleanToken,
+      },
+      true,
+    );
+    return;
+  }
+  const state = loadServerProfiles();
+  const active = state.profiles.find((p) => p.id === state.activeId) ?? state.profiles[0];
+  if (active) {
+    upsertServerProfile(
+      {
+        id: active.id,
+        name: active.name,
+        baseUrl: active.baseUrl,
+        token: cleanToken,
+      },
+      true,
+    );
+  }
+}
+
 function resolveEnvBackendUrl(): string {
   try {
     return normalizeBackendUrl(STUDIO_ENV.apiBaseUrl);
@@ -576,6 +629,10 @@ export async function openExternalUrl(url: string): Promise<void> {
   const trimmed = url.trim();
   if (!/^https?:\/\//i.test(trimmed)) {
     throw new Error("Liên kết không hợp lệ");
+  }
+  if (isTauriRuntime()) {
+    await invokeTauri("open_external_url", { url: trimmed });
+    return;
   }
   window.open(trimmed, "_blank", "noopener,noreferrer");
 }

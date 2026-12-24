@@ -588,4 +588,101 @@ describe("ModulesSettingsForm", () => {
       }),
     );
   });
+
+  it("manages companion_profile pool alerts, batch OTP import, inline rename, and OTP API config", async () => {
+    const poolAcc: api.Muse2ApiAccountSummary = {
+      ...SAMPLE_ACCOUNT,
+      id: "acc_pool_1",
+      label: "Acc 1",
+      email: "user1@tuan89.site",
+      otp_host: "tuan89.site",
+      auth_mode: "companion_profile",
+      profile_state: "needs_manual_action",
+      is_active: true,
+    };
+    const poolStatus: api.Muse2ApiStatusResponse = {
+      ...BASE_STATUS,
+      execution_target: "worker",
+      worker_connected: true,
+      worker_id: "cmp_win_1",
+      worker_hostname: "Win11-PC",
+      manual_action_count: 1,
+      otp_config: {
+        mode: "auto",
+        method: "GET",
+        url_template: "",
+        headers_json: "",
+        body_template: "",
+        code_jmespath: "",
+        code_regex: "",
+        has_api_key: false,
+      },
+      accounts: [poolAcc],
+    };
+
+    vi.spyOn(api, "fetchWaveSpeedStatus").mockResolvedValue(SAMPLE_WS_STATUS);
+    vi.spyOn(api, "fetchMuse2ApiStatus").mockResolvedValue(poolStatus);
+    const focusSpy = vi
+      .spyOn(api, "focusMuse2ApiAccount")
+      .mockResolvedValue({ ok: true, account_id: "acc_pool_1", minimized: false });
+    const batchSpy = vi.spyOn(api, "addMuse2ApiAccountsBatch").mockResolvedValue({
+      accounts: [poolAcc],
+      status: poolStatus,
+    });
+    const renameSpy = vi.spyOn(api, "patchMuse2ApiAccount").mockResolvedValue({
+      account: { ...poolAcc, label: "Acc VIP" },
+      status: poolStatus,
+    });
+    const otpPatchSpy = vi.spyOn(api, "patchMuse2ApiConfig").mockResolvedValue(poolStatus);
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ModulesSettingsForm serverKey="local" defaultModule="muse2api" onSaved={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    const alerts = await screen.findAllByText("Cần xác minh tay");
+    expect(alerts.length).toBeGreaterThanOrEqual(2);
+    const showBtns = screen.getAllByRole("button", { name: "Hiện cửa sổ" });
+    const firstShowBtn = showBtns[0];
+    expect(firstShowBtn).toBeDefined();
+    if (firstShowBtn) {
+      fireEvent.click(firstShowBtn);
+    }
+    await waitFor(() => expect(focusSpy).toHaveBeenCalledWith("acc_pool_1", false));
+
+    fireEvent.change(screen.getByLabelText("Tiền tố nhãn"), { target: { value: "MusePool" } });
+    fireEvent.change(screen.getByLabelText("Danh sách tài khoản"), {
+      target: { value: "u2@tuan89.site | https://tuan89.site/?email=u2%40tuan89.site" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Thêm vào Pool" }));
+    await waitFor(() =>
+      expect(batchSpy).toHaveBeenCalledWith({
+        accounts_text: "u2@tuan89.site | https://tuan89.site/?email=u2%40tuan89.site",
+        label_prefix: "MusePool",
+        activate: true,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Đổi tên Acc 1" }));
+    fireEvent.change(screen.getByLabelText("Nhãn mới"), { target: { value: "Acc VIP" } });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu" }));
+    await waitFor(() => expect(renameSpy).toHaveBeenCalledWith("acc_pool_1", { label: "Acc VIP" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Mở rộng" }));
+    fireEvent.change(screen.getByLabelText("Chế độ OTP"), { target: { value: "custom_api" } });
+    fireEvent.change(screen.getByLabelText("URL mẫu"), {
+      target: { value: "https://otp.example.com/code?email={{email_encoded}}" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu API OTP" }));
+    await waitFor(() =>
+      expect(otpPatchSpy).toHaveBeenCalledWith({
+        otp_config: expect.objectContaining({
+          mode: "custom_api",
+          url_template: "https://otp.example.com/code?email={{email_encoded}}",
+        }),
+      }),
+    );
+  });
 });

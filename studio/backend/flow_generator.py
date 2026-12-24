@@ -1592,10 +1592,14 @@ def start_flow_generation(
     def _run_job() -> None:
         try:
             if use_mode == "parallel" and len(target_indices) > 1:
-                max_workers = min(
-                    wavespeed_manager.get_max_concurrency() if use_gen == "wavespeed" else 3,
-                    len(target_indices),
+                gen_cap = (
+                    wavespeed_manager.get_max_concurrency()
+                    if use_gen == "wavespeed"
+                    else muse2api_manager.get_pool_concurrency()
+                    if use_gen in {"muse2api_video", "muse2api_image"}
+                    else 3
                 )
+                max_workers = min(gen_cap, len(target_indices))
                 with ThreadPoolExecutor(max_workers=max_workers) as pool:
                     futures = [
                         pool.submit(

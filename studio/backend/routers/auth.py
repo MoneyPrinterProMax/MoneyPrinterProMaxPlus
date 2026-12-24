@@ -21,6 +21,15 @@ from studio.backend.errors import StudioHttpError
 router = APIRouter()
 
 SESSION_COOKIE_NAME = "studio_session"
+_TAURI_ORIGINS = frozenset(
+    {
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "tauri://localhost",
+        "http://127.0.0.1:23261",
+        "http://localhost:23261",
+    }
+)
 _SESSION_TTL_SECONDS = 30 * 24 * 3600
 _MAX_FAILED_LOGIN_ATTEMPTS = 5
 _LOCKOUT_SECONDS = 15 * 60
@@ -218,7 +227,17 @@ def _set_session_cookie(response: Response, request: Request, raw_token: str) ->
     )
 
 
-def _issue_session(request: Request, response: Response, user_row: dict[str, Any]) -> dict[str, Any]:
+def _is_tauri_desktop_request(request: Request) -> bool:
+    origin = request.headers.get("origin", "").strip().rstrip("/")
+    return (
+        request.headers.get("x-tauri-desktop", "").strip() == "1"
+        and origin in _TAURI_ORIGINS
+    )
+
+
+def _issue_session_with_token(
+    request: Request, response: Response, user_row: dict[str, Any]
+) -> tuple[dict[str, Any], str]:
     raw_token = f"mppm_sess_{secrets.token_urlsafe(32)}"
     token_hash = security.hash_token(raw_token)
     now = time.time()
@@ -241,7 +260,12 @@ def _issue_session(request: Request, response: Response, user_row: dict[str, Any
             (sid, user_row["id"], token_hash, ua, ip, now + _SESSION_TTL_SECONDS, token_version, now, now),
         )
     _set_session_cookie(response, request, raw_token)
-    return _public_user(user_row)
+    return _public_user(user_row), raw_token
+
+
+def _issue_session(request: Request, response: Response, user_row: dict[str, Any]) -> dict[str, Any]:
+    public_user, _ = _issue_session_with_token(request, response, user_row)
+    return public_user
 
 
 def authenticate_cookie_token(raw_token: str) -> dict[str, Any] | None:
@@ -370,6 +394,11 @@ def get_auth_status(request: Request) -> dict[str, Any]:
         expected_env = os.environ.get("STUDIO_SESSION_TOKEN", "").strip()
         if provided and expected_env and secrets.compare_digest(provided.encode("utf-8"), expected_env.encode("utf-8")):
             authenticated = True
+        elif provided.startswith("mppm_sess_"):
+            sess_user = authenticate_cookie_token(provided)
+            if sess_user is not None:
+                authenticated = True
+                session_user = sess_user
         elif provided:
             token_user = authenticate_api_token(provided)
             if token_user is not None:
@@ -472,21 +501,35 @@ def login_with_password(body: LoginRequest, request: Request, response: Response
             "user": _public_user(user_row),
         }
 
-    public_user = _issue_session(request, response, user_row)
-    return {"authenticated": True, "mfa_required": False, "user": public_user}
+    public_user, raw_token = _issue_session_with_token(request, response, user_row)
+    payload: dict[str, Any] = {"authenticated": True, "mfa_required": False, "user": public_user}
+    if _is_tauri_desktop_request(request):
+        payload["session_token"] = raw_token
+    return payload
 
 
 @router.post("/auth/logout")
 def logout_session(request: Request, response: Response) -> dict[str, bool]:
-    """Revoke current Web session cookie."""
-    cookie_raw = request.cookies.get(SESSION_COOKIE_NAME, "")
+    """Revoke current Web or Tauri desktop session token."""
+    cookie_raw = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
+    header_raw = request.headers.get("x-studio-token", "").strip()
+    if not header_raw:
+        auth_header = request.headers.get("authorization", "").strip()
+        if auth_header.lower().startswith("bearer "):
+            header_raw = auth_header[7:].strip()
+    tokens_to_revoke: list[str] = []
     if cookie_raw:
-        thash = security.hash_token(cookie_raw)
+        tokens_to_revoke.append(cookie_raw)
+    if header_raw.startswith("mppm_sess_") and header_raw not in tokens_to_revoke:
+        tokens_to_revoke.append(header_raw)
+    if tokens_to_revoke:
+        now = time.time()
         with db.connect_db(write=True) as conn:
-            conn.execute(
-                "UPDATE auth_sessions SET revoked_at = ? WHERE token_hash = ?",
-                (time.time(), thash),
-            )
+            for tok in tokens_to_revoke:
+                conn.execute(
+                    "UPDATE auth_sessions SET revoked_at = ? WHERE token_hash = ?",
+                    (now, security.hash_token(tok)),
+                )
     response.delete_cookie(
         SESSION_COOKIE_NAME,
         path="/",
@@ -511,13 +554,16 @@ def verify_mfa_totp(body: MfaTotpVerifyRequest, request: Request, response: Resp
     if not res.get("verified"):
         raise StudioHttpError(400, "Mã xác thực không đúng", "INVALID_CODE")
 
-    public_user = _issue_session(request, response, user_row)
-    return {
+    public_user, raw_token = _issue_session_with_token(request, response, user_row)
+    payload: dict[str, Any] = {
         "authenticated": True,
         "method": res.get("method", "totp"),
         "recoveryCodesRemaining": res.get("recoveryCodesRemaining"),
         "user": public_user,
     }
+    if _is_tauri_desktop_request(request):
+        payload["session_token"] = raw_token
+    return payload
 
 
 @router.post("/auth/mfa/passkey/options")
@@ -546,8 +592,11 @@ def mfa_passkey_step2_verify(
     if str(verified.get("externalUserId") or "") != user_row["id"]:
         raise StudioHttpError(403, "Passkey không khớp tài khoản đang đăng nhập", "PASSKEY_SUBJECT_MISMATCH")
 
-    public_user = _issue_session(request, response, user_row)
-    return {"authenticated": True, "user": public_user}
+    public_user, raw_token = _issue_session_with_token(request, response, user_row)
+    payload: dict[str, Any] = {"authenticated": True, "user": public_user}
+    if _is_tauri_desktop_request(request):
+        payload["session_token"] = raw_token
+    return payload
 
 
 @router.post("/auth/passkey/login/options")
@@ -568,8 +617,11 @@ def passkey_one_tap_verify(
     if not user_id:
         raise StudioHttpError(401, "Không xác định được tài khoản từ Passkey", "PASSKEY_INVALID")
     user_row = _load_active_user(user_id)
-    public_user = _issue_session(request, response, user_row)
-    return {"authenticated": True, "user": public_user}
+    public_user, raw_token = _issue_session_with_token(request, response, user_row)
+    payload: dict[str, Any] = {"authenticated": True, "user": public_user}
+    if _is_tauri_desktop_request(request):
+        payload["session_token"] = raw_token
+    return payload
 
 
 @router.get("/auth/security")
@@ -671,8 +723,11 @@ def change_password(body: PasswordChangeRequest, request: Request, response: Res
         )
         conn.execute("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ?", (now, user["id"]))
         fresh_user = dict(conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
-    public_user = _issue_session(request, response, fresh_user)
-    return {"ok": True, "user": public_user}
+    public_user, raw_token = _issue_session_with_token(request, response, fresh_user)
+    payload: dict[str, Any] = {"ok": True, "user": public_user}
+    if _is_tauri_desktop_request(request):
+        payload["session_token"] = raw_token
+    return payload
 
 
 @router.post("/auth/totp/setup")

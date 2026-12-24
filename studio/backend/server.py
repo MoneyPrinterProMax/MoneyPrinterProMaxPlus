@@ -264,6 +264,14 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
             request.state.auth_kind = "worker"
             request.state.auth_user = None
             authenticated = True
+        elif provided.startswith("mppm_sess_"):
+            sess_user = auth_router.authenticate_cookie_token(provided)
+            if sess_user is not None:
+                request.state.auth_kind = "session"
+                request.state.auth_user = sess_user
+                authenticated = True
+            else:
+                return self._unauthorized()
         elif provided:
             token_user = auth_router.authenticate_api_token(provided)
             if token_user is not None:
@@ -309,17 +317,20 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                     or path == "/api/studio/settings/test-llm"
                     or path.rstrip("/") in {
                         "/api/studio/modules/muse2api/accounts",
+                        "/api/studio/modules/muse2api/accounts/batch",
                         "/api/studio/modules/muse2api/bridge-pairing",
                         "/api/studio/modules/wavespeed/accounts",
                     }
                     or (
-                        request.method == "DELETE"
-                        and path.startswith(
-                            (
-                                "/api/studio/modules/muse2api/accounts/",
-                                "/api/studio/modules/wavespeed/accounts/",
-                            )
+                        path.startswith("/api/studio/modules/muse2api/accounts/")
+                        and (
+                            request.method in {"DELETE", "PATCH"}
+                            or path.endswith(("/login", "/focus"))
                         )
+                    )
+                    or (
+                        request.method == "DELETE"
+                        and path.startswith("/api/studio/modules/wavespeed/accounts/")
                     )
                     or (path == "/api/studio/settings" and is_mutating)
                     or (

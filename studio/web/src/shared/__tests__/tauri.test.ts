@@ -4,6 +4,7 @@ import {
   clearRemoteBackend,
   downloadMediaFile,
   getBackendInfo,
+  invokeTauri,
   isLoopbackBackendUrl,
   isTauriRuntime,
   LOCAL_SERVER_ID,
@@ -15,6 +16,7 @@ import {
   resetBackendInfoCache,
   resolveDownloadUrl,
   resolveMediaSrc,
+  saveActiveBackendToken,
   saveRemoteBackend,
   selectServerProfile,
   upsertServerProfile,
@@ -221,5 +223,27 @@ describe("web runtime server profiles, connection and media helpers", () => {
       URL.createObjectURL = origCreateObjectUrl;
       URL.revokeObjectURL = origRevokeObjectUrl;
     }
+  });
+
+  it("detects Tauri runtime, invokes commands, and persists mppm_sess_ token over remote profile", async () => {
+    const invokeMock = vi.fn(async () => ({ connected: true }));
+    const win = window as unknown as { __TAURI_INTERNALS__?: { invoke: typeof invokeMock } };
+    win.__TAURI_INTERNALS__ = { invoke: invokeMock };
+    try {
+      expect(isTauriRuntime()).toBe(true);
+      await expect(invokeTauri("get_muse_worker_state", { ping: 1 })).resolves.toEqual({
+        connected: true,
+      });
+      expect(invokeMock).toHaveBeenCalledWith("get_muse_worker_state", { ping: 1 });
+    } finally {
+      delete win.__TAURI_INTERNALS__;
+    }
+
+    saveRemoteBackend("https://mppmp.pegacorn.dev", "");
+    saveActiveBackendToken("mppm_sess_abc123");
+    const info = await getBackendInfo();
+    expect(info.baseUrl).toBe("https://mppmp.pegacorn.dev");
+    expect(info.token).toBe("mppm_sess_abc123");
+    expect(info.isRemote).toBe(true);
   });
 });

@@ -1,4 +1,10 @@
-import { getBackendInfo, normalizeBackendUrl } from "./tauri";
+import {
+  getBackendInfo,
+  invokeTauri,
+  isTauriRuntime,
+  normalizeBackendUrl,
+  saveActiveBackendToken,
+} from "./tauri";
 
 export class ApiError extends Error {
   status: number;
@@ -294,6 +300,7 @@ export interface OAuthStatusResponse {
 function buildHeaders(token: string, hasJsonBody: boolean, extra?: HeadersInit): Headers {
   const headers = new Headers(extra);
   if (token) headers.set("x-studio-token", token);
+  if (isTauriRuntime()) headers.set("x-tauri-desktop", "1");
   if (hasJsonBody && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -2019,41 +2026,45 @@ export const uploadFlowInboxFiles = async (
       firstPresign = null;
     }
     if (firstPresign?.mode === "r2_presigned_put") {
-      let lastSyncResult: FlowSyncResponse | null = null;
-      for (let idx = 0; idx < files.length; idx += 1) {
-        const current = files[idx];
-        if (!current) continue;
-        const signed =
-          idx === 0
-            ? firstPresign
-            : await presignStorageUpload({
-                category: "timeline",
-                entity_id: timelineId,
-                bucket: "inbox",
-                filename: current.name,
-                content_type: current.type || "video/mp4",
-              });
-        await putFileToPresignedUrl(signed.upload_url, current, signed.content_type, (ratio) => {
-          if (onProgress) {
-            const overall = ((idx + ratio) / files.length) * 95;
-            onProgress(Math.min(95, Math.round(overall)));
-          }
-        });
-        const isLast = idx === files.length - 1;
-        lastSyncResult = await commitStorageUpload<FlowSyncResponse>({
-          r2_key: signed.r2_key,
-          category: "timeline",
-          entity_id: timelineId,
-          filename: signed.filename,
-          content_type: signed.content_type,
-          slot_index: files.length === 1 ? slotIndex : undefined,
-          auto_sync: isLast ? autoSync : false,
-          async_sync: isLast ? asyncSync : false,
-        });
-      }
-      onProgress?.(100);
-      if (lastSyncResult) {
-        return lastSyncResult;
+      try {
+        let lastSyncResult: FlowSyncResponse | null = null;
+        for (let idx = 0; idx < files.length; idx += 1) {
+          const current = files[idx];
+          if (!current) continue;
+          const signed =
+            idx === 0
+              ? firstPresign
+              : await presignStorageUpload({
+                  category: "timeline",
+                  entity_id: timelineId,
+                  bucket: "inbox",
+                  filename: current.name,
+                  content_type: current.type || "video/mp4",
+                });
+          await putFileToPresignedUrl(signed.upload_url, current, signed.content_type, (ratio) => {
+            if (onProgress) {
+              const overall = ((idx + ratio) / files.length) * 95;
+              onProgress(Math.min(95, Math.round(overall)));
+            }
+          });
+          const isLast = idx === files.length - 1;
+          lastSyncResult = await commitStorageUpload<FlowSyncResponse>({
+            r2_key: signed.r2_key,
+            category: "timeline",
+            entity_id: timelineId,
+            filename: signed.filename,
+            content_type: signed.content_type,
+            slot_index: files.length === 1 ? slotIndex : undefined,
+            auto_sync: isLast ? autoSync : false,
+            async_sync: isLast ? asyncSync : false,
+          });
+        }
+        onProgress?.(100);
+        if (lastSyncResult) {
+          return lastSyncResult;
+        }
+      } catch {
+        // Fallback to gateway multipart upload when CORS blocks direct R2 PUT (e.g. Tauri desktop origin).
       }
     }
   }
@@ -2271,6 +2282,7 @@ export interface AuthLoginResponse {
   mfa_token?: string;
   methods?: Array<"totp" | "passkey" | string>;
   user: AuthUser | null;
+  session_token?: string;
 }
 
 export interface PasskeyItem {
@@ -2308,29 +2320,46 @@ export interface AuthSecurityResponse {
 
 export const fetchAuthStatus = () => apiRequest<AuthStatusResponse>("/api/studio/auth/status");
 
-export const loginWithPassword = (payload: { username: string; password: string }) =>
-  apiRequest<AuthLoginResponse>("/api/studio/auth/login", {
+export const loginWithPassword = async (payload: { username: string; password: string }) => {
+  const res = await apiRequest<AuthLoginResponse>("/api/studio/auth/login", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+  if (res.authenticated && res.session_token) {
+    saveActiveBackendToken(res.session_token);
+  }
+  return res;
+};
 
-export const logoutSession = () =>
-  apiRequest<{ ok: boolean }>("/api/studio/auth/logout", { method: "POST" });
+export const logoutSession = async () => {
+  const res = await apiRequest<{ ok: boolean }>("/api/studio/auth/logout", { method: "POST" });
+  if (isTauriRuntime()) {
+    saveActiveBackendToken("");
+    void invokeTauri("disconnect_muse_worker").catch(() => {});
+  }
+  return res;
+};
 
-export const verifyMfaTotp = (payload: {
+export const verifyMfaTotp = async (payload: {
   mfa_token: string;
   code: string;
   allow_recovery?: boolean;
-}) =>
-  apiRequest<{
+}) => {
+  const res = await apiRequest<{
     authenticated: boolean;
     method: string;
     recoveryCodesRemaining?: number | null;
     user: AuthUser;
+    session_token?: string;
   }>("/api/studio/auth/mfa/totp", {
     method: "POST",
     body: JSON.stringify({ allow_recovery: true, ...payload }),
   });
+  if (res.authenticated && res.session_token) {
+    saveActiveBackendToken(res.session_token);
+  }
+  return res;
+};
 
 export const startMfaPasskey = (mfaToken: string) =>
   apiRequest<{ challengeId: string; options: Record<string, unknown> }>(
@@ -2338,15 +2367,23 @@ export const startMfaPasskey = (mfaToken: string) =>
     { method: "POST", body: JSON.stringify({ mfa_token: mfaToken }) },
   );
 
-export const finishMfaPasskey = (payload: {
+export const finishMfaPasskey = async (payload: {
   mfa_token: string;
   challenge_id: string;
   credential: Record<string, unknown>;
-}) =>
-  apiRequest<{ authenticated: boolean; user: AuthUser }>("/api/studio/auth/mfa/passkey/verify", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+}) => {
+  const res = await apiRequest<{ authenticated: boolean; user: AuthUser; session_token?: string }>(
+    "/api/studio/auth/mfa/passkey/verify",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+  if (res.authenticated && res.session_token) {
+    saveActiveBackendToken(res.session_token);
+  }
+  return res;
+};
 
 export const startPasskeyLogin = () =>
   apiRequest<{ challengeId: string; options: Record<string, unknown> }>(
@@ -2354,14 +2391,22 @@ export const startPasskeyLogin = () =>
     { method: "POST", body: JSON.stringify({}) },
   );
 
-export const finishPasskeyLogin = (payload: {
+export const finishPasskeyLogin = async (payload: {
   challenge_id: string;
   credential: Record<string, unknown>;
-}) =>
-  apiRequest<{ authenticated: boolean; user: AuthUser }>("/api/studio/auth/passkey/login/verify", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+}) => {
+  const res = await apiRequest<{ authenticated: boolean; user: AuthUser; session_token?: string }>(
+    "/api/studio/auth/passkey/login/verify",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+  if (res.authenticated && res.session_token) {
+    saveActiveBackendToken(res.session_token);
+  }
+  return res;
+};
 
 export const fetchSecurityProfile = () =>
   apiRequest<AuthSecurityResponse>("/api/studio/auth/security");
@@ -2641,6 +2686,17 @@ export const sendTestWebPush = (endpoint = "") =>
 
 export type Muse2ApiExecutionTarget = "local" | "worker";
 
+export interface Muse2ApiOtpConfig {
+  mode: "auto" | "custom_api";
+  method: "GET" | "POST";
+  url_template: string;
+  headers_json: string;
+  body_template: string;
+  code_jmespath: string;
+  code_regex: string;
+  has_api_key?: boolean;
+}
+
 export interface Muse2ApiBootstrapSummary {
   enabled: boolean;
   execution_target?: Muse2ApiExecutionTarget;
@@ -2661,6 +2717,7 @@ export interface Muse2ApiBootstrapSummary {
   active_account_id?: string;
   active_account_label?: string;
   standby_account_count?: number;
+  manual_action_count?: number;
   quota_exhausted?: boolean;
   quota_message?: string;
 }
@@ -2679,6 +2736,11 @@ export interface Muse2ApiAccountSummary {
   label: string;
   enabled: boolean;
   is_active: boolean;
+  auth_mode?: "companion_profile" | "cookie";
+  profile_state?: string;
+  display_name?: string;
+  email?: string;
+  otp_host?: string;
   quota_exhausted: boolean;
   quota?: Muse2ApiAccountQuota | null;
   cooldown_until: number;
@@ -2736,8 +2798,10 @@ export interface Muse2ApiStatusResponse {
   active_account_id: string;
   active_account_label: string;
   standby_account_count: number;
+  manual_action_count?: number;
   quota_exhausted: boolean;
   quota_message: string;
+  otp_config?: Muse2ApiOtpConfig;
   accounts: Muse2ApiAccountSummary[];
   logs: string[];
 }
@@ -2748,6 +2812,17 @@ export const fetchMuse2ApiStatus = () =>
 export const patchMuse2ApiConfig = (payload: {
   enabled?: boolean;
   execution_target?: Muse2ApiExecutionTarget;
+  otp_config?: {
+    mode?: "auto" | "custom_api";
+    method?: "GET" | "POST";
+    url_template?: string;
+    headers_json?: string;
+    body_template?: string;
+    code_jmespath?: string;
+    code_regex?: string;
+    api_key?: string;
+    clear_api_key?: boolean;
+  };
 }) =>
   apiRequest<Muse2ApiStatusResponse>("/api/studio/modules/muse2api/config", {
     method: "PATCH",
@@ -2769,6 +2844,46 @@ export const addMuse2ApiAccount = (payload: {
     {
       method: "POST",
       body: JSON.stringify(payload),
+    },
+  );
+
+export const addMuse2ApiAccountsBatch = (payload: {
+  accounts_text: string;
+  label_prefix?: string;
+  activate?: boolean;
+}) =>
+  apiRequest<{ accounts: Muse2ApiAccountSummary[]; status: Muse2ApiStatusResponse }>(
+    "/api/studio/modules/muse2api/accounts/batch",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const patchMuse2ApiAccount = (
+  accountId: string,
+  payload: { label?: string; enabled?: boolean },
+) =>
+  apiRequest<{ account: Muse2ApiAccountSummary; status: Muse2ApiStatusResponse }>(
+    `/api/studio/modules/muse2api/accounts/${encodeURIComponent(accountId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const loginMuse2ApiAccount = (accountId: string) =>
+  apiRequest<{ ok: boolean; status: Muse2ApiStatusResponse }>(
+    `/api/studio/modules/muse2api/accounts/${encodeURIComponent(accountId)}/login`,
+    { method: "POST" },
+  );
+
+export const focusMuse2ApiAccount = (accountId: string, minimize = false) =>
+  apiRequest<{ ok: boolean; account_id: string; minimized: boolean }>(
+    `/api/studio/modules/muse2api/accounts/${encodeURIComponent(accountId)}/focus`,
+    {
+      method: "POST",
+      body: JSON.stringify({ minimize }),
     },
   );
 

@@ -7,6 +7,7 @@ interface AppInputProps {
   variant?: "default" | "bare";
   type?: "text" | "password" | "search" | "number" | "url" | "datetime-local";
   name?: string;
+  "aria-label"?: string;
   autoComplete?: string;
   label?: string;
   labelAction?: ReactNode;
@@ -33,6 +34,7 @@ export function AppInput({
   variant = "default",
   type = "text",
   name,
+  "aria-label": ariaLabel,
   autoComplete,
   label,
   labelAction,
@@ -109,6 +111,7 @@ export function AppInput({
         <input
           id={inputId}
           name={name}
+          aria-label={ariaLabel}
           type={effectiveType}
           autoComplete={autoComplete ?? (isPassword ? "current-password" : "off")}
           value={value}

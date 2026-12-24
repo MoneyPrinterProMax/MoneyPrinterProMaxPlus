@@ -16,6 +16,7 @@ import {
   verifyMfaTotp,
 } from "../../shared/api";
 import { VI } from "../../shared/i18n";
+import { isTauriRuntime } from "../../shared/tauri";
 import { getPasskeyAssertion, isWebAuthnSupported } from "./webauthn";
 
 interface AuthScreenProps {
@@ -33,7 +34,7 @@ export function AuthScreen({ authStatus, onAuthenticated }: AuthScreenProps) {
   const [errorMsg, setErrorMsg] = useState("");
 
   const noUsers = authStatus.user_count === 0;
-  const passkeySupported = isWebAuthnSupported();
+  const passkeySupported = !isTauriRuntime() && isWebAuthnSupported();
   const showPasskeyLogin = passkeySupported && authStatus.mfa_service_configured && !noUsers;
 
   const extractMessage = (err: unknown) => {

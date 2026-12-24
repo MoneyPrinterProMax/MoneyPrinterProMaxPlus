@@ -48,7 +48,7 @@ if ($Installer) {
     }
 }
 
-$NormalizedBackendOrigin = ""
+$NormalizedBackendOrigin = "https://mppmp.pegacorn.dev"
 if ($BackendOrigin) {
     $NormalizedBackendOrigin = $BackendOrigin.Trim().TrimEnd("/")
     if ($NormalizedBackendOrigin -notmatch '^https?://[A-Za-z0-9.\-:\[\]]+$') {
@@ -61,9 +61,10 @@ if (-not (Test-Path -LiteralPath $tauriCmd -PathType Leaf)) {
     throw "Missing Tauri CLI at $tauriCmd. Run 'pnpm --dir studio/web install' first."
 }
 
-$extraOrigins = "https://*.ts.net"
+$extraOrigins = "https://*.ts.net https://*.pegacorn.dev wss://*.pegacorn.dev https://*.r2.cloudflarestorage.com https://*.r2.dev"
 if ($NormalizedBackendOrigin) {
-    $extraOrigins = "$extraOrigins $NormalizedBackendOrigin"
+    $wsOrigin = $NormalizedBackendOrigin -replace '^https://', 'wss://' -replace '^http://', 'ws://'
+    $extraOrigins = "$extraOrigins $NormalizedBackendOrigin $wsOrigin"
 }
 $thinCsp = "default-src 'self' blob: http://127.0.0.1:* http://localhost:* asset: http://asset.localhost https://asset.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* asset: http://asset.localhost https://asset.localhost $extraOrigins; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* asset: http://asset.localhost https://asset.localhost $extraOrigins; connect-src 'self' http://127.0.0.1:* http://localhost:* ipc: http://ipc.localhost $extraOrigins"
 
@@ -89,6 +90,9 @@ if ($OutputRoot -ne $defaultTarget) {
 } else {
     Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 }
+
+$prevApiBaseUrl = $env:VITE_STUDIO_API_BASE_URL
+$env:VITE_STUDIO_API_BASE_URL = $NormalizedBackendOrigin
 
 $target = "x86_64-pc-windows-msvc"
 Push-Location (Join-Path $RepoRoot "studio\src-tauri")
@@ -124,5 +128,10 @@ try {
     Rename-Item -LiteralPath $staging -NewName $packageName
     Write-Output "THIN_APP=$OutputRoot\$packageName\MoneyPrinterProMaxPlus-thin\MoneyPrinterProMaxPlus.exe"
 } finally {
+    if ($null -eq $prevApiBaseUrl) {
+        Remove-Item Env:VITE_STUDIO_API_BASE_URL -ErrorAction SilentlyContinue
+    } else {
+        $env:VITE_STUDIO_API_BASE_URL = $prevApiBaseUrl
+    }
     Pop-Location
 }
