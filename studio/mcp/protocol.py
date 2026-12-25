@@ -17,7 +17,7 @@ from studio.mcp import (
 from studio.mcp.tools import McpToolError, StudioRequester, call_tool, get_tool_definitions
 
 _SERVER_INSTRUCTIONS = (
-    "MoneyPrinterProMaxPlus MCP server manages Projects, editable multi-stage Ingredients, "
+    "MPPMP MCP server manages Projects, editable multi-stage Ingredients, "
     "multi-track Canvas timelines with mandatory sub-clip continuity checks, Google Flow hybrid "
     "storyboards, non-secret Studio settings, local media, and human-reviewed publish drafts. "
     "Prefer studio_get_status and studio_list_catalogs first. For Google Flow user-generated clips, "

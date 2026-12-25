@@ -29,7 +29,7 @@ from studio.mcp.tools import McpToolError  # noqa: E402
 
 _HTTP_TIMEOUT_SECONDS = 120.0
 _AUTO_START_WAIT_SECONDS = 25.0
-_USER_AGENT = "MoneyPrinterProMaxPlus-MCP/1.0"
+_USER_AGENT = "MPPMP-MCP/1.0"
 
 
 def _load_dotenv_defaults(env_path: Path) -> None:
@@ -493,7 +493,7 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     parser = argparse.ArgumentParser(
-        description="MoneyPrinterProMaxPlus stdio MCP server"
+        description="MPPMP stdio MCP server"
     )
     parser.add_argument("--url", default=default_url)
     parser.add_argument("--token", default=os.environ.get("STUDIO_SESSION_TOKEN", ""))

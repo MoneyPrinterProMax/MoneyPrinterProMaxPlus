@@ -1772,7 +1772,7 @@ def check_upstream_update(*, force: bool = False) -> dict[str, Any]:
 
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "MoneyPrinterProMaxPlus-Studio/1.0",
+        "User-Agent": "MPPMP/1.0",
     }
     etag = str(state.get("github_etag") or "").strip()
     if etag and not force:
@@ -1808,7 +1808,7 @@ def check_upstream_update(*, force: bool = False) -> dict[str, Any]:
             try:
                 tag_resp = client.get(
                     f"https://api.github.com/repos/{UPSTREAM_REPO}/tags?per_page=5",
-                    headers={"Accept": "application/vnd.github+json", "User-Agent": "MoneyPrinterProMaxPlus-Studio/1.0"},
+                    headers={"Accept": "application/vnd.github+json", "User-Agent": "MPPMP/1.0"},
                 )
                 if tag_resp.status_code == 200:
                     tags = tag_resp.json()
@@ -1910,7 +1910,7 @@ def _download_github_zipball(sha: str) -> bytes:
         with client.stream(
             "GET",
             zip_url,
-            headers={"User-Agent": "MoneyPrinterProMaxPlus-Studio/1.0"},
+            headers={"User-Agent": "MPPMP/1.0"},
         ) as resp:
             if resp.status_code >= 400:
                 raise StudioHttpError(
@@ -1931,7 +1931,7 @@ def _verify_commit_on_upstream(sha: str) -> str:
     with httpx.Client(timeout=10.0, follow_redirects=False) as client:
         resp = client.get(
             url,
-            headers={"Accept": "application/vnd.github+json", "User-Agent": "MoneyPrinterProMaxPlus-Studio/1.0"},
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "MPPMP/1.0"},
         )
     if resp.status_code >= 400:
         raise StudioHttpError(400, f"Commit {clean[:12]} không tồn tại trên {UPSTREAM_REPO}", "INVALID_COMMIT_SHA")

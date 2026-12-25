@@ -202,7 +202,7 @@ def test_http_mcp_tools_list_and_calls(mcp_client: TestClient):
     status_result = status_res.json()["result"]
     assert status_result["isError"] is False
     parsed_status = json.loads(status_result["content"][0]["text"])
-    assert parsed_status["app_name"] == "MoneyPrinterProMaxPlus"
+    assert parsed_status["app_name"] == "MPPMP"
     assert "youtube" in parsed_status["social"]
 
     voices_res = mcp_client.post(

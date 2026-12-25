@@ -129,7 +129,7 @@ def _cmd_reset_2fa(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="MPPMP Studio auth administration CLI")
+    parser = argparse.ArgumentParser(description="MPPMP auth administration CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
     seed = sub.add_parser("seed-admin", help="Seed or rotate the owner account from env or stdin")

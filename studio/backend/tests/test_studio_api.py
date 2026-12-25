@@ -88,7 +88,7 @@ def test_routes_not_shadowed_and_auth_enforced(studio_client):
     )
     assert auth.status_code == 200
     assert auth.headers.get("cache-control") == "no-store"
-    assert auth.json()["app_name"] == "MoneyPrinterProMaxPlus"
+    assert auth.json()["app_name"] == "MPPMP"
 
     auth_v1 = client.get("/api/v1/tasks", headers={"x-studio-token": SESSION_TOKEN})
     assert auth_v1.status_code == 200

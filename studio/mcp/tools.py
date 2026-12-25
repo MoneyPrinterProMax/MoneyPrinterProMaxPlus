@@ -177,7 +177,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_get_status",
         "description": (
-            "Inspect MoneyPrinterProMaxPlus runtime status: FFmpeg, active hardware encoder, "
+            "Inspect MPPMP runtime status: FFmpeg, active hardware encoder, "
             "Whisper ASR mode, active LLM/voice defaults, active task counts, and masked "
             "YouTube / Facebook Fanpage connection state."
         ),
@@ -1474,7 +1474,7 @@ async def _handle_get_status(requester: StudioRequester, _args: dict[str, Any]) 
     fb = social.get("facebook") or {}
     machine = bootstrap.get("machine") or {}
     return {
-        "app_name": bootstrap.get("app_name", "MoneyPrinterProMaxPlus"),
+        "app_name": bootstrap.get("app_name", "MPPMP"),
         "upstream_version": bootstrap.get("upstream_version", ""),
         "studio_role": bootstrap.get("studio_role", "standalone"),
         "remote_mode": bool(bootstrap.get("remote_mode", False)),

@@ -95,7 +95,7 @@ def get_bootstrap() -> dict[str, object]:
     studio_role = os.environ.get("STUDIO_ROLE", "standalone").strip().lower() or "standalone"
 
     return {
-        "app_name": "MoneyPrinterProMaxPlus",
+        "app_name": "MPPMP",
         "upstream_version": __version__,
         "studio_role": studio_role,
         "auth_enabled": (

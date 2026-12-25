@@ -98,7 +98,7 @@ $target = "x86_64-pc-windows-msvc"
 Push-Location (Join-Path $RepoRoot "studio\src-tauri")
 try {
     if ($Installer) {
-        Write-Host "Building MoneyPrinterProMaxPlus thin-client NSIS installer via Tauri v2..."
+        Write-Host "Building MPPMP thin-client NSIS installer via Tauri v2..."
         Invoke-BuildCommand $tauriCmd @("build", "--config", $overlayPath)
         $nsisDir = Join-Path $OutputRoot "release\bundle\nsis"
         $installers = Get-ChildItem -LiteralPath $nsisDir -Filter "*.exe" -File -ErrorAction SilentlyContinue
@@ -112,21 +112,21 @@ try {
         return
     }
 
-    Write-Host "Building MoneyPrinterProMaxPlus thin-client portable desktop binary..."
+    Write-Host "Building MPPMP thin-client portable desktop binary..."
     Invoke-BuildCommand $tauriCmd @("build", "--no-bundle", "--target", $target, "--config", $overlayPath)
-    $packageName = "MoneyPrinterProMaxPlus-thin-windows-x64-" + (Get-Date -Format "yyyyMMdd-HHmmssfff")
+    $packageName = "MPPMP-thin-windows-x64-" + (Get-Date -Format "yyyyMMdd-HHmmssfff")
     $staging = Join-Path $OutputRoot (".building-" + $packageName)
-    $bundle = Join-Path $staging "MoneyPrinterProMaxPlus-thin"
+    $bundle = Join-Path $staging "MPPMP-thin"
     New-Item -ItemType Directory -Force $bundle | Out-Null
 
     $exeRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { $defaultTarget }
     $exe = Join-Path $exeRoot "$target\release\moneyprinterpromaxplus.exe"
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $bundle "MoneyPrinterProMaxPlus.exe") -Force
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $bundle "MPPMP.exe") -Force
     if (-not $SkipArchive) {
-        Invoke-BuildCommand "tar.exe" @("-a", "-cf", (Join-Path $staging "MoneyPrinterProMaxPlus-thin-windows-x64.zip"), "-C", $staging, "MoneyPrinterProMaxPlus-thin")
+        Invoke-BuildCommand "tar.exe" @("-a", "-cf", (Join-Path $staging "MPPMP-thin-windows-x64.zip"), "-C", $staging, "MPPMP-thin")
     }
     Rename-Item -LiteralPath $staging -NewName $packageName
-    Write-Output "THIN_APP=$OutputRoot\$packageName\MoneyPrinterProMaxPlus-thin\MoneyPrinterProMaxPlus.exe"
+    Write-Output "THIN_APP=$OutputRoot\$packageName\MPPMP-thin\MPPMP.exe"
 } finally {
     if ($null -eq $prevApiBaseUrl) {
         Remove-Item Env:VITE_STUDIO_API_BASE_URL -ErrorAction SilentlyContinue

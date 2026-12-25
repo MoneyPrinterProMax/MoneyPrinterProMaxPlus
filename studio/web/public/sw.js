@@ -1,4 +1,4 @@
-const SHELL_CACHE = "mppm-shell-v5";
+const SHELL_CACHE = "mppm-shell-v6";
 const SHELL_ASSETS = ["/", "/manifest.webmanifest", "/favicon.png", "/icons/icon-192.png"];
 const IS_TAURI =
   self.location.hostname === "tauri.localhost" || self.location.protocol === "tauri:";
@@ -88,7 +88,7 @@ self.addEventListener("fetch", (event) => {
 
 self.addEventListener("push", (event) => {
   let payload = {
-    title: "MPPMP Studio",
+    title: "MPPMP",
     body: "Tác vụ đã hoàn tất",
     url: "/",
     tag: "mppm-job",

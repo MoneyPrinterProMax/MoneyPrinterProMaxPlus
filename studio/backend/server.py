@@ -389,7 +389,7 @@ def _privacy_policy_html(method: str = "GET") -> HTMLResponse:
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Privacy Policy - MoneyPrinterProMaxPlus Studio</title>
+  <title>Privacy Policy - MPPMP</title>
   <style>
     body {
       margin: 0; font-family: system-ui, -apple-system, sans-serif;
@@ -416,10 +416,10 @@ def _privacy_policy_html(method: str = "GET") -> HTMLResponse:
 <body>
   <main>
     <h1>Privacy Policy</h1>
-    <p class="meta">MoneyPrinterProMaxPlus Studio (<code>mppmp.pegacorn.dev</code>) - Effective: December 16, 2026</p>
+    <p class="meta">MPPMP (<code>mppmp.pegacorn.dev</code>) - Effective: December 16, 2026</p>
 
     <h2>1. Overview</h2>
-    <p>MoneyPrinterProMaxPlus Studio is a private, self-hosted video production and publishing tool operated solely by its owner to prepare and publish video content to the owner's YouTube channels and Facebook Pages (including Dr. Cleaner ASMR). Public user registration is disabled.</p>
+    <p>MPPMP is a private, self-hosted video production and publishing tool operated solely by its owner to prepare and publish video content to the owner's YouTube channels and Facebook Pages (including Dr. Cleaner ASMR). Public user registration is disabled.</p>
 
     <h2>2. Data We Access and Use</h2>
     <ul>
@@ -445,7 +445,7 @@ def _privacy_policy_html(method: str = "GET") -> HTMLResponse:
     <hr />
 
     <h2>Tom tat tieng Viet</h2>
-    <p>MoneyPrinterProMaxPlus Studio (<code>mppmp.pegacorn.dev</code>) la cong cu noi bo, khong mo dang ky cong khai, chi dung de san xuat va dang video len kenh YouTube va Facebook Page do chu so huu quan ly (bao gom Dr. Cleaner ASMR). Token OAuth duoc ma hoa AES-256-GCM, chi dung khi chu so huu bam dang video, khong thu thap hay chia se du lieu nguoi dung ben thu ba. De xoa du lieu, vao <strong>Cai dat -&gt; Dang tai</strong> bam Ngat ket noi hoac thu hoi quyen ung dung trong Google Account / Facebook Business Integrations.</p>
+    <p>MPPMP (<code>mppmp.pegacorn.dev</code>) la cong cu noi bo, khong mo dang ky cong khai, chi dung de san xuat va dang video len kenh YouTube va Facebook Page do chu so huu quan ly (bao gom Dr. Cleaner ASMR). Token OAuth duoc ma hoa AES-256-GCM, chi dung khi chu so huu bam dang video, khong thu thap hay chia se du lieu nguoi dung ben thu ba. De xoa du lieu, vao <strong>Cai dat -&gt; Dang tai</strong> bam Ngat ket noi hoac thu hoi quyen ung dung trong Google Account / Facebook Business Integrations.</p>
   </main>
 </body>
 </html>"""
@@ -525,7 +525,7 @@ def create_studio_app(session_token: str | None = None) -> FastAPI:
     has_web_dist = (dist_dir / "index.html").is_file()
 
     application = get_application()
-    application.title = "MoneyPrinterProMaxPlus Sidecar"
+    application.title = "MPPMP"
     application.add_exception_handler(StudioHttpError, studio_exception_handler)
     application.add_exception_handler(
         FileLockTimeout,
@@ -682,7 +682,7 @@ def _watch_desktop(server: object, ready_file: Path) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="MoneyPrinterProMaxPlus FastAPI sidecar"
+        description="MPPMP FastAPI sidecar"
     )
     parser.add_argument("--host", default=os.environ.get("STUDIO_HOST", "127.0.0.1"))
     parser.add_argument(

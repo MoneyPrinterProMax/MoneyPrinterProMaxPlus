@@ -557,7 +557,7 @@ fn main() {
             #[cfg(windows)]
             windows::show_startup_error(&err.to_string());
             #[cfg(not(windows))]
-            eprintln!("unable to build MoneyPrinterProMaxPlus desktop application: {err}");
+            eprintln!("unable to build MPPMP desktop application: {err}");
             std::process::exit(1);
         });
 

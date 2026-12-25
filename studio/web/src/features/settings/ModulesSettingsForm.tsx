@@ -103,7 +103,7 @@ export function buildMuse2ApiUpdatePrompt(status: Muse2ApiStatusResponse): strin
   const msgPart = status.latest_commit_message ? ` (${status.latest_commit_message})` : "";
   const shaArg = targetSha ? `, target_sha: "${targetSha}"` : "";
   return [
-    `Hãy cập nhật module muse2api của MoneyPrinterProMaxPlus từ ${currentSha} lên ${targetShort}${msgPart} qua MCP tool studio_manage_module:`,
+    `Hãy cập nhật module muse2api của MPPMP từ ${currentSha} lên ${targetShort}${msgPart} qua MCP tool studio_manage_module:`,
     `1. Gọi studio_manage_module({ action: "status" }) để kiểm tra trạng thái hiện tại.`,
     `2. Gọi studio_manage_module({ action: "update"${shaArg} }) để tải bản mới, kiểm tra /healthz và tự rollback nếu lỗi khởi động.`,
     `3. Gọi lại studio_manage_module({ action: "status" }) xác nhận installed_commit đã lên ${targetShort} và báo kết quả.`,

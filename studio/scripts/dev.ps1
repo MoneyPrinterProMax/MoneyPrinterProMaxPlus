@@ -25,17 +25,17 @@ function Test-TcpPortOpen {
 
 $backendProc = $null
 if (-not (Test-TcpPortOpen -HostName "127.0.0.1" -Port 23262)) {
-    Write-Host "Starting MoneyPrinterProMaxPlus Backend (127.0.0.1:23262)..."
+    Write-Host "Starting MPPMP Backend (127.0.0.1:23262)..."
     $backendProc = Start-Process -FilePath "uv" `
         -ArgumentList @("run", "--python", "3.12", "python", "studio/backend/server.py", "--host", "127.0.0.1", "--port", "23262") `
         -PassThru -NoNewWindow
 } else {
-    Write-Host "Reusing active MoneyPrinterProMaxPlus Backend on 127.0.0.1:23262"
+    Write-Host "Reusing active MPPMP Backend on 127.0.0.1:23262"
 }
 
 try {
     if ($Desktop) {
-        Write-Host "Starting MoneyPrinterProMaxPlus Thin-Client Desktop (Tauri v2 + Vite)..."
+        Write-Host "Starting MPPMP Thin-Client Desktop (Tauri v2 + Vite)..."
         $tauriCmd = Join-Path $RepoRoot "studio\web\node_modules\.bin\tauri.cmd"
         if (-not (Test-Path -LiteralPath $tauriCmd -PathType Leaf)) {
             throw "Missing Tauri CLI at $tauriCmd. Run 'pnpm --dir studio/web install' first."

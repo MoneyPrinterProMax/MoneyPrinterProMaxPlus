@@ -131,7 +131,7 @@ export function buildStudioMcpSetupPrompt(opts: McpSetupOptions): string {
   const stdioTokenEnv = opts.needsToken ? ', "STUDIO_SESSION_TOKEN": "<STUDIO_SESSION_TOKEN>"' : "";
 
   return [
-    "Hãy thực hiện quy trình thiết lập kết nối MCP MoneyPrinterProMaxPlus Studio (moneyprinter) theo nguyên tắc TƯỜNG MINH và LUÔN XIN PHÉP NGƯỜI DÙNG trước khi sửa file cấu hình hay chạy lệnh cài đặt.",
+    "Hãy thực hiện quy trình thiết lập kết nối MCP MPPMP (moneyprinter) theo nguyên tắc TƯỜNG MINH và LUÔN XIN PHÉP NGƯỜI DÙNG trước khi sửa file cấu hình hay chạy lệnh cài đặt.",
     "Tuyệt đối giữ bí mật: không yêu cầu dán token thật vào khung chat, không ghi raw token vào prompt hay Git, và chỉ gộp (merge) thêm key moneyprinter chứ tuyệt đối không ghi đè làm mất các MCP server đang có.",
     "",
     "BƯỚC 0 - KIỂM TRA HỆ THỐNG HIỆN TẠI (READ-ONLY AUDIT, CHƯA SỬA GÌ):",

@@ -1,5 +1,5 @@
 {
-  "name": "MPPMP Studio",
+  "name": "MPPMP",
   "short_name": "MPPMP",
   "description": "AI video studio điều phối bởi MCP Agent và Cloudflare R2.",
   "start_url": "/",

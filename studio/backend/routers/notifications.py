@@ -87,7 +87,7 @@ def send_test_push_route(body: PushTestRequest, request: Request) -> dict[str, A
     """Send a test Web Push notification to the current or all subscribed devices."""
     auth_router.require_human_approval_session(request)
     return web_push.send_push_to_subscriptions(
-        title="MPPMP Studio",
+        title="MPPMP",
         body="Thông báo đẩy đã hoạt động trên thiết bị này",
         url="/?tab=settings",
         tag="mppm-test",

@@ -47,7 +47,7 @@ function Test-BackendPortListening {
 
 $probeHost = if ($resolvedHost -in @("0.0.0.0", "::", "[::]")) { "127.0.0.1" } else { $resolvedHost.Trim("[", "]") }
 if (Test-BackendPortListening -TargetHost $probeHost -TargetPort $resolvedPort) {
-    Write-Host "MoneyPrinterProMaxPlus backend is already running on http://${probeHost}:${resolvedPort}."
+    Write-Host "MPPMP backend is already running on http://${probeHost}:${resolvedPort}."
     Start-Sleep -Seconds 2
     exit 0
 }
@@ -138,7 +138,7 @@ $authLabel = if (-not $AllowUnauthenticated -and $env:STUDIO_SESSION_TOKEN) {
 
 Push-Location $RepoRoot
 try {
-    Write-Host "Starting MoneyPrinterProMaxPlus backend on http://${resolvedHost}:${resolvedPort} ($modeLabel, auth=$authLabel)..."
+    Write-Host "Starting MPPMP backend on http://${resolvedHost}:${resolvedPort} ($modeLabel, auth=$authLabel)..."
     Write-Host "Press Ctrl+C to stop."
     & $uvExe @serverArgs
     exit $LASTEXITCODE

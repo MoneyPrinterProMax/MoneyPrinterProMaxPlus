@@ -769,7 +769,7 @@ def test_public_privacy_policy_endpoints(gateway_env: Path) -> None:
         assert get_resp.status_code == 200
         assert "text/html" in get_resp.headers.get("content-type", "")
         assert 'id="data-deletion"' in get_resp.text
-        assert "MoneyPrinterProMaxPlus" in get_resp.text
+        assert "MPPMP" in get_resp.text
 
         head_resp = client.head(path)
         assert head_resp.status_code == 200
