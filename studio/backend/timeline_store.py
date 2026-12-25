@@ -32,6 +32,7 @@ VALID_TRANSITIONS = frozenset({"none", "xfade"})
 VALID_TRACKS = frozenset({"v1", "v2", "t1", "a1", "a2"})
 VALID_FLOW_MODES = frozenset({"ingredients", "frame_relay", "scene_break"})
 VALID_FLOW_STATUSES = frozenset({"missing", "generating", "matched", "duration_short", "failed"})
+_MUSE_THREAD_URL_RE = re.compile(r"^https://muse\.ai/thread/(?!new$)[A-Za-z0-9_-]+$", re.IGNORECASE)
 _A1_SLOT_ID_RE = re.compile(r"^a1_s0*(\d+)_")
 _V1_PART1_SLOT_ID_RE = re.compile(r"^v1_s0*(\d+)_1_")
 
@@ -281,6 +282,51 @@ def _normalize_chat_message(raw: dict[str, Any], idx: int) -> dict[str, Any]:
         "idea_summary": str(raw.get("idea_summary") or "").strip()[:1000],
         "proposed_slots": proposed,
         "created_at": float(raw.get("created_at") or time.time()),
+    }
+
+
+def _normalize_muse_script_session(raw: Any) -> dict[str, Any]:
+    data = raw if isinstance(raw, dict) else {}
+    raw_url = str(data.get("thread_url") or "").strip().split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    thread_url = raw_url if _MUSE_THREAD_URL_RE.match(raw_url) else ""
+
+    raw_msgs = [m for m in (data.get("messages") or []) if isinstance(m, dict)]
+    sys_msgs = [m for m in raw_msgs if str(m.get("role") or "").strip().lower() == "system"][:1]
+    conv_msgs = [m for m in raw_msgs if str(m.get("role") or "").strip().lower() in {"user", "assistant"}][-24:]
+    norm_msgs: list[dict[str, str]] = []
+    for m in [*sys_msgs, *conv_msgs]:
+        role = str(m.get("role") or "user").strip().lower()
+        content = str(m.get("content") or "").strip()[:48000]
+        if content:
+            norm_msgs.append({"role": role, "content": content})
+
+    norm_turns: list[dict[str, Any]] = []
+    for idx, t in enumerate([x for x in (data.get("turns") or []) if isinstance(x, dict)][-24:]):
+        t_role = str(t.get("role") or "user").strip().lower()
+        if t_role not in {"user", "assistant"}:
+            t_role = "user"
+        norm_turns.append(
+            {
+                "id": str(t.get("id") or f"mt_{idx}_{uuid.uuid4().hex[:6]}").strip()[:64],
+                "role": t_role,
+                "text": str(t.get("text") or "").strip()[:2000],
+                "video_title": str(t.get("video_title") or "").strip()[:120],
+                "scene_count": max(0, min(99, int(t.get("scene_count") or 0))),
+                "account_id": str(t.get("account_id") or "").strip()[:64],
+                "account_label": str(t.get("account_label") or "").strip()[:80],
+                "migrated_from_label": str(t.get("migrated_from_label") or "").strip()[:80],
+                "created_at": float(t.get("created_at") or time.time()),
+            }
+        )
+
+    return {
+        "account_id": str(data.get("account_id") or "").strip()[:64],
+        "account_label": str(data.get("account_label") or "").strip()[:80],
+        "thread_url": thread_url[:300],
+        "messages": norm_msgs,
+        "turns": norm_turns,
+        "awaiting_review": bool(data.get("awaiting_review", False)),
+        "auto_export_video": bool(data.get("auto_export_video", False)),
     }
 
 
@@ -586,6 +632,7 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         "flow_execution_mode": project_store._sanitize_execution_mode(raw.get("flow_execution_mode")),
         "flow_ingredient_ids": flow_ingredient_ids,
         "flow_chat_messages": chat_messages,
+        "muse_script_session": _normalize_muse_script_session(raw.get("muse_script_session")),
         "flow_slots": flow_slots,
         "v1_layout": v1_layout,
         "total_duration": round(max_other, 3),
@@ -1037,6 +1084,10 @@ def update_timeline(timeline_id: str, patch: dict[str, Any]) -> dict[str, Any]:
             tl["flow_chat_messages"] = [
                 copy.deepcopy(m) for m in patch["flow_chat_messages"] if isinstance(m, dict)
             ]
+        if isinstance(patch.get("muse_script_session"), dict):
+            tl["muse_script_session"] = _normalize_muse_script_session(
+                {**(tl.get("muse_script_session") or {}), **patch["muse_script_session"]}
+            )
         if isinstance(patch.get("flow_slots"), list):
             normalized_slots = [
                 _normalize_flow_slot(s, i)

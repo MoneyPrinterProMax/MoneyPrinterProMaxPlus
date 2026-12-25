@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import mimetypes
 import re
 import threading
@@ -33,6 +34,7 @@ from studio.backend.modules import muse2api_manager, wavespeed_manager
 
 _JOBS_LOCK = threading.Lock()
 _ACTIVE_JOBS: dict[str, threading.Event] = {}
+_LOGGER = logging.getLogger(__name__)
 _IMAGE_GENERATORS = frozenset({"gemini_image", "muse2api_image"})
 _FLOW_STAGE_TAG_RE = re.compile(r"\[(?:I2V[^\]]*|2\.5D[^\]]*)\]\s*", re.IGNORECASE)
 _FLOW_BRACKET_PREFIX_RE = re.compile(r"^(?:\s*\[[^\]]{1,80}\]\s*)+")
@@ -1543,6 +1545,7 @@ def start_flow_generation(
     force_regenerate: bool = False,
     wait: bool = False,
     auto_synthesize_tts: bool = True,
+    auto_export_video: bool | None = None,
 ) -> dict[str, Any]:
     """Run AI video generation across Flow Scene Nodes in parallel or chained End-Frame order."""
     with _JOBS_LOCK:
@@ -1602,6 +1605,11 @@ def start_flow_generation(
         tl = timeline_store._read_timeline_locked(timeline_id)
         tl["flow_generator"] = use_gen
         tl["flow_execution_mode"] = use_mode
+        sess = dict(tl.get("muse_script_session") or {})
+        sess["awaiting_review"] = False
+        if auto_export_video is not None:
+            sess["auto_export_video"] = bool(auto_export_video)
+        tl["muse_script_session"] = timeline_store._normalize_muse_script_session(sess)
         for slot in tl["flow_slots"]:
             if int(slot["slot_index"]) in target_set:
                 slot["status"] = "generating"
@@ -1664,10 +1672,43 @@ def start_flow_generation(
                 if _ACTIVE_JOBS.get(timeline_id) is cancel_event:
                     _ACTIVE_JOBS.pop(timeline_id, None)
             if not cancel_event.is_set():
+                done_tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+                all_slots = list(done_tl.get("flow_slots") or [])
+                should_auto_export = (
+                    bool(auto_export_video)
+                    if auto_export_video is not None
+                    else (
+                        not requested_set
+                        and bool((done_tl.get("muse_script_session") or {}).get("auto_export_video"))
+                    )
+                )
+                if (
+                    should_auto_export
+                    and len(all_slots) > 0
+                    and all(s.get("status") in {"matched", "duration_short"} for s in all_slots)
+                ):
+                    try:
+                        from studio.backend.routers import timelines as timelines_router
+
+                        timelines_router.render_timeline_route(
+                            timeline_id,
+                            timelines_router.TimelineRenderRequest(
+                                quality="final",
+                                force_bypass_continuity=True,
+                                render_target="auto",
+                                wait=wait,
+                            ),
+                        )
+                        with timeline_store._timeline_lock(timeline_id):
+                            latest = timeline_store._read_timeline_locked(timeline_id)
+                            latest["updated_at"] = time.time()
+                            timeline_store._write_timeline_locked(timeline_id, latest)
+                        done_tl = timeline_store.get_timeline(timeline_id, run_audit=False)
+                    except Exception as exc:
+                        _LOGGER.warning("Auto-export after flow generation failed for %s: %s", timeline_id, exc)
                 try:
                     from studio.backend import web_push
 
-                    done_tl = timeline_store.get_timeline(timeline_id, run_audit=False)
                     target_lookup = set(target_indices)
                     done_slots = [
                         s
@@ -1677,7 +1718,7 @@ def start_flow_generation(
                     matched = sum(
                         1 for s in done_slots if s.get("status") in {"matched", "duration_short"}
                     )
-                    failed = sum(1 for s in done_slots if s.get("status") == "error")
+                    failed = sum(1 for s in done_slots if s.get("status") == "failed")
                     tl_name = str(done_tl.get("name") or "video")
                     proj_id = str(done_tl.get("project_id") or "default")
                     web_push.notify_action_event_async(

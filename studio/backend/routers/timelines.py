@@ -89,6 +89,7 @@ class TimelinePatchRequest(BaseModel):
     flow_execution_mode: str | None = Field(default=None, max_length=16)
     flow_ingredient_ids: list[str] | None = Field(default=None, max_length=32)
     flow_chat_messages: list[dict[str, Any]] | None = None
+    muse_script_session: dict[str, Any] | None = None
     flow_slots: list[dict[str, Any]] | None = None
     ops: list[dict[str, Any]] | None = None
 
@@ -100,6 +101,7 @@ class FlowGenerateRequest(BaseModel):
     force_regenerate: bool = False
     wait: bool = False
     auto_synthesize_tts: bool = True
+    auto_export_video: bool | None = None
 
 
 class FlowStoryboardRequest(BaseModel):
@@ -474,6 +476,7 @@ def generate_flow_scenes_route(timeline_id: str, body: FlowGenerateRequest) -> d
         force_regenerate=body.force_regenerate,
         wait=body.wait,
         auto_synthesize_tts=body.auto_synthesize_tts,
+        auto_export_video=body.auto_export_video,
     )
 
 

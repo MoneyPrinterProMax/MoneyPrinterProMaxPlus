@@ -496,19 +496,14 @@ _SHOPEE_AI_KOL_RULE = (
 )
 
 
-def _compile_llm_flow_slots(
+def _build_storyboard_prompt_context(
     *,
-    idea: str,
-    scene_count: int,
     aspect: str,
     project: dict[str, Any],
     compiled_plan: dict[str, Any],
     silent_mode: bool = False,
     existing_episodes: str = "",
-) -> list[dict[str, Any]] | None:
-    if not _has_configured_llm():
-        return None
-
+) -> tuple[str, str, str, str, str, str]:
     anchor_summary = "\n".join(
         f"- @{ing['tag']} ({ing['name']}, {ing['kind']}): {ing.get('anchor_prompt') or '; '.join(ing.get('facts') or [])}"
         for ing in compiled_plan.get("ingredients") or []
@@ -530,6 +525,31 @@ def _compile_llm_flow_slots(
             f"3. voiceover_vi: natural spoken Vietnamese without banned absolute claims. {_SHOPEE_AI_KOL_RULE}"
             if is_shopee_kol
             else "3. voiceover_vi: concise natural spoken Vietnamese (10-18 words per scene, fits cleanly inside 4-8 seconds)."
+        )
+    )
+    return aspect_desc, style_hint, flow_instructions, anchor_summary, ep_block, voice_rule
+
+
+def _compile_llm_flow_slots(
+    *,
+    idea: str,
+    scene_count: int,
+    aspect: str,
+    project: dict[str, Any],
+    compiled_plan: dict[str, Any],
+    silent_mode: bool = False,
+    existing_episodes: str = "",
+) -> list[dict[str, Any]] | None:
+    if not _has_configured_llm():
+        return None
+
+    aspect_desc, style_hint, flow_instructions, anchor_summary, ep_block, voice_rule = (
+        _build_storyboard_prompt_context(
+            aspect=aspect,
+            project=project,
+            compiled_plan=compiled_plan,
+            silent_mode=silent_mode,
+            existing_episodes=existing_episodes,
         )
     )
 
@@ -2060,3 +2080,310 @@ def swap_flow_slot_take(
         auto_harmonize=True,
         auto_synthesize_tts=auto_synthesize_tts,
     )
+
+
+_DEFAULT_TIMELINE_NAME_RE = re.compile(
+    r"^(?:Video \d+|.+ · Cut \d+|.+ - Timeline|Timeline mới)$"
+)
+
+
+def _parse_muse_script_payload(raw_text: str) -> tuple[list[dict[str, Any]] | None, str, str]:
+    obj = _extract_json_object(raw_text)
+    if obj is not None:
+        raw_scenes = obj.get("scenes") or obj.get("slots") or obj.get("storyboard")
+        if isinstance(raw_scenes, list):
+            scenes = [s for s in raw_scenes if isinstance(s, dict)]
+            if scenes:
+                title = str(
+                    obj.get("video_title_vi") or obj.get("title_vi") or obj.get("title") or ""
+                ).strip()[:80]
+                summary = str(obj.get("summary_vi") or obj.get("summary") or "").strip()[:400]
+                return scenes, title, summary
+    arr = _extract_json_array(raw_text)
+    if arr:
+        return arr, "", ""
+    return None, "", ""
+
+
+def run_muse_script_turn(
+    timeline_id: str,
+    *,
+    prompt: str = "",
+    generator: str = "",
+    execution_mode: str = "",
+    scene_count: int = 0,
+    ingredient_ids: list[str] | None = None,
+    review_first: bool = True,
+    auto_export_video: bool = False,
+) -> dict[str, Any]:
+    """Ask Muse in-session to write or revise a storyboard JSON and optionally start scene generation."""
+    from studio.backend import flow_generator
+    from studio.backend.modules import muse2api_manager
+
+    if not muse2api_manager.is_ready():
+        raise StudioHttpError(
+            400,
+            muse2api_manager.unready_reason_vi(),
+            "GENERATOR_KEY_MISSING",
+        )
+
+    with timeline_store._timeline_lock(timeline_id):
+        tl = timeline_store._read_timeline_locked(timeline_id)
+
+    proj_payload = project_store.list_projects_payload()
+    proj = next((p for p in proj_payload["projects"] if p["id"] == tl["project_id"]), None)
+    if proj is None:
+        proj = proj_payload["projects"][0]
+
+    raw_gen = str(generator or tl.get("flow_generator") or proj.get("default_video_generator") or "").strip().lower()
+    use_gen = "muse2api_image" if raw_gen == "muse2api_image" else "muse2api_video"
+    use_mode = project_store._sanitize_execution_mode(
+        execution_mode or tl.get("flow_execution_mode") or proj.get("default_execution_mode") or "parallel"
+    )
+    resolved_ing_ids = _resolve_flow_ingredient_ids(tl, proj, ingredient_ids)
+    session = dict(tl.get("muse_script_session") or {})
+    prev_conv_msgs = [
+        m
+        for m in (session.get("messages") or [])
+        if isinstance(m, dict) and str(m.get("role") or "") in {"user", "assistant"}
+    ]
+    clean_prompt = str(prompt or "").strip()
+    if not clean_prompt and not prev_conv_msgs:
+        clean_prompt = str(tl.get("flow_idea") or "").strip()
+    if not clean_prompt and not prev_conv_msgs:
+        raise StudioHttpError(400, "Vui lòng nhập yêu cầu để Muse viết kịch bản", "EMPTY_MUSE_PROMPT")
+
+    raw_sc = int(scene_count or 0)
+    compiled = project_store.compile_project_plan(
+        proj["id"],
+        video_subject=(clean_prompt[:300] if clean_prompt else "") or tl.get("name") or proj["name"],
+        video_script=(clean_prompt or str(tl.get("flow_idea") or ""))[:20000],
+        ingredient_ids=resolved_ing_ids,
+        amount=min(20, max(1, raw_sc if raw_sc > 0 else 8)),
+    )
+    silent_mode = _is_silent_voice_project(proj, compiled)
+    existing_episodes = _list_existing_project_episodes(proj["id"], exclude_timeline_id=timeline_id)
+
+    if raw_sc > 0:
+        count = max(1, min(80, raw_sc))
+    else:
+        prompt_match = _SCENE_COUNT_RE.search(fold_vi_ascii(clean_prompt))
+        if prompt_match:
+            count = max(1, min(80, int(prompt_match.group(1))))
+        elif prev_conv_msgs and tl.get("flow_slots"):
+            count = max(1, min(80, len(tl["flow_slots"])))
+        elif silent_mode or str(proj.get("template_id") or "") == "silent_timelapse":
+            count = 8
+        elif str(proj.get("template_id") or "") == "shopee_ai_kol":
+            count = 4
+        else:
+            target_dur = int(tl.get("target_duration_sec") or proj.get("target_duration_sec") or 30)
+            count = max(4, min(12, round(target_dur / 5)))
+
+    aspect_desc, style_hint, flow_instructions, anchor_summary, ep_block, voice_rule = (
+        _build_storyboard_prompt_context(
+            aspect=tl["aspect"],
+            project=proj,
+            compiled_plan=compiled,
+            silent_mode=silent_mode,
+            existing_episodes=existing_episodes,
+        )
+    )
+    media_mode_rule = (
+        "6. Target engine is muse.ai IMAGE keyframes (static panels + panel_motion). "
+        "Describe clear single-moment visual framing, lighting, @tag character/prop appearance, and set panel_motion cleanly (zoom_in, zoom_out, pan_left, pan_right, shake, or none)."
+        if use_gen == "muse2api_image"
+        else "6. Target engine is muse.ai VIDEO (with physics-safe camera/tool rules). "
+        "For continuous restoration or frame_relay shots, keep tripod locked steady, avoid impossible instant teleporting, keep tools anchored from frame edge, and avoid text/watermarks."
+    )
+    system_prompt = (
+        f"You are an expert Vietnamese video director and storyboard architect for MPPMP + muse.ai.\n"
+        f"Project: {proj.get('name', '')} | Aspect: {aspect_desc} | Resolution: {tl.get('resolution', '1080p')}\n"
+        f"Visual Style: {style_hint or 'Photorealistic, natural lighting, cinematic depth'}\n"
+        f"Project Instructions: {flow_instructions or 'Use Visual Style & Locked Ingredients'}\n"
+        f"{ep_block}"
+        f"Locked Ingredients:\n{anchor_summary or '- None specified'}\n\n"
+        f"STRICT OUTPUT CONTRACT:\n"
+        f"1. Output ONLY ONE valid JSON object (no markdown commentary before or after it):\n"
+        f'{{"video_title_vi":"...","summary_vi":"...","scenes":[{{"title_vi":"...","voiceover_vi":"...",'
+        f'"flow_mode":"ingredients","camera_motion":"...","panel_motion":"zoom_in",'
+        f'"target_speed":1.0,"target_playback_sec":3.0,"recommended_flow_seconds":5,'
+        f'"ingredient_tags":["tag1"],"veo_prompt_en":"... no text, no subtitles, no watermarks"}}]}}\n'
+        f"2. scenes MUST contain exactly {count} objects ordered from Scene 1 to Scene {count}.\n"
+        f"{voice_rule}\n"
+        f"4. flow_mode: 'ingredients' for Scene 1 or new location shifts; 'frame_relay' when continuing from previous scene's 100% end frame; 'scene_break' for deliberate hard cuts.\n"
+        f"5. veo_prompt_en: vivid English visual prompt referencing exact active @tag tokens (max 3 per scene), ending with 'no text, no subtitles, no watermarks'.\n"
+        f"{media_mode_rule}\n"
+    )
+
+    if prev_conv_msgs:
+        if clean_prompt:
+            user_turn_msg = (
+                f"Yêu cầu chỉnh sửa / làm lại kịch bản từ bản trước:\n{clean_prompt}\n\n"
+                f"Hãy xuất lại ĐẦY ĐỦ JSON object mới gồm đúng {count} cảnh (video_title_vi, summary_vi, scenes). "
+                "Chỉ trả về JSON hợp lệ."
+            )
+            turn_display = clean_prompt
+        else:
+            user_turn_msg = (
+                f"Hãy viết lại một phương án kịch bản hoàn toàn mới, hấp dẫn hơn cho cùng yêu cầu ban đầu "
+                f"với đúng {count} cảnh (video_title_vi, summary_vi, scenes). Chỉ trả về JSON hợp lệ."
+            )
+            turn_display = "Gen lại phương án kịch bản mới"
+    else:
+        user_turn_msg = (
+            f"Hãy viết kịch bản {count} cảnh cho yêu cầu sau và chỉ xuất JSON object hợp lệ:\n{clean_prompt}"
+        )
+        turn_display = clean_prompt
+
+    outbound_messages: list[dict[str, str]] = [
+        {"role": "system", "content": system_prompt},
+        *prev_conv_msgs,
+        {"role": "user", "content": user_turn_msg},
+    ]
+
+    chat_res = muse2api_manager.chat_session_completion(
+        outbound_messages,
+        preferred_account_id=str(session.get("account_id") or ""),
+        thread_url=str(session.get("thread_url") or ""),
+        request_timeout=180.0,
+    )
+    scenes, video_title_vi, summary_vi = _parse_muse_script_payload(chat_res["reply"])
+    migrated_from_id = str(chat_res.get("migrated_from_account_id") or "")
+    migrated_from_label = str(chat_res.get("migrated_from_account_label") or "")
+
+    if not scenes:
+        repair_msgs = [
+            *outbound_messages,
+            {"role": "assistant", "content": str(chat_res["reply"])[:12000]},
+            {
+                "role": "user",
+                "content": (
+                    f"Phản hồi vừa rồi chưa đúng cấu trúc JSON object có mảng 'scenes'. "
+                    f"Hãy chỉ xuất duy nhất 1 JSON object hợp lệ gồm video_title_vi, summary_vi và scenes ({count} cảnh), không kèm chữ nào khác."
+                ),
+            },
+        ]
+        repair_res = muse2api_manager.chat_session_completion(
+            repair_msgs,
+            preferred_account_id=str(chat_res.get("account_id") or ""),
+            thread_url=str(chat_res.get("thread_url") or ""),
+            request_timeout=180.0,
+        )
+        scenes, video_title_vi, summary_vi = _parse_muse_script_payload(repair_res["reply"])
+        if not migrated_from_id and repair_res.get("migrated_from_account_id"):
+            migrated_from_id = str(repair_res.get("migrated_from_account_id") or "")
+            migrated_from_label = str(repair_res.get("migrated_from_account_label") or "")
+        chat_res = repair_res
+
+    if not scenes:
+        raise StudioHttpError(
+            502,
+            "Muse trả về kịch bản chưa đúng chuẩn JSON - vui lòng bấm Gen lại",
+            "MUSE_INVALID_SCRIPT_JSON",
+        )
+
+    prev_idea = str(tl.get("flow_idea") or "").strip()
+    if prev_conv_msgs and clean_prompt:
+        effective_idea = (
+            clean_prompt if not prev_idea or clean_prompt == prev_idea else f"{prev_idea}\n- {clean_prompt}"
+        )[:4000]
+    else:
+        effective_idea = (clean_prompt or prev_idea)[:4000]
+
+    generate_flow_storyboard(
+        timeline_id,
+        idea=effective_idea,
+        scene_count=len(scenes),
+        ingredient_ids=resolved_ing_ids,
+        slots_override=scenes,
+        auto_synthesize_tts=True,
+        use_llm=False,
+    )
+
+    canonical_reply = json.dumps(
+        {
+            "video_title_vi": video_title_vi,
+            "summary_vi": summary_vi,
+            "scenes": scenes,
+        },
+        ensure_ascii=False,
+    )
+    prev_turns = list(session.get("turns") or [])
+    prev_title = next(
+        (str(t.get("video_title") or "") for t in reversed(prev_turns) if t.get("role") == "assistant" and t.get("video_title")),
+        "",
+    )
+    now_ts = time.time()
+    user_turn_entry = {
+        "id": f"mtu_{uuid.uuid4().hex[:8]}",
+        "role": "user",
+        "text": turn_display,
+        "video_title": "",
+        "scene_count": len(scenes),
+        "account_id": "",
+        "account_label": "",
+        "migrated_from_label": "",
+        "created_at": now_ts,
+    }
+    assistant_turn_entry = {
+        "id": f"mta_{uuid.uuid4().hex[:8]}",
+        "role": "assistant",
+        "text": summary_vi or f"Đã dựng kịch bản {len(scenes)} cảnh",
+        "video_title": video_title_vi,
+        "scene_count": len(scenes),
+        "account_id": str(chat_res.get("account_id") or ""),
+        "account_label": str(chat_res.get("account_label") or ""),
+        "migrated_from_label": migrated_from_label,
+        "created_at": now_ts,
+    }
+
+    with timeline_store._timeline_lock(timeline_id):
+        cur_tl = timeline_store._read_timeline_locked(timeline_id)
+        cur_name = str(cur_tl.get("name") or "")
+        if (
+            video_title_vi
+            and not cur_tl.get("last_task_id")
+            and (_DEFAULT_TIMELINE_NAME_RE.match(cur_name) or (prev_title and cur_name == prev_title))
+        ):
+            cur_tl["name"] = video_title_vi[:80]
+        cur_tl["flow_generator"] = use_gen
+        cur_tl["flow_execution_mode"] = use_mode
+        cur_tl["muse_script_session"] = timeline_store._normalize_muse_script_session(
+            {
+                "account_id": str(chat_res.get("account_id") or ""),
+                "account_label": str(chat_res.get("account_label") or ""),
+                "thread_url": str(chat_res.get("thread_url") or ""),
+                "messages": [*outbound_messages, {"role": "assistant", "content": canonical_reply}],
+                "turns": [*prev_turns, user_turn_entry, assistant_turn_entry],
+                "awaiting_review": bool(review_first),
+                "auto_export_video": bool(auto_export_video),
+            }
+        )
+        cur_tl["updated_at"] = time.time()
+        timeline_store._write_timeline_locked(timeline_id, cur_tl)
+
+    if not review_first:
+        gen_res = flow_generator.start_flow_generation(
+            timeline_id,
+            generator=use_gen,
+            execution_mode=use_mode,
+            force_regenerate=True,
+            wait=False,
+            auto_export_video=bool(auto_export_video),
+        )
+        return {
+            "timeline": gen_res["timeline"],
+            "started_slots": gen_res["started_slots"],
+            "awaiting_review": False,
+            "account_label": str(chat_res.get("account_label") or ""),
+            "migrated_from_label": migrated_from_label,
+        }
+
+    return {
+        "timeline": timeline_store.get_timeline(timeline_id, run_audit=False),
+        "started_slots": [],
+        "awaiting_review": True,
+        "account_label": str(chat_res.get("account_label") or ""),
+        "migrated_from_label": migrated_from_label,
+    }

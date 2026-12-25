@@ -698,6 +698,9 @@ export function App() {
             serverId={serverId}
             project={activeProject}
             backendInfo={backendInfo}
+            generators={generators}
+            ingredients={ingredients}
+            museEnabled={bootstrapQuery.data?.modules?.muse2api?.enabled !== false}
             onBackToProjects={() => {
               setOpenedTimelineId(null);
               setOpenedProjectId(null);

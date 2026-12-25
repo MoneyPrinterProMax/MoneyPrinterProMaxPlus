@@ -14,6 +14,7 @@ router = APIRouter()
 
 LONG_ACTION_JOB_CATEGORIES: dict[str, str] = {
     "flow_sync": "flow_storyboard_tts",
+    "muse_oneshot": "flow_storyboard_tts",
 }
 
 
@@ -87,6 +88,68 @@ def start_action_job_route(body: StartActionJobRequest) -> dict[str, Any]:
                 auto_synthesize_tts=auto_synthesize_tts,
             ),
             notify_category=LONG_ACTION_JOB_CATEGORIES["flow_sync"],
+            notify_url=f"/?tab=projects&project={tl.get('project_id') or 'default'}&video={tid}",
+        )
+        return {"job": job}
+
+    if action == "muse_oneshot":
+        tid = str(body.scope_id or payload.get("timeline_id") or "").strip()
+        if not tid:
+            raise StudioHttpError(400, "Thiếu timeline_id cho muse_oneshot", "MISSING_TIMELINE_ID")
+        tl = timeline_store.get_timeline(tid, run_audit=False)
+        prompt = str(payload.get("prompt") or "")
+        generator = str(payload.get("generator") or "")
+        execution_mode = str(payload.get("execution_mode") or "")
+        try:
+            scene_count = max(0, min(80, int(payload.get("scene_count") or 0)))
+        except (TypeError, ValueError):
+            scene_count = 0
+        raw_ings = payload.get("ingredient_ids")
+        ingredient_ids = (
+            [str(x) for x in raw_ings if str(x or "").strip()]
+            if isinstance(raw_ings, list)
+            else None
+        )
+        review_first = bool(payload.get("review_first", True))
+        auto_export_video = bool(payload.get("auto_export_video", False))
+
+        def _run_muse_job() -> dict[str, Any]:
+            res = flow_bridge.run_muse_script_turn(
+                tid,
+                prompt=prompt,
+                generator=generator,
+                execution_mode=execution_mode,
+                scene_count=scene_count,
+                ingredient_ids=ingredient_ids,
+                review_first=review_first,
+                auto_export_video=auto_export_video,
+            )
+            res_tl = res.get("timeline") or {}
+            return {
+                "ok": True,
+                "timeline_id": tid,
+                "awaiting_review": bool(res.get("awaiting_review", False)),
+                "started_slots": list(res.get("started_slots") or []),
+                "account_label": str(res.get("account_label") or ""),
+                "migrated_from_label": str(res.get("migrated_from_label") or ""),
+                "scene_count": len(res_tl.get("flow_slots") or []),
+                "timeline_updated_at": res_tl.get("updated_at"),
+            }
+
+        job = job_runner.submit_or_attach_job(
+            action_type="muse_oneshot",
+            scope_type="timeline",
+            scope_id=tid,
+            label=f"Muse viết kịch bản · {tl.get('name') or 'video'}",
+            payload={
+                "timeline_id": tid,
+                "generator": generator,
+                "execution_mode": execution_mode,
+                "review_first": review_first,
+                "auto_export_video": auto_export_video,
+            },
+            fn=_run_muse_job,
+            notify_category=LONG_ACTION_JOB_CATEGORIES["muse_oneshot"],
             notify_url=f"/?tab=projects&project={tl.get('project_id') or 'default'}&video={tid}",
         )
         return {"job": job}

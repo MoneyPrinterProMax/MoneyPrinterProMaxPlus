@@ -71,6 +71,7 @@ _VALID_PROFILE_STATES = frozenset(
 )
 _SAFE_MEDIA_VIDEO_RE = re.compile(r"^vid_[0-9a-f]{16}\.(mp4|webm|mov)$", re.IGNORECASE)
 _SAFE_MEDIA_IMAGE_RE = re.compile(r"^img_[0-9a-f]{16}\.(png|jpg|jpeg|webp)$", re.IGNORECASE)
+_MUSE_THREAD_URL_RE = re.compile(r"^https://muse\.ai/thread/(?!new$)[A-Za-z0-9_-]+$", re.IGNORECASE)
 _VERSION_RE = re.compile(r'^__version__\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
 _MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
 _MAX_EXTRACTED_BYTES = 60 * 1024 * 1024
@@ -2585,6 +2586,88 @@ def _try_auto_failover_worker_account(detail: str, tried_ids: set[str]) -> str |
     return chosen_id
 
 
+def _sanitize_muse_thread_url(raw_url: Any) -> str:
+    clean = str(raw_url or "").strip().split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    return clean if _MUSE_THREAD_URL_RE.match(clean) else ""
+
+
+def _try_failover_script_account(
+    detail: str,
+    tried_ids: set[str],
+    state: dict[str, Any] | None = None,
+    *,
+    failing_id: str = "",
+) -> tuple[str, str] | None:
+    """Promote the next healthy standby account for Muse script sessions across local or worker modes."""
+    cur_state = state if state is not None else _load_state()
+    clean_detail = str(detail or "muse.ai account quota exhausted").strip()[:200]
+    target = get_execution_target(cur_state)
+    if failing_id:
+        tried_ids.add(failing_id)
+
+    if target == "worker":
+        chosen_id = _try_auto_failover_worker_account(clean_detail, tried_ids)
+        if not chosen_id:
+            return None
+        with _ACCOUNTS_LOCK:
+            accs = _read_accounts_unlocked()
+            match = next((a for a in accs if str(a.get("id") or "") == chosen_id), None)
+            chosen_label = str((match or {}).get("label") or chosen_id)
+        return (chosen_id, chosen_label)
+
+    if target != "local":
+        return None
+
+    chosen_id = ""
+    chosen_label = ""
+    with _ACCOUNTS_LOCK:
+        accounts = _read_accounts_unlocked()
+        cur_active = next(
+            (
+                a
+                for a in accounts
+                if (failing_id and str(a.get("id") or "") == failing_id) or bool(a.get("enabled"))
+            ),
+            None,
+        )
+        changed = False
+        if cur_active is not None:
+            cur_id = str(cur_active.get("id") or "").strip()
+            if cur_id:
+                tried_ids.add(cur_id)
+            cur_active["quota_exhausted"] = True
+            cur_active["profile_state"] = "quota_exhausted"
+            cur_active["status"] = "cooling"
+            cur_active["last_error"] = clean_detail
+            changed = True
+        cand = next(
+            (
+                a
+                for a in accounts
+                if str(a.get("id") or "").strip()
+                and str(a.get("id") or "").strip() not in tried_ids
+                and not bool(a.get("quota_exhausted"))
+                and str(a.get("status") or "active") != "invalid"
+                and str(a.get("profile_state") or "active")
+                not in {"quota_exhausted", "needs_manual_action", "error"}
+                and (_is_pool_profile(a) or bool((a.get("cookies") or {}).get("hatch_sess")))
+            ),
+            None,
+        )
+        if cand is not None:
+            chosen_id = str(cand["id"]).strip()
+            chosen_label = str(cand.get("label") or chosen_id)
+            tried_ids.add(chosen_id)
+        if changed:
+            _write_accounts_unlocked(accounts)
+
+    if not chosen_id:
+        return None
+    select_account(chosen_id)
+    logger.info("Tự động chuyển kịch bản muse.ai sang tài khoản %s", chosen_label)
+    return (chosen_id, chosen_label)
+
+
 def _raise_if_quota_exhausted(status_code: int, code: str, detail: str) -> None:
     if _is_quota_error(status_code, code, detail):
         _handle_quota_exhausted(detail)
@@ -4569,10 +4652,252 @@ def chat_completion(prompt: str, *, model: str = "", request_timeout: float | No
         _raise_if_quota_exhausted(resp.status_code, code, detail)
         raise StudioHttpError(502, f"muse2api chat lỗi ({resp.status_code}): {detail[:160]}", "MUSE2API_CHAT_FAILED")
     _clear_quota_exhausted()
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise StudioHttpError(
+            502,
+            "Phản hồi muse2api không phải JSON hợp lệ",
+            "MUSE2API_CHAT_FAILED",
+        ) from exc
     choices = data.get("choices") or []
     msg = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
     return str(msg.get("content") or data.get("output_text") or data.get("text") or "").strip()
+
+
+def chat_session_completion(
+    messages: list[dict[str, str]],
+    *,
+    preferred_account_id: str = "",
+    thread_url: str = "",
+    model: str = "",
+    request_timeout: float | None = None,
+) -> dict[str, Any]:
+    """Execute stateful Muse script chat staying on one conversation and migrating full context on quota failover."""
+    clean_msgs = [
+        {"role": str(m.get("role") or "user"), "content": str(m.get("content") or "")}
+        for m in (messages or [])
+        if isinstance(m, dict) and str(m.get("content") or "").strip()
+    ]
+    if not clean_msgs:
+        raise StudioHttpError(400, "Thiếu nội dung prompt gửi Muse", "EMPTY_MUSE_PROMPT")
+
+    state = ensure_running_for_request()
+    timeout = float(request_timeout or 180.0)
+    target = get_execution_target(state)
+
+    if target == "external_api":
+        ext_dec = _decrypted_external_api_config(state)
+        chat_url = provider_registry._validate_outbound_url(
+            f"{ext_dec['base_url'].rstrip('/')}{ext_dec['chat_path']}",
+            label="Chat URL API Muse",
+            untrusted_hop=False,
+        )
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+            try:
+                resp = client.post(
+                    chat_url,
+                    headers=_external_api_headers(ext_dec),
+                    json={
+                        "model": model.strip() or ext_dec["chat_model"],
+                        "messages": clean_msgs,
+                        "stream": False,
+                    },
+                )
+            except httpx.TimeoutException as exc:
+                raise StudioHttpError(
+                    504,
+                    "muse.ai phản hồi quá thời gian chờ",
+                    "GENERATOR_TIMEOUT",
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise StudioHttpError(
+                    502,
+                    f"Lỗi kết nối muse2api chat: {exc}",
+                    "MUSE2API_CHAT_FAILED",
+                ) from exc
+        if resp.status_code >= 400:
+            code, detail = _parse_upstream_error(resp)
+            _raise_if_quota_exhausted(resp.status_code, code, detail)
+            raise StudioHttpError(
+                502,
+                f"API Muse chat lỗi ({resp.status_code}): {detail[:160]}",
+                "MUSE2API_CHAT_FAILED",
+            )
+        _clear_quota_exhausted()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise StudioHttpError(
+                502,
+                "Phản hồi muse2api không phải JSON hợp lệ",
+                "MUSE2API_CHAT_FAILED",
+            ) from exc
+        choices = data.get("choices") or []
+        msg = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
+        return {
+            "reply": str(msg.get("content") or data.get("output_text") or data.get("text") or "").strip(),
+            "account_id": "external_api",
+            "account_label": "External API",
+            "thread_url": "",
+            "migrated_from_account_id": "",
+            "migrated_from_account_label": "",
+        }
+
+    snap = _account_summary_snapshot(state, prefer_disk=True)
+    by_id = {str(a.get("id") or ""): a for a in snap["accounts"]}
+    pref_id = str(preferred_account_id or "").strip()
+    cur_thread_url = _sanitize_muse_thread_url(thread_url)
+    migrated_from_id = ""
+    migrated_from_label = ""
+    tried_failover_ids: set[str] = set()
+
+    def _acc_label(aid: str) -> str:
+        acc = by_id.get(aid) or {}
+        return str(acc.get("label") or acc.get("display_name") or aid)
+
+    def _is_healthy_acc(acc: dict[str, Any] | None) -> bool:
+        if not isinstance(acc, dict):
+            return False
+        if bool(acc.get("quota_exhausted")):
+            return False
+        if str(acc.get("status") or "active") == "invalid":
+            return False
+        return str(acc.get("profile_state") or "active") not in {
+            "quota_exhausted",
+            "needs_manual_action",
+            "error",
+        }
+
+    cur_pref_id = str(snap.get("active_account_id") or "")
+    if pref_id:
+        pref_acc = by_id.get(pref_id)
+        if _is_healthy_acc(pref_acc):
+            cur_pref_id = pref_id
+            if not bool(pref_acc.get("is_active")) and (
+                target == "local" or str(pref_acc.get("auth_mode") or "cookie") == "cookie"
+            ):
+                select_account(pref_id)
+                state = _load_state()
+        else:
+            migrated_from_id = pref_id
+            migrated_from_label = _acc_label(pref_id)
+            cur_thread_url = ""
+            tried_failover_ids.add(pref_id)
+            active_acc = by_id.get(cur_pref_id)
+            if not _is_healthy_acc(active_acc):
+                promoted = _try_failover_script_account(
+                    "Tài khoản trước đó đã hết quota",
+                    tried_failover_ids,
+                    state,
+                    failing_id=cur_pref_id or pref_id,
+                )
+                if promoted:
+                    cur_pref_id = promoted[0]
+                    state = _load_state()
+
+    initial_pref_id = pref_id or cur_pref_id
+    api_key, _ = _get_keys(state)
+    resp: httpx.Response | None = None
+    for _attempt in range(_MAX_ACCOUNTS + 1):
+        req_body: dict[str, Any] = {
+            "model": model.strip() or "muse-spark-1.3",
+            "messages": clean_msgs,
+            "stream": False,
+        }
+        if cur_pref_id or cur_thread_url:
+            req_body["muse_session"] = {
+                "preferred_account_id": cur_pref_id,
+                "thread_url": cur_thread_url,
+            }
+        with _http_client(timeout, state=state) as client:
+            try:
+                resp = client.post(
+                    f"{MUSE2API_BASE_URL}/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json=req_body,
+                )
+            except httpx.TimeoutException as exc:
+                raise StudioHttpError(
+                    504,
+                    "muse.ai phản hồi quá thời gian chờ",
+                    "GENERATOR_TIMEOUT",
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise StudioHttpError(
+                    502,
+                    f"Lỗi kết nối muse2api chat: {exc}",
+                    "MUSE2API_CHAT_FAILED",
+                ) from exc
+        if resp.status_code < 400:
+            break
+        code, detail = _parse_upstream_error(resp)
+        is_quota = _is_quota_error(resp.status_code, code, detail) or (
+            "cooling down" in detail.lower()
+            and bool(_account_summary_snapshot(_load_state(), prefer_disk=True)["quota_exhausted"])
+        )
+        if is_quota:
+            promoted = _try_failover_script_account(
+                detail,
+                tried_failover_ids,
+                state,
+                failing_id=cur_pref_id,
+            )
+            if promoted:
+                if not migrated_from_id:
+                    migrated_from_id = cur_pref_id or initial_pref_id
+                    migrated_from_label = _acc_label(migrated_from_id)
+                cur_pref_id = promoted[0]
+                cur_thread_url = ""
+                state = _load_state()
+                snap = _account_summary_snapshot(state, prefer_disk=True)
+                by_id = {str(a.get("id") or ""): a for a in snap["accounts"]}
+                api_key, _ = _get_keys(state)
+                continue
+        break
+
+    if resp is None or resp.status_code >= 400:
+        code, detail = _parse_upstream_error(resp) if resp is not None else ("", "no response")
+        _raise_if_quota_exhausted(resp.status_code if resp is not None else 502, code, detail)
+        raise StudioHttpError(
+            502,
+            f"muse2api chat lỗi ({resp.status_code if resp is not None else 502}): {detail[:160]}",
+            "MUSE2API_CHAT_FAILED",
+        )
+
+    _clear_quota_exhausted()
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise StudioHttpError(
+            502,
+            "Phản hồi muse2api không phải JSON hợp lệ",
+            "MUSE2API_CHAT_FAILED",
+        ) from exc
+    choices = data.get("choices") or []
+    msg = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
+    reply_text = str(msg.get("content") or data.get("output_text") or data.get("text") or "").strip()
+
+    fresh_snap = _account_summary_snapshot(_load_state(), prefer_disk=True)
+    fresh_by_id = {str(a.get("id") or ""): a for a in fresh_snap["accounts"]}
+    used_acc_id = str(
+        data.get("muse_account_id") or cur_pref_id or fresh_snap.get("active_account_id") or ""
+    ).strip()
+    if pref_id and used_acc_id and used_acc_id != pref_id and not migrated_from_id:
+        migrated_from_id = pref_id
+        migrated_from_label = _acc_label(pref_id)
+
+    used_acc = fresh_by_id.get(used_acc_id) or by_id.get(used_acc_id) or {}
+    used_label = str(used_acc.get("label") or used_acc.get("display_name") or used_acc_id or "muse.ai")
+    used_thread_url = _sanitize_muse_thread_url(data.get("muse_thread_url")) or cur_thread_url
+    return {
+        "reply": reply_text,
+        "account_id": used_acc_id,
+        "account_label": used_label,
+        "thread_url": used_thread_url,
+        "migrated_from_account_id": migrated_from_id,
+        "migrated_from_account_label": migrated_from_label,
+    }
 
 
 def probe_chat_connection(model: str = "") -> dict[str, Any]:

@@ -62,6 +62,7 @@ interface FlowNodeCanvasProps {
   generatorHasKey: boolean;
   executionMode: FlowExecutionMode;
   slotUploadProgress?: Record<number, number>;
+  onOpenMusePrompt?: () => void;
   onOpenScriptImport?: () => void;
   onCreateIngredient?: (onCreated?: (ing: StudioIngredient) => void) => void;
   onPatchSlots: (nextSlots: TimelineFlowSlot[]) => Promise<void>;
@@ -207,6 +208,7 @@ export function FlowNodeCanvas({
   generatorHasKey,
   executionMode,
   slotUploadProgress,
+  onOpenMusePrompt,
   onOpenScriptImport,
   onCreateIngredient,
   onPatchSlots,
@@ -1384,6 +1386,17 @@ export function FlowNodeCanvas({
                 >
                   Thêm cảnh
                 </AppButton>
+                {(generatorId === "muse2api_video" || generatorId === "muse2api_image") &&
+                  onOpenMusePrompt && (
+                    <AppButton
+                      size="sm"
+                      variant="outline"
+                      iconLeft={<Sparkles className="size-3.5" />}
+                      onClick={onOpenMusePrompt}
+                    >
+                      Prompt Muse
+                    </AppButton>
+                  )}
                 {generatorId === "puppet_2d" && onOpenScriptImport && (
                   <AppButton
                     size="sm"
@@ -1409,6 +1422,17 @@ export function FlowNodeCanvas({
           >
             Thêm cảnh
           </AppButton>
+          {(generatorId === "muse2api_video" || generatorId === "muse2api_image") &&
+            onOpenMusePrompt && (
+              <AppButton
+                size="sm"
+                variant="outline"
+                iconLeft={<Sparkles className="size-3.5" />}
+                onClick={onOpenMusePrompt}
+              >
+                Prompt Muse
+              </AppButton>
+            )}
           {generatorId === "puppet_2d" && onOpenScriptImport && (
             <AppButton
               size="sm"

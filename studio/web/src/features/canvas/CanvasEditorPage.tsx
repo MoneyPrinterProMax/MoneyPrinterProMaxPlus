@@ -10,12 +10,13 @@ import {
   Pencil,
   Plus,
   Share2,
+  Sparkles,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { AppBadgeVariant } from "../../components/ui/AppBadge";
+import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
 import { AppInput } from "../../components/ui/AppInput";
@@ -27,6 +28,7 @@ import {
   type FlowExecutionMode,
   type FlowGeneratorId,
   type FlowGeneratorInfo,
+  fetchActionJob,
   fetchActionJobs,
   fetchTaskLinks,
   fetchTaskLive,
@@ -61,6 +63,7 @@ import { FlowBatchUploadDialog } from "./FlowBatchUploadDialog";
 import { FlowFullPreviewDialog } from "./FlowFullPreviewDialog";
 import { FlowNodeCanvas } from "./FlowNodeCanvas";
 import { FlowSettingsSidebar } from "./FlowSettingsSidebar";
+import { MusePromptDialog, type MusePromptSubmitPayload } from "./MusePromptDialog";
 
 interface CanvasEditorPageProps {
   serverId: string;
@@ -127,11 +130,14 @@ export function CanvasEditorPage({
   const [scriptIdeaDraft, setScriptIdeaDraft] = useState("");
   const [scriptSceneCountDraft, setScriptSceneCountDraft] = useState("");
   const [importingScript, setImportingScript] = useState(false);
+  const [musePromptOpen, setMusePromptOpen] = useState(false);
 
   const videoNameInputRef = useRef<HTMLInputElement | null>(null);
   const lastRemoteUpdatedAtRef = useRef<number>(0);
   const prevExportStateRef = useRef<{ taskId: string; state: number } | null>(null);
   const prevActiveJobIdsRef = useRef<string[]>([]);
+  const prevMuseJobIdRef = useRef<string>("");
+  const wasGeneratingAnyRef = useRef<boolean>(false);
   const draftRef = useRef<TimelineSequence | null>(null);
   draftRef.current = draft;
 
@@ -416,7 +422,9 @@ export function CanvasEditorPage({
     refetchInterval: (query) => ((query.state.data?.jobs?.length ?? 0) > 0 ? 1_500 : false),
   });
 
-  const activeTimelineJobSig = (timelineJobsQuery.data?.jobs ?? []).map((j) => j.job_id).join(",");
+  const activeJobs = timelineJobsQuery.data?.jobs ?? [];
+  const musePromptJob = activeJobs.find((j) => j.action_type === "muse_oneshot") ?? null;
+  const activeTimelineJobSig = activeJobs.map((j) => j.job_id).join(",");
   const isTimelineJobRunning = activeTimelineJobSig.length > 0;
 
   useEffect(() => {
@@ -429,6 +437,42 @@ export function CanvasEditorPage({
       void queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
     }
   }, [activeTimelineJobSig, activeTimelineId, queryClient, timelineQuery]);
+
+  useEffect(() => {
+    const prevMuseId = prevMuseJobIdRef.current;
+    const curMuseId = musePromptJob?.job_id ?? "";
+    prevMuseJobIdRef.current = curMuseId;
+    if (!prevMuseId || prevMuseId === curMuseId) return;
+    let cancelled = false;
+    void fetchActionJob(prevMuseId)
+      .then((res) => {
+        if (cancelled) return;
+        const finished = res.job;
+        if (finished.status === "failed") {
+          toast.error(finished.error || "Muse viết kịch bản thất bại");
+          return;
+        }
+        if (finished.status === "completed") {
+          const migratedLabel = String(finished.result?.migrated_from_label || "").trim();
+          const accLabel = String(finished.result?.account_label || "").trim();
+          if (migratedLabel) {
+            toast.info(
+              `Hết quota ${migratedLabel} - đã tự bê ngữ cảnh sang ${accLabel || "tài khoản khác"}`,
+            );
+          }
+          if (finished.result?.awaiting_review) {
+            setMusePromptOpen(true);
+            toast.success("Muse đã viết xong kịch bản - kiểm tra và duyệt dựng cảnh");
+          } else {
+            toast.success("Muse đã lập kịch bản và bắt đầu dựng cảnh");
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [musePromptJob?.job_id]);
 
   async function handleRender() {
     if (!draft) return;
@@ -665,20 +709,41 @@ export function CanvasEditorPage({
     }
   }
 
-  async function handleRunFlowGeneration(slotIndices?: number[]) {
+  async function handleRunFlowGeneration(
+    slotIndices?: number[],
+    overrides?: {
+      generator?: FlowGeneratorId;
+      executionMode?: FlowExecutionMode;
+      forceRegenerate?: boolean;
+      autoExportVideo?: boolean;
+    },
+  ) {
     if (!draft) return;
-    const rawGen = draft.flow_generator ?? activeProject?.default_video_generator ?? "manual";
+    const rawGen =
+      overrides?.generator ??
+      draft.flow_generator ??
+      activeProject?.default_video_generator ??
+      "manual";
     const activeGen =
       generators.length > 0 && !generators.some((g) => g.id === rawGen) ? "manual" : rawGen;
     const activeExecMode =
-      draft.flow_execution_mode ?? activeProject?.default_execution_mode ?? "parallel";
+      overrides?.executionMode ??
+      draft.flow_execution_mode ??
+      activeProject?.default_execution_mode ??
+      "parallel";
+    const autoExportFlag =
+      overrides?.autoExportVideo !== undefined
+        ? overrides.autoExportVideo
+        : Boolean(draft.muse_script_session?.auto_export_video);
     try {
       const res = await startFlowGeneration(draft.id, {
         generator: activeGen,
         execution_mode: activeExecMode,
         slot_indices: slotIndices,
-        force_regenerate: Boolean(slotIndices && slotIndices.length > 0),
+        force_regenerate:
+          overrides?.forceRegenerate ?? Boolean(slotIndices && slotIndices.length > 0),
         wait: false,
+        auto_export_video: autoExportFlag,
       });
       applyRemoteTimeline(res.timeline);
       toast.success(
@@ -688,6 +753,65 @@ export function CanvasEditorPage({
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể chạy sinh video");
+    }
+  }
+
+  async function handleToggleAutoExportVideo(next: boolean) {
+    const target = draftRef.current ?? draft;
+    if (!target) return;
+    const curSess = target.muse_script_session ?? {
+      account_id: "",
+      account_label: "",
+      thread_url: "",
+      messages: [],
+      turns: [],
+      awaiting_review: false,
+      auto_export_video: false,
+    };
+    setDraft((cur) =>
+      cur && cur.id === target.id
+        ? { ...cur, muse_script_session: { ...curSess, auto_export_video: next } }
+        : cur,
+    );
+    try {
+      const res = await patchTimeline(target.id, {
+        muse_script_session: { auto_export_video: next },
+      });
+      applyRemoteTimeline(res.timeline);
+    } catch (err) {
+      setDraft((cur) =>
+        cur && cur.id === target.id ? { ...cur, muse_script_session: curSess } : cur,
+      );
+      toast.error(err instanceof Error ? err.message : "Không thể lưu tùy chọn xuất tự động");
+    }
+  }
+
+  async function handleSubmitMusePrompt(payload: MusePromptSubmitPayload) {
+    if (!draft) return;
+    try {
+      const res = await startActionJob({
+        action_type: "muse_oneshot",
+        scope_type: "timeline",
+        scope_id: draft.id,
+        payload: {
+          timeline_id: draft.id,
+          prompt: payload.prompt,
+          generator: payload.generator,
+          execution_mode: payload.executionMode,
+          scene_count: payload.sceneCount,
+          ingredient_ids: payload.ingredientIds,
+          review_first: payload.reviewFirst,
+          auto_export_video: payload.autoExportVideo,
+        },
+      });
+      prevMuseJobIdRef.current = res.job.job_id;
+      void timelineJobsQuery.refetch();
+      if (!payload.reviewFirst) {
+        setMusePromptOpen(false);
+      }
+      toast.info("Đã gửi yêu cầu kịch bản tới Muse...");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể gửi yêu cầu tới Muse");
     }
   }
 
@@ -827,6 +951,19 @@ export function CanvasEditorPage({
     draft && (draft.thumbnail_url || draft.exported_thumbnail_url) && backendInfo
       ? resolveMediaSrc(draft.thumbnail_url || draft.exported_thumbnail_url || "", backendInfo)
       : "";
+  const isGeneratingAny = Boolean(draft?.flow_slots?.some((s) => s.status === "generating"));
+
+  useEffect(() => {
+    const wasGenerating = wasGeneratingAnyRef.current;
+    wasGeneratingAnyRef.current = isGeneratingAny;
+    if (!wasGenerating || isGeneratingAny || !activeTimelineId) return;
+    void timelineQuery.refetch();
+    const timer = window.setTimeout(() => {
+      void timelineQuery.refetch();
+      void queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+    }, 1_200);
+    return () => window.clearTimeout(timer);
+  }, [isGeneratingAny, activeTimelineId, queryClient, timelineQuery]);
 
   if (timelinesQuery.isLoading) {
     return (
@@ -892,7 +1029,16 @@ export function CanvasEditorPage({
   const generatorHasKey =
     activeGeneratorId === "puppet_2d" ||
     (activeGeneratorId !== "manual" && Boolean(generatorInfo?.configured));
-  const isGeneratingAny = flowSlots.some((s) => s.status === "generating");
+  const isMuseGenerator =
+    activeGeneratorId === "muse2api_video" || activeGeneratorId === "muse2api_image";
+  const museMigrationLabel = (() => {
+    const turns = draft.muse_script_session?.turns ?? [];
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const lbl = (turns[i]?.migrated_from_label ?? "").trim();
+      if (lbl) return lbl;
+    }
+    return "";
+  })();
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -1177,6 +1323,8 @@ export function CanvasEditorPage({
             generatorHasKey={generatorHasKey}
             executionMode={activeExecutionMode}
             isGeneratingAny={isGeneratingAny}
+            isMusePromptRunning={Boolean(musePromptJob)}
+            autoExportVideo={Boolean(draft.muse_script_session?.auto_export_video)}
             thumbnailSrc={resolvedThumbnailSrc}
             uploadingThumbnail={uploadingThumb}
             publishStatusLabel={publishStatusLabel}
@@ -1187,8 +1335,10 @@ export function CanvasEditorPage({
             onChangeExecutionMode={(flow_execution_mode) =>
               void handleQuickPatchMeta({ flow_execution_mode })
             }
+            onChangeAutoExportVideo={(next) => void handleToggleAutoExportVideo(next)}
             onRunFlowGeneration={() => void handleRunFlowGeneration()}
             onCancelGeneration={() => void handleCancelFlowGeneration()}
+            onOpenMusePrompt={() => setMusePromptOpen(true)}
             onOpenScriptImport={() => {
               setScriptIdeaDraft(draft.flow_idea ?? "");
               setScriptSceneCountDraft("");
@@ -1214,6 +1364,48 @@ export function CanvasEditorPage({
         </aside>
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {(Boolean(musePromptJob) ||
+            (isMuseGenerator &&
+              !isGeneratingAny &&
+              Boolean(draft.muse_script_session?.awaiting_review) &&
+              flowSlots.length > 0)) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/85 px-3 py-1.5 text-xs">
+              {musePromptJob ? (
+                <div className="flex items-center gap-2 font-medium text-foreground">
+                  <Loader2 className="size-3.5 animate-spin text-primary" />
+                  <span>{musePromptJob.label || "Muse đang viết kịch bản..."}</span>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Sparkles className="size-3.5 text-primary" />
+                    <span className="font-medium text-foreground">Kịch bản Muse chờ duyệt</span>
+                    {draft.muse_script_session?.account_label && (
+                      <AppBadge variant="soft">{draft.muse_script_session.account_label}</AppBadge>
+                    )}
+                    {museMigrationLabel && (
+                      <AppBadge variant="warning">Đã bê ngữ cảnh từ {museMigrationLabel}</AppBadge>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <AppButton size="sm" variant="outline" onClick={() => setMusePromptOpen(true)}>
+                      Xem & Duyệt
+                    </AppButton>
+                    <AppButton
+                      size="sm"
+                      variant="primary"
+                      onClick={() =>
+                        void handleRunFlowGeneration(undefined, { forceRegenerate: true })
+                      }
+                    >
+                      Dựng cảnh ngay
+                    </AppButton>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           <FlowNodeCanvas
             timeline={draft}
             project={activeProject}
@@ -1224,6 +1416,7 @@ export function CanvasEditorPage({
             generatorHasKey={generatorHasKey}
             executionMode={activeExecutionMode}
             slotUploadProgress={slotUploadProgress}
+            onOpenMusePrompt={() => setMusePromptOpen(true)}
             onOpenScriptImport={() => {
               setScriptIdeaDraft(draft.flow_idea ?? "");
               setScriptSceneCountDraft("");
@@ -1410,6 +1603,29 @@ export function CanvasEditorPage({
           />
         </div>
       </AppDialog>
+
+      <MusePromptDialog
+        open={musePromptOpen}
+        projectId={activeProject?.id}
+        timeline={draft}
+        ingredients={ingredients}
+        selectedIngredientIds={selectedFlowIngredientIds}
+        generators={generators}
+        defaultGenerator={activeGeneratorId}
+        defaultExecutionMode={activeExecutionMode}
+        runningJob={musePromptJob}
+        onClose={() => setMusePromptOpen(false)}
+        onSubmitPrompt={handleSubmitMusePrompt}
+        onApproveAndGenerate={async ({ generator, executionMode, autoExportVideo }) => {
+          setMusePromptOpen(false);
+          await handleRunFlowGeneration(undefined, {
+            generator,
+            executionMode,
+            forceRegenerate: true,
+            autoExportVideo,
+          });
+        }}
+      />
     </div>
   );
 }

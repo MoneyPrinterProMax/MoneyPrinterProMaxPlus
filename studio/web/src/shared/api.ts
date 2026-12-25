@@ -1683,6 +1683,28 @@ export interface TimelineFlowChatMessage {
   created_at: number;
 }
 
+export interface MuseScriptTurn {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  video_title: string;
+  scene_count: number;
+  account_id: string;
+  account_label: string;
+  migrated_from_label: string;
+  created_at: number;
+}
+
+export interface MuseScriptSession {
+  account_id: string;
+  account_label: string;
+  thread_url: string;
+  messages: Array<{ role: string; content: string }>;
+  turns: MuseScriptTurn[];
+  awaiting_review: boolean;
+  auto_export_video: boolean;
+}
+
 export interface FlowSyncResponse {
   timeline?: TimelineSequence;
   timeline_id?: string;
@@ -1869,6 +1891,7 @@ export interface TimelineSequence {
   flow_execution_mode?: FlowExecutionMode;
   flow_ingredient_ids?: string[] | null;
   flow_chat_messages?: TimelineFlowChatMessage[];
+  muse_script_session?: MuseScriptSession;
   flow_slots?: TimelineFlowSlot[];
   v1_layout: TimelineV1LayoutSlot[];
   total_duration: number;
@@ -1978,6 +2001,7 @@ export const patchTimeline = (
     flow_execution_mode: FlowExecutionMode;
     flow_ingredient_ids: string[] | null;
     flow_chat_messages: TimelineFlowChatMessage[];
+    muse_script_session: Partial<MuseScriptSession>;
     flow_slots: Partial<TimelineFlowSlot>[];
     ops: Array<Record<string, unknown>>;
   }>,
@@ -2022,6 +2046,7 @@ export const startFlowGeneration = (
     slot_indices?: number[];
     force_regenerate?: boolean;
     wait?: boolean;
+    auto_export_video?: boolean;
   },
 ) =>
   apiRequest<{

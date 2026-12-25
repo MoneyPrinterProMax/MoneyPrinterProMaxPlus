@@ -1802,14 +1802,52 @@ fn parse_reference_data_urls(refs: &[String]) -> Result<Vec<ParsedRefImage>, Mus
     Ok(out)
 }
 
-async fn ensure_ready_thread(cdp: &CdpSession, timeout_sec: f64) -> Result<(), MuseDriverError> {
+pub fn sanitize_muse_thread_url(raw: &str) -> String {
+    let base = raw
+        .trim()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/');
+    let Some(slug) = base.strip_prefix("https://muse.ai/thread/") else {
+        return String::new();
+    };
+    if slug.is_empty()
+        || slug.eq_ignore_ascii_case("new")
+        || !slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return String::new();
+    }
+    base.to_string()
+}
+
+async fn await_thread_surface(
+    cdp: &CdpSession,
+    target_url: &str,
+    require_existing: bool,
+    timeout_sec: f64,
+) -> Result<bool, MuseDriverError> {
     let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 8.0).await;
-    cdp.call("Page.navigate", json!({"url": MUSE_NEW_URL}), 15.0)
-        .await?;
+    let need_nav = if require_existing {
+        let cur = cdp
+            .call_muse("domPageState", json!([]), 8.0)
+            .await
+            .unwrap_or_else(|_| json!({}));
+        let cur_href = cur.get("href").and_then(|v| v.as_str()).unwrap_or("");
+        sanitize_muse_thread_url(cur_href) != target_url
+    } else {
+        true
+    };
+    if need_nav {
+        cdp.call("Page.navigate", json!({"url": target_url}), 15.0)
+            .await?;
+    }
     let nav_start = Instant::now();
     let deadline = nav_start + Duration::from_secs_f64(timeout_sec);
     let mut wake_at: Option<Instant> = None;
-    let mut ready_on_new = false;
+    let mut ready_on_target = false;
     let mut last_vm_conn = false;
 
     while Instant::now() < deadline {
@@ -1861,14 +1899,26 @@ async fn ensure_ready_thread(cdp: &CdpSession, timeout_sec: f64) -> Result<(), M
         let vm_conn = st.get("vmConnected").and_then(|v| v.as_bool()).unwrap_or(false);
         last_vm_conn = vm_conn;
 
-        if (ready && path == "/thread/new")
+        if require_existing
+            && ready
+            && path == "/thread/new"
+            && nav_start.elapsed() > Duration::from_millis(1500)
+        {
+            return Ok(false);
+        }
+        let path_ok = if require_existing {
+            path.starts_with("/thread/") && path != "/thread/new"
+        } else {
+            path == "/thread/new"
+        };
+        if (ready && path_ok)
             || (wake_at.is_some_and(|w| w.elapsed() > Duration::from_secs(18))
                 && idle_vm
                 && !warming
                 && has_input
-                && path == "/thread/new")
+                && path_ok)
         {
-            ready_on_new = true;
+            ready_on_target = true;
             break;
         }
         if wake_at.is_none() && connecting && nav_start.elapsed() > Duration::from_millis(2500) {
@@ -1885,7 +1935,10 @@ async fn ensure_ready_thread(cdp: &CdpSession, timeout_sec: f64) -> Result<(), M
             }
         }
     }
-    if !ready_on_new {
+    if !ready_on_target {
+        if require_existing {
+            return Ok(false);
+        }
         return Err(MuseDriverError::new(
             "Trang muse.ai chưa sẵn sàng để sinh media",
             "cdp_page_not_ready",
@@ -1918,7 +1971,24 @@ async fn ensure_ready_thread(cdp: &CdpSession, timeout_sec: f64) -> Result<(), M
     let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 8.0).await;
     let _ = cdp.call_muse("domResetCapturedMedia", json!([]), 5.0).await;
     tokio::time::sleep(jitter_ms(900, 1850)).await;
+    Ok(true)
+}
+
+async fn ensure_ready_thread(cdp: &CdpSession, timeout_sec: f64) -> Result<(), MuseDriverError> {
+    let _ = await_thread_surface(cdp, MUSE_NEW_URL, false, timeout_sec).await?;
     Ok(())
+}
+
+async fn ensure_existing_thread(
+    cdp: &CdpSession,
+    thread_url: &str,
+    timeout_sec: f64,
+) -> Result<bool, MuseDriverError> {
+    let clean = sanitize_muse_thread_url(thread_url);
+    if clean.is_empty() {
+        return Ok(false);
+    }
+    await_thread_surface(cdp, &clean, true, timeout_sec).await
 }
 
 async fn attach_reference_files(cdp: &CdpSession, refs: &[String]) -> Result<(), MuseDriverError> {
@@ -2829,14 +2899,39 @@ pub async fn read_quota_over_cdp(handle: &BrowserHandle) -> Result<Value, MuseDr
     Ok(out)
 }
 
-pub async fn run_chat_over_cdp(
+pub async fn run_chat_session_over_cdp(
     handle: &BrowserHandle,
     messages: Value,
-) -> Result<String, MuseDriverError> {
+    resume_thread_url: Option<&str>,
+) -> Result<(String, String), MuseDriverError> {
     let cdp = open_page_cdp(handle.cdp_port).await?;
+    let res = run_chat_session_inner(&cdp, messages, resume_thread_url).await;
+    cdp.close().await;
+    res
+}
+
+async fn run_chat_session_inner(
+    cdp: &CdpSession,
+    messages: Value,
+    resume_thread_url: Option<&str>,
+) -> Result<(String, String), MuseDriverError> {
     let shared = shared_muse_js();
     let msgs_json = serde_json::to_string(&messages).unwrap_or_else(|_| "[]".to_string());
-    let flat_expr = format!("(() => {{ {shared}; return flattenChatMessages({msgs_json}); }})()");
+    let resumed = if let Some(url) = resume_thread_url {
+        ensure_existing_thread(cdp, url, 45.0).await?
+    } else {
+        false
+    };
+    if !resumed {
+        ensure_ready_thread(cdp, 75.0).await?;
+    }
+
+    let js_fn = if resumed {
+        "extractLatestUserTurn"
+    } else {
+        "flattenChatMessages"
+    };
+    let flat_expr = format!("(() => {{ {shared}; return {js_fn}({msgs_json}); }})()");
     let flat = cdp.eval_js(&flat_expr, 10.0).await?;
     let prompt_text = flat
         .get("text")
@@ -2863,13 +2958,12 @@ pub async fn run_chat_over_cdp(
         }
     }
 
-    ensure_ready_thread(&cdp, 75.0).await?;
     let base = cdp
         .call_muse("domChatState", json!([]), 12.0)
         .await
         .unwrap_or_else(|_| json!({}));
-    attach_reference_files(&cdp, &refs).await?;
-    send_prompt_cdp(&cdp, &prompt_text).await?;
+    attach_reference_files(cdp, &refs).await?;
+    send_prompt_cdp(cdp, &prompt_text).await?;
 
     let base_count = base.get("agentCount").and_then(|v| v.as_u64()).unwrap_or(0);
     let deadline = Instant::now() + Duration::from_secs(180);
@@ -2886,9 +2980,7 @@ pub async fn run_chat_over_cdp(
             let _ = cdp.call_muse("domDenyApprovals", json!([]), 5.0).await;
             continue;
         }
-        if st.get("agentCount").and_then(|v| v.as_u64()).unwrap_or(0) <= base_count {
-            continue;
-        }
+        let generating = st.get("generating").and_then(|v| v.as_bool()).unwrap_or(false);
         let html_json =
             serde_json::to_string(st.get("lastHtml").unwrap_or(&json!(""))).unwrap_or_else(|_| "\"\"".to_string());
         let txt_json =
@@ -2900,6 +2992,27 @@ pub async fn run_chat_over_cdp(
             .ok()
             .and_then(|v| v.as_str().map(|s| s.to_string()))
             .unwrap_or_default();
+        let low_text = txt.to_ascii_lowercase();
+        let tail_low = st
+            .get("tail")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if let Some(qhit) = QUOTA_TOKENS
+            .iter()
+            .find(|h| tail_low.contains(**h) && low_text.contains(**h))
+        {
+            if !generating {
+                return Err(MuseDriverError::new(
+                    format!("Tài khoản muse.ai hết quota ({qhit})"),
+                    "upstream_quota_exhausted",
+                    429,
+                ));
+            }
+        }
+        if st.get("agentCount").and_then(|v| v.as_u64()).unwrap_or(0) <= base_count {
+            continue;
+        }
         if txt.is_empty() {
             continue;
         }
@@ -2909,13 +3022,20 @@ pub async fn run_chat_over_cdp(
             continue;
         }
         stable += 1;
-        let generating = st.get("generating").and_then(|v| v.as_bool()).unwrap_or(false);
         if (!generating && stable >= 3) || stable >= 200 {
-            cdp.close().await;
-            return Ok(last_txt);
+            let mut thread_url = sanitize_muse_thread_url(
+                st.get("href").and_then(|v| v.as_str()).unwrap_or(""),
+            );
+            if thread_url.is_empty() {
+                if let Ok(page_st) = cdp.call_muse("domPageState", json!([]), 5.0).await {
+                    thread_url = sanitize_muse_thread_url(
+                        page_st.get("href").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                }
+            }
+            return Ok((last_txt, thread_url));
         }
     }
-    cdp.close().await;
     Err(MuseDriverError::new(
         "muse.ai chat phản hồi quá thời gian chờ",
         "timeout",
@@ -2938,7 +3058,20 @@ mod tests {
         assert!(js.contains("function domCloseFullresViewer()"));
         assert!(js.contains("function isTransientMediaFailure("));
         assert!(js.contains("function domResetCapturedMedia()"));
+        assert!(js.contains("function sanitizeMuseThreadUrl("));
+        assert!(js.contains("function extractLatestUserTurn("));
         assert!(!js.lines().any(|l| l.starts_with("export ")));
+    }
+
+    #[test]
+    fn sanitizes_muse_thread_urls() {
+        assert_eq!(
+            sanitize_muse_thread_url("https://muse.ai/thread/abc_123/?utm=1#top"),
+            "https://muse.ai/thread/abc_123"
+        );
+        assert_eq!(sanitize_muse_thread_url("https://muse.ai/thread/new"), "");
+        assert_eq!(sanitize_muse_thread_url("https://evil.com/thread/abc"), "");
+        assert_eq!(sanitize_muse_thread_url("https://muse.ai/thread/abc/../x"), "");
     }
 
     #[test]

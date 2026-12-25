@@ -4,9 +4,11 @@ import {
   buildTunnelWsUrl,
   detectMediaRefusal,
   extractEssentialMuseCookies,
+  extractLatestUserTurn,
   flattenChatMessages,
   htmlBubbleToText,
   isTransientMediaFailure,
+  isValidMuseThreadUrl,
   LOGIN_HINTS,
   makeMediaFilename,
   normalizeGatewayUrl,
@@ -15,6 +17,7 @@ import {
   pickMediaUrl,
   REGION_BLOCK_HINTS,
   randomJitterMs,
+  sanitizeMuseThreadUrl,
 } from "../../../extension/muse-bridge/muse_core.js";
 
 describe("MPPMP Muse Bridge core helpers", () => {
@@ -189,5 +192,21 @@ describe("MPPMP Muse Bridge core helpers", () => {
     expect(LOGIN_HINTS).toContain("unauthorized");
     expect(REGION_BLOCK_HINTS).toContain("not available in your country");
     expect(REGION_BLOCK_HINTS).toContain("unsupported region");
+
+    expect(sanitizeMuseThreadUrl("https://muse.ai/thread/abc_123/?foo=1#bar")).toBe(
+      "https://muse.ai/thread/abc_123",
+    );
+    expect(sanitizeMuseThreadUrl("https://muse.ai/thread/new")).toBe("");
+    expect(isValidMuseThreadUrl("https://muse.ai/thread/xyz987")).toBe(true);
+    expect(isValidMuseThreadUrl("https://muse.ai/thread/new")).toBe(false);
+
+    const latest = extractLatestUserTurn([
+      { role: "system", content: "System DNA" },
+      { role: "user", content: "First prompt" },
+      { role: "assistant", content: '{"scenes":[]}' },
+      { role: "user", content: "Make scene 2 more dramatic" },
+    ]);
+    expect(latest.text).toBe("Make scene 2 more dramatic");
+    expect(latest.attachments).toEqual([]);
   });
 });

@@ -2601,3 +2601,287 @@ def test_worker_standby_cookie_auto_failover_and_profile_promotion(
             except Exception:
                 pass
             t_pump.join(timeout=3.0)
+
+
+def test_muse_oneshot_in_conversation_review_quota_context_migration_and_auto_export(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    client, _tmp_path = module_env
+    cur = muse2api_manager._current_dir()
+    (cur / "src" / "muse2api").mkdir(parents=True, exist_ok=True)
+    (cur / "src" / "muse2api" / "app.py").write_text("", encoding="utf-8")
+    client.patch("/api/studio/modules/muse2api/config", json={"execution_target": "local"})
+
+    acc1 = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "acc-1", "cookies": {"hatch_sess": "s1", "hatch_native_auth_device": "d1"}},
+    ).json()["account"]
+    acc2 = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "acc-2", "cookies": {"hatch_sess": "s2", "hatch_native_auth_device": "d2"}},
+    ).json()["account"]
+    client.post(f"/api/studio/modules/muse2api/accounts/{acc1['id']}/select")
+
+    tl = client.post(
+        "/api/studio/timelines",
+        json={"name": "Video 1", "flow_generator": "muse2api_video", "aspect": "9:16"},
+    ).json()["timeline"]
+    tid = tl["id"]
+
+    monkeypatch.setattr(muse2api_manager, "ensure_running_for_request", lambda: muse2api_manager._load_state())
+    monkeypatch.setattr(muse2api_manager, "is_ready", lambda: True)
+    from studio.backend import flow_bridge, timeline_renderer, timeline_store
+
+    monkeypatch.setattr(
+        timeline_store,
+        "_synth_one_tts_clip",
+        lambda *_a, **_kw: ("dummy.mp3", 3.5),
+    )
+
+    chat_requests: list[dict[str, Any]] = []
+    quota_failed_once = {"hit": False}
+
+    class _MockChatClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _MockChatClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: Any):
+            if url.endswith("/v1/chat/completions"):
+                payload = dict(kwargs.get("json") or {})
+                chat_requests.append(payload)
+                sess = dict(payload.get("muse_session") or {})
+                turn_idx = len(chat_requests)
+                if turn_idx == 1:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "muse_account_id": acc1["id"],
+                            "muse_thread_url": "https://muse.ai/thread/thr_acc1_abc",
+                            "choices": [
+                                {
+                                    "message": {
+                                        "content": json.dumps(
+                                            {
+                                                "video_title_vi": "Dọn hồ cá rêu cổ",
+                                                "summary_vi": "Bản nháp đầu 2 cảnh",
+                                                "scenes": [
+                                                    {
+                                                        "title_vi": "Cảnh mở đầu",
+                                                        "voiceover_vi": "",
+                                                        "flow_mode": "ingredients",
+                                                        "veo_prompt_en": "Macro first pass scraping moss, no text, no subtitles, no watermarks",
+                                                    },
+                                                    {
+                                                        "title_vi": "Cảnh xịt rửa",
+                                                        "voiceover_vi": "",
+                                                        "flow_mode": "frame_relay",
+                                                        "veo_prompt_en": "Wide tripod spray cleaning, no text, no subtitles, no watermarks",
+                                                    },
+                                                ],
+                                            }
+                                        )
+                                    }
+                                }
+                            ],
+                        },
+                    )
+                if turn_idx == 2:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "muse_account_id": acc1["id"],
+                            "muse_thread_url": "https://muse.ai/thread/thr_acc1_abc",
+                            "choices": [
+                                {
+                                    "message": {
+                                        "content": json.dumps(
+                                            {
+                                                "video_title_vi": "Dọn hồ cá rêu cổ",
+                                                "summary_vi": "Đã chỉnh cảnh 2 cận tay",
+                                                "scenes": [
+                                                    {
+                                                        "title_vi": "Cảnh mở đầu",
+                                                        "voiceover_vi": "",
+                                                        "flow_mode": "ingredients",
+                                                        "veo_prompt_en": "Macro first pass scraping moss, no text, no subtitles, no watermarks",
+                                                    },
+                                                    {
+                                                        "title_vi": "Cảnh cận tay xịt rửa",
+                                                        "voiceover_vi": "",
+                                                        "flow_mode": "frame_relay",
+                                                        "veo_prompt_en": "Close-up handheld nozzle washing edge, no text, no subtitles, no watermarks",
+                                                    },
+                                                ],
+                                            }
+                                        )
+                                    }
+                                }
+                            ],
+                        },
+                    )
+                if not quota_failed_once["hit"] and sess.get("preferred_account_id") == acc1["id"]:
+                    quota_failed_once["hit"] = True
+                    return httpx.Response(
+                        429,
+                        json={"error": {"code": "upstream_quota_exhausted", "message": "Daily quota limit reached"}},
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "muse_account_id": acc2["id"],
+                        "muse_thread_url": "https://muse.ai/thread/thr_acc2_migrated",
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "video_title_vi": "Dọn hồ cá ánh đèn ấm",
+                                            "summary_vi": "Bản kế thừa ngữ cảnh sang tài khoản mới",
+                                            "scenes": [
+                                                {
+                                                    "title_vi": "Cảnh mở đầu mới",
+                                                    "voiceover_vi": "",
+                                                    "flow_mode": "ingredients",
+                                                    "veo_prompt_en": "Macro brush stroke removing thick algae, no text, no subtitles, no watermarks",
+                                                },
+                                                {
+                                                    "title_vi": "Cảnh kết đèn vàng",
+                                                    "voiceover_vi": "",
+                                                    "flow_mode": "scene_break",
+                                                    "veo_prompt_en": "Warm garden lanterns over clean stone pond, no text, no subtitles, no watermarks",
+                                                },
+                                            ],
+                                        }
+                                    )
+                                }
+                            }
+                        ],
+                    },
+                )
+            return httpx.Response(404)
+
+    monkeypatch.setattr(muse2api_manager.httpx, "Client", _MockChatClient)
+
+    def _run_job_and_wait(payload: dict[str, Any]) -> dict[str, Any]:
+        started = client.post(
+            "/api/studio/jobs",
+            json={"action_type": "muse_oneshot", "scope_type": "timeline", "scope_id": tid, "payload": payload},
+        )
+        assert started.status_code == 200
+        jid = started.json()["job"]["job_id"]
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            res = client.get(f"/api/studio/jobs/{jid}").json()["job"]
+            if res["status"] in {"completed", "failed"}:
+                return res
+            time.sleep(0.05)
+        raise AssertionError("muse_oneshot job did not finish")
+
+    # Turn 1: Initial one-shot script creation in review-first mode.
+    job1 = _run_job_and_wait(
+        {"prompt": "Dọn hồ cá rêu phong 2 cảnh không thoại", "review_first": True, "auto_export_video": False}
+    )
+    assert job1["status"] == "completed"
+    assert job1["result"]["awaiting_review"] is True
+    assert chat_requests[0]["muse_session"]["preferred_account_id"] == acc1["id"]
+    assert chat_requests[0]["muse_session"]["thread_url"] == ""
+
+    tl1 = client.get(f"/api/studio/timelines/{tid}?audit=false").json()["timeline"]
+    assert tl1["name"] == "Dọn hồ cá rêu cổ"
+    assert len(tl1["flow_slots"]) == 2
+    assert all(s["status"] == "missing" for s in tl1["flow_slots"])
+    assert tl1["muse_script_session"]["account_id"] == acc1["id"]
+    assert tl1["muse_script_session"]["thread_url"] == "https://muse.ai/thread/thr_acc1_abc"
+    assert tl1["muse_script_session"]["awaiting_review"] is True
+
+    # Turn 2: Revise inside the exact same account + thread conversation.
+    job2 = _run_job_and_wait({"prompt": "Đổi cảnh 2 sang góc cận tay", "review_first": True})
+    assert job2["status"] == "completed"
+    assert chat_requests[1]["muse_session"] == {
+        "preferred_account_id": acc1["id"],
+        "thread_url": "https://muse.ai/thread/thr_acc1_abc",
+    }
+    assert any("Cảnh cận tay xịt rửa" in s["title_vi"] for s in client.get(f"/api/studio/timelines/{tid}?audit=false").json()["timeline"]["flow_slots"])
+
+    # Turn 3: acc-1 hits 429 quota -> failover to acc-2, reset thread_url, and carry full context messages.
+    job3 = _run_job_and_wait({"prompt": "Đổi kết cảnh sang ánh đèn vàng", "review_first": True, "auto_export_video": True})
+    assert job3["status"] == "completed"
+    assert quota_failed_once["hit"] is True
+    assert len(chat_requests) == 4
+    migrated_req = chat_requests[3]
+    assert migrated_req["muse_session"]["preferred_account_id"] == acc2["id"]
+    assert migrated_req["muse_session"]["thread_url"] == ""
+    joined_history = json.dumps(migrated_req["messages"], ensure_ascii=False)
+    assert "Dọn hồ cá rêu cổ" in joined_history
+    assert "Cảnh cận tay xịt rửa" in joined_history
+    assert "Đổi kết cảnh sang ánh đèn vàng" in joined_history
+
+    tl3 = client.get(f"/api/studio/timelines/{tid}?audit=false").json()["timeline"]
+    assert tl3["name"] == "Dọn hồ cá ánh đèn ấm"
+    assert tl3["muse_script_session"]["account_id"] == acc2["id"]
+    assert tl3["muse_script_session"]["thread_url"] == "https://muse.ai/thread/thr_acc2_migrated"
+    assert tl3["muse_script_session"]["auto_export_video"] is True
+    assert tl3["muse_script_session"]["turns"][-1]["migrated_from_label"] == "acc-1"
+
+    # Turn 4 / Approval: Approve & generate scenes with auto_export_video -> auto triggers final render.
+    from studio.backend import cloud_concat
+
+    def _fake_generate_slot(timeline_id: str, slot_index: int, *_args: Any, **_kwargs: Any) -> None:
+        with timeline_store._timeline_lock(timeline_id):
+            cur_tl = timeline_store._read_timeline_locked(timeline_id)
+            inbox = flow_bridge.flow_inbox_dir(timeline_id, create=True)
+            fname = f"S{slot_index:02d}_take01_muse2api_video.mp4"
+            (inbox / fname).write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 32)
+            for item in cur_tl["flow_slots"]:
+                if int(item["slot_index"]) == slot_index:
+                    item["status"] = "matched"
+                    item["selected_file"] = fname
+                    item["matched_files"] = [fname]
+                    break
+            cur_tl["v1_clips"].append(
+                {
+                    "id": f"v1_s{slot_index:02d}_1_fake",
+                    "label": f"S{slot_index:02d}",
+                    "source_type": "flow_inbox",
+                    "filename": fname,
+                    "media_kind": "video",
+                    "is_image": False,
+                    "natural_duration": 5.0,
+                    "trim_start": 0.0,
+                    "trim_end": 5.0,
+                }
+            )
+            timeline_store._write_timeline_locked(timeline_id, cur_tl)
+
+    render_calls: list[dict[str, Any]] = []
+
+    def _fake_start_render(timeline_id: str, **kwargs: Any) -> dict[str, Any]:
+        render_calls.append({"timeline_id": timeline_id, **kwargs})
+        timeline_store.set_timeline_last_task(timeline_id, "task_auto_export_99")
+        return {"task_id": "task_auto_export_99", "state": 1}
+
+    monkeypatch.setattr(flow_generator, "_generate_one_slot_clip", _fake_generate_slot)
+    monkeypatch.setattr(timeline_renderer, "start_timeline_render", _fake_start_render)
+    monkeypatch.setattr(cloud_concat, "start_cloud_fast_concat", _fake_start_render)
+
+    gen_res = flow_generator.start_flow_generation(
+        tid,
+        generator="muse2api_video",
+        execution_mode="parallel",
+        force_regenerate=True,
+        wait=True,
+        auto_export_video=True,
+    )
+    assert len(gen_res["started_slots"]) == 2
+    assert len(render_calls) == 1
+    assert render_calls[0]["timeline_id"] == tid
+    assert render_calls[0]["force_bypass_continuity"] is True
+    tl_done = client.get(f"/api/studio/timelines/{tid}?audit=false").json()["timeline"]
+    assert tl_done["last_task_id"] == "task_auto_export_99"
+    assert tl_done["muse_script_session"]["awaiting_review"] is False

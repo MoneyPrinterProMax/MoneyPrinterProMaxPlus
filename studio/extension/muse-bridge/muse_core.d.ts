@@ -46,7 +46,14 @@ export interface TextPromptAttachment {
   dataUrl: string;
 }
 
+export function sanitizeMuseThreadUrl(url: string): string;
+export function isValidMuseThreadUrl(url: string): boolean;
 export function flattenChatMessages(messages: Array<Record<string, unknown>>): {
+  text: string;
+  images: string[];
+  attachments: TextPromptAttachment[];
+};
+export function extractLatestUserTurn(messages: Array<Record<string, unknown>>): {
   text: string;
   images: string[];
   attachments: TextPromptAttachment[];

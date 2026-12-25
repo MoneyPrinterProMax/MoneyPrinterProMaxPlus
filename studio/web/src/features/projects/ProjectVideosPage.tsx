@@ -13,6 +13,7 @@ import {
   Plus,
   Settings,
   Share2,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -25,13 +26,16 @@ import {
   createTimeline,
   deleteTask,
   deleteTimeline,
+  type FlowGeneratorInfo,
   fetchTaskLinks,
   fetchTasks,
   fetchTimelines,
   formatUsd,
   linkTaskToProject,
   patchTimeline,
+  type StudioIngredient,
   type StudioProject,
+  startActionJob,
   type TaskProjectLink,
   type TaskStatusRecord,
   type TimelineSummary,
@@ -45,6 +49,7 @@ import {
 } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { CostLedgerDialog } from "../canvas/CostLedgerDialog";
+import { MusePromptDialog, type MusePromptSubmitPayload } from "../canvas/MusePromptDialog";
 import { PublishVideoDialog } from "../tasks/dialog/PublishVideoDialog";
 import { useAutoSyncPublishStatus } from "../tasks/useAutoSyncPublishStatus";
 import { formatPlatformShortLabel } from "../tasks/utils/publishPlatforms";
@@ -54,6 +59,9 @@ interface ProjectVideosPageProps {
   serverId: string;
   project: StudioProject;
   backendInfo: BackendInfo | null;
+  generators?: FlowGeneratorInfo[];
+  ingredients?: StudioIngredient[];
+  museEnabled?: boolean;
   onBackToProjects: () => void;
   onOpenTimeline: (timelineId: string) => void;
   onEditProject: () => void;
@@ -220,6 +228,9 @@ export function ProjectVideosPage({
   serverId,
   project,
   backendInfo,
+  generators = [],
+  ingredients = [],
+  museEnabled = true,
   onBackToProjects,
   onOpenTimeline,
   onEditProject,
@@ -228,6 +239,8 @@ export function ProjectVideosPage({
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<VideoFilter>(readInitialVideoFilter);
   const [creating, setCreating] = useState(false);
+  const [museCreateOpen, setMuseCreateOpen] = useState(false);
+  const [museCreating, setMuseCreating] = useState(false);
   const [previewRow, setPreviewRow] = useState<{
     title: string;
     src: string;
@@ -361,6 +374,48 @@ export function ProjectVideosPage({
       setCreating(false);
     }
   }
+
+  async function handleCreateWithMuse(payload: MusePromptSubmitPayload) {
+    if (museCreating) return;
+    setMuseCreating(true);
+    try {
+      const nextNum = timelines.length + 1;
+      const created = await createTimeline({
+        project_id: project.id,
+        name: `Video ${nextNum}`,
+        flow_generator: payload.generator,
+        flow_execution_mode: payload.executionMode,
+        flow_ingredient_ids: payload.ingredientIds,
+      });
+      await startActionJob({
+        action_type: "muse_oneshot",
+        scope_type: "timeline",
+        scope_id: created.timeline.id,
+        payload: {
+          timeline_id: created.timeline.id,
+          prompt: payload.prompt,
+          generator: payload.generator,
+          execution_mode: payload.executionMode,
+          scene_count: payload.sceneCount,
+          ingredient_ids: payload.ingredientIds,
+          review_first: payload.reviewFirst,
+          auto_export_video: payload.autoExportVideo,
+        },
+      });
+      await queryClient.invalidateQueries({ queryKey: ["studio-timelines"] });
+      await queryClient.invalidateQueries({ queryKey: ["studio-timelines-all"] });
+      setMuseCreateOpen(false);
+      toast.info("Đã tạo video và gửi yêu cầu tới Muse...");
+      onOpenTimeline(created.timeline.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể tạo video bằng Muse");
+    } finally {
+      setMuseCreating(false);
+    }
+  }
+
+  const hasMuseGenerator =
+    museEnabled && generators.some((g) => g.id === "muse2api_video" || g.id === "muse2api_image");
 
   async function handleDeleteRow(row: ProjectVideoRow) {
     if (confirmDeleteKey !== row.key) {
@@ -519,6 +574,17 @@ export function ProjectVideosPage({
             <Settings className="size-4 md:size-3.5" />
           </button>
 
+          {hasMuseGenerator && (
+            <AppButton
+              size="sm"
+              variant="outline"
+              iconLeft={<Sparkles className="size-3.5" />}
+              onClick={() => setMuseCreateOpen(true)}
+            >
+              Tạo bằng Muse
+            </AppButton>
+          )}
+
           <AppButton
             size="sm"
             variant="primary"
@@ -536,15 +602,27 @@ export function ProjectVideosPage({
           {filteredRows.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center">
               <p className="m-0 text-xs font-medium text-muted-foreground">Chưa có video nào</p>
-              <AppButton
-                size="sm"
-                variant="primary"
-                loading={creating}
-                iconLeft={<Plus className="size-3.5" />}
-                onClick={() => void handleCreateVideo()}
-              >
-                Tạo video mới
-              </AppButton>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {hasMuseGenerator && (
+                  <AppButton
+                    size="sm"
+                    variant="outline"
+                    iconLeft={<Sparkles className="size-3.5" />}
+                    onClick={() => setMuseCreateOpen(true)}
+                  >
+                    Tạo bằng Muse
+                  </AppButton>
+                )}
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  loading={creating}
+                  iconLeft={<Plus className="size-3.5" />}
+                  onClick={() => void handleCreateVideo()}
+                >
+                  Tạo video mới
+                </AppButton>
+              </div>
             </div>
           ) : (
             <div className="divide-y divide-border">
@@ -906,6 +984,26 @@ export function ProjectVideosPage({
         serverId={serverId}
         onClose={() => setCostLedgerOpen(false)}
       />
+
+      {hasMuseGenerator && (
+        <MusePromptDialog
+          open={museCreateOpen}
+          projectId={project.id}
+          timeline={null}
+          ingredients={ingredients}
+          selectedIngredientIds={project.pinned_ingredient_ids ?? []}
+          generators={generators}
+          defaultGenerator={
+            project.default_video_generator === "muse2api_image"
+              ? "muse2api_image"
+              : "muse2api_video"
+          }
+          defaultExecutionMode={project.default_execution_mode ?? "parallel"}
+          submitting={museCreating}
+          onClose={() => setMuseCreateOpen(false)}
+          onSubmitPrompt={handleCreateWithMuse}
+        />
+      )}
     </div>
   );
 }

@@ -150,6 +150,17 @@ export function extractEssentialMuseCookies(cookieList) {
 const INLINE_PROMPT_LIMIT = 350_000;
 const RECENT_KEEP_CHARS = 120_000;
 
+const MUSE_THREAD_URL_RE = /^https:\/\/muse\.ai\/thread\/(?!new$)[A-Za-z0-9_-]+$/i;
+
+export function sanitizeMuseThreadUrl(url) {
+  const clean = String(url || "").trim().split(/[?#]/)[0].replace(/\/+$/, "");
+  return MUSE_THREAD_URL_RE.test(clean) ? clean : "";
+}
+
+export function isValidMuseThreadUrl(url) {
+  return Boolean(sanitizeMuseThreadUrl(url));
+}
+
 function makeTextAttachment(filename, text) {
   const b64 = textToBase64(text);
   return {
@@ -160,36 +171,42 @@ function makeTextAttachment(filename, text) {
   };
 }
 
+function parseChatContentParts(content) {
+  const images = [];
+  if (typeof content === "string") {
+    return { text: content.trim(), images };
+  }
+  if (!Array.isArray(content)) {
+    return { text: "", images };
+  }
+  const textParts = [];
+  for (const part of content) {
+    if (!part) continue;
+    if (typeof part === "string") {
+      textParts.push(part);
+      continue;
+    }
+    if (typeof part !== "object") continue;
+    const ptype = String(part.type || "");
+    if (ptype === "image_url" || ptype === "input_image") {
+      const ref = typeof part.image_url === "object" ? part.image_url?.url : part.image_url;
+      if (ref) images.push(String(ref));
+    } else if (ptype === "text" || ptype === "input_text" || ptype === "output_text") {
+      if (part.text) textParts.push(String(part.text));
+    }
+  }
+  return { text: textParts.filter(Boolean).join("\n").trim(), images };
+}
+
 export function flattenChatMessages(messages) {
   const images = [];
   const turns = [];
   for (const msg of Array.isArray(messages) ? messages : []) {
     if (!msg || typeof msg !== "object") continue;
     const role = String(msg.role || "user");
-    const content = msg.content;
-    let text = "";
-    if (typeof content === "string") {
-      text = content.trim();
-    } else if (Array.isArray(content)) {
-      const textParts = [];
-      for (const part of content) {
-        if (!part) continue;
-        if (typeof part === "string") {
-          textParts.push(part);
-          continue;
-        }
-        if (typeof part !== "object") continue;
-        const ptype = String(part.type || "");
-        if (ptype === "image_url" || ptype === "input_image") {
-          const ref = typeof part.image_url === "object" ? part.image_url?.url : part.image_url;
-          if (ref) images.push(String(ref));
-        } else if (ptype === "text" || ptype === "input_text" || ptype === "output_text") {
-          if (part.text) textParts.push(String(part.text));
-        }
-      }
-      text = textParts.filter(Boolean).join("\n").trim();
-    }
-    if (text) turns.push([role, text]);
+    const parsed = parseChatContentParts(msg.content);
+    for (const img of parsed.images) images.push(img);
+    if (parsed.text) turns.push([role, parsed.text]);
   }
   if (!turns.length) return { text: "", images, attachments: [] };
 
@@ -278,6 +295,27 @@ export function flattenChatMessages(messages) {
     images,
     attachments,
   };
+}
+
+export function extractLatestUserTurn(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const msg = list[i];
+    if (!msg || typeof msg !== "object") continue;
+    if (String(msg.role || "").toLowerCase() !== "user") continue;
+    const parsed = parseChatContentParts(msg.content);
+    if (!parsed.text && !parsed.images.length) continue;
+    if (parsed.text.length <= INLINE_PROMPT_LIMIT) {
+      return { text: parsed.text, images: parsed.images, attachments: [] };
+    }
+    const att = makeTextAttachment("latest_turn.txt", parsed.text);
+    return {
+      text: `The full request is attached in latest_turn.txt; below is its tail:\n\n${parsed.text.slice(-RECENT_KEEP_CHARS)}`,
+      images: parsed.images,
+      attachments: [att],
+    };
+  }
+  return flattenChatMessages(list);
 }
 
 export function buildMediaPrompt(prompt, kind, size = "", duration = null) {

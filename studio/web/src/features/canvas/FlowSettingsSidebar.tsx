@@ -6,6 +6,7 @@ import {
   PanelLeftClose,
   Play,
   Settings,
+  Sparkles,
   Square,
   Upload,
 } from "lucide-react";
@@ -14,6 +15,7 @@ import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppDialog } from "../../components/ui/AppDialog";
 import { AppTextarea } from "../../components/ui/AppTextarea";
+import { AppToggle } from "../../components/ui/AppToggle";
 import {
   type FlowExecutionMode,
   type FlowGeneratorId,
@@ -49,6 +51,8 @@ type FlowSettingsSidebarProps = {
   generatorHasKey: boolean;
   executionMode: FlowExecutionMode;
   isGeneratingAny?: boolean;
+  isMusePromptRunning?: boolean;
+  autoExportVideo?: boolean;
   thumbnailSrc?: string;
   uploadingThumbnail?: boolean;
   publishStatusLabel?: string;
@@ -57,8 +61,10 @@ type FlowSettingsSidebarProps = {
   onChangeResolution: (resolution: TimelineResolution) => void;
   onChangeGenerator: (generator: FlowGeneratorId) => void;
   onChangeExecutionMode: (mode: FlowExecutionMode) => void;
+  onChangeAutoExportVideo?: (next: boolean) => void;
   onRunFlowGeneration?: () => void;
   onCancelGeneration?: () => void;
+  onOpenMusePrompt?: () => void;
   onOpenScriptImport?: () => void;
   onChangeIngredientIds: (nextIds: string[]) => void;
   onCreateIngredient?: () => void;
@@ -93,6 +99,8 @@ export function FlowSettingsSidebar({
   generatorHasKey,
   executionMode,
   isGeneratingAny = false,
+  isMusePromptRunning = false,
+  autoExportVideo = false,
   thumbnailSrc = "",
   uploadingThumbnail = false,
   publishStatusLabel = "",
@@ -101,8 +109,10 @@ export function FlowSettingsSidebar({
   onChangeResolution,
   onChangeGenerator,
   onChangeExecutionMode,
+  onChangeAutoExportVideo,
   onRunFlowGeneration,
   onCancelGeneration,
+  onOpenMusePrompt,
   onOpenScriptImport,
   onChangeIngredientIds,
   onCreateIngredient,
@@ -414,6 +424,22 @@ export function FlowSettingsSidebar({
             </select>
           </label>
 
+          {(generatorId === "muse2api_video" || generatorId === "muse2api_image") &&
+            onOpenMusePrompt && (
+              <AppButton
+                size="sm"
+                variant="outline"
+                fullWidth
+                loading={isMusePromptRunning}
+                iconLeft={<Sparkles className="size-3.5" />}
+                onClick={onOpenMusePrompt}
+              >
+                {timeline.muse_script_session?.awaiting_review
+                  ? "Duyệt kịch bản Muse"
+                  : "Prompt Muse"}
+              </AppButton>
+            )}
+
           {generatorId !== "manual" &&
             (isGeneratingAny ? (
               <AppButton
@@ -442,6 +468,17 @@ export function FlowSettingsSidebar({
                 Chạy Flow
               </AppButton>
             ))}
+
+          {generatorId !== "manual" && onChangeAutoExportVideo && (
+            <div className="pt-0.5">
+              <AppToggle
+                size="sm"
+                checked={autoExportVideo}
+                onChange={onChangeAutoExportVideo}
+                label="Tự động xuất MP4"
+              />
+            </div>
+          )}
 
           {generatorId === "puppet_2d" && onOpenScriptImport && (
             <AppButton

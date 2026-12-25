@@ -4,9 +4,11 @@ import {
   buildTunnelWsUrl,
   detectMediaRefusal,
   extractEssentialMuseCookies,
+  extractLatestUserTurn,
   flattenChatMessages,
   htmlBubbleToText,
   isTransientMediaFailure,
+  isValidMuseThreadUrl,
   LOGIN_HINTS,
   makeMediaFilename,
   normalizeGatewayUrl,
@@ -16,6 +18,7 @@ import {
   QUOTA_HINTS,
   randomJitterMs,
   REGION_BLOCK_HINTS,
+  sanitizeMuseThreadUrl,
   STALL_HINTS,
   textToBase64,
   uint8ArrayToBase64,
@@ -443,20 +446,51 @@ async function waitUntilPageReady(tabId, timeoutMs = 75_000, { requireChat = tru
   throw err;
 }
 
-async function openFreshThread(tabId) {
-  await chrome.tabs.update(tabId, { url: MUSE_HOME_URL, active: true, autoDiscardable: false }).catch(() => {});
+async function awaitThreadSurfaceReady(
+  tabId,
+  targetUrl,
+  { requireExisting = false, timeoutMs = 75_000 } = {},
+) {
+  const curState = (await execMain(tabId, domPageState).catch(() => ({}))) || {};
+  const needNav = !requireExisting || sanitizeMuseThreadUrl(curState.href || "") !== targetUrl;
+  if (needNav) {
+    await chrome.tabs.update(tabId, { url: targetUrl, active: true, autoDiscardable: false }).catch(() => {});
+  } else {
+    await chrome.tabs.update(tabId, { active: true, autoDiscardable: false }).catch(() => {});
+  }
   const navStart = Date.now();
-  const navDeadline = navStart + 75_000;
+  const navDeadline = navStart + timeoutMs;
   let state = {};
   let woke = false;
   let wakeAt = 0;
-  let readyOnNew = false;
+  let readyOnTarget = false;
   while (Date.now() < navDeadline) {
     await sleep(300);
     try {
       state = (await execMain(tabId, domPageState)) || {};
-      if (state.ready && state.path === "/thread/new") {
-        readyOnNew = true;
+      const lowHead = String(state.head || "").toLowerCase();
+      if (!state.hasInput && REGION_BLOCK_HINTS.some((h) => lowHead.includes(h))) {
+        const err = new Error(
+          "muse.ai chặn vùng mạng hiện tại; hãy bật HMA VPN sang Mỹ (US) rồi tải lại tab muse.ai",
+        );
+        err.statusCode = 403;
+        err.code = "upstream_region_blocked";
+        throw err;
+      }
+      if (LOGIN_HINTS.some((h) => lowHead.includes(h)) && !state.hasInput) {
+        const err = new Error("muse.ai chuyển về màn hình đăng nhập; hãy đăng nhập lại");
+        err.statusCode = 401;
+        err.code = "upstream_auth_error";
+        throw err;
+      }
+      const pathOk = requireExisting
+        ? state.path?.startsWith("/thread/") && state.path !== "/thread/new"
+        : state.path === "/thread/new";
+      if (requireExisting && state.ready && state.path === "/thread/new" && Date.now() - navStart > 1_500) {
+        return false;
+      }
+      if (state.ready && pathOk) {
+        readyOnTarget = true;
         break;
       }
       if (
@@ -465,9 +499,9 @@ async function openFreshThread(tabId) {
         !state.warmingUp &&
         Date.now() - wakeAt > 18_000 &&
         state.hasInput &&
-        state.path === "/thread/new"
+        pathOk
       ) {
-        readyOnNew = true;
+        readyOnTarget = true;
         break;
       }
       if (!woke && state.connecting && Date.now() - navStart > 2_500) {
@@ -475,18 +509,12 @@ async function openFreshThread(tabId) {
         wakeAt = Date.now();
         await execMain(tabId, domRenewSessionInPage).catch(() => null);
       }
-      const lowHead = String(state.head || "").toLowerCase();
-      if (LOGIN_HINTS.some((h) => lowHead.includes(h)) && !state.hasInput) {
-        const err = new Error("muse.ai chuyển về màn hình đăng nhập; hãy đăng nhập lại");
-        err.statusCode = 401;
-        err.code = "upstream_auth_error";
-        throw err;
-      }
     } catch (err) {
-      if (err?.statusCode === 401) throw err;
+      if (err?.statusCode === 401 || err?.statusCode === 403) throw err;
     }
   }
-  if (!readyOnNew) {
+  if (!readyOnTarget) {
+    if (requireExisting) return false;
     const err = new Error("Không mở được phiên chat mới trên muse.ai");
     err.statusCode = 504;
     err.code = "upstream_timeout";
@@ -507,6 +535,17 @@ async function openFreshThread(tabId) {
   await execMain(tabId, domCloseQuotaDialog).catch(() => {});
   await execMain(tabId, domResetCapturedMedia).catch(() => {});
   await sleepJitter(900, 1850);
+  return true;
+}
+
+async function openFreshThread(tabId) {
+  await awaitThreadSurfaceReady(tabId, MUSE_HOME_URL, { requireExisting: false, timeoutMs: 75_000 });
+}
+
+async function openExistingThread(tabId, threadUrl) {
+  const cleanUrl = sanitizeMuseThreadUrl(threadUrl);
+  if (!cleanUrl) return false;
+  return awaitThreadSurfaceReady(tabId, cleanUrl, { requireExisting: true, timeoutMs: 45_000 });
 }
 
 async function resolveImageRef(ref) {
@@ -626,20 +665,36 @@ function enqueueMuseOperation(taskId, fn) {
 }
 
 async function runChatCompletion(body) {
-  const flat = flattenChatMessages(body?.messages || []);
-  const attachRefs = [...flat.images, ...(flat.attachments || []).map((a) => a.dataUrl)];
-  if (!flat.text && !attachRefs.length) {
+  const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
+  const requestedThread = sanitizeMuseThreadUrl(body?.muse_session?.thread_url || "");
+  const fullFlat = flattenChatMessages(rawMessages);
+  const fullAttachRefs = [
+    ...fullFlat.images,
+    ...(fullFlat.attachments || []).map((a) => a.dataUrl),
+  ];
+  if (!fullFlat.text && !fullAttachRefs.length) {
     const err = new Error("messages contain no text or images");
     err.statusCode = 400;
     throw err;
   }
-  const replyText = await enqueueMuseOperation(null, async (ctx) => {
+  const outcome = await enqueueMuseOperation(null, async (ctx) => {
     const tabId = await getOrCreateMuseTab();
     ctx.tabId = tabId;
-    await openFreshThread(tabId);
+    const resumed =
+      Boolean(requestedThread) && (await openExistingThread(tabId, requestedThread));
+    let payloadTurn = fullFlat;
+    if (resumed) {
+      payloadTurn = extractLatestUserTurn(rawMessages);
+    } else {
+      await openFreshThread(tabId);
+    }
+    const attachRefs = [
+      ...payloadTurn.images,
+      ...(payloadTurn.attachments || []).map((a) => a.dataUrl),
+    ];
     const base = await readCheckedChatState(tabId);
     await attachImages(tabId, attachRefs);
-    await sendPrompt(tabId, flat.text || "Describe this image.");
+    await sendPrompt(tabId, payloadTurn.text || "Describe this image.");
 
     const startedAt = Date.now();
     let last = null;
@@ -673,7 +728,12 @@ async function runChatCompletion(body) {
       }
       stable += 1;
       if ((!st.generating && stable >= STABLE_POLLS_DONE) || stable >= STABLE_POLLS_FORCE) {
-        return text;
+        let threadUrl = sanitizeMuseThreadUrl(st.href || "");
+        if (!threadUrl) {
+          const endPage = (await execMain(tabId, domPageState).catch(() => ({}))) || {};
+          threadUrl = sanitizeMuseThreadUrl(endPage.href || "");
+        }
+        return { replyText: text, threadUrl };
       }
     }
   });
@@ -684,10 +744,11 @@ async function runChatCompletion(body) {
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model: modelName,
+    muse_thread_url: outcome.threadUrl || "",
     choices: [
       {
         index: 0,
-        message: { role: "assistant", content: replyText },
+        message: { role: "assistant", content: outcome.replyText },
         finish_reason: "stop",
       },
     ],
