@@ -15,6 +15,7 @@ import { formatDateTime } from "../../shared/dateTime";
 import { VI } from "../../shared/i18n";
 import { openExternalUrl } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
+import { SocialCommentsPanel } from "./SocialCommentsPanel";
 import { formatShortScheduleVi } from "./utils/publishPlatforms";
 
 interface SocialAnalyticsPanelProps {
@@ -701,6 +702,7 @@ export function SocialAnalyticsPanel({
               </ul>
             )}
           </AppCard>
+          <SocialCommentsPanel serverId={serverId} />
         </>
       )}
     </div>

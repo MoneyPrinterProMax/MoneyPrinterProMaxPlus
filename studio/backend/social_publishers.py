@@ -115,6 +115,8 @@ def clear_analytics_cache() -> None:
 
 def clear_runtime_state() -> None:
     """Clear in-memory pending OAuth flows, analytics cache, and publish trackers (for tests)."""
+    from studio.backend import social_comments
+
     with _pending_lock:
         _pending_yt_flows.clear()
     with _publish_lock:
@@ -124,6 +126,7 @@ def clear_runtime_state() -> None:
     with _first_comment_lock:
         _active_first_comments.clear()
     clear_analytics_cache()
+    social_comments.clear_runtime_state()
 
 
 def _assert_pinned_https_url(
@@ -3413,10 +3416,16 @@ def start_scheduled_publish_poller(interval_sec: float = 300.0) -> bool:
         _poller_stop.clear()
 
         def _loop() -> None:
+            from studio.backend import social_comments
+
             _poller_stop.wait(min(interval_sec, 45.0))
             while not _poller_stop.is_set():
                 try:
                     sync_social_publish_status(force=False)
+                except Exception:
+                    pass
+                try:
+                    social_comments.run_background_auto_reply_tick()
                 except Exception:
                     pass
                 _poller_stop.wait(interval_sec)

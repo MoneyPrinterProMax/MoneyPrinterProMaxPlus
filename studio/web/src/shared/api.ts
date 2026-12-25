@@ -782,6 +782,119 @@ export const fetchSocialAnalytics = (params?: {
   return apiRequest<SocialAnalyticsResponse>(`/api/studio/social/analytics${suffix}`);
 };
 
+export type AutoReplyMode = "off" | "semi_auto" | "full_auto";
+export type SocialCommentStatus = "draft_ready" | "queued" | "replied" | "failed" | "ignored";
+
+export interface AutoReplyConfig {
+  mode: AutoReplyMode;
+  platforms: Array<"youtube" | "facebook">;
+  lookback_days: number;
+  min_delay_sec: number;
+  max_delay_sec: number;
+  max_replies_per_hour: number;
+  tone_instructions: string;
+}
+
+export interface AutoReplyStateResponse {
+  config: AutoReplyConfig;
+  counts: Record<SocialCommentStatus, number>;
+  replied_last_hour: number;
+  last_scan_at: number;
+  last_scan_warnings: string[];
+}
+
+export interface SocialCommentRecord {
+  id: string;
+  platform: "youtube" | "facebook";
+  task_id: string;
+  timeline_id: string;
+  project_id: string;
+  episode_title: string;
+  video_id: string;
+  target_channel_id: string;
+  comment_id: string;
+  author_name: string;
+  comment_text: string;
+  comment_published_at: string;
+  status: SocialCommentStatus;
+  classification: string;
+  reply_text: string;
+  reply_comment_id: string;
+  due_at: number | null;
+  replied_at: number | null;
+  attempts: number;
+  last_error: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SocialCommentsListResponse {
+  comments: SocialCommentRecord[];
+  state: AutoReplyStateResponse;
+}
+
+export interface SocialCommentsScanSummary {
+  throttled: boolean;
+  scanned_videos: number;
+  new_comments: number;
+  drafted: number;
+  queued: number;
+  ignored: number;
+  already_replied: number;
+  sent: number;
+  failed: number;
+  warnings: string[];
+}
+
+export const fetchAutoReplyState = () =>
+  apiRequest<AutoReplyStateResponse>("/api/studio/social/auto-reply");
+
+export const updateAutoReplyConfig = (payload: Partial<AutoReplyConfig>) =>
+  apiRequest<AutoReplyStateResponse>("/api/studio/social/auto-reply", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+
+export const fetchSocialComments = (params?: {
+  status?: string;
+  platform?: string;
+  limit?: number;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.platform) qs.set("platform", params.platform);
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiRequest<SocialCommentsListResponse>(`/api/studio/social/comments${suffix}`);
+};
+
+export const scanSocialComments = () =>
+  apiRequest<{ scan: SocialCommentsScanSummary; state: AutoReplyStateResponse }>(
+    "/api/studio/social/comments/scan",
+    { method: "POST", body: "{}" },
+  );
+
+export const replyToSocialComment = (recordId: string, replyText: string) =>
+  apiRequest<{ ok: boolean; id: string; status: string; reply_comment_id: string }>(
+    `/api/studio/social/comments/${encodeURIComponent(recordId)}/reply`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reply_text: replyText }),
+    },
+  );
+
+export const redraftSocialComment = (recordId: string) =>
+  apiRequest<{ id: string; status: string; classification: string; reply_text: string }>(
+    `/api/studio/social/comments/${encodeURIComponent(recordId)}/redraft`,
+    { method: "POST", body: "{}" },
+  );
+
+export const ignoreSocialComment = (recordId: string) =>
+  apiRequest<{ id: string; status: string }>(
+    `/api/studio/social/comments/${encodeURIComponent(recordId)}/ignore`,
+    { method: "POST", body: "{}" },
+  );
+
 export const saveYoutubeSocialConfig = (payload: {
   client_id: string;
   client_secret: string;

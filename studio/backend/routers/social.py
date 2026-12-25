@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from studio.backend import project_store, social_publishers, social_store
+from studio.backend import project_store, social_comments, social_publishers, social_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.routers import auth as auth_router
 
@@ -83,6 +83,24 @@ class SyncPublishStatusRequest(BaseModel):
 
     task_ids: list[str] = Field(default_factory=list, max_length=20)
     force: bool = False
+
+
+class AutoReplyConfigRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str | None = Field(default=None, max_length=32)
+    platforms: list[str] | None = Field(default=None, max_length=4)
+    lookback_days: int | None = Field(default=None, ge=1, le=30)
+    min_delay_sec: int | None = Field(default=None, ge=60, le=3600)
+    max_delay_sec: int | None = Field(default=None, ge=60, le=7200)
+    max_replies_per_hour: int | None = Field(default=None, ge=1, le=30)
+    tone_instructions: str | None = Field(default=None, max_length=500)
+
+
+class CommentReplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reply_text: str = Field(default="", max_length=500)
 
 
 def _schedule_actor_label(request: Request) -> str:
@@ -381,3 +399,72 @@ def post_task_first_comment_route(
         platforms=body.platforms or None,
         text=body.first_comment,
     )
+
+
+@router.get("/social/auto-reply")
+def get_social_auto_reply() -> dict[str, Any]:
+    """Return auto-reply configuration and numeric-only queue counts."""
+    return social_comments.get_auto_reply_state()
+
+
+@router.put("/social/auto-reply")
+def update_social_auto_reply(
+    body: AutoReplyConfigRequest, request: Request
+) -> dict[str, Any]:
+    """Save comment auto-reply settings (Web/Tauri human session only)."""
+    auth_router.require_human_approval_session(request)
+    social_comments.save_auto_reply_config(body.model_dump(exclude_none=True))
+    return social_comments.get_auto_reply_state()
+
+
+@router.get("/social/comments")
+def list_social_comments_route(
+    request: Request,
+    status: str = Query(default="actionable", max_length=32),
+    platform: str = Query(default="all", max_length=16),
+    limit: int = Query(default=50, ge=1, le=100),
+) -> dict[str, Any]:
+    """List viewer comments and AI/queued replies for owner review."""
+    auth_router.require_human_approval_session(request)
+    return social_comments.list_social_comments(
+        status=status,
+        platform=platform,
+        limit=limit,
+    )
+
+
+@router.post("/social/comments/scan")
+def scan_social_comments_route(request: Request) -> dict[str, Any]:
+    """Immediately scan YouTube and Facebook videos for new viewer comments."""
+    auth_router.require_human_approval_session(request)
+    summary = social_comments.scan_and_process_comments(force=True, dispatch_due=True)
+    return {
+        "scan": summary,
+        "state": social_comments.get_auto_reply_state(),
+    }
+
+
+@router.post("/social/comments/{record_id}/reply")
+def reply_social_comment_route(
+    record_id: str, body: CommentReplyRequest, request: Request
+) -> dict[str, Any]:
+    """Immediately post an approved or edited reply to a viewer comment."""
+    auth_router.require_human_approval_session(request)
+    return social_comments.send_comment_reply_now(
+        record_id,
+        reply_text=body.reply_text,
+    )
+
+
+@router.post("/social/comments/{record_id}/redraft")
+def redraft_social_comment_route(record_id: str, request: Request) -> dict[str, Any]:
+    """Regenerate AI draft reply for a viewer comment."""
+    auth_router.require_human_approval_session(request)
+    return social_comments.redraft_comment_reply(record_id)
+
+
+@router.post("/social/comments/{record_id}/ignore")
+def ignore_social_comment_route(record_id: str, request: Request) -> dict[str, Any]:
+    """Ignore a viewer comment so it leaves the actionable inbox."""
+    auth_router.require_human_approval_session(request)
+    return social_comments.ignore_comment(record_id)

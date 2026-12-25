@@ -228,6 +228,34 @@ CREATE TABLE IF NOT EXISTS generation_costs (
 );
 CREATE INDEX IF NOT EXISTS idx_gen_costs_project ON generation_costs(project_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_gen_costs_timeline ON generation_costs(timeline_id, slot_index, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS social_comments (
+    id TEXT PRIMARY KEY,
+    platform TEXT NOT NULL,
+    task_id TEXT NOT NULL DEFAULT '',
+    timeline_id TEXT NOT NULL DEFAULT '',
+    project_id TEXT NOT NULL DEFAULT '',
+    video_id TEXT NOT NULL,
+    target_channel_id TEXT NOT NULL DEFAULT '',
+    comment_id TEXT NOT NULL,
+    author_name TEXT NOT NULL DEFAULT '',
+    author_id TEXT NOT NULL DEFAULT '',
+    comment_text TEXT NOT NULL,
+    comment_published_at TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'draft_ready',
+    classification TEXT NOT NULL DEFAULT '',
+    reply_text TEXT NOT NULL DEFAULT '',
+    reply_comment_id TEXT NOT NULL DEFAULT '',
+    due_at REAL,
+    replied_at REAL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE(platform, comment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_social_comments_status_due ON social_comments(status, due_at, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_social_comments_video ON social_comments(platform, video_id);
 """
 
 _DB_LOCK = threading.RLock()

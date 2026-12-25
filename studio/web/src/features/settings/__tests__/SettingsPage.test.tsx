@@ -8,6 +8,7 @@ import {
   removeFacebookSocialPage,
   removeYoutubeSocialChannel,
   type SettingsResponse,
+  updateAutoReplyConfig,
 } from "../../../shared/api";
 import { SettingsPage } from "../SettingsPage";
 
@@ -211,6 +212,36 @@ vi.mock("../../../shared/api", async () => {
       openai_codex: { authorized: false },
       kimi_code: { authorized: false },
     })),
+    fetchAutoReplyState: vi.fn(async () => ({
+      config: {
+        mode: "semi_auto",
+        platforms: ["youtube", "facebook"],
+        lookback_days: 14,
+        min_delay_sec: 300,
+        max_delay_sec: 900,
+        max_replies_per_hour: 8,
+        tone_instructions: "Friendly ASMR tone",
+      },
+      counts: { draft_ready: 1, queued: 0, replied: 0, failed: 0, ignored: 0 },
+      replied_last_hour: 0,
+      last_scan_at: 0,
+      last_scan_warnings: [],
+    })),
+    updateAutoReplyConfig: vi.fn(async (payload) => ({
+      config: {
+        mode: payload?.mode ?? "full_auto",
+        platforms: ["youtube", "facebook"],
+        lookback_days: payload?.lookback_days ?? 14,
+        min_delay_sec: payload?.min_delay_sec ?? 300,
+        max_delay_sec: payload?.max_delay_sec ?? 900,
+        max_replies_per_hour: payload?.max_replies_per_hour ?? 8,
+        tone_instructions: payload?.tone_instructions ?? "Friendly ASMR tone",
+      },
+      counts: { draft_ready: 1, queued: 0, replied: 0, failed: 0, ignored: 0 },
+      replied_last_hour: 0,
+      last_scan_at: 0,
+      last_scan_warnings: [],
+    })),
   };
 });
 
@@ -381,6 +412,23 @@ describe("SettingsPage workstation layout", () => {
     fireEvent.click(screen.getByRole("button", { name: "Gỡ Fanpage 1" }));
     await waitFor(() => {
       expect(removeFacebookSocialPage).toHaveBeenCalledWith("pg1");
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Tự động trả lời bình luận")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Tự động" }));
+    fireEvent.click(screen.getByRole("button", { name: "Lưu phản hồi" }));
+    await waitFor(() => {
+      expect(updateAutoReplyConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mode: "full_auto",
+          min_delay_sec: 300,
+          max_delay_sec: 900,
+          max_replies_per_hour: 8,
+          lookback_days: 14,
+        }),
+      );
     });
   });
 });

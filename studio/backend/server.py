@@ -328,6 +328,7 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                         path.startswith(("/api/studio/social", "/api/studio/oauth"))
                         and is_mutating
                     )
+                    or path.startswith("/api/studio/social/comments")
                     or (
                         path.startswith("/api/studio/tasks/")
                         and (
@@ -417,8 +418,8 @@ def _privacy_policy_html(method: str = "GET") -> HTMLResponse:
 
     <h2>2. Data We Access and Use</h2>
     <ul>
-      <li><strong>YouTube Data API v3:</strong> With explicit OAuth 2.0 consent, the app requests <code>youtube.upload</code>, <code>youtube.readonly</code>, <code>yt-analytics.readonly</code>, and <code>youtube.force-ssl</code> scopes strictly to read channel metadata and analytics, upload videos, and post owner-authored first comments initiated by the owner.</li>
-      <li><strong>Meta Graph API (Facebook Pages):</strong> The app uses <code>pages_show_list</code>, <code>pages_read_engagement</code>, <code>pages_manage_posts</code>, and <code>pages_manage_engagement</code> permissions solely to list authorized Pages, read Page insights, publish owner-approved Reels or videos, and post owner-authored first comments.</li>
+      <li><strong>YouTube Data API v3:</strong> With explicit OAuth 2.0 consent, the app requests <code>youtube.upload</code>, <code>youtube.readonly</code>, <code>yt-analytics.readonly</code>, and <code>youtube.force-ssl</code> scopes strictly to read channel metadata and analytics, upload videos, post owner-authored first comments, and read or reply to comments on the owner's channels according to owner-configured moderation rules.</li>
+      <li><strong>Meta Graph API (Facebook Pages):</strong> The app uses <code>pages_show_list</code>, <code>pages_read_engagement</code>, <code>read_insights</code>, <code>pages_read_user_content</code>, <code>pages_manage_posts</code>, <code>pages_manage_engagement</code>, and <code>pages_manage_metadata</code> permissions solely to list authorized Pages, read Page insights, publish owner-approved Reels or videos, post owner-authored first comments, and read or reply to comments on the owner's Pages.</li>
       <li>No personal data from third-party users is collected, sold, rented, or shared with external advertisers or data brokers.</li>
     </ul>
 

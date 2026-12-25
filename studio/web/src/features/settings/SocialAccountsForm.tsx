@@ -15,16 +15,21 @@ import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
 import { AppInput } from "../../components/ui/AppInput";
+import { AppTabs } from "../../components/ui/AppTabs";
+import { AppTextarea } from "../../components/ui/AppTextarea";
 import {
+  type AutoReplyMode,
   connectFacebookSocial,
   disconnectFacebookSocial,
   disconnectYoutubeSocial,
   exchangeYoutubeSocialCallback,
+  fetchAutoReplyState,
   fetchSocialAccounts,
   removeFacebookSocialPage,
   removeYoutubeSocialChannel,
   saveYoutubeSocialConfig,
   startYoutubeSocialOAuth,
+  updateAutoReplyConfig,
 } from "../../shared/api";
 import { MASKED_PLACEHOLDER, VI } from "../../shared/i18n";
 import { type BackendInfo, openExternalUrl } from "../../shared/tauri";
@@ -64,6 +69,29 @@ export function SocialAccountsForm({
   const [fbAppId, setFbAppId] = useState("");
   const [fbAppSecret, setFbAppSecret] = useState("");
   const [fbBusy, setFbBusy] = useState(false);
+
+  const autoReplyQuery = useQuery({
+    queryKey: ["studio-auto-reply", serverId],
+    queryFn: fetchAutoReplyState,
+  });
+  const [replyMode, setReplyMode] = useState<AutoReplyMode>("semi_auto");
+  const [minDelayMin, setMinDelayMin] = useState("5");
+  const [maxDelayMin, setMaxDelayMin] = useState("15");
+  const [maxPerHour, setMaxPerHour] = useState("8");
+  const [lookbackDays, setLookbackDays] = useState("14");
+  const [toneInstructions, setToneInstructions] = useState("");
+  const [replyBusy, setReplyBusy] = useState(false);
+
+  useEffect(() => {
+    const cfg = autoReplyQuery.data?.config;
+    if (!cfg) return;
+    setReplyMode(cfg.mode);
+    setMinDelayMin(String(Math.max(1, Math.round(cfg.min_delay_sec / 60))));
+    setMaxDelayMin(String(Math.max(1, Math.round(cfg.max_delay_sec / 60))));
+    setMaxPerHour(String(cfg.max_replies_per_hour));
+    setLookbackDays(String(cfg.lookback_days));
+    setToneInstructions(cfg.tone_instructions);
+  }, [autoReplyQuery.data]);
 
   const ytChannels =
     data?.youtube.channels && data.youtube.channels.length > 0
@@ -250,6 +278,38 @@ export function SocialAccountsForm({
       toast.error(err instanceof Error ? err.message : "Ngắt kết nối thất bại");
     } finally {
       setFbBusy(false);
+    }
+  }
+
+  async function handleSaveAutoReply() {
+    if (replyBusy) return;
+    const clampInt = (raw: string, fallback: number, min: number, max: number) => {
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) ? Math.max(min, Math.min(max, Math.round(parsed))) : fallback;
+    };
+    const minSec = clampInt(minDelayMin, 5, 1, 60) * 60;
+    const maxSec = Math.max(minSec, clampInt(maxDelayMin, 15, 1, 120) * 60);
+    const hourly = clampInt(maxPerHour, 8, 1, 30);
+    const days = clampInt(lookbackDays, 14, 1, 30);
+    setReplyBusy(true);
+    try {
+      await updateAutoReplyConfig({
+        mode: replyMode,
+        min_delay_sec: minSec,
+        max_delay_sec: maxSec,
+        max_replies_per_hour: hourly,
+        lookback_days: days,
+        tone_instructions: toneInstructions.trim(),
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["studio-auto-reply"] }),
+        queryClient.invalidateQueries({ queryKey: ["studio-social-comments"] }),
+      ]);
+      toast.success("Đã lưu cấu hình phản hồi bình luận");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Lưu cấu hình thất bại");
+    } finally {
+      setReplyBusy(false);
     }
   }
 
@@ -540,9 +600,113 @@ export function SocialAccountsForm({
               </div>
 
               <p className="m-0 text-xs text-muted-foreground">
-                Cần quyền pages_show_list, pages_read_engagement, pages_manage_posts và
-                pages_manage_engagement trên Fanpage
+                Cần quyền pages_show_list, pages_read_engagement, read_insights,
+                pages_read_user_content, pages_manage_posts, pages_manage_engagement và
+                pages_manage_metadata trên Fanpage
               </p>
+            </div>
+          </AppCard>
+        </div>
+
+        <div className="mt-4">
+          <AppCard
+            title="Tự động trả lời bình luận"
+            actions={
+              <AppBadge
+                size="sm"
+                variant={
+                  replyMode === "full_auto"
+                    ? "success"
+                    : replyMode === "semi_auto"
+                      ? "warning"
+                      : "neutral"
+                }
+                label={
+                  replyMode === "full_auto"
+                    ? "Tự động"
+                    : replyMode === "semi_auto"
+                      ? "Bán tự động"
+                      : "Đang tắt"
+                }
+              />
+            }
+          >
+            <div className="flex flex-col gap-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <AppTabs<AutoReplyMode>
+                  size="sm"
+                  aria-label="Chế độ tự động trả lời"
+                  value={replyMode}
+                  onChange={setReplyMode}
+                  items={[
+                    { key: "off", label: "Tắt" },
+                    { key: "semi_auto", label: "Bán tự động" },
+                    { key: "full_auto", label: "Tự động" },
+                  ]}
+                />
+                {autoReplyQuery.data && (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    Đã gửi giờ qua: {autoReplyQuery.data.replied_last_hour} · Chờ duyệt:{" "}
+                    {autoReplyQuery.data.counts.draft_ready ?? 0}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <AppInput
+                  type="number"
+                  min={1}
+                  max={60}
+                  label="Trễ tối thiểu (phút)"
+                  value={minDelayMin}
+                  onChange={setMinDelayMin}
+                />
+                <AppInput
+                  type="number"
+                  min={1}
+                  max={120}
+                  label="Trễ tối đa (phút)"
+                  value={maxDelayMin}
+                  onChange={setMaxDelayMin}
+                />
+                <AppInput
+                  type="number"
+                  min={1}
+                  max={30}
+                  label="Tối đa mỗi giờ"
+                  value={maxPerHour}
+                  onChange={setMaxPerHour}
+                />
+                <AppInput
+                  type="number"
+                  min={1}
+                  max={30}
+                  label="Quét video (ngày)"
+                  value={lookbackDays}
+                  onChange={setLookbackDays}
+                />
+              </div>
+
+              <AppTextarea
+                label="Hướng dẫn giọng điệu"
+                rows={2}
+                value={toneInstructions}
+                onChange={setToneInstructions}
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="m-0 text-xs text-muted-foreground">
+                  Hệ thống bỏ qua liên kết spam và nội dung nhạy cảm để bạn duyệt thủ công
+                </p>
+                <AppButton
+                  variant="primary"
+                  loading={replyBusy}
+                  iconLeft={<Save className="size-3.5" />}
+                  onClick={() => void handleSaveAutoReply()}
+                >
+                  Lưu phản hồi
+                </AppButton>
+              </div>
             </div>
           </AppCard>
         </div>

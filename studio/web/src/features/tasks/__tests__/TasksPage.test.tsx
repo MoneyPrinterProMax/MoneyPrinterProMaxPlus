@@ -12,6 +12,12 @@ const apiMocks = vi.hoisted(() => ({
   fetchSocialAnalytics: vi.fn(),
   syncSocialPublishStatus: vi.fn(),
   deleteTask: vi.fn(),
+  fetchSocialComments: vi.fn(),
+  scanSocialComments: vi.fn(),
+  replyToSocialComment: vi.fn(),
+  redraftSocialComment: vi.fn(),
+  ignoreSocialComment: vi.fn(),
+  updateAutoReplyConfig: vi.fn(),
 }));
 
 vi.mock("../../../shared/api", async () => {
@@ -25,6 +31,24 @@ vi.mock("../../../shared/api", async () => {
 describe("TasksPage publication timestamps", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMocks.fetchSocialComments.mockResolvedValue({
+      comments: [],
+      state: {
+        config: {
+          mode: "semi_auto",
+          platforms: ["youtube", "facebook"],
+          lookback_days: 14,
+          min_delay_sec: 300,
+          max_delay_sec: 900,
+          max_replies_per_hour: 8,
+          tone_instructions: "Friendly tone",
+        },
+        counts: { draft_ready: 0, queued: 0, replied: 0, failed: 0, ignored: 0 },
+        replied_last_hour: 0,
+        last_scan_at: 0,
+        last_scan_warnings: [],
+      },
+    });
   });
 
   it("replaces raw task IDs with formatted timestamps in table and delete dialog", async () => {
@@ -418,6 +442,55 @@ describe("TasksPage publication timestamps", () => {
       youtube: { connected: true, channel_title: "Dr Cleaner", videos: [] },
       facebook: { connected: true, page_name: "Dr Cleaner FB", videos: [] },
     });
+    apiMocks.fetchSocialComments.mockResolvedValue({
+      comments: [
+        {
+          id: "rec_yt_1",
+          platform: "youtube",
+          task_id: "task_1",
+          timeline_id: "tl_1",
+          project_id: "proj_1",
+          episode_title: "Day 2/9 Walkway",
+          video_id: "jWbOP1RWcrg",
+          target_channel_id: "UC1",
+          comment_id: "cmt_1",
+          author_name: "Alex",
+          comment_text: "Bronze statue next!",
+          comment_published_at: "2026-12-25T02:10:00Z",
+          status: "draft_ready",
+          classification: "poll_vote",
+          reply_text: "Bronze statue is next!",
+          reply_comment_id: "",
+          due_at: null,
+          replied_at: null,
+          attempts: 0,
+          last_error: "",
+          created_at: 1,
+          updated_at: 1,
+        },
+      ],
+      state: {
+        config: {
+          mode: "semi_auto",
+          platforms: ["youtube", "facebook"],
+          lookback_days: 14,
+          min_delay_sec: 300,
+          max_delay_sec: 900,
+          max_replies_per_hour: 8,
+          tone_instructions: "Friendly tone",
+        },
+        counts: { draft_ready: 1, queued: 0, replied: 0, failed: 0, ignored: 0 },
+        replied_last_hour: 0,
+        last_scan_at: 0,
+        last_scan_warnings: [],
+      },
+    });
+    apiMocks.replyToSocialComment.mockResolvedValue({
+      ok: true,
+      id: "rec_yt_1",
+      status: "replied",
+      reply_comment_id: "rep_1",
+    });
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -432,6 +505,20 @@ describe("TasksPage publication timestamps", () => {
 
     await waitFor(() => {
       expect(apiMocks.fetchSocialAnalytics).toHaveBeenCalledWith({ days: 28, limit: 30 });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Bronze statue next!")).toBeInTheDocument();
+    });
+
+    const replyBox = screen.getByLabelText("Nội dung phản hồi");
+    fireEvent.change(replyBox, { target: { value: "Bronze statue wins Day 3!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Gửi trả lời" }));
+    await waitFor(() => {
+      expect(apiMocks.replyToSocialComment).toHaveBeenCalledWith(
+        "rec_yt_1",
+        "Bronze statue wins Day 3!",
+      );
     });
 
     fireEvent.click(screen.getByRole("tab", { name: "Dự án này" }));
