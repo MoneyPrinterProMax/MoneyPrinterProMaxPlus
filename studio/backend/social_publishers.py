@@ -640,18 +640,14 @@ def _wait_for_youtube_processing(
     return token, False
 
 
-def post_youtube_top_level_comment(
-    video_id: str,
-    text: str,
+def post_youtube_comment_json(
+    url: str,
+    payload: dict[str, Any],
     *,
     channel_id: str = "",
+    allow_processing_retry: bool = True,
 ) -> dict[str, Any]:
-    """Post a top-level comment on a public/unlisted YouTube video via commentThreads.insert."""
-    clean_vid = str(video_id or "").strip()
-    clean_text = sanitize_first_comment(text)
-    if not clean_vid or not _VIDEO_ID_RE.fullmatch(clean_vid) or not clean_text:
-        return {"ok": False, "comment_id": "", "error": "Thiếu video_id hoặc nội dung bình luận", "retryable": False}
-
+    """Send an authenticated YouTube comment write (top-level thread or reply) with 401 refresh & retries."""
     try:
         token = ensure_youtube_access_token(channel_id=channel_id)
     except Exception as exc:
@@ -670,18 +666,13 @@ def post_youtube_top_level_comment(
     while attempt < max_attempts:
         try:
             resp = requests.post(
-                YOUTUBE_COMMENT_THREADS_URL,
+                url,
                 params={"part": "snippet"},
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Content-Type": "application/json; charset=UTF-8",
                 },
-                json={
-                    "snippet": {
-                        "videoId": clean_vid,
-                        "topLevelComment": {"snippet": {"textOriginal": clean_text}},
-                    }
-                },
+                json=payload,
                 timeout=20,
                 allow_redirects=False,
             )
@@ -731,7 +722,7 @@ def post_youtube_top_level_comment(
         msg_lower = _extract_error_message(resp).lower()
 
         if resp.status_code == 403:
-            if "processingFailure" in reasons:
+            if allow_processing_retry and "processingFailure" in reasons:
                 last_error = "YouTube đang hoàn tất xử lý video trước khi nhận bình luận"
                 last_retryable = True
             elif (
@@ -770,6 +761,31 @@ def post_youtube_top_level_comment(
         attempt += 1
 
     return {"ok": False, "comment_id": "", "error": last_error, "retryable": last_retryable}
+
+
+def post_youtube_top_level_comment(
+    video_id: str,
+    text: str,
+    *,
+    channel_id: str = "",
+) -> dict[str, Any]:
+    """Post a top-level comment on a public/unlisted YouTube video via commentThreads.insert."""
+    clean_vid = str(video_id or "").strip()
+    clean_text = sanitize_first_comment(text)
+    if not clean_vid or not _VIDEO_ID_RE.fullmatch(clean_vid) or not clean_text:
+        return {"ok": False, "comment_id": "", "error": "Thiếu video_id hoặc nội dung bình luận", "retryable": False}
+
+    return post_youtube_comment_json(
+        YOUTUBE_COMMENT_THREADS_URL,
+        {
+            "snippet": {
+                "videoId": clean_vid,
+                "topLevelComment": {"snippet": {"textOriginal": clean_text}},
+            }
+        },
+        channel_id=channel_id,
+        allow_processing_retry=True,
+    )
 
 
 def post_facebook_video_comment(

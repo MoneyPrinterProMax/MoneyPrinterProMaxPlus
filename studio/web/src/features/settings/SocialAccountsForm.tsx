@@ -297,7 +297,11 @@ export function SocialAccountsForm({
     if (webhookBusy) return;
     setWebhookBusy(true);
     try {
-      const res = await subscribeFacebookWebhook(baseOrigin);
+      const origin =
+        baseOrigin.startsWith("https://") && !baseOrigin.includes("tauri.localhost")
+          ? baseOrigin
+          : "";
+      const res = await subscribeFacebookWebhook(origin);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["studio-fb-webhook"] }),
         queryClient.invalidateQueries({ queryKey: ["studio-auto-reply"] }),
@@ -664,11 +668,11 @@ export function SocialAccountsForm({
                     <div className="min-w-0 flex-1">
                       <AppInput
                         label="Callback URL"
+                        readOnly
                         value={
                           fbWebhookQuery.data?.callback_url ||
                           `${baseOrigin}/api/studio/social/facebook/webhook`
                         }
-                        onChange={() => {}}
                       />
                     </div>
                     <AppButton
@@ -686,7 +690,7 @@ export function SocialAccountsForm({
                         const targetUrl =
                           fbWebhookQuery.data?.callback_url ||
                           `${baseOrigin}/api/studio/social/facebook/webhook`;
-                        void navigator.clipboard.writeText(targetUrl);
+                        void navigator.clipboard?.writeText(targetUrl);
                         setCopiedWebhookUrl(true);
                         window.setTimeout(() => setCopiedWebhookUrl(false), 1500);
                       }}
@@ -698,9 +702,9 @@ export function SocialAccountsForm({
                   <AppInput
                     type="password"
                     label="Verify Token"
+                    readOnly
                     revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
                     value={fbWebhookQuery.data?.verify_token ?? ""}
-                    onChange={() => {}}
                   />
 
                   {fbWebhookQuery.data?.last_error && (

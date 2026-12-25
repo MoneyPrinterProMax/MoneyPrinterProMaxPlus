@@ -14,6 +14,7 @@ interface AppInputProps {
   error?: string;
   required?: boolean;
   disabled?: boolean;
+  readOnly?: boolean;
   revealToggleLabel?: { show: string; hide: string };
   iconLeft?: ReactNode;
   iconRight?: ReactNode;
@@ -41,6 +42,7 @@ export function AppInput({
   error,
   required = false,
   disabled = false,
+  readOnly = false,
   revealToggleLabel = { show: "Hiện", hide: "Ẩn" },
   iconLeft,
   iconRight,
@@ -99,7 +101,9 @@ export function AppInput({
           wrapperSizeClass,
           variant === "bare"
             ? "bg-transparent border-0 px-0"
-            : "border border-input bg-input-bg text-foreground hover:border-input-hover focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30",
+            : readOnly
+              ? "border border-border bg-muted/60 text-foreground"
+              : "border border-input bg-input-bg text-foreground hover:border-input-hover focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30",
           error ? "border-destructive" : "",
           disabled ? "opacity-45" : "",
           className,
@@ -116,6 +120,7 @@ export function AppInput({
           autoComplete={autoComplete ?? (isPassword ? "current-password" : "off")}
           value={value}
           disabled={disabled}
+          readOnly={readOnly}
           required={required}
           placeholder={placeholder}
           min={min}

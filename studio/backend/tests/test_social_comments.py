@@ -241,6 +241,8 @@ def test_comment_scan_filters_self_spam_injection_and_respects_semi_auto(
     assert summary["queued"] == 0
     assert summary["ignored"] == 1
     assert summary["already_replied"] == 1
+    # Historical already_replied comments must NOT consume hourly auto-reply quota.
+    assert social_comments.get_auto_reply_state()["replied_last_hour"] == 0
     assert len(llm_inputs) == 2
     assert all("https://spam.example" not in p for p in llm_inputs)
 
@@ -274,6 +276,7 @@ def test_comment_scan_filters_self_spam_injection_and_respects_semi_auto(
     res_fb = social_comments.send_comment_reply_now(fb_item["id"], reply_text="Planters coming up!")
     assert res_yt["reply_comment_id"] == "yt_reply_created_1"
     assert res_fb["reply_comment_id"] == "2438719656954935_888000999"
+    assert social_comments.get_auto_reply_state()["replied_last_hour"] == 2
     assert posted_calls == [
         ("youtube", {"snippet": {"parentId": "yt_viewer_vote", "textOriginal": "Statue wins Day 3!"}}),
         ("facebook", {"message": "Planters coming up!"}),
@@ -590,3 +593,62 @@ def test_facebook_webhook_handshake_signature_ingestion_and_hybrid_polling(
     social_comments.scan_and_process_comments(force=False, dispatch_due=False)
     assert any("commentThreads" in u for u in get_urls)
     assert not any("/2438719656954935/comments" in u for u in get_urls)
+
+    # Manual-verify fallback + Standard Access webhook (no `from`) should stay active and make zero hydrate GETs.
+    doc, _ = social_comments._normalize_fb_webhook_doc(db.kv_get("social", "facebook_webhook"))
+    doc["app_subscribed"] = False
+    doc["verified_at"] = 0.0
+    doc["events_received"] = 0
+    doc["last_error"] = "Dashboard setup needed"
+    db.kv_set("social", "facebook_webhook", doc)
+    assert social_comments.get_facebook_webhook_public_status()["active"] is False
+
+    get_urls.clear()
+    with TestClient(server.create_studio_app(session_token=TEST_TOKEN)) as client2:
+        doc2 = social_comments._get_or_init_fb_webhook_doc()
+        assert (
+            client2.get(
+                "/api/studio/social/facebook/webhook",
+                params={"hub.mode": "subscribe", "hub.verify_token": doc2["verify_token"], "hub.challenge": "ok2"},
+            ).status_code
+            == 200
+        )
+        assert social_comments.get_facebook_webhook_public_status()["active"] is True
+
+        no_from_payload = {
+            "object": "page",
+            "entry": [
+                {
+                    "id": "1546392725215805",
+                    "changes": [
+                        {
+                            "field": "feed",
+                            "value": {
+                                "item": "comment",
+                                "verb": "add",
+                                "comment_id": "2438719656954935_777888",
+                                "post_id": "1546392725215805_2438719656954935",
+                                "parent_id": "1546392725215805_2438719656954935",
+                                "message": "Love the sound!",
+                            },
+                        }
+                    ],
+                }
+            ],
+        }
+        b2 = json.dumps(no_from_payload).encode("utf-8")
+        s2 = "sha256=" + hmac.new(b"fb-sec-1", b2, hashlib.sha256).hexdigest()
+        assert (
+            client2.post(
+                "/api/studio/social/facebook/webhook",
+                content=b2,
+                headers={"Content-Type": "application/json", "X-Hub-Signature-256": s2},
+            ).status_code
+            == 200
+        )
+    social_comments.wait_for_webhook_processing(timeout=5.0)
+    assert get_urls == []
+    assert any(
+        c["comment_id"] == "2438719656954935_777888" and c["author_name"] == "Người xem Facebook"
+        for c in social_comments.list_social_comments(status="all", platform="facebook")["comments"]
+    )

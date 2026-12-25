@@ -217,7 +217,8 @@ def _status_counts_and_hourly(now: float | None = None) -> tuple[dict[str, int],
                 counts[st] = int(row["cnt"] or 0)
         hr_row = conn.execute(
             "SELECT COUNT(*) AS cnt FROM social_comments "
-            "WHERE status = 'replied' AND replied_at IS NOT NULL AND replied_at >= ?",
+            "WHERE status = 'replied' AND classification != 'already_replied' "
+            "AND replied_at IS NOT NULL AND replied_at >= ?",
             (ts - 3600.0,),
         ).fetchone()
         replied_hour = int(hr_row["cnt"] or 0) if hr_row else 0
@@ -262,6 +263,7 @@ def _normalize_fb_webhook_doc(raw: Any) -> tuple[dict[str, Any], bool]:
         "verify_token": verify_token,
         "callback_url": str(src.get("callback_url") or "").strip(),
         "app_subscribed": bool(src.get("app_subscribed", False)),
+        "verified_at": float(src.get("verified_at") or 0.0),
         "subscribed_pages": subscribed_pages,
         "events_received": int(src.get("events_received") or 0),
         "last_event_at": float(src.get("last_event_at") or 0.0),
@@ -295,7 +297,14 @@ def get_facebook_webhook_public_status() -> dict[str, Any]:
         for pid in connected_pids
         if pid in subscribed_map and "feed" in (subscribed_map[pid].get("fields") or [])
     ]
-    active = bool(subscribed_ids and (doc.get("app_subscribed") or not doc.get("last_error")))
+    active = bool(
+        subscribed_ids
+        and (
+            doc.get("app_subscribed")
+            or float(doc.get("verified_at") or 0.0) > 0
+            or int(doc.get("events_received") or 0) > 0
+        )
+    )
     return {
         "active": active,
         "app_subscribed": bool(doc.get("app_subscribed")),
@@ -349,6 +358,12 @@ def verify_facebook_webhook_challenge(
         or not _CHALLENGE_RE.fullmatch(clean_chal)
     ):
         raise StudioHttpError(403, "Xác thực Facebook Webhook thất bại", "WEBHOOK_VERIFY_FAILED")
+    with _webhook_lock:
+        latest_doc, _ = _normalize_fb_webhook_doc(db.kv_get(_KV_NAMESPACE, _WEBHOOK_KV_KEY))
+        now = round(time.time(), 3)
+        latest_doc["verified_at"] = now
+        latest_doc["updated_at"] = now
+        db.kv_set(_KV_NAMESPACE, _WEBHOOK_KV_KEY, latest_doc)
     return clean_chal
 
 
@@ -717,90 +732,12 @@ def post_youtube_comment_reply(
     if not clean_parent or not social_publishers._VIDEO_ID_RE.fullmatch(clean_parent.replace(".", "_")) or not clean_text:
         return {"ok": False, "comment_id": "", "error": "Thiếu comment_id hoặc nội dung trả lời", "retryable": False}
 
-    try:
-        token = social_publishers.ensure_youtube_access_token(channel_id=channel_id)
-    except Exception as exc:
-        return {
-            "ok": False,
-            "comment_id": "",
-            "error": social_publishers._sanitize_untrusted_label(str(exc), 180) or "Lỗi xác thực YouTube",
-            "retryable": False,
-        }
-
-    refreshed = False
-    last_error = "Không thể gửi phản hồi YouTube"
-    last_retryable = False
-    for attempt in range(3):
-        try:
-            resp = requests.post(
-                YOUTUBE_COMMENTS_URL,
-                params={"part": "snippet"},
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json; charset=UTF-8",
-                },
-                json={"snippet": {"parentId": clean_parent, "textOriginal": clean_text}},
-                timeout=20,
-                allow_redirects=False,
-            )
-        except requests.RequestException as exc:
-            last_error = social_publishers._sanitize_untrusted_label(str(exc), 180) or "Lỗi mạng YouTube"
-            last_retryable = True
-            if attempt < 2:
-                time.sleep(1.5 * (attempt + 1))
-            continue
-
-        if resp.status_code == 401 and not refreshed:
-            refreshed = True
-            try:
-                token = social_publishers.ensure_youtube_access_token(
-                    channel_id=channel_id, force_refresh=True
-                )
-            except Exception as exc:
-                return {
-                    "ok": False,
-                    "comment_id": "",
-                    "error": social_publishers._sanitize_untrusted_label(str(exc), 180) or "Hết hạn token YouTube",
-                    "retryable": False,
-                }
-            continue
-
-        if 200 <= resp.status_code < 300:
-            try:
-                body = resp.json() or {}
-            except ValueError:
-                body = {}
-            return {
-                "ok": True,
-                "comment_id": str(body.get("id") or "").strip(),
-                "error": "",
-                "retryable": False,
-            }
-
-        msg = social_publishers._extract_error_message(resp)
-        msg_lower = msg.lower()
-        if resp.status_code == 403 and any(
-            k in msg_lower for k in ("insufficient", "scope", "permission", "forbidden")
-        ):
-            return {
-                "ok": False,
-                "comment_id": "",
-                "error": "Thiếu quyền trả lời bình luận YouTube (cấp lại youtube.force-ssl trong Cài đặt)",
-                "retryable": False,
-            }
-        if resp.status_code in {429, 500, 502, 503, 504}:
-            last_error = social_publishers._sanitize_untrusted_label(msg, 180)
-            last_retryable = True
-            if attempt < 2:
-                time.sleep(1.5 * (attempt + 1))
-            continue
-        return {
-            "ok": False,
-            "comment_id": "",
-            "error": social_publishers._sanitize_untrusted_label(msg, 180) or last_error,
-            "retryable": False,
-        }
-    return {"ok": False, "comment_id": "", "error": last_error, "retryable": last_retryable}
+    return social_publishers.post_youtube_comment_json(
+        YOUTUBE_COMMENTS_URL,
+        {"snippet": {"parentId": clean_parent, "textOriginal": clean_text}},
+        channel_id=channel_id,
+        allow_processing_retry=False,
+    )
 
 
 def fetch_facebook_video_comments(
@@ -1443,7 +1380,7 @@ def _hydrate_facebook_comment(
             f"{social_publishers.FB_GRAPH_BASE}/{comment_id}",
             headers={"Authorization": f"Bearer {page_token}"},
             params={
-                "fields": "id,message,created_time,from{id,name}",
+                "fields": "id,message,created_time",
                 **social_publishers._fb_proof_params(page_token, app_secret),
             },
             timeout=15,
@@ -1525,17 +1462,9 @@ def process_facebook_webhook_payload(payload: dict[str, Any]) -> dict[str, int]:
             )
             text = _sanitize_body(val.get("message") or "")
 
-            if (not text or not author_name) and social_publishers._VIDEO_ID_RE.fullmatch(cid):
+            if not text and social_publishers._VIDEO_ID_RE.fullmatch(cid):
                 hydrated = _hydrate_facebook_comment(cid, page_token=page_token, app_secret=fb_secret)
-                if not text:
-                    text = _sanitize_body(hydrated.get("message") or "")
-                h_from = hydrated.get("from") if isinstance(hydrated.get("from"), dict) else {}
-                if not author_id:
-                    author_id = str(h_from.get("id") or "").strip()
-                if not author_name:
-                    author_name = social_publishers._sanitize_untrusted_label(
-                        h_from.get("name") or "", 80
-                    )
+                text = _sanitize_body(hydrated.get("message") or "")
 
             if author_id and author_id == page_id:
                 if parent_id:
