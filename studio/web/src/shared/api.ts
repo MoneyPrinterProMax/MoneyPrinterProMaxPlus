@@ -563,6 +563,7 @@ export interface PlatformCopyOverride {
   title?: string;
   description?: string;
   tags?: string[];
+  scheduled_at?: string;
 }
 
 export interface PublishTaskPayload {
@@ -1338,6 +1339,7 @@ export interface PlatformCopyItem {
   title: string;
   description: string;
   hashtags: string[];
+  scheduled_at?: string;
 }
 
 export interface PublishDraft {

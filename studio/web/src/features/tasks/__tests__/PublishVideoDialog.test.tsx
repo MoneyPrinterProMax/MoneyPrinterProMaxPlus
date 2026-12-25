@@ -1029,4 +1029,110 @@ describe("PublishVideoDialog multi-platform & MCP draft integrity", () => {
       });
     });
   });
+
+  it("supports split per-platform scheduling with the 00:00 / 05:45 golden preset", async () => {
+    vi.spyOn(tauri, "getBackendInfo").mockResolvedValue({
+      serverId: "local",
+      baseUrl: "http://127.0.0.1:23262",
+      token: "",
+      mode: "local",
+      isRemote: false,
+    });
+    vi.spyOn(api, "fetchSocialAccounts").mockResolvedValue({
+      youtube: {
+        connected: true,
+        client_id: "cid",
+        has_client_secret: true,
+        channel_id: "ch1",
+        channel_title: "Kênh YT",
+        default_privacy: "public",
+        made_for_kids: false,
+      },
+      facebook: {
+        connected: true,
+        app_id: "app1",
+        has_app_secret: false,
+        default_page_id: "pg1",
+        default_mode: "reels",
+        pages: [{ id: "pg1", name: "Page 1" }],
+      },
+    });
+    vi.spyOn(api, "fetchTaskLive").mockResolvedValue({
+      task_id: "task_split_ui",
+      task: {
+        task_id: "task_split_ui",
+        state: 1,
+        progress: 100,
+        videos: ["/tasks/task_split_ui/final-1.mp4"],
+      },
+      task_dir: "/tasks/task_split_ui",
+      local_files: ["final-1.mp4"],
+      next_seq: 0,
+      lines: [],
+    });
+    const saveDraftSpy = vi.spyOn(api, "saveTaskPublishDraft").mockResolvedValue({
+      link: {
+        task_id: "task_split_ui",
+        project_id: "default",
+        ingredient_ids: [],
+        params_snapshot: {},
+        created_at: 1,
+      },
+      publish_draft: null,
+    });
+    const publishSpy = vi.spyOn(api, "publishTaskVideo").mockResolvedValue({
+      task_id: "task_split_ui",
+      platforms: ["youtube", "facebook"],
+      video_file: "final-1.mp4",
+      cross_post_state: "pending",
+    });
+
+    renderWithQuery(
+      <PublishVideoDialog
+        open
+        serverId="local"
+        taskId="task_split_ui"
+        paramsSnapshot={{ video_aspect: "9:16", video_subject: "Day 3 Planters" }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const splitToggle = await screen.findByRole("switch", { name: "Tách giờ từng kênh" });
+    fireEvent.click(splitToggle);
+
+    const presetBtn = screen.getByRole("button", { name: "Khung vàng 00:00/05:45" });
+    fireEvent.click(presetBtn);
+
+    const fbInput = screen.getByLabelText("Giờ Facebook") as HTMLInputElement;
+    const ytInput = screen.getByLabelText("Giờ YouTube") as HTMLInputElement;
+    expect(fbInput.value).toMatch(/T00:00$/);
+    expect(ytInput.value).toMatch(/T05:45$/);
+
+    const expectedFbIso = new Date(fbInput.value).toISOString();
+    const expectedYtIso = new Date(ytInput.value).toISOString();
+
+    fireEvent.click(screen.getByRole("button", { name: "Hẹn giờ đăng" }));
+    await waitFor(() => {
+      expect(saveDraftSpy).toHaveBeenCalledWith(
+        "task_split_ui",
+        expect.objectContaining({
+          scheduled_at: expectedFbIso,
+          platform_copy: expect.objectContaining({
+            facebook: expect.objectContaining({ scheduled_at: expectedFbIso }),
+            youtube: expect.objectContaining({ scheduled_at: expectedYtIso }),
+          }),
+        }),
+      );
+      expect(publishSpy).toHaveBeenCalledWith(
+        "task_split_ui",
+        expect.objectContaining({
+          scheduled_at: expectedFbIso,
+          platform_overrides: expect.objectContaining({
+            facebook: expect.objectContaining({ scheduled_at: expectedFbIso }),
+            youtube: expect.objectContaining({ scheduled_at: expectedYtIso }),
+          }),
+        }),
+      );
+    });
+  });
 });

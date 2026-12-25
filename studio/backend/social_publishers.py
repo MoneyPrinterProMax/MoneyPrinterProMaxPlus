@@ -3500,6 +3500,18 @@ def schedule_task_publish(
             400, "Vui lòng chọn ít nhất một nền tảng đăng", "NO_PLATFORMS_SELECTED"
         )
 
+    plat_schedules: dict[str, tuple[str, int | None]] = {}
+    for plat in selected:
+        ovr = (platform_overrides.get(plat) if isinstance(platform_overrides, dict) else None) or {}
+        if "scheduled_at" in ovr and ovr.get("scheduled_at") is not None:
+            raw_p_sched = str(ovr.get("scheduled_at") or "").strip()
+            plat_schedules[plat] = (
+                parse_and_validate_scheduled_at(raw_p_sched) if raw_p_sched else ("", None)
+            )
+        else:
+            plat_schedules[plat] = (publish_at_iso, scheduled_ts)
+    earliest_scheduled_iso = min((iso for iso, _ in plat_schedules.values() if iso), default="")
+
     target_file = _resolve_task_video_file(task_id, task, video_file)
     store = social_store.load_store()
     projects_social, task_to_proj, active_pid = _resolve_projects_social_map()
@@ -3643,6 +3655,7 @@ def schedule_task_publish(
                         else (tags or [])
                     )
 
+                    plat_publish_iso, plat_scheduled_ts = plat_schedules[plat]
                     try:
                         if plat == "youtube":
                             assert chosen_yt_channel is not None
@@ -3655,8 +3668,8 @@ def schedule_task_publish(
                                 "channel_id": str(chosen_yt_channel["id"]),
                                 "on_progress": _log_pct,
                             }
-                            if publish_at_iso:
-                                yt_kwargs["publish_at_iso"] = publish_at_iso
+                            if plat_publish_iso:
+                                yt_kwargs["publish_at_iso"] = plat_publish_iso
                             res = upload_to_youtube(target_file, **yt_kwargs)
                         else:
                             assert chosen_fb_page is not None
@@ -3669,8 +3682,8 @@ def schedule_task_publish(
                                 "mode": fb_mode,
                                 "on_progress": _log_pct,
                             }
-                            if scheduled_ts is not None:
-                                fb_kwargs["scheduled_publish_ts"] = scheduled_ts
+                            if plat_scheduled_ts is not None:
+                                fb_kwargs["scheduled_publish_ts"] = plat_scheduled_ts
                             if fb_app_secret:
                                 fb_kwargs["app_secret"] = fb_app_secret
                             res = upload_to_facebook(target_file, **fb_kwargs)
@@ -3734,9 +3747,9 @@ def schedule_task_publish(
                                         )
                             if clean_first_comment:
                                 is_deferred = (
-                                    (plat == "youtube" and (bool(publish_at_iso) or yt_privacy == "private"))
-                                    or (plat == "facebook" and scheduled_ts is not None)
-                                )
+                                    plat == "youtube"
+                                    and (bool(plat_publish_iso) or yt_privacy == "private")
+                                ) or (plat == "facebook" and plat_scheduled_ts is not None)
                                 if is_deferred:
                                     res["first_comment_status"] = "pending"
                                     log_buffer.append(
@@ -3828,25 +3841,25 @@ def schedule_task_publish(
                     }
                     if clean_first_comment:
                         done_fields["cross_post_first_comment"] = clean_first_comment
-                    if publish_at_iso:
-                        done_fields["cross_post_scheduled_at"] = publish_at_iso
+                    if earliest_scheduled_iso:
+                        done_fields["cross_post_scheduled_at"] = earliest_scheduled_iso
                     _patch_task_fields(task_id, **done_fields)
                     if finalize_draft_approval:
                         from studio.backend import project_store
 
                         project_store.finalize_scheduled_draft_state(task_id, success=True)
-                    elif publish_at_iso:
+                    elif earliest_scheduled_iso:
                         from studio.backend import project_store
 
                         project_store.mark_draft_scheduled_from_direct_publish(
-                            task_id, scheduled_at_utc=publish_at_iso, actor="web-session"
+                            task_id, scheduled_at_utc=earliest_scheduled_iso, actor="web-session"
                         )
                     from studio.backend import web_push
 
                     plat_names = ", ".join(p.upper() for p in selected)
                     web_push.notify_action_event_async(
                         "social_publish",
-                        title="Đã hẹn giờ đăng kênh" if publish_at_iso else "Đã đăng video lên kênh",
+                        title="Đã hẹn giờ đăng kênh" if earliest_scheduled_iso else "Đã đăng video lên kênh",
                         body=f"{title} ({plat_names})"[:180],
                         url="/?tab=tasks",
                         tag=f"publish-{task_id}",
@@ -3865,6 +3878,6 @@ def schedule_task_publish(
         "video_file": target_file.name,
         "cross_post_state": "pending",
     }
-    if publish_at_iso:
-        out_payload["scheduled_at"] = publish_at_iso
+    if earliest_scheduled_iso:
+        out_payload["scheduled_at"] = earliest_scheduled_iso
     return out_payload

@@ -49,6 +49,7 @@ class PlatformCopyOverride(BaseModel):
     title: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=5000)
     tags: list[str] | None = Field(default=None, max_length=30)
+    scheduled_at: str | None = Field(default=None, max_length=64)
 
 
 class PublishTaskRequest(BaseModel):
@@ -356,12 +357,22 @@ def publish_task_scheduled_approved(
     task_id: str, body: ScheduleApprovedPublishRequest, request: Request
 ) -> dict[str, Any]:
     """Consume a human-approved media-bound draft and natively schedule on YouTube/Facebook."""
+    existing_draft = (project_store.list_task_links().get(task_id.strip()) or {}).get(
+        "publish_draft"
+    ) or {}
     raw_sched = body.scheduled_at.strip()
     if not raw_sched:
-        existing_draft = (project_store.list_task_links().get(task_id.strip()) or {}).get(
-            "publish_draft"
-        ) or {}
         raw_sched = str(existing_draft.get("scheduled_at") or "").strip()
+    if not raw_sched and isinstance(existing_draft.get("platform_copy"), dict):
+        plat_isos = [
+            social_publishers.parse_and_validate_scheduled_at(
+                str((entry or {}).get("scheduled_at") or "").strip()
+            )[0]
+            for entry in existing_draft["platform_copy"].values()
+            if isinstance(entry, dict) and str(entry.get("scheduled_at") or "").strip()
+        ]
+        if plat_isos:
+            raw_sched = min(plat_isos)
     utc_iso, _ = social_publishers.parse_and_validate_scheduled_at(raw_sched)
     actor = _schedule_actor_label(request)
     client_ip = auth_router.client_ip_from_request(request)
@@ -375,11 +386,15 @@ def publish_task_scheduled_approved(
     overrides: dict[str, dict[str, Any]] = {}
     for plat_key, entry in (draft.get("platform_copy") or {}).items():
         if isinstance(entry, dict):
-            overrides[plat_key] = {
+            ovr_item: dict[str, Any] = {
                 "title": entry.get("title"),
                 "description": entry.get("description"),
                 "tags": entry.get("hashtags"),
             }
+            p_sched = str(entry.get("scheduled_at") or "").strip()
+            if p_sched:
+                ovr_item["scheduled_at"] = p_sched
+            overrides[plat_key] = ovr_item
     try:
         res = social_publishers.schedule_task_publish(
             task_id,

@@ -892,11 +892,15 @@ def _sanitize_publish_draft(raw: Any, *, trust_stored_approval: bool = False) ->
             if not isinstance(entry, dict):
                 continue
             entry_tags = _normalize_str_list(entry.get("hashtags") or [], 30)
-            platform_copy[plat_key] = {
+            entry_sched = str(entry.get("scheduled_at") or "").strip()[:64]
+            plat_dict: dict[str, Any] = {
                 "title": str(entry.get("title") or "").strip()[:255],
                 "description": str(entry.get("description") or "").strip()[:5000],
                 "hashtags": [t.lstrip("#")[:64] for t in entry_tags if t.lstrip("#")],
             }
+            if entry_sched:
+                plat_dict["scheduled_at"] = entry_sched
+            platform_copy[plat_key] = plat_dict
     raw_first_comment = re.sub(
         r"[\x00-\x08\x0b-\x1f\x7f-\x9f]+", " ", str(raw.get("first_comment") or "")
     ).strip()[:1000]
@@ -2566,6 +2570,34 @@ def get_task_link(task_id: str) -> dict[str, Any] | None:
         return copy.deepcopy(entry) if entry is not None else None
 
 
+def _normalize_platform_copy_schedules(
+    sanitized: dict[str, Any], *, keep_raw_when_complete: bool = False
+) -> list[str]:
+    raw_copy = sanitized.get("platform_copy")
+    if not isinstance(raw_copy, dict):
+        return []
+    selected_set = set(sanitized.get("platforms") or [])
+    normalized_isos: list[str] = []
+    for plat_key in ("youtube", "facebook"):
+        entry = raw_copy.get(plat_key)
+        if not isinstance(entry, dict):
+            continue
+        raw_p_sched = str(entry.get("scheduled_at") or "").strip()
+        if not raw_p_sched:
+            entry.pop("scheduled_at", None)
+            continue
+        norm_p = (
+            raw_p_sched if keep_raw_when_complete else _normalize_optional_draft_schedule(raw_p_sched)
+        )
+        if norm_p:
+            entry["scheduled_at"] = norm_p
+            if not selected_set or plat_key in selected_set:
+                normalized_isos.append(norm_p)
+        else:
+            entry.pop("scheduled_at", None)
+    return normalized_isos
+
+
 def save_task_publish_draft(task_id: str, draft_payload: dict[str, Any]) -> dict[str, Any]:
     """Attach or replace a human-review publish draft; always drops approval on change or MCP write."""
     from app.services import state as sm
@@ -2584,11 +2616,18 @@ def save_task_publish_draft(task_id: str, draft_payload: dict[str, Any]) -> dict
         if task.get("cross_post_state") == "complete"
         else ""
     )
+    plat_sched_isos = _normalize_platform_copy_schedules(
+        sanitized, keep_raw_when_complete=bool(cross_sched)
+    )
     raw_sched = str(sanitized.get("scheduled_at") or "").strip()
     if cross_sched and (not raw_sched or raw_sched == cross_sched):
         sanitized["scheduled_at"] = cross_sched
-    else:
+    elif raw_sched:
         sanitized["scheduled_at"] = _normalize_optional_draft_schedule(raw_sched)
+    elif plat_sched_isos:
+        sanitized["scheduled_at"] = min(plat_sched_isos)
+    else:
+        sanitized["scheduled_at"] = ""
     path = _db_path()
     with _db_lock(path):
         store = _read_locked(path)
@@ -2685,7 +2724,14 @@ def approve_task_publish_draft(
             raise StudioHttpError(400, "Chưa có bản nháp để duyệt", "PUBLISH_DRAFT_MISSING")
 
     digests = resolve_task_media_digests(tid, draft["video_file"], ensure_thumb=True)
-    draft["scheduled_at"] = _normalize_optional_draft_schedule(draft.get("scheduled_at"))
+    plat_sched_isos = _normalize_platform_copy_schedules(draft)
+    raw_sched = str(draft.get("scheduled_at") or "").strip()
+    if raw_sched:
+        draft["scheduled_at"] = _normalize_optional_draft_schedule(raw_sched)
+    elif plat_sched_isos:
+        draft["scheduled_at"] = min(plat_sched_isos)
+    else:
+        draft["scheduled_at"] = ""
     fingerprint = compute_publish_draft_fingerprint(draft, digests)
     now = time.time()
     draft["approval_state"] = "approved"

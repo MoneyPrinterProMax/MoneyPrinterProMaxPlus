@@ -1145,6 +1145,44 @@ def test_muse2api_video_compiles_at_tags_to_image1_and_flattens_rgba(
     assert "@Image2" in compiled
     assert compiled.startswith("Animate @Image1 as the opening first frame")
 
+    vi_loc_res = client.post(
+        "/api/studio/ingredients",
+        json={
+            "name": "Chậu Đất Nung Chạm Khắc - Day 3/9",
+            "tag": "chau_dat_nung_estate",
+            "kind": "location",
+            "scope": "project",
+            "project_id": proj["id"],
+        },
+    )
+    assert vi_loc_res.status_code == 200
+    vi_tool_res = client.post(
+        "/api/studio/ingredients",
+        json={
+            "name": "dung_cu_asmr",
+            "tag": "dung_cu_asmr",
+            "kind": "product",
+            "scope": "project",
+            "project_id": proj["id"],
+        },
+    )
+    assert vi_tool_res.status_code == 200
+
+    compiled_two_frame = flow_generator._compile_muse2api_video_prompt(
+        {"project_id": proj["id"]},
+        "Hold the @dung_cu_asmr stainless lance aiming at the planters in @chau_dat_nung_estate.",
+        has_start_image=True,
+        has_end_image=True,
+    )
+    assert "Chậu" not in compiled_two_frame
+    assert "Day 3/9" not in compiled_two_frame
+    assert "dung_cu_asmr" not in compiled_two_frame
+    assert "chau_dat_nung_estate" not in compiled_two_frame
+    assert "the outdoor stone area" in compiled_two_frame
+    assert "Hold the stainless lance aiming at the planters in the outdoor stone area." in compiled_two_frame
+    assert "Use @Image1 as the exact opening first frame (0%) and @Image2 as the exact closing end frame (100%)" in compiled_two_frame
+    assert "transition smoothly" not in compiled_two_frame
+
     rgba_path = tmp_path / "rgba_start.png"
     Image.new("RGBA", (32, 32), (20, 40, 80, 128)).save(rgba_path, format="PNG")
     data_url = muse2api_manager._file_to_rgb_data_url(rgba_path)

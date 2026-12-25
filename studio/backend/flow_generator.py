@@ -38,6 +38,10 @@ _FLOW_STAGE_TAG_RE = re.compile(r"\[(?:I2V[^\]]*|2\.5D[^\]]*)\]\s*", re.IGNORECA
 _FLOW_BRACKET_PREFIX_RE = re.compile(r"^(?:\s*\[[^\]]{1,80}\]\s*)+")
 _MUSE_AT_TAG_RE = re.compile(r"@([A-Za-z0-9_-]+)")
 _MUSE_IMAGE_REF_RE = re.compile(r"^image(\d+)$", re.IGNORECASE)
+_VIETNAMESE_CHAR_RE = re.compile(
+    r"[\u0102\u0103\u00c2\u00e2\u0110\u0111\u00ca\u00ea\u00d4\u00f4\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9]"
+)
+_DAY_BADGE_RE = re.compile(r"\bday\s*\d+(?:\s*/\s*\d+)?\b", re.IGNORECASE)
 
 FLOW_GENERATOR_SPECS: tuple[dict[str, Any], ...] = (
     {
@@ -847,7 +851,7 @@ def _strip_flow_prompt_tags(
     cleaned = _FLOW_BRACKET_PREFIX_RE.sub("", _FLOW_STAGE_TAG_RE.sub("", cleaned)).strip()
     proj_id = str((tl or {}).get("project_id") or "")
     by_tag = {
-        str(ing.get("tag") or "").strip().lower(): str(ing.get("name") or "").lstrip("@").strip()
+        str(ing.get("tag") or "").strip().lower(): ing
         for ing in project_store.list_ingredients(project_id=proj_id, include_global=True)
         if ing.get("tag")
     }
@@ -858,10 +862,27 @@ def _strip_flow_prompt_tags(
             img_m = _MUSE_IMAGE_REF_RE.match(raw_tag)
             if img_m:
                 return f"@Image{img_m.group(1)}"
-        mapped = by_tag.get(raw_tag.lower())
-        return mapped if mapped else raw_tag.replace("_", " ")
+        ing = by_tag.get(raw_tag.lower())
+        if isinstance(ing, dict):
+            raw_name = str(ing.get("name") or "").lstrip("@").strip()
+            is_clean_name = bool(
+                raw_name
+                and "_" not in raw_name
+                and not _VIETNAMESE_CHAR_RE.search(raw_name)
+                and not _DAY_BADGE_RE.search(raw_name)
+            )
+            if is_clean_name:
+                return raw_name
+            kind = str(ing.get("kind") or "").strip().lower()
+            if kind == "location":
+                return "the outdoor stone area"
+            if kind == "character":
+                return "the operator"
+            return ""
+        return raw_tag.replace("_", " ")
 
-    return _MUSE_AT_TAG_RE.sub(_replace_at_tag, cleaned).strip()
+    replaced = _MUSE_AT_TAG_RE.sub(_replace_at_tag, cleaned)
+    return re.sub(r" {2,}", " ", replaced).strip()
 
 
 def _compile_muse2api_video_prompt(
@@ -875,8 +896,11 @@ def _compile_muse2api_video_prompt(
     cleaned = _strip_flow_prompt_tags(tl, prompt, preserve_image_refs=True)
     if has_start_image and has_end_image and "@image2" not in cleaned.lower():
         return (
-            "Animate @Image1 as the exact opening first frame (0%) and transition smoothly to match "
-            "@Image2 as the closing end frame (100%) with natural motion and consistent visual style: "
+            "Use @Image1 as the exact opening first frame (0%) and @Image2 as the exact closing end frame (100%) "
+            "on a locked stationary tripod camera. Keep background architecture, foliage, lighting geometry, and "
+            "unwashed surfaces strictly fixed without morphing or dissolving; change surface cleanliness ONLY "
+            "where the active spray physically hits, and keep any handheld tool continuously anchored to the "
+            "foreground frame edge from entry until clean retraction before @Image2: "
             f"{cleaned}"
         )
     if has_start_image and "@image1" not in cleaned.lower():

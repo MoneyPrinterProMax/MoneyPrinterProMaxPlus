@@ -526,6 +526,118 @@ def test_task_publish_supports_per_platform_copy_overrides(
     }
 
 
+def test_task_publish_supports_split_per_platform_schedules(
+    isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timedelta, timezone
+
+    task_id = "task-split-sched"
+    task_dir = Path(utils.task_dir(task_id))
+    task_dir.mkdir(parents=True, exist_ok=True)
+    out_file = task_dir / "final-1.mp4"
+    out_file.write_bytes(b"mp4bytes")
+
+    sm.state.update_task(task_id, state=1, progress=100, videos=[str(out_file)])
+    social_store.update_youtube_config(
+        client_id="yt-cid",
+        client_secret="yt-secret",
+        default_privacy="public",
+        made_for_kids=False,
+    )
+    social_store.save_youtube_tokens(
+        access_token="yt-acc",
+        refresh_token="yt-ref",
+        expires_at=9999999999.0,
+        channel_id="ch-1",
+        channel_title="YT Channel",
+    )
+    social_store.save_facebook_connection(
+        app_id="app1",
+        app_secret="",
+        pages=[{"id": "pg1", "name": "Page 1", "access_token": "tok1"}],
+        default_page_id="pg1",
+        default_mode="reels",
+    )
+
+    now_utc = datetime.now(timezone.utc)
+    fb_dt = (now_utc + timedelta(hours=3)).replace(microsecond=0)
+    yt_dt = (now_utc + timedelta(hours=8, minutes=45)).replace(microsecond=0)
+    fb_iso = fb_dt.isoformat()
+    yt_iso = yt_dt.isoformat()
+
+    captured_sched: dict[str, object] = {}
+
+    def fake_yt(_path, **kwargs):
+        captured_sched["youtube"] = kwargs.get("publish_at_iso")
+        return {
+            "platform": "youtube",
+            "success": True,
+            "video_id": "yt_split_1",
+            "url": "https://youtu.be/yt_split_1",
+            "remote_status": "scheduled",
+            "scheduled_at": kwargs.get("publish_at_iso"),
+        }
+
+    def fake_fb(_path, **kwargs):
+        captured_sched["facebook"] = kwargs.get("scheduled_publish_ts")
+        return {
+            "platform": "facebook",
+            "success": True,
+            "video_id": "fb_split_1",
+            "url": "https://www.facebook.com/reel/fb_split_1",
+            "remote_status": "scheduled",
+        }
+
+    monkeypatch.setattr(social_publishers, "upload_to_youtube", fake_yt)
+    monkeypatch.setattr(social_publishers, "upload_to_facebook", fake_fb)
+
+    app = server.create_studio_app(session_token=TEST_TOKEN)
+    headers = {"x-studio-token": TEST_TOKEN}
+
+    with TestClient(app) as client:
+        draft_res = client.post(
+            f"/api/studio/tasks/{task_id}/publish-draft",
+            headers=headers,
+            json={
+                "platforms": ["youtube", "facebook"],
+                "title": "Split Slot",
+                "description": "Desc",
+                "youtube_privacy": "public",
+                "facebook_mode": "reels",
+                "platform_copy": {
+                    "facebook": {"title": "Split Slot", "description": "Desc", "scheduled_at": fb_iso},
+                    "youtube": {"title": "Split Slot #shorts", "description": "Desc", "scheduled_at": yt_iso},
+                },
+            },
+        )
+        assert draft_res.status_code == 200
+        draft = draft_res.json()["publish_draft"]
+        assert draft["scheduled_at"] == fb_iso.replace("+00:00", "Z")
+        assert draft["platform_copy"]["youtube"]["scheduled_at"] == yt_iso.replace("+00:00", "Z")
+
+        pub_res = client.post(
+            f"/api/studio/tasks/{task_id}/publish",
+            headers=headers,
+            json={
+                "platforms": ["youtube", "facebook"],
+                "title": "Split Slot",
+                "description": "Desc",
+                "youtube_privacy": "public",
+                "facebook_mode": "reels",
+                "scheduled_at": fb_iso,
+                "platform_overrides": {
+                    "facebook": {"scheduled_at": fb_iso},
+                    "youtube": {"scheduled_at": yt_iso},
+                },
+            },
+        )
+        assert pub_res.status_code == 200
+        social_publishers.wait_for_publish(task_id)
+
+    assert captured_sched["facebook"] == int(fb_dt.timestamp())
+    assert captured_sched["youtube"] == yt_iso.replace("+00:00", "Z")
+
+
 def test_youtube_scopes_redirect_pinning_and_outbound_domain_guards(
     isolated_social_env: Path, monkeypatch: pytest.MonkeyPatch
 ):

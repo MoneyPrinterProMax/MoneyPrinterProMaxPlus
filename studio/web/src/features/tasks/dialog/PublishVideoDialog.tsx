@@ -124,6 +124,9 @@ export function PublishVideoDialog({
   const [firstComment, setFirstComment] = useState("");
   const [useCustomFbCopy, setUseCustomFbCopy] = useState(false);
   const [fbDescriptionOverride, setFbDescriptionOverride] = useState("");
+  const [useSplitSchedule, setUseSplitSchedule] = useState(false);
+  const [fbScheduledLocal, setFbScheduledLocal] = useState("");
+  const [ytScheduledLocal, setYtScheduledLocal] = useState("");
   const [quickPlatform, setQuickPlatform] = useState<QuickSharePlatform>("tiktok");
   const [quickCaption, setQuickCaption] = useState("");
   const [probedDurationSec, setProbedDurationSec] = useState(0);
@@ -218,6 +221,9 @@ export function PublishVideoDialog({
       terminalNotifiedRef.current = null;
       setSubmittedPoll(false);
       setScheduledLocal("");
+      setUseSplitSchedule(false);
+      setFbScheduledLocal("");
+      setYtScheduledLocal("");
       setFirstComment("");
       setPostingCommentPlatform(null);
       setProbedDurationSec(0);
@@ -242,6 +248,11 @@ export function PublishVideoDialog({
         const hasYt = activeDraft.platforms.includes("youtube");
         const hasFb = activeDraft.platforms.includes("facebook");
         const fbCopyDesc = activeDraft.platform_copy?.facebook?.description?.trim() ?? "";
+        const ytDraftSched = activeDraft.platform_copy?.youtube?.scheduled_at?.trim() ?? "";
+        const fbDraftSched = activeDraft.platform_copy?.facebook?.scheduled_at?.trim() ?? "";
+        const hasSplitDraftSched = Boolean(
+          (ytDraftSched || fbDraftSched) && ytDraftSched !== fbDraftSched,
+        );
         setTitle((activeDraft.title || initialSubject).slice(0, 100));
         setDescription(activeDraft.description || projectSocialDefaults?.default_description || "");
         setTagsText(formatTagsInput(draftTags));
@@ -249,6 +260,9 @@ export function PublishVideoDialog({
         setUseFacebook(hasFb);
         setVideoFile(activeDraft.video_file || videoOptions[0]?.value || "");
         setScheduledLocal(isoToDatetimeLocalValue(effectiveSchedIso));
+        setUseSplitSchedule(hasSplitDraftSched);
+        setFbScheduledLocal(hasSplitDraftSched ? isoToDatetimeLocalValue(fbDraftSched) : "");
+        setYtScheduledLocal(hasSplitDraftSched ? isoToDatetimeLocalValue(ytDraftSched) : "");
         if (fbCopyDesc && fbCopyDesc !== (activeDraft.description || "").trim()) {
           setUseCustomFbCopy(true);
           setFbDescriptionOverride(fbCopyDesc);
@@ -260,6 +274,9 @@ export function PublishVideoDialog({
         setTagsText(formatTagsInput(defaultTags));
         setVideoFile(videoOptions[0]?.value ?? "");
         setScheduledLocal(isoToDatetimeLocalValue(effectiveSchedIso));
+        setUseSplitSchedule(false);
+        setFbScheduledLocal("");
+        setYtScheduledLocal("");
       }
     }
   }, [
@@ -474,6 +491,32 @@ export function PublishVideoDialog({
     return { cleanTitle, cleanDesc, ytCleanTitle, fbCleanTitle, fbCleanDesc, ytTags, fbTags };
   }
 
+  const splitScheduleActive =
+    useSplitSchedule && useYoutube && ytConnected && useFacebook && fbConnected;
+  const hasAnyScheduleInput = splitScheduleActive
+    ? Boolean(fbScheduledLocal.trim() || ytScheduledLocal.trim())
+    : Boolean(scheduledLocal.trim());
+
+  function parseLocalScheduleIso(rawLocal: string): string | null {
+    const clean = rawLocal.trim();
+    if (!clean) return "";
+    const parsedMs = new Date(clean).getTime();
+    return Number.isFinite(parsedMs) ? new Date(parsedMs).toISOString() : null;
+  }
+
+  function applyGoldenSplitPreset() {
+    const minValidMs = Date.now() + 20 * 60_000;
+    const fbTarget = new Date();
+    fbTarget.setHours(0, 0, 0, 0);
+    if (fbTarget.getTime() <= minValidMs) {
+      fbTarget.setDate(fbTarget.getDate() + 1);
+    }
+    const ytTarget = new Date(fbTarget.getTime());
+    ytTarget.setHours(5, 45, 0, 0);
+    setFbScheduledLocal(isoToDatetimeLocalValue(fbTarget.toISOString()));
+    setYtScheduledLocal(isoToDatetimeLocalValue(ytTarget.toISOString()));
+  }
+
   function buildDraftPayload() {
     const selectedPlatforms: Array<"youtube" | "facebook"> = [];
     if (useYoutube) selectedPlatforms.push("youtube");
@@ -483,6 +526,11 @@ export function PublishVideoDialog({
     }
     const { cleanTitle, cleanDesc, ytCleanTitle, fbCleanTitle, fbCleanDesc, ytTags, fbTags } =
       resolvePlatformCopyFields();
+    const fbSchedIso = splitScheduleActive ? (parseLocalScheduleIso(fbScheduledLocal) ?? "") : "";
+    const ytSchedIso = splitScheduleActive ? (parseLocalScheduleIso(ytScheduledLocal) ?? "") : "";
+    const topSchedIso = splitScheduleActive
+      ? ([fbSchedIso, ytSchedIso].filter(Boolean).sort()[0] ?? "")
+      : (parseLocalScheduleIso(scheduledLocal) ?? "");
     return {
       platforms: selectedPlatforms,
       title: cleanTitle,
@@ -494,14 +542,21 @@ export function PublishVideoDialog({
       facebook_page_id: fbPageId,
       facebook_mode: fbMode as "auto" | "reels" | "video",
       video_file: videoFile,
-      scheduled_at:
-        scheduledLocal.trim() && Number.isFinite(new Date(scheduledLocal).getTime())
-          ? new Date(scheduledLocal).toISOString()
-          : "",
+      scheduled_at: topSchedIso,
       first_comment: firstComment.trim(),
       platform_copy: {
-        youtube: { title: ytCleanTitle, description: cleanDesc, hashtags: ytTags },
-        facebook: { title: fbCleanTitle, description: fbCleanDesc, hashtags: fbTags },
+        youtube: {
+          title: ytCleanTitle,
+          description: cleanDesc,
+          hashtags: ytTags,
+          ...(ytSchedIso ? { scheduled_at: ytSchedIso } : {}),
+        },
+        facebook: {
+          title: fbCleanTitle,
+          description: fbCleanDesc,
+          hashtags: fbTags,
+          ...(fbSchedIso ? { scheduled_at: fbSchedIso } : {}),
+        },
       },
       staged_by: "ui",
     };
@@ -587,12 +642,15 @@ export function PublishVideoDialog({
     const { cleanTitle, cleanDesc, ytCleanTitle, fbCleanTitle, fbCleanDesc, ytTags } =
       resolvePlatformCopyFields();
     const overrideMap: Partial<
-      Record<"youtube" | "facebook", { title?: string; description?: string }>
+      Record<
+        "youtube" | "facebook",
+        { title?: string; description?: string; scheduled_at?: string }
+      >
     > = {};
     if (ytCleanTitle !== cleanTitle) {
       overrideMap.youtube = { title: ytCleanTitle };
     }
-    const fbOverride: { title?: string; description?: string } = {};
+    const fbOverride: { title?: string; description?: string; scheduled_at?: string } = {};
     if (fbCleanTitle !== cleanTitle) {
       fbOverride.title = fbCleanTitle;
     }
@@ -602,17 +660,29 @@ export function PublishVideoDialog({
     if (Object.keys(fbOverride).length > 0) {
       overrideMap.facebook = fbOverride;
     }
-    const platformOverrides = Object.keys(overrideMap).length > 0 ? overrideMap : undefined;
 
     let scheduledAtIso: string | undefined;
-    if (scheduledLocal.trim()) {
-      const parsedMs = new Date(scheduledLocal).getTime();
-      if (!Number.isFinite(parsedMs)) {
+    if (splitScheduleActive) {
+      const fbIso = parseLocalScheduleIso(fbScheduledLocal);
+      const ytIso = parseLocalScheduleIso(ytScheduledLocal);
+      if (fbIso === null || ytIso === null) {
         toast.error("Thời gian hẹn giờ không hợp lệ");
         return;
       }
-      scheduledAtIso = new Date(parsedMs).toISOString();
+      if (fbIso || ytIso) {
+        scheduledAtIso = [fbIso, ytIso].filter(Boolean).sort()[0] || undefined;
+        overrideMap.facebook = { ...overrideMap.facebook, scheduled_at: fbIso };
+        overrideMap.youtube = { ...overrideMap.youtube, scheduled_at: ytIso };
+      }
+    } else if (scheduledLocal.trim()) {
+      const parsedIso = parseLocalScheduleIso(scheduledLocal);
+      if (parsedIso === null) {
+        toast.error("Thời gian hẹn giờ không hợp lệ");
+        return;
+      }
+      scheduledAtIso = parsedIso || undefined;
     }
+    const platformOverrides = Object.keys(overrideMap).length > 0 ? overrideMap : undefined;
 
     const trimmedComment = firstComment.trim();
     setSubmitting(true);
@@ -709,7 +779,7 @@ export function PublishVideoDialog({
               iconLeft={<Share2 className="size-3.5" />}
               onClick={() => void handleSubmit()}
             >
-              {scheduledLocal.trim()
+              {hasAnyScheduleInput
                 ? activeDraft
                   ? "Duyệt & Hẹn giờ"
                   : "Hẹn giờ đăng"
@@ -1050,32 +1120,121 @@ export function PublishVideoDialog({
               />
 
               <div className="flex flex-col gap-[var(--sp-label)]">
-                <label
-                  htmlFor="mppm-publish-schedule"
-                  className="text-label font-medium leading-tight text-muted-foreground"
-                >
-                  Hẹn giờ đăng
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    id="mppm-publish-schedule"
-                    type="datetime-local"
-                    disabled={busyPublish}
-                    value={scheduledLocal}
-                    onChange={(event) => setScheduledLocal(event.target.value)}
-                    className="ui-transition h-[var(--ctrl-md-h)] flex-1 rounded-ctrl border border-input bg-input-bg px-3 text-field text-foreground hover:border-input-hover focus:border-ring focus:outline-none disabled:opacity-50"
-                  />
-                  {scheduledLocal && (
-                    <AppButton
-                      size="sm"
-                      variant="ghost"
-                      disabled={busyPublish}
-                      onClick={() => setScheduledLocal("")}
-                    >
-                      Xóa
-                    </AppButton>
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor={
+                      splitScheduleActive ? "mppm-publish-schedule-fb" : "mppm-publish-schedule"
+                    }
+                    className="text-label font-medium leading-tight text-muted-foreground"
+                  >
+                    Hẹn giờ đăng
+                  </label>
+                  {useYoutube && ytConnected && useFacebook && fbConnected && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-meta text-muted-foreground">Tách giờ từng kênh</span>
+                      <AppToggle
+                        size="sm"
+                        aria-label="Tách giờ từng kênh"
+                        disabled={busyPublish}
+                        checked={useSplitSchedule}
+                        onChange={(next) => {
+                          setUseSplitSchedule(next);
+                          if (
+                            next &&
+                            scheduledLocal.trim() &&
+                            !fbScheduledLocal &&
+                            !ytScheduledLocal
+                          ) {
+                            setFbScheduledLocal(scheduledLocal);
+                            setYtScheduledLocal(scheduledLocal);
+                          }
+                        }}
+                      />
+                    </div>
                   )}
                 </div>
+                {!splitScheduleActive ? (
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="mppm-publish-schedule"
+                      type="datetime-local"
+                      disabled={busyPublish}
+                      value={scheduledLocal}
+                      onChange={(event) => setScheduledLocal(event.target.value)}
+                      className="ui-transition h-[var(--ctrl-md-h)] flex-1 rounded-ctrl border border-input bg-input-bg px-3 text-field text-foreground hover:border-input-hover focus:border-ring focus:outline-none disabled:opacity-50"
+                    />
+                    {scheduledLocal && (
+                      <AppButton
+                        size="sm"
+                        variant="ghost"
+                        disabled={busyPublish}
+                        onClick={() => setScheduledLocal("")}
+                      >
+                        Xóa
+                      </AppButton>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-muted/50 p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <AppButton
+                        size="sm"
+                        variant="secondary"
+                        disabled={busyPublish}
+                        onClick={applyGoldenSplitPreset}
+                      >
+                        Khung vàng 00:00/05:45
+                      </AppButton>
+                      {(fbScheduledLocal || ytScheduledLocal) && (
+                        <AppButton
+                          size="sm"
+                          variant="ghost"
+                          disabled={busyPublish}
+                          onClick={() => {
+                            setFbScheduledLocal("");
+                            setYtScheduledLocal("");
+                          }}
+                        >
+                          Xóa
+                        </AppButton>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="flex flex-col gap-[var(--sp-label)]">
+                        <label
+                          htmlFor="mppm-publish-schedule-fb"
+                          className="text-label font-medium leading-tight text-muted-foreground"
+                        >
+                          Giờ Facebook
+                        </label>
+                        <input
+                          id="mppm-publish-schedule-fb"
+                          type="datetime-local"
+                          disabled={busyPublish}
+                          value={fbScheduledLocal}
+                          onChange={(event) => setFbScheduledLocal(event.target.value)}
+                          className="ui-transition h-[var(--ctrl-md-h)] w-full rounded-ctrl border border-input bg-input-bg px-3 text-field text-foreground hover:border-input-hover focus:border-ring focus:outline-none disabled:opacity-50"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-[var(--sp-label)]">
+                        <label
+                          htmlFor="mppm-publish-schedule-yt"
+                          className="text-label font-medium leading-tight text-muted-foreground"
+                        >
+                          Giờ YouTube
+                        </label>
+                        <input
+                          id="mppm-publish-schedule-yt"
+                          type="datetime-local"
+                          disabled={busyPublish}
+                          value={ytScheduledLocal}
+                          onChange={(event) => setYtScheduledLocal(event.target.value)}
+                          className="ui-transition h-[var(--ctrl-md-h)] w-full rounded-ctrl border border-input bg-input-bg px-3 text-field text-foreground hover:border-input-hover focus:border-ring focus:outline-none disabled:opacity-50"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <AppTextarea

@@ -136,6 +136,7 @@ class PlatformCopyDraft(BaseModel):
     title: str = Field(default="", max_length=255)
     description: str = Field(default="", max_length=5000)
     hashtags: list[str] = Field(default_factory=list, max_length=30)
+    scheduled_at: str = Field(default="", max_length=64)
 
 
 class TaskPublishDraftRequest(BaseModel):

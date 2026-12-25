@@ -534,6 +534,7 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                             "title": {"type": "string", "default": ""},
                             "description": {"type": "string", "default": ""},
                             "hashtags": {"type": "array", "items": {"type": "string"}, "default": []},
+                            "scheduled_at": {"type": "string", "default": ""},
                         },
                         "additionalProperties": False,
                     },
