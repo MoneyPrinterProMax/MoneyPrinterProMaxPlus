@@ -120,7 +120,10 @@ try {
     New-Item -ItemType Directory -Force $bundle | Out-Null
 
     $exeRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { $defaultTarget }
-    $exe = Join-Path $exeRoot "$target\release\moneyprinterpromaxplus.exe"
+    $exe = Join-Path $exeRoot "$target\release\MPPMP.exe"
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+        $exe = Join-Path $exeRoot "$target\release\moneyprinterpromaxplus.exe"
+    }
     Copy-Item -LiteralPath $exe -Destination (Join-Path $bundle "MPPMP.exe") -Force
     if (-not $SkipArchive) {
         Invoke-BuildCommand "tar.exe" @("-a", "-cf", (Join-Path $staging "MPPMP-thin-windows-x64.zip"), "-C", $staging, "MPPMP-thin")
