@@ -216,6 +216,10 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                 and path == "/api/studio/social/youtube/oauth/callback"
             )
             or (
+                request.method in {"GET", "POST"}
+                and path == "/api/studio/social/facebook/webhook"
+            )
+            or (
                 self._has_web_dist
                 and request.method in {"GET", "HEAD"}
                 and not path.startswith(("/api/", "/mcp", "/tasks/", "/openapi.json", "/docs", "/redoc"))
@@ -329,6 +333,7 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                         and is_mutating
                     )
                     or path.startswith("/api/studio/social/comments")
+                    or path.startswith("/api/studio/social/facebook/webhook/")
                     or (
                         path.startswith("/api/studio/tasks/")
                         and (

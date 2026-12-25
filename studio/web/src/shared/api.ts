@@ -795,12 +795,27 @@ export interface AutoReplyConfig {
   tone_instructions: string;
 }
 
+export interface FacebookWebhookPublicStatus {
+  active: boolean;
+  app_subscribed: boolean;
+  subscribed_page_ids: string[];
+  callback_url: string;
+  events_received: number;
+  last_event_at: number;
+  last_error: string;
+}
+
+export interface FacebookWebhookAdminConfig extends FacebookWebhookPublicStatus {
+  verify_token: string;
+}
+
 export interface AutoReplyStateResponse {
   config: AutoReplyConfig;
   counts: Record<SocialCommentStatus, number>;
   replied_last_hour: number;
   last_scan_at: number;
   last_scan_warnings: string[];
+  facebook_webhook?: FacebookWebhookPublicStatus;
 }
 
 export interface SocialCommentRecord {
@@ -894,6 +909,15 @@ export const ignoreSocialComment = (recordId: string) =>
     `/api/studio/social/comments/${encodeURIComponent(recordId)}/ignore`,
     { method: "POST", body: "{}" },
   );
+
+export const fetchFacebookWebhookConfig = () =>
+  apiRequest<FacebookWebhookAdminConfig>("/api/studio/social/facebook/webhook/config");
+
+export const subscribeFacebookWebhook = (callbackOrigin?: string) =>
+  apiRequest<FacebookWebhookAdminConfig>("/api/studio/social/facebook/webhook/subscribe", {
+    method: "POST",
+    body: JSON.stringify({ callback_origin: callbackOrigin ?? "" }),
+  });
 
 export const saveYoutubeSocialConfig = (payload: {
   client_id: string;

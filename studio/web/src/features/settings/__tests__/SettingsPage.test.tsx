@@ -8,6 +8,7 @@ import {
   removeFacebookSocialPage,
   removeYoutubeSocialChannel,
   type SettingsResponse,
+  subscribeFacebookWebhook,
   updateAutoReplyConfig,
 } from "../../../shared/api";
 import { SettingsPage } from "../SettingsPage";
@@ -242,6 +243,26 @@ vi.mock("../../../shared/api", async () => {
       last_scan_at: 0,
       last_scan_warnings: [],
     })),
+    fetchFacebookWebhookConfig: vi.fn(async () => ({
+      active: false,
+      app_subscribed: false,
+      subscribed_page_ids: [],
+      callback_url: "http://127.0.0.1:23262/api/studio/social/facebook/webhook",
+      verify_token: "verify-tok-1",
+      events_received: 0,
+      last_event_at: 0,
+      last_error: "",
+    })),
+    subscribeFacebookWebhook: vi.fn(async () => ({
+      active: true,
+      app_subscribed: true,
+      subscribed_page_ids: ["pg1", "pg2"],
+      callback_url: "https://mppmp.pegacorn.dev/api/studio/social/facebook/webhook",
+      verify_token: "verify-tok-1",
+      events_received: 0,
+      last_event_at: 0,
+      last_error: "",
+    })),
   };
 });
 
@@ -412,6 +433,14 @@ describe("SettingsPage workstation layout", () => {
     fireEvent.click(screen.getByRole("button", { name: "Gỡ Fanpage 1" }));
     await waitFor(() => {
       expect(removeFacebookSocialPage).toHaveBeenCalledWith("pg1");
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Kích hoạt Webhook" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Kích hoạt Webhook" }));
+    await waitFor(() => {
+      expect(subscribeFacebookWebhook).toHaveBeenCalled();
     });
 
     await waitFor(() => {

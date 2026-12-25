@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import time
 from pathlib import Path
@@ -403,3 +405,188 @@ def test_full_auto_jitter_queue_rate_limit_off_cancel_and_mcp_block(
         )
         assert ignore_res.status_code == 200
         assert ignore_res.json()["status"] == "ignored"
+
+
+def test_facebook_webhook_handshake_signature_ingestion_and_hybrid_polling(
+    isolated_comments_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _seed_published_task("task_webhook_1")
+    monkeypatch.setattr(social_comments, "_has_configured_llm", lambda: True)
+    monkeypatch.setattr(
+        llm_service,
+        "_generate_response",
+        lambda *_a, **_kw: json.dumps(
+            {
+                "classification": "poll_vote",
+                "safe_to_auto_reply": True,
+                "reply": "Great choice! Bronze statue is queued for Day 3!",
+            }
+        ),
+    )
+
+    graph_calls: list[tuple[str, str, dict]] = []
+
+    def _fake_post(url: str, data=None, params=None, **_kwargs):
+        if "/2284255142137840/subscriptions" in url or "/fb-app-1/subscriptions" in url:
+            graph_calls.append(("POST_APP_SUB", url, dict(data or {})))
+            return _fake_resp(200, {"success": True})
+        if "/1546392725215805/subscribed_apps" in url:
+            graph_calls.append(("POST_PAGE_SUB", url, dict(data or {})))
+            return _fake_resp(200, {"success": True})
+        raise AssertionError(f"Unexpected POST {url}")
+
+    get_urls: list[str] = []
+
+    def _fake_get(url: str, **_kwargs):
+        get_urls.append(url)
+        if "/1546392725215805/subscribed_apps" in url:
+            return _fake_resp(200, {"data": [{"subscribed_fields": ["feed"], "id": "fb-app-1"}]})
+        if "commentThreads" in url:
+            return _fake_resp(200, {"items": []})
+        if "/2438719656954935/comments" in url:
+            return _fake_resp(200, {"data": []})
+        raise AssertionError(f"Unexpected GET {url}")
+
+    monkeypatch.setattr(social_comments.requests, "post", _fake_post)
+    monkeypatch.setattr(social_comments.requests, "get", _fake_get)
+
+    app = server.create_studio_app(session_token=TEST_TOKEN)
+    with TestClient(app) as client:
+        mcp_headers = {"x-studio-token": TEST_TOKEN, "x-studio-mcp-internal": "1"}
+        owner_headers = {"x-studio-token": TEST_TOKEN}
+
+        # MCP token cannot read verify_token or trigger subscribe.
+        assert client.get("/api/studio/social/facebook/webhook/config", headers=mcp_headers).status_code == 403
+        assert (
+            client.post(
+                "/api/studio/social/facebook/webhook/subscribe",
+                headers=mcp_headers,
+                json={"callback_origin": "https://mppmp.pegacorn.dev"},
+            ).status_code
+            == 403
+        )
+
+        # Owner fetches config & subscribes Webhook (App + Page subscribed_apps).
+        sub_res = client.post(
+            "/api/studio/social/facebook/webhook/subscribe",
+            headers=owner_headers,
+            json={"callback_origin": "https://mppmp.pegacorn.dev"},
+        )
+        assert sub_res.status_code == 200
+        sub_json = sub_res.json()
+        assert sub_json["active"] is True
+        assert sub_json["app_subscribed"] is True
+        assert sub_json["subscribed_page_ids"] == ["1546392725215805"]
+        verify_token = sub_json["verify_token"]
+        assert len(verify_token) >= 24
+
+        # Public auto-reply state exposes active=True without leaking verify_token.
+        pub_state = client.get("/api/studio/social/auto-reply", headers=mcp_headers)
+        assert pub_state.status_code == 200
+        assert verify_token not in pub_state.text
+        assert pub_state.json()["facebook_webhook"]["active"] is True
+
+        # Public GET handshake (without Studio auth): valid token echoes raw challenge, wrong token returns 403.
+        assert (
+            client.get(
+                "/api/studio/social/facebook/webhook",
+                params={"hub.mode": "subscribe", "hub.verify_token": "wrong", "hub.challenge": "123"},
+            ).status_code
+            == 403
+        )
+        ok_chal = client.get(
+            "/api/studio/social/facebook/webhook",
+            params={"hub.mode": "subscribe", "hub.verify_token": verify_token, "hub.challenge": "99887766"},
+        )
+        assert ok_chal.status_code == 200
+        assert ok_chal.text == "99887766"
+
+        # Enable full_auto before delivering Webhook comment event.
+        assert (
+            client.put(
+                "/api/studio/social/auto-reply",
+                headers=owner_headers,
+                json={"mode": "full_auto", "min_delay_sec": 300, "max_delay_sec": 900},
+            ).status_code
+            == 200
+        )
+
+        webhook_body = {
+            "object": "page",
+            "entry": [
+                {
+                    "id": "1546392725215805",
+                    "time": 1798170000,
+                    "changes": [
+                        {
+                            "field": "feed",
+                            "value": {
+                                "item": "comment",
+                                "verb": "add",
+                                "comment_id": "2438719656954935_555666",
+                                "post_id": "1546392725215805_2438719656954935",
+                                "parent_id": "1546392725215805_2438719656954935",
+                                "created_time": 1798170000,
+                                "from": {"id": "VIEWER_FB_1", "name": "Morgan"},
+                                "message": "Bronze statue next please!",
+                            },
+                        },
+                        {
+                            "field": "feed",
+                            "value": {
+                                "item": "comment",
+                                "verb": "add",
+                                "comment_id": "2438719656954935_999000111",
+                                "post_id": "1546392725215805_2438719656954935",
+                                "parent_id": "1546392725215805_2438719656954935",
+                                "created_time": 1798170001,
+                                "from": {"id": "1546392725215805", "name": "Dr. Cleaner ASMR"},
+                                "message": "Should Day 3/9 clean the planters or the bronze statue?",
+                            },
+                        },
+                    ],
+                }
+            ],
+        }
+        raw_bytes = json.dumps(webhook_body).encode("utf-8")
+        # Bad HMAC signature -> 403.
+        assert (
+            client.post(
+                "/api/studio/social/facebook/webhook",
+                content=raw_bytes,
+                headers={"Content-Type": "application/json", "X-Hub-Signature-256": "sha256=deadbeef"},
+            ).status_code
+            == 403
+        )
+
+        # Valid HMAC signature -> 200 OK & ingested asynchronously as queued reply.
+        good_sig = "sha256=" + hmac.new(b"fb-sec-1", raw_bytes, hashlib.sha256).hexdigest()
+        ok_hook = client.post(
+            "/api/studio/social/facebook/webhook",
+            content=raw_bytes,
+            headers={"Content-Type": "application/json", "X-Hub-Signature-256": good_sig},
+        )
+        assert ok_hook.status_code == 200
+        assert ok_hook.json() == {"received": True}
+
+    social_comments.wait_for_webhook_processing(timeout=5.0)
+    queued = social_comments.list_social_comments(status="queued", platform="facebook")["comments"]
+    assert len(queued) == 1
+    assert queued[0]["comment_id"] == "2438719656954935_555666"
+    assert queued[0]["video_id"] == "2438719656954935"
+    assert queued[0]["author_name"] == "Morgan"
+    assert social_comments.get_auto_reply_state()["facebook_webhook"]["events_received"] == 1
+
+    # Hybrid check: force scan reconciles both, subsequent non-force background tick within 6h polls YT only.
+    get_urls.clear()
+    social_comments.scan_and_process_comments(force=True, dispatch_due=False)
+    assert any("commentThreads" in u for u in get_urls)
+    assert any("/2438719656954935/comments" in u for u in get_urls)
+
+    get_urls.clear()
+    with social_comments._scan_lock:
+        social_comments._last_scan_at = time.time() - (social_comments._SCAN_COOLDOWN_SEC + 5.0)
+    social_comments.scan_and_process_comments(force=False, dispatch_due=False)
+    assert any("commentThreads" in u for u in get_urls)
+    assert not any("/2438719656954935/comments" in u for u in get_urls)

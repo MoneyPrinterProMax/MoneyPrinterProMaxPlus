@@ -68,6 +68,7 @@ export function SocialCommentsPanel({ serverId = "local" }: SocialCommentsPanelP
   const comments = commentsQuery.data?.comments ?? [];
   const state = commentsQuery.data?.state;
   const currentMode: AutoReplyMode = state?.config.mode ?? "semi_auto";
+  const fbWebhookActive = Boolean(state?.facebook_webhook?.active);
   const warnings = state?.last_scan_warnings ?? [];
 
   useEffect(() => {
@@ -180,6 +181,12 @@ export function SocialCommentsPanel({ serverId = "local" }: SocialCommentsPanelP
       title="Phản hồi bình luận"
       actions={
         <div className="flex flex-wrap items-center gap-1.5">
+          <AppBadge
+            size="sm"
+            variant={fbWebhookActive ? "success" : "neutral"}
+            label={fbWebhookActive ? "FB: Webhook" : "FB: Quét 15p"}
+          />
+          <AppBadge size="sm" variant="neutral" label="YT: Quét 15p" />
           <AppTabs<AutoReplyMode>
             size="sm"
             aria-label="Chế độ phản hồi bình luận"

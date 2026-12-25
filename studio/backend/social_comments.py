@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import random
 import re
 import secrets
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
@@ -33,13 +38,18 @@ DEFAULT_TONE_INSTRUCTIONS = (
 
 _KV_NAMESPACE = "social"
 _KV_KEY = "auto_reply_config"
+_WEBHOOK_KV_KEY = "facebook_webhook"
+_WEBHOOK_MAX_BODY_BYTES = 262144
+_WEBHOOK_PATH = "/api/studio/social/facebook/webhook"
 _SCAN_COOLDOWN_SEC = 900.0
+_FB_RECONCILE_INTERVAL_SEC = 21600.0
 _MAX_SCAN_TASKS = 10
 _MAX_REPLY_LEN = 500
 _MAX_AI_REPLY_LEN = 280
 _MAX_AUTO_ATTEMPTS = 3
 _RETRY_BACKOFF_SEC = 300.0
 _RECORD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,256}$")
 _COMMENT_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]+")
 _URL_RE = re.compile(r"(?:https?://|www\.|t\.me/|wa\.me/|bit\.ly/|tinyurl\.com/)", re.IGNORECASE)
 _INJECTION_RE = re.compile(
@@ -57,17 +67,38 @@ _scan_lock = threading.Lock()
 _sending_lock = threading.Lock()
 _sending_ids: set[str] = set()
 _last_scan_at = 0.0
+_last_fb_reconcile_at = 0.0
 _last_scan_warnings: list[str] = []
+_webhook_lock = threading.Lock()
+_webhook_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="studio-fb-webhook")
+_active_webhook_futures: set[Future[Any]] = set()
 
 
 def clear_runtime_state() -> None:
-    """Reset in-memory scan timestamps and warning cache (primarily for tests)."""
-    global _last_scan_at, _last_scan_warnings
+    """Reset in-memory scan timestamps, webhook futures, and warning cache (for tests)."""
+    global _last_scan_at, _last_fb_reconcile_at, _last_scan_warnings
+    wait_for_webhook_processing(timeout=2.0)
     with _scan_lock:
         _last_scan_at = 0.0
+        _last_fb_reconcile_at = 0.0
         _last_scan_warnings = []
     with _sending_lock:
         _sending_ids.clear()
+    with _webhook_lock:
+        _active_webhook_futures.clear()
+
+
+def wait_for_webhook_processing(timeout: float = 5.0) -> None:
+    """Wait until background Facebook webhook jobs finish (used primarily in tests)."""
+    with _webhook_lock:
+        futures = list(_active_webhook_futures)
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    for fut in futures:
+        remaining = max(0.05, deadline - time.monotonic())
+        try:
+            fut.result(timeout=remaining)
+        except Exception:
+            pass
 
 
 def _sanitize_body(value: Any, max_len: int = 1000) -> str:
@@ -206,7 +237,247 @@ def get_auto_reply_state() -> dict[str, Any]:
         "replied_last_hour": replied_hour,
         "last_scan_at": round(scan_at, 3) if scan_at > 0 else 0,
         "last_scan_warnings": warnings,
+        "facebook_webhook": get_facebook_webhook_public_status(),
     }
+
+
+def _normalize_fb_webhook_doc(raw: Any) -> tuple[dict[str, Any], bool]:
+    src = raw if isinstance(raw, dict) else {}
+    dirty = not isinstance(raw, dict)
+    verify_token = str(src.get("verify_token") or "").strip()
+    if not verify_token:
+        verify_token = secrets.token_hex(24)
+        dirty = True
+    pages_raw = src.get("subscribed_pages")
+    subscribed_pages: dict[str, dict[str, Any]] = {}
+    if isinstance(pages_raw, dict):
+        for pid, meta in pages_raw.items():
+            clean_pid = str(pid or "").strip()
+            if clean_pid and isinstance(meta, dict):
+                subscribed_pages[clean_pid] = {
+                    "fields": list(meta.get("fields") or []),
+                    "subscribed_at": float(meta.get("subscribed_at") or 0.0),
+                }
+    doc = {
+        "verify_token": verify_token,
+        "callback_url": str(src.get("callback_url") or "").strip(),
+        "app_subscribed": bool(src.get("app_subscribed", False)),
+        "subscribed_pages": subscribed_pages,
+        "events_received": int(src.get("events_received") or 0),
+        "last_event_at": float(src.get("last_event_at") or 0.0),
+        "last_error": str(src.get("last_error") or "").strip(),
+        "updated_at": float(src.get("updated_at") or 0.0),
+    }
+    return doc, dirty
+
+
+def _get_or_init_fb_webhook_doc() -> dict[str, Any]:
+    with _webhook_lock:
+        doc, dirty = _normalize_fb_webhook_doc(db.kv_get(_KV_NAMESPACE, _WEBHOOK_KV_KEY))
+        if dirty:
+            doc["updated_at"] = round(time.time(), 3)
+            db.kv_set(_KV_NAMESPACE, _WEBHOOK_KV_KEY, doc)
+        return doc
+
+
+def get_facebook_webhook_public_status() -> dict[str, Any]:
+    """Return Webhook health summary safe for polling state (no verify_token)."""
+    doc = _get_or_init_fb_webhook_doc()
+    fb = social_store.load_store().get("facebook") or {}
+    connected_pids = [
+        str(p.get("id") or "").strip()
+        for p in (fb.get("pages") or [])
+        if isinstance(p, dict) and p.get("id") and p.get("access_token")
+    ]
+    subscribed_map = doc.get("subscribed_pages") or {}
+    subscribed_ids = [
+        pid
+        for pid in connected_pids
+        if pid in subscribed_map and "feed" in (subscribed_map[pid].get("fields") or [])
+    ]
+    active = bool(subscribed_ids and (doc.get("app_subscribed") or not doc.get("last_error")))
+    return {
+        "active": active,
+        "app_subscribed": bool(doc.get("app_subscribed")),
+        "subscribed_page_ids": subscribed_ids,
+        "callback_url": str(doc.get("callback_url") or ""),
+        "events_received": int(doc.get("events_received") or 0),
+        "last_event_at": float(doc.get("last_event_at") or 0.0),
+        "last_error": str(doc.get("last_error") or ""),
+    }
+
+
+def _resolve_webhook_callback_url(origin_or_url: str, fallback: str = "") -> str:
+    raw = str(origin_or_url or "").strip().rstrip("/")
+    if not raw:
+        return fallback
+    parsed = urlsplit(raw)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        return fallback
+    return f"https://{parsed.netloc}{_WEBHOOK_PATH}"
+
+
+def get_facebook_webhook_admin_config(default_origin: str = "") -> dict[str, Any]:
+    """Return full Webhook config including verify_token for authenticated owner UI."""
+    doc = _get_or_init_fb_webhook_doc()
+    public = get_facebook_webhook_public_status()
+    callback_url = public["callback_url"] or _resolve_webhook_callback_url(default_origin)
+    return {
+        **public,
+        "callback_url": callback_url,
+        "verify_token": str(doc.get("verify_token") or ""),
+    }
+
+
+def verify_facebook_webhook_challenge(
+    *,
+    mode: str,
+    verify_token: str,
+    challenge: str,
+) -> str:
+    """Validate Meta GET webhook subscription handshake and return plain challenge."""
+    clean_mode = str(mode or "").strip()
+    clean_tok = str(verify_token or "").strip()
+    clean_chal = str(challenge or "").strip()
+    doc = _get_or_init_fb_webhook_doc()
+    expected = str(doc.get("verify_token") or "").strip()
+    if (
+        clean_mode != "subscribe"
+        or not clean_tok
+        or not expected
+        or not secrets.compare_digest(clean_tok, expected)
+        or not _CHALLENGE_RE.fullmatch(clean_chal)
+    ):
+        raise StudioHttpError(403, "Xác thực Facebook Webhook thất bại", "WEBHOOK_VERIFY_FAILED")
+    return clean_chal
+
+
+def verify_facebook_webhook_signature(raw_body: bytes, signature_header: str) -> None:
+    """Verify Meta X-Hub-Signature-256 HMAC header against saved Facebook App Secret."""
+    if len(raw_body) > _WEBHOOK_MAX_BODY_BYTES:
+        raise StudioHttpError(413, "Payload Webhook vượt quá giới hạn", "PAYLOAD_TOO_LARGE")
+    fb = social_store.load_store().get("facebook") or {}
+    app_secret = str(fb.get("app_secret") or "").strip()
+    header = str(signature_header or "").strip()
+    if not app_secret or not header.lower().startswith("sha256="):
+        raise StudioHttpError(403, "Chữ ký Facebook Webhook không hợp lệ", "INVALID_WEBHOOK_SIGNATURE")
+    expected = "sha256=" + hmac.new(
+        app_secret.encode("utf-8"), raw_body, hashlib.sha256
+    ).hexdigest()
+    if not secrets.compare_digest(header.lower(), expected.lower()):
+        raise StudioHttpError(403, "Chữ ký Facebook Webhook không khớp", "INVALID_WEBHOOK_SIGNATURE")
+
+
+def subscribe_facebook_webhook(*, callback_origin: str) -> dict[str, Any]:
+    """Register Meta App Page webhook callback URL and subscribe connected Pages via pages_manage_metadata."""
+    callback_url = _resolve_webhook_callback_url(callback_origin)
+    if not callback_url:
+        raise StudioHttpError(
+            400,
+            "Webhook Facebook yêu cầu địa chỉ HTTPS công khai (ví dụ https://mppmp.pegacorn.dev)",
+            "INVALID_WEBHOOK_URL",
+        )
+
+    store = social_store.load_store()
+    fb = store.get("facebook") or {}
+    pages = [
+        p for p in (fb.get("pages") or [])
+        if isinstance(p, dict) and p.get("id") and p.get("access_token")
+    ]
+    if not pages:
+        raise StudioHttpError(400, "Chưa kết nối Fanpage Facebook nào", "FACEBOOK_NOT_CONNECTED")
+
+    app_id = str(fb.get("app_id") or "").strip()
+    app_secret = str(fb.get("app_secret") or "").strip()
+
+    # Persist verify_token & callback_url BEFORE calling Meta so its synchronous GET challenge sees them without locking DB.
+    with _webhook_lock:
+        doc, _ = _normalize_fb_webhook_doc(db.kv_get(_KV_NAMESPACE, _WEBHOOK_KV_KEY))
+        doc["callback_url"] = callback_url
+        doc["updated_at"] = round(time.time(), 3)
+        db.kv_set(_KV_NAMESPACE, _WEBHOOK_KV_KEY, doc)
+        verify_token = str(doc["verify_token"])
+
+    errors: list[str] = []
+    app_subscribed = bool(doc.get("app_subscribed"))
+
+    if app_id and app_secret:
+        try:
+            sub_resp = requests.post(
+                f"{social_publishers.FB_GRAPH_BASE}/{app_id}/subscriptions",
+                data={
+                    "object": "page",
+                    "callback_url": callback_url,
+                    "verify_token": verify_token,
+                    "fields": "feed",
+                    "access_token": f"{app_id}|{app_secret}",
+                },
+                timeout=25,
+                allow_redirects=False,
+            )
+            if 200 <= sub_resp.status_code < 300:
+                app_subscribed = True
+            else:
+                msg = social_publishers._sanitize_untrusted_label(
+                    social_publishers._extract_error_message(sub_resp), 200
+                )
+                errors.append(f"Đăng ký App Webhook ({app_id}): {msg or sub_resp.status_code}")
+        except requests.RequestException as exc:
+            errors.append(f"Lỗi mạng khi đăng ký App Webhook: {social_publishers._sanitize_untrusted_label(str(exc), 140)}")
+    else:
+        errors.append("Chưa lưu đủ App ID và App Secret để tự đăng ký Callback URL cho Meta App")
+
+    subscribed_pages = dict(doc.get("subscribed_pages") or {})
+    for page in pages:
+        pid = str(page["id"]).strip()
+        ptok = str(page["access_token"]).strip()
+        proof = social_publishers._fb_proof_params(ptok, app_secret)
+        try:
+            p_resp = requests.post(
+                f"{social_publishers.FB_GRAPH_BASE}/{pid}/subscribed_apps",
+                headers={"Authorization": f"Bearer {ptok}"},
+                params=proof or None,
+                data={"subscribed_fields": "feed"},
+                timeout=20,
+                allow_redirects=False,
+            )
+            if not (200 <= p_resp.status_code < 300):
+                p_msg = social_publishers._sanitize_untrusted_label(
+                    social_publishers._extract_error_message(p_resp), 180
+                )
+                errors.append(f"Fanpage {pid} (subscribed_apps): {p_msg or p_resp.status_code}")
+                continue
+            subscribed_fields = ["feed"]
+            chk = requests.get(
+                f"{social_publishers.FB_GRAPH_BASE}/{pid}/subscribed_apps",
+                headers={"Authorization": f"Bearer {ptok}"},
+                params=proof or None,
+                timeout=15,
+                allow_redirects=False,
+            )
+            if chk.status_code == 200:
+                chk_data = (chk.json() or {}).get("data") or []
+                for entry in chk_data:
+                    if isinstance(entry, dict) and entry.get("subscribed_fields"):
+                        subscribed_fields = [str(f) for f in entry["subscribed_fields"]]
+                        break
+            subscribed_pages[pid] = {
+                "fields": subscribed_fields,
+                "subscribed_at": round(time.time(), 3),
+            }
+        except requests.RequestException as exc:
+            errors.append(f"Lỗi mạng Fanpage {pid}: {social_publishers._sanitize_untrusted_label(str(exc), 140)}")
+
+    with _webhook_lock:
+        latest_doc, _ = _normalize_fb_webhook_doc(db.kv_get(_KV_NAMESPACE, _WEBHOOK_KV_KEY))
+        latest_doc["callback_url"] = callback_url
+        latest_doc["app_subscribed"] = app_subscribed
+        latest_doc["subscribed_pages"] = subscribed_pages
+        latest_doc["last_error"] = "; ".join(errors)[:400]
+        latest_doc["updated_at"] = round(time.time(), 3)
+        db.kv_set(_KV_NAMESPACE, _WEBHOOK_KV_KEY, latest_doc)
+
+    return get_facebook_webhook_admin_config(callback_origin)
 
 
 def _has_configured_llm() -> bool:
@@ -878,13 +1149,142 @@ def dispatch_due_auto_replies() -> dict[str, Any]:
     return {"sent": sent, "failed": failed, "skipped_rate_limit": 0}
 
 
+def _ingest_viewer_comment(
+    *,
+    platform: str,
+    task_id: str,
+    timeline_id: str,
+    project_id: str,
+    video_id: str,
+    owner_id: str,
+    comment: dict[str, Any],
+    first_comment_id: str,
+    first_comment_text: str,
+    episode_title: str,
+    known_reply_ids: set[str],
+    cfg: dict[str, Any],
+    skip_llm: bool = False,
+) -> str:
+    """Dedup, filter self/spam/already-replied, draft AI reply, and store one viewer comment."""
+    cid = str(comment.get("comment_id") or "").strip()
+    if not cid or _is_own_top_level_comment(
+        platform, comment, owner_id, first_comment_id, known_reply_ids
+    ):
+        return "skipped"
+
+    with db.connect_db(write=False) as conn:
+        existing = _find_existing_row(conn, platform, video_id, cid)
+
+    if existing is not None:
+        if comment.get("owner_replied") and str(existing["status"]) != "replied":
+            ts = time.time()
+            with db.connect_db(write=True) as conn:
+                conn.execute(
+                    "UPDATE social_comments SET status = 'replied', reply_comment_id = ?, "
+                    "reply_text = COALESCE(NULLIF(?, ''), reply_text), "
+                    "replied_at = COALESCE(replied_at, ?), due_at = NULL, updated_at = ? "
+                    "WHERE id = ?",
+                    (
+                        str(comment.get("owner_reply_id") or ""),
+                        str(comment.get("owner_reply_text") or ""),
+                        round(ts, 3),
+                        ts,
+                        existing["id"],
+                    ),
+                )
+            return "already_replied"
+        return "duplicate"
+
+    ts = time.time()
+    rec_id = secrets.token_hex(8)
+    if comment.get("owner_replied"):
+        status = "replied"
+        cls = "already_replied"
+        reply_text = str(comment.get("owner_reply_text") or "")
+        reply_id = str(comment.get("owner_reply_id") or "")
+        due_at = None
+        replied_at: float | None = round(ts, 3)
+        outcome = "already_replied"
+    elif skip_llm:
+        text = _sanitize_body(comment.get("comment_text") or "", max_len=1000)
+        if _detect_spam_or_injection(text):
+            status, cls, reply_text, due_at, replied_at, outcome = "ignored", "spam", "", None, None, "ignored"
+        else:
+            status, cls, reply_text, due_at, replied_at, outcome = "draft_ready", "other", "", None, None, "drafted"
+        reply_id = ""
+    else:
+        draft = draft_reply_for_comment(
+            platform=platform,
+            comment_text=str(comment.get("comment_text") or ""),
+            author_name=str(comment.get("author_name") or ""),
+            episode_title=episode_title,
+            first_comment=first_comment_text,
+            tone_instructions=cfg["tone_instructions"],
+        )
+        cls = str(draft["classification"])
+        reply_text = str(draft["reply_text"])
+        reply_id = ""
+        replied_at = None
+        if draft["is_spam"]:
+            status = "ignored"
+            due_at = None
+            outcome = "ignored"
+        elif cfg["mode"] == "full_auto" and draft["safe_to_auto_reply"]:
+            status = "queued"
+            due_at = ts + random.uniform(
+                float(cfg["min_delay_sec"]), float(cfg["max_delay_sec"])
+            )
+            outcome = "queued"
+        else:
+            status = "draft_ready"
+            due_at = None
+            outcome = "drafted"
+
+    with db.connect_db(write=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO social_comments (
+                id, platform, task_id, timeline_id, project_id, video_id,
+                target_channel_id, comment_id, author_name, author_id,
+                comment_text, comment_published_at, status, classification,
+                reply_text, reply_comment_id, due_at, replied_at,
+                attempts, last_error, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)
+            ON CONFLICT(platform, comment_id) DO NOTHING
+            """,
+            (
+                rec_id,
+                platform,
+                task_id,
+                timeline_id,
+                project_id,
+                video_id,
+                owner_id,
+                cid,
+                str(comment.get("author_name") or ""),
+                str(comment.get("author_id") or ""),
+                str(comment.get("comment_text") or ""),
+                str(comment.get("published_at") or ""),
+                status,
+                cls,
+                reply_text,
+                reply_id,
+                due_at,
+                replied_at,
+                ts,
+                ts,
+            ),
+        )
+    return outcome
+
+
 def scan_and_process_comments(
     *,
     force: bool = False,
     dispatch_due: bool = True,
 ) -> dict[str, Any]:
     """Scan recent Studio-published videos on YT/FB, draft AI replies, and queue if full_auto."""
-    global _last_scan_at, _last_scan_warnings
+    global _last_scan_at, _last_fb_reconcile_at, _last_scan_warnings
     cfg = get_auto_reply_config()
     now = time.time()
     if not force:
@@ -903,7 +1303,18 @@ def scan_and_process_comments(
                     **dispatched,
                 }
 
-    targets = _list_recent_published_targets(cfg["platforms"], cfg["lookback_days"])
+    scan_platforms = list(cfg["platforms"])
+    fb_webhook_active = get_facebook_webhook_public_status()["active"]
+    if (
+        not force
+        and fb_webhook_active
+        and "facebook" in scan_platforms
+        and _last_fb_reconcile_at > 0
+        and (now - _last_fb_reconcile_at) < _FB_RECONCILE_INTERVAL_SEC
+    ):
+        scan_platforms = [p for p in scan_platforms if p != "facebook"]
+
+    targets = _list_recent_published_targets(scan_platforms, cfg["lookback_days"])
     store = social_store.load_store()
     yt_channels = {
         str(c["id"]): c
@@ -933,6 +1344,7 @@ def scan_and_process_comments(
     queued = 0
     ignored = 0
     already_replied = 0
+    fb_scanned = False
 
     for target in targets:
         plat = target["platform"]
@@ -957,6 +1369,7 @@ def scan_and_process_comments(
             page = fb_pages.get(owner_id)
             if page is None:
                 continue
+            fb_scanned = True
             res = fetch_facebook_video_comments(
                 vid,
                 page_id=owner_id,
@@ -972,115 +1385,37 @@ def scan_and_process_comments(
             continue
 
         for comment in res.get("comments") or []:
-            cid = str(comment["comment_id"])
-            if _is_own_top_level_comment(
-                plat, comment, owner_id, target["first_comment_id"], known_reply_ids
-            ):
-                continue
-
-            with db.connect_db(write=False) as conn:
-                existing = _find_existing_row(conn, plat, vid, cid)
-
-            if existing is not None:
-                if (
-                    comment.get("owner_replied")
-                    and str(existing["status"]) != "replied"
-                ):
-                    ts = time.time()
-                    with db.connect_db(write=True) as conn:
-                        conn.execute(
-                            "UPDATE social_comments SET status = 'replied', reply_comment_id = ?, "
-                            "reply_text = COALESCE(NULLIF(?, ''), reply_text), "
-                            "replied_at = COALESCE(replied_at, ?), due_at = NULL, updated_at = ? "
-                            "WHERE id = ?",
-                            (
-                                str(comment.get("owner_reply_id") or ""),
-                                str(comment.get("owner_reply_text") or ""),
-                                round(ts, 3),
-                                ts,
-                                existing["id"],
-                            ),
-                        )
-                    already_replied += 1
-                continue
-
-            new_comments += 1
-            ts = time.time()
-            rec_id = secrets.token_hex(8)
-            if comment.get("owner_replied"):
-                status = "replied"
-                cls = "already_replied"
-                reply_text = str(comment.get("owner_reply_text") or "")
-                reply_id = str(comment.get("owner_reply_id") or "")
-                due_at = None
-                replied_at: float | None = round(ts, 3)
+            outcome = _ingest_viewer_comment(
+                platform=plat,
+                task_id=target["task_id"],
+                timeline_id=target["timeline_id"],
+                project_id=target["project_id"],
+                video_id=vid,
+                owner_id=owner_id,
+                comment=comment,
+                first_comment_id=target["first_comment_id"],
+                first_comment_text=target["first_comment_text"],
+                episode_title=target["episode_title"],
+                known_reply_ids=known_reply_ids,
+                cfg=cfg,
+            )
+            if outcome == "drafted":
+                new_comments += 1
+                drafted += 1
+            elif outcome == "queued":
+                new_comments += 1
+                queued += 1
+            elif outcome == "ignored":
+                new_comments += 1
+                ignored += 1
+            elif outcome == "already_replied":
+                new_comments += 1
                 already_replied += 1
-            else:
-                draft = draft_reply_for_comment(
-                    platform=plat,
-                    comment_text=str(comment["comment_text"]),
-                    author_name=str(comment["author_name"]),
-                    episode_title=target["episode_title"],
-                    first_comment=target["first_comment_text"],
-                    tone_instructions=cfg["tone_instructions"],
-                )
-                cls = str(draft["classification"])
-                reply_text = str(draft["reply_text"])
-                reply_id = ""
-                replied_at = None
-                if draft["is_spam"]:
-                    status = "ignored"
-                    due_at = None
-                    ignored += 1
-                elif cfg["mode"] == "full_auto" and draft["safe_to_auto_reply"]:
-                    status = "queued"
-                    due_at = ts + random.uniform(
-                        float(cfg["min_delay_sec"]), float(cfg["max_delay_sec"])
-                    )
-                    queued += 1
-                else:
-                    status = "draft_ready"
-                    due_at = None
-                    drafted += 1
-
-            with db.connect_db(write=True) as conn:
-                conn.execute(
-                    """
-                    INSERT INTO social_comments (
-                        id, platform, task_id, timeline_id, project_id, video_id,
-                        target_channel_id, comment_id, author_name, author_id,
-                        comment_text, comment_published_at, status, classification,
-                        reply_text, reply_comment_id, due_at, replied_at,
-                        attempts, last_error, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)
-                    ON CONFLICT(platform, comment_id) DO NOTHING
-                    """,
-                    (
-                        rec_id,
-                        plat,
-                        target["task_id"],
-                        target["timeline_id"],
-                        target["project_id"],
-                        vid,
-                        owner_id,
-                        cid,
-                        str(comment["author_name"]),
-                        str(comment["author_id"]),
-                        str(comment["comment_text"]),
-                        str(comment["published_at"]),
-                        status,
-                        cls,
-                        reply_text,
-                        reply_id,
-                        due_at,
-                        replied_at,
-                        ts,
-                        ts,
-                    ),
-                )
 
     with _scan_lock:
         _last_scan_at = time.time()
+        if fb_scanned:
+            _last_fb_reconcile_at = _last_scan_at
         _last_scan_warnings = warnings[:5]
 
     dispatched = dispatch_due_auto_replies() if dispatch_due else {"sent": 0, "failed": 0}
@@ -1097,9 +1432,209 @@ def scan_and_process_comments(
     }
 
 
+def _hydrate_facebook_comment(
+    comment_id: str,
+    *,
+    page_token: str,
+    app_secret: str = "",
+) -> dict[str, Any]:
+    try:
+        resp = requests.get(
+            f"{social_publishers.FB_GRAPH_BASE}/{comment_id}",
+            headers={"Authorization": f"Bearer {page_token}"},
+            params={
+                "fields": "id,message,created_time,from{id,name}",
+                **social_publishers._fb_proof_params(page_token, app_secret),
+            },
+            timeout=15,
+            allow_redirects=False,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def process_facebook_webhook_payload(payload: dict[str, Any]) -> dict[str, int]:
+    """Process a verified Meta Page feed webhook event and queue/draft new comments."""
+    if not isinstance(payload, dict) or payload.get("object") != "page":
+        return {"ingested": 0, "ignored": 0, "owner_replied": 0}
+
+    now = time.time()
+    with _webhook_lock:
+        doc, _ = _normalize_fb_webhook_doc(db.kv_get(_KV_NAMESPACE, _WEBHOOK_KV_KEY))
+        doc["events_received"] = int(doc.get("events_received") or 0) + 1
+        doc["last_event_at"] = round(now, 3)
+        doc["updated_at"] = round(now, 3)
+        db.kv_set(_KV_NAMESPACE, _WEBHOOK_KV_KEY, doc)
+
+    cfg = get_auto_reply_config()
+    fb = social_store.load_store().get("facebook") or {}
+    fb_pages = {
+        str(p["id"]).strip(): p
+        for p in (fb.get("pages") or [])
+        if isinstance(p, dict) and p.get("id") and p.get("access_token")
+    }
+    fb_secret = str(fb.get("app_secret") or "").strip()
+
+    targets_by_vid: dict[str, dict[str, Any]] = {
+        str(t["video_id"]): t for t in _list_recent_published_targets(["facebook"], 30)
+    }
+    with db.connect_db(write=False) as conn:
+        known_reply_ids = {
+            str(r["reply_comment_id"])
+            for r in conn.execute(
+                "SELECT reply_comment_id FROM social_comments WHERE reply_comment_id != ''"
+            ).fetchall()
+        }
+
+    ingested = 0
+    ignored = 0
+    owner_replied = 0
+
+    for entry in payload.get("entry") or []:
+        if not isinstance(entry, dict):
+            continue
+        page_id = str(entry.get("id") or "").strip()
+        page = fb_pages.get(page_id)
+        if page is None:
+            continue
+        page_token = str(page["access_token"]).strip()
+
+        for change in entry.get("changes") or []:
+            if not isinstance(change, dict) or change.get("field") != "feed":
+                continue
+            val = change.get("value") or {}
+            if not isinstance(val, dict) or val.get("item") != "comment" or val.get("verb") != "add":
+                continue
+
+            cid = str(val.get("comment_id") or "").strip()
+            post_id = str(val.get("post_id") or "").strip()
+            video_id_raw = str(val.get("video_id") or "").strip()
+            parent_id = str(val.get("parent_id") or "").strip()
+            if not cid:
+                continue
+
+            from_obj = val.get("from") if isinstance(val.get("from"), dict) else {}
+            author_id = str(from_obj.get("id") or "").strip()
+            author_name = social_publishers._sanitize_untrusted_label(
+                from_obj.get("name") or "", 80
+            )
+            text = _sanitize_body(val.get("message") or "")
+
+            if (not text or not author_name) and social_publishers._VIDEO_ID_RE.fullmatch(cid):
+                hydrated = _hydrate_facebook_comment(cid, page_token=page_token, app_secret=fb_secret)
+                if not text:
+                    text = _sanitize_body(hydrated.get("message") or "")
+                h_from = hydrated.get("from") if isinstance(hydrated.get("from"), dict) else {}
+                if not author_id:
+                    author_id = str(h_from.get("id") or "").strip()
+                if not author_name:
+                    author_name = social_publishers._sanitize_untrusted_label(
+                        h_from.get("name") or "", 80
+                    )
+
+            if author_id and author_id == page_id:
+                if parent_id:
+                    with db.connect_db(write=False) as conn:
+                        fb_rows = conn.execute(
+                            "SELECT id, comment_id, status FROM social_comments "
+                            "WHERE platform = 'facebook' AND status != 'replied'"
+                        ).fetchall()
+                    for row in fb_rows:
+                        if _comment_ids_match("facebook", str(row["comment_id"]), parent_id):
+                            ts = time.time()
+                            with db.connect_db(write=True) as conn:
+                                conn.execute(
+                                    "UPDATE social_comments SET status = 'replied', "
+                                    "reply_comment_id = ?, reply_text = COALESCE(NULLIF(?, ''), reply_text), "
+                                    "replied_at = COALESCE(replied_at, ?), due_at = NULL, updated_at = ? "
+                                    "WHERE id = ?",
+                                    (cid, text[:_MAX_REPLY_LEN], round(ts, 3), ts, row["id"]),
+                                )
+                            owner_replied += 1
+                            break
+                continue
+
+            is_top_level = (
+                not parent_id
+                or (post_id and _comment_ids_match("facebook", parent_id, post_id))
+                or (video_id_raw and _comment_ids_match("facebook", parent_id, video_id_raw))
+            )
+            if not is_top_level or not text:
+                continue
+
+            matched_target: dict[str, Any] | None = None
+            for cand in (video_id_raw, _fb_comment_suffix(post_id), post_id, cid.split("_", 1)[0]):
+                if cand and cand in targets_by_vid:
+                    matched_target = targets_by_vid[cand]
+                    break
+
+            vid = str(
+                (matched_target or {}).get("video_id")
+                or video_id_raw
+                or _fb_comment_suffix(post_id)
+                or cid.split("_", 1)[0]
+            )
+            raw_ct = val.get("created_time")
+            if isinstance(raw_ct, (int, float)) and float(raw_ct) > 0:
+                published_at = (
+                    datetime.fromtimestamp(float(raw_ct), tz=timezone.utc)
+                    .replace(microsecond=0)
+                    .isoformat()
+                    .replace("+00:00", "Z")
+                )
+            else:
+                published_at = str(raw_ct or "").strip()
+
+            outcome = _ingest_viewer_comment(
+                platform="facebook",
+                task_id=str((matched_target or {}).get("task_id") or ""),
+                timeline_id=str((matched_target or {}).get("timeline_id") or ""),
+                project_id=str((matched_target or {}).get("project_id") or ""),
+                video_id=vid,
+                owner_id=page_id,
+                comment={
+                    "comment_id": cid,
+                    "author_id": author_id,
+                    "author_name": author_name or "Người xem Facebook",
+                    "comment_text": text,
+                    "published_at": published_at,
+                    "owner_replied": False,
+                },
+                first_comment_id=str((matched_target or {}).get("first_comment_id") or ""),
+                first_comment_text=str((matched_target or {}).get("first_comment_text") or ""),
+                episode_title=str((matched_target or {}).get("episode_title") or ""),
+                known_reply_ids=known_reply_ids,
+                cfg=cfg,
+                skip_llm=(cfg["mode"] == "off"),
+            )
+            if outcome in {"drafted", "queued"}:
+                ingested += 1
+            elif outcome == "ignored":
+                ignored += 1
+
+    return {"ingested": ingested, "ignored": ignored, "owner_replied": owner_replied}
+
+
+def enqueue_facebook_webhook_payload(payload: dict[str, Any]) -> None:
+    """Dispatch Meta webhook event ingestion to a bounded background thread."""
+    fut = _webhook_executor.submit(process_facebook_webhook_payload, payload)
+    with _webhook_lock:
+        _active_webhook_futures.add(fut)
+
+    def _cleanup(done_fut: Future[Any]) -> None:
+        with _webhook_lock:
+            _active_webhook_futures.discard(done_fut)
+
+    fut.add_done_callback(_cleanup)
+
+
 def run_background_auto_reply_tick() -> None:
-    """Periodic poller hook: noop when off, dispatch queued every tick, scan every 15m."""
-    # shortcut: 15m polling across <=10 recent tasks instead of public Meta Webhook ingress, upgrade to /api/studio/social/facebook/webhook if sub-minute latency across >50 active Reels is needed
+    """Periodic poller hook: poll YouTube every 15m, reconcile Facebook every 6h if Webhook active, dispatch queued replies."""
     cfg = get_auto_reply_config()
     if cfg["mode"] == "off":
         return

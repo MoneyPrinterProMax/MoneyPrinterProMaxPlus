@@ -24,11 +24,13 @@ import {
   disconnectYoutubeSocial,
   exchangeYoutubeSocialCallback,
   fetchAutoReplyState,
+  fetchFacebookWebhookConfig,
   fetchSocialAccounts,
   removeFacebookSocialPage,
   removeYoutubeSocialChannel,
   saveYoutubeSocialConfig,
   startYoutubeSocialOAuth,
+  subscribeFacebookWebhook,
   updateAutoReplyConfig,
 } from "../../shared/api";
 import { MASKED_PLACEHOLDER, VI } from "../../shared/i18n";
@@ -69,6 +71,29 @@ export function SocialAccountsForm({
   const [fbAppId, setFbAppId] = useState("");
   const [fbAppSecret, setFbAppSecret] = useState("");
   const [fbBusy, setFbBusy] = useState(false);
+  const [webhookBusy, setWebhookBusy] = useState(false);
+  const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
+
+  const ytChannels =
+    data?.youtube.channels && data.youtube.channels.length > 0
+      ? data.youtube.channels
+      : data?.youtube.connected && data.youtube.channel_id
+        ? [
+            {
+              id: data.youtube.channel_id,
+              title: data.youtube.channel_title || data.youtube.channel_id,
+            },
+          ]
+        : [];
+  const fbPages = data?.facebook.pages ?? [];
+  const ytConnected = Boolean(data?.youtube.connected) || ytChannels.length > 0;
+  const fbConnected = Boolean(data?.facebook.connected) || fbPages.length > 0;
+
+  const fbWebhookQuery = useQuery({
+    queryKey: ["studio-fb-webhook", serverId],
+    queryFn: fetchFacebookWebhookConfig,
+    enabled: fbConnected,
+  });
 
   const autoReplyQuery = useQuery({
     queryKey: ["studio-auto-reply", serverId],
@@ -92,19 +117,6 @@ export function SocialAccountsForm({
     setLookbackDays(String(cfg.lookback_days));
     setToneInstructions(cfg.tone_instructions);
   }, [autoReplyQuery.data]);
-
-  const ytChannels =
-    data?.youtube.channels && data.youtube.channels.length > 0
-      ? data.youtube.channels
-      : data?.youtube.connected && data.youtube.channel_id
-        ? [
-            {
-              id: data.youtube.channel_id,
-              title: data.youtube.channel_title || data.youtube.channel_id,
-            },
-          ]
-        : [];
-  const fbPages = data?.facebook.pages ?? [];
 
   useEffect(() => {
     if (!data) return;
@@ -281,6 +293,28 @@ export function SocialAccountsForm({
     }
   }
 
+  async function handleSubscribeWebhook() {
+    if (webhookBusy) return;
+    setWebhookBusy(true);
+    try {
+      const res = await subscribeFacebookWebhook(baseOrigin);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["studio-fb-webhook"] }),
+        queryClient.invalidateQueries({ queryKey: ["studio-auto-reply"] }),
+        queryClient.invalidateQueries({ queryKey: ["studio-social-comments"] }),
+      ]);
+      if (res.last_error) {
+        toast.info(`Đã cập nhật Fanpage Webhook (${res.last_error})`);
+      } else {
+        toast.success("Đã kích hoạt Webhook bình luận Facebook");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Kích hoạt Webhook thất bại");
+    } finally {
+      setWebhookBusy(false);
+    }
+  }
+
   async function handleSaveAutoReply() {
     if (replyBusy) return;
     const clampInt = (raw: string, fallback: number, min: number, max: number) => {
@@ -312,9 +346,6 @@ export function SocialAccountsForm({
       setReplyBusy(false);
     }
   }
-
-  const ytConnected = Boolean(data?.youtube.connected) || ytChannels.length > 0;
-  const fbConnected = Boolean(data?.facebook.connected) || fbPages.length > 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -604,6 +635,84 @@ export function SocialAccountsForm({
                 pages_read_user_content, pages_manage_posts, pages_manage_engagement và
                 pages_manage_metadata trên Fanpage
               </p>
+
+              {fbConnected && (
+                <div className="flex flex-col gap-2.5 rounded-[8px] border border-border bg-muted/30 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-foreground">
+                        Webhook bình luận
+                      </span>
+                      <AppBadge
+                        size="sm"
+                        variant={fbWebhookQuery.data?.active ? "success" : "warning"}
+                        label={fbWebhookQuery.data?.active ? "Đã kích hoạt" : "Chưa kích hoạt"}
+                      />
+                    </div>
+                    <AppButton
+                      size="sm"
+                      variant="outline"
+                      loading={webhookBusy}
+                      iconLeft={<RefreshCw className="size-3.5" />}
+                      onClick={() => void handleSubscribeWebhook()}
+                    >
+                      Kích hoạt Webhook
+                    </AppButton>
+                  </div>
+
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                    <div className="min-w-0 flex-1">
+                      <AppInput
+                        label="Callback URL"
+                        value={
+                          fbWebhookQuery.data?.callback_url ||
+                          `${baseOrigin}/api/studio/social/facebook/webhook`
+                        }
+                        onChange={() => {}}
+                      />
+                    </div>
+                    <AppButton
+                      size="md"
+                      variant="outline"
+                      aria-label="Sao chép Callback URL"
+                      iconLeft={
+                        copiedWebhookUrl ? (
+                          <Check className="size-3.5 text-success-fg" />
+                        ) : (
+                          <Copy className="size-3.5" />
+                        )
+                      }
+                      onClick={() => {
+                        const targetUrl =
+                          fbWebhookQuery.data?.callback_url ||
+                          `${baseOrigin}/api/studio/social/facebook/webhook`;
+                        void navigator.clipboard.writeText(targetUrl);
+                        setCopiedWebhookUrl(true);
+                        window.setTimeout(() => setCopiedWebhookUrl(false), 1500);
+                      }}
+                    >
+                      {copiedWebhookUrl ? "Đã chép" : "Sao chép"}
+                    </AppButton>
+                  </div>
+
+                  <AppInput
+                    type="password"
+                    label="Verify Token"
+                    revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
+                    value={fbWebhookQuery.data?.verify_token ?? ""}
+                    onChange={() => {}}
+                  />
+
+                  {fbWebhookQuery.data?.last_error && (
+                    <p className="m-0 text-xs text-warning-fg">{fbWebhookQuery.data.last_error}</p>
+                  )}
+                  {(fbWebhookQuery.data?.events_received ?? 0) > 0 && (
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      Đã nhận {fbWebhookQuery.data?.events_received} sự kiện Webhook
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </AppCard>
         </div>

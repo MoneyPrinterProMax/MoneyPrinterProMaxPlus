@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import html
+import json
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from studio.backend import project_store, social_comments, social_publishers, social_store
@@ -101,6 +102,21 @@ class CommentReplyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reply_text: str = Field(default="", max_length=500)
+
+
+class FacebookWebhookSubscribeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    callback_origin: str = Field(default="", max_length=512)
+
+
+def _request_origin(request: Request) -> str:
+    proto = (
+        request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        or request.url.scheme.strip().lower()
+    )
+    host = request.headers.get("host", "").strip() or request.url.netloc
+    return f"{proto}://{host}".rstrip("/") if host else ""
 
 
 def _schedule_actor_label(request: Request) -> str:
@@ -468,3 +484,51 @@ def ignore_social_comment_route(record_id: str, request: Request) -> dict[str, A
     """Ignore a viewer comment so it leaves the actionable inbox."""
     auth_router.require_human_approval_session(request)
     return social_comments.ignore_comment(record_id)
+
+
+@router.get("/social/facebook/webhook")
+def verify_facebook_webhook_route(
+    mode: str = Query(default="", alias="hub.mode", max_length=32),
+    verify_token: str = Query(default="", alias="hub.verify_token", max_length=128),
+    challenge: str = Query(default="", alias="hub.challenge", max_length=256),
+) -> PlainTextResponse:
+    """Verify Meta Page webhook subscription handshake cleanly without Studio auth."""
+    plain_challenge = social_comments.verify_facebook_webhook_challenge(
+        mode=mode,
+        verify_token=verify_token,
+        challenge=challenge,
+    )
+    return PlainTextResponse(content=plain_challenge, status_code=200)
+
+
+@router.post("/social/facebook/webhook")
+async def receive_facebook_webhook_route(request: Request) -> dict[str, Any]:
+    """Verify Meta X-Hub-Signature-256 and ingest Page feed comment events asynchronously."""
+    raw_body = await request.body()
+    sig = request.headers.get("x-hub-signature-256", "")
+    social_comments.verify_facebook_webhook_signature(raw_body, sig)
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise StudioHttpError(400, "Payload JSON không hợp lệ", "INVALID_JSON") from exc
+    if not isinstance(payload, dict):
+        raise StudioHttpError(400, "Payload Webhook phải là JSON object", "INVALID_JSON")
+    social_comments.enqueue_facebook_webhook_payload(payload)
+    return {"received": True}
+
+
+@router.get("/social/facebook/webhook/config")
+def get_facebook_webhook_config_route(request: Request) -> dict[str, Any]:
+    """Return Webhook URL, verify_token, and subscription state for authenticated UI."""
+    auth_router.require_human_approval_session(request)
+    return social_comments.get_facebook_webhook_admin_config(_request_origin(request))
+
+
+@router.post("/social/facebook/webhook/subscribe")
+def subscribe_facebook_webhook_route(
+    body: FacebookWebhookSubscribeRequest, request: Request
+) -> dict[str, Any]:
+    """Subscribe Meta App + connected Fanpages to real-time feed comment webhooks."""
+    auth_router.require_human_approval_session(request)
+    origin = body.callback_origin.strip() or _request_origin(request)
+    return social_comments.subscribe_facebook_webhook(callback_origin=origin)
