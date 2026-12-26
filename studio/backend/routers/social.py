@@ -455,8 +455,8 @@ def list_social_comments_route(
     platform: str = Query(default="all", max_length=16),
     limit: int = Query(default=50, ge=1, le=100),
 ) -> dict[str, Any]:
-    """List viewer comments and AI/queued replies for owner review."""
-    auth_router.require_human_approval_session(request)
+    """List viewer comments and AI/queued replies for owner or MCP review."""
+    auth_router.require_session_or_mcp(request)
     return social_comments.list_social_comments(
         status=status,
         platform=platform,
@@ -467,7 +467,7 @@ def list_social_comments_route(
 @router.post("/social/comments/scan")
 def scan_social_comments_route(request: Request) -> dict[str, Any]:
     """Immediately scan YouTube and Facebook videos for new viewer comments."""
-    auth_router.require_human_approval_session(request)
+    auth_router.require_session_or_mcp(request)
     summary = social_comments.scan_and_process_comments(force=True, dispatch_due=True)
     return {
         "scan": summary,
@@ -480,7 +480,7 @@ def reply_social_comment_route(
     record_id: str, body: CommentReplyRequest, request: Request
 ) -> dict[str, Any]:
     """Immediately post an approved or edited reply to a viewer comment."""
-    auth_router.require_human_approval_session(request)
+    auth_router.require_session_or_mcp(request)
     return social_comments.send_comment_reply_now(
         record_id,
         reply_text=body.reply_text,
@@ -490,14 +490,14 @@ def reply_social_comment_route(
 @router.post("/social/comments/{record_id}/redraft")
 def redraft_social_comment_route(record_id: str, request: Request) -> dict[str, Any]:
     """Regenerate AI draft reply for a viewer comment."""
-    auth_router.require_human_approval_session(request)
+    auth_router.require_session_or_mcp(request)
     return social_comments.redraft_comment_reply(record_id)
 
 
 @router.post("/social/comments/{record_id}/ignore")
 def ignore_social_comment_route(record_id: str, request: Request) -> dict[str, Any]:
     """Ignore a viewer comment so it leaves the actionable inbox."""
-    auth_router.require_human_approval_session(request)
+    auth_router.require_session_or_mcp(request)
     return social_comments.ignore_comment(record_id)
 
 

@@ -368,25 +368,21 @@ def test_full_auto_jitter_queue_rate_limit_off_cancel_and_mcp_block(
     assert social_comments.list_social_comments(status="queued")["comments"] == []
     assert len(social_comments.list_social_comments(status="actionable")["comments"]) == 1
 
-    # HTTP route guards: MCP token must be blocked from reading viewer comments and mutating auto-reply.
+    # HTTP route guards: auto-reply config remains owner-only, while comment inbox/actions support MCP.
     app = server.create_studio_app(session_token=TEST_TOKEN)
     with TestClient(app) as client:
         mcp_headers = {"x-studio-token": TEST_TOKEN, "x-studio-mcp-internal": "1"}
-        assert client.get("/api/studio/social/comments", headers=mcp_headers).status_code == 403
-        assert client.post("/api/studio/social/comments/scan", headers=mcp_headers).status_code == 403
         assert (
             client.put("/api/studio/social/auto-reply", headers=mcp_headers, json={"mode": "full_auto"}).status_code
             == 403
         )
-        rec_id = social_comments.list_social_comments(status="actionable")["comments"][0]["id"]
-        assert (
-            client.post(
-                f"/api/studio/social/comments/{rec_id}/reply",
-                headers=mcp_headers,
-                json={"reply_text": "hack"},
-            ).status_code
-            == 403
-        )
+        assert client.post("/api/studio/social/comments/scan", headers=mcp_headers).status_code == 200
+        list_res = client.get("/api/studio/social/comments", headers=mcp_headers)
+        assert list_res.status_code == 200
+        list_json = list_res.json()
+        assert list_json["untrusted_viewer_input"] is True
+        assert len(list_json["comments"]) == 1
+        rec_id = list_json["comments"][0]["id"]
 
         # GET /api/studio/social/auto-reply returns numeric counts only, zero viewer text.
         state_res = client.get("/api/studio/social/auto-reply", headers=mcp_headers)
@@ -395,16 +391,15 @@ def test_full_auto_jitter_queue_rate_limit_off_cancel_and_mcp_block(
         assert state_res.json()["counts"]["replied"] == 2
         assert state_res.json()["counts"]["draft_ready"] == 1
 
-        # Owner session can ignore & redraft cleanly.
-        owner_headers = {"x-studio-token": TEST_TOKEN}
+        # Authenticated MCP and owner sessions can redraft & ignore cleanly.
         redraft_res = client.post(
             f"/api/studio/social/comments/{rec_id}/redraft",
-            headers=owner_headers,
+            headers=mcp_headers,
         )
         assert redraft_res.status_code == 200
         ignore_res = client.post(
             f"/api/studio/social/comments/{rec_id}/ignore",
-            headers=owner_headers,
+            headers=mcp_headers,
         )
         assert ignore_res.status_code == 200
         assert ignore_res.json()["status"] == "ignored"

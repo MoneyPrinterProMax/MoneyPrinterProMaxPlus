@@ -330,9 +330,10 @@ class StudioAuthMiddleware(BaseHTTPMiddleware):
                     or (path == "/api/studio/settings" and is_mutating)
                     or (
                         path.startswith(("/api/studio/social", "/api/studio/oauth"))
+                        and path != "/api/studio/social/comments"
+                        and not path.startswith("/api/studio/social/comments/")
                         and is_mutating
                     )
-                    or path.startswith("/api/studio/social/comments")
                     or path.startswith("/api/studio/social/facebook/webhook/")
                     or (
                         path.startswith("/api/studio/tasks/")

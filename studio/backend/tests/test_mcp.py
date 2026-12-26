@@ -170,13 +170,14 @@ def test_http_mcp_tools_list_and_calls(mcp_client: TestClient):
     list_res = mcp_client.post("/mcp", headers=_auth_headers(), json=_rpc("tools/list"))
     assert list_res.status_code == 200
     tool_names = [t["name"] for t in list_res.json()["result"]["tools"]]
-    assert len(tool_names) == 31
+    assert len(tool_names) == 32
     assert "studio_get_status" in tool_names
     assert "studio_manage_module" in tool_names
     assert "studio_create_video" in tool_names
     assert "studio_publish_video" not in tool_names
     assert "studio_stage_publish_draft" in tool_names
     assert "studio_get_social_analytics" in tool_names
+    assert "studio_manage_social_comments" in tool_names
     assert "studio_schedule_approved_publish" in tool_names
     assert "studio_upsert_timeline" in tool_names
     assert "studio_audit_timeline_continuity" in tool_names
@@ -294,7 +295,7 @@ def test_stdio_mcp_subprocess_and_local_file_tools(tmp_path: Path):
     assert lines[0]["result"]["serverInfo"]["name"] == "moneyprinter-studio"
 
     stdio_tools = [t["name"] for t in lines[1]["result"]["tools"]]
-    assert len(stdio_tools) == 34
+    assert len(stdio_tools) == 35
     assert "studio_manage_module" in stdio_tools
     assert "studio_generate_thumbnail" in stdio_tools
     assert "studio_upload_local_file" in stdio_tools
@@ -815,6 +816,49 @@ def test_http_mcp_blocks_approve_and_unapproved_schedule(mcp_client: TestClient)
     ana_data = json.loads(ana_res.json()["result"]["content"][0]["text"])
     assert ana_data["youtube"]["connected"] is False
     assert ana_data["facebook"]["connected"] is False
+
+    # Comment MCP tool lists untrusted viewer inbox and validates required comment_id for reply.
+    cmt_res = mcp_client.post(
+        "/mcp",
+        headers=headers,
+        json=_rpc(
+            "tools/call",
+            {"name": "studio_manage_social_comments", "arguments": {"action": "list", "status": "all"}},
+            req_id=11,
+        ),
+    )
+    assert cmt_res.status_code == 200
+    assert cmt_res.json()["result"]["isError"] is False
+    cmt_data = json.loads(cmt_res.json()["result"]["content"][0]["text"])
+    assert cmt_data["untrusted_viewer_input"] is True
+    assert cmt_data["comments"] == []
+
+    scan_cmt_res = mcp_client.post(
+        "/mcp",
+        headers=headers,
+        json=_rpc(
+            "tools/call",
+            {"name": "studio_manage_social_comments", "arguments": {"action": "scan", "status": "all"}},
+            req_id=12,
+        ),
+    )
+    assert scan_cmt_res.status_code == 200
+    assert scan_cmt_res.json()["result"]["isError"] is False
+    scan_cmt_data = json.loads(scan_cmt_res.json()["result"]["content"][0]["text"])
+    assert scan_cmt_data["untrusted_viewer_input"] is True
+    assert scan_cmt_data["scan"]["scanned_videos"] == 0
+
+    bad_reply_res = mcp_client.post(
+        "/mcp",
+        headers=headers,
+        json=_rpc(
+            "tools/call",
+            {"name": "studio_manage_social_comments", "arguments": {"action": "reply", "comment_id": ""}},
+            req_id=13,
+        ),
+    )
+    assert bad_reply_res.status_code == 200
+    assert bad_reply_res.json()["result"]["isError"] is True
 
 
 def test_http_mcp_agent_drawn_base64_thumbnail_upload_and_task_sync(mcp_client: TestClient):

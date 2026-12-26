@@ -1645,6 +1645,7 @@ def list_social_comments(
         )
 
     return {
+        "untrusted_viewer_input": True,
         "comments": items,
         "state": get_auto_reply_state(),
     }
