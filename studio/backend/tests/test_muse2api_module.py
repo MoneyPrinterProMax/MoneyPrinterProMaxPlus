@@ -2985,3 +2985,21 @@ def test_close_idle_browsers_on_flow_completion_and_tunnel_errors(
         tid, generator="muse2api_video", force_regenerate=True, wait=True
     )
     assert close_calls == ["flow_scenes_done", "flow_scenes_done"]
+
+
+def test_tauri_nsis_uninstall_hook_purges_muse_profiles_outside_update_mode():
+    studio_root = Path(__file__).resolve().parents[2]
+    conf = json.loads((studio_root / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+    assert conf["bundle"]["windows"]["nsis"]["installerHooks"] == "nsis/hooks.nsh"
+
+    hooks_nsh = (studio_root / "src-tauri" / "nsis" / "hooks.nsh").read_text(encoding="utf-8")
+    assert "!macro NSIS_HOOK_POSTUNINSTALL" in hooks_nsh
+    assert "${If} $UpdateMode <> 1" in hooks_nsh
+    assert "msedge.exe" in hooks_nsh
+    assert "chrome.exe" in hooks_nsh
+    assert r"MPPMP\muse-profiles" in hooks_nsh
+    rm_profiles = r'RMDir /r "$LOCALAPPDATA\MPPMP\muse-profiles"'
+    rm_media = r'RMDir /r "$LOCALAPPDATA\MPPMP\companion-media"'
+    assert rm_profiles in hooks_nsh
+    assert rm_media in hooks_nsh
+    assert hooks_nsh.index("taskkill") < hooks_nsh.index(rm_profiles)

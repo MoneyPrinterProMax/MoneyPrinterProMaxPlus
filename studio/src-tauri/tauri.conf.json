@@ -41,7 +41,8 @@
         "languages": ["Vietnamese", "English"],
         "displayLanguageSelector": false,
         "compression": "lzma",
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "nsis/hooks.nsh"
       }
     },
     "icon": [
