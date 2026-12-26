@@ -211,6 +211,12 @@ async def _handle_worker_control_path(
     elif path == "/__worker__/restart":
         await asyncio.to_thread(muse2api_manager.restart_subprocess)
         info = await asyncio.to_thread(muse2api_manager.get_worker_runtime_info)
+    elif path == "/__worker__/browsers/close-idle":
+        return (
+            200,
+            {"content-type": "application/json"},
+            json.dumps({"ok": True, "closed": 0}, ensure_ascii=False).encode("utf-8"),
+        )
     else:
         return 404, {"content-type": "application/json"}, json.dumps(
             {"error": {"code": "NOT_FOUND", "message": f"Unknown control route: {path}"}}

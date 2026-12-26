@@ -3315,6 +3315,28 @@ def focus_profile_window(account_id: str, *, minimize: bool = False) -> dict[str
     return {"ok": True, "account_id": clean_id, "minimized": bool(minimize), **(data if isinstance(data, dict) else {})}
 
 
+def close_idle_browsers(reason: str = "") -> dict[str, Any]:
+    """Ask connected desktop Muse worker to close all non-busy Edge profile windows."""
+    state = _load_state()
+    if get_execution_target(state) != "worker" or not muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
+        return {"ok": True, "closed": 0}
+    try:
+        resp = muse2api_tunnel.hub.request_over_tunnel(
+            "POST",
+            "/__worker__/browsers/close-idle",
+            json_body={"reason": str(reason or "")[:64]},
+            timeout=15.0,
+        )
+    except Exception as exc:
+        logger.debug("Close idle Muse browsers skipped: %s", exc)
+        return {"ok": False, "closed": 0}
+    if resp.status_code == 404:
+        return {"ok": True, "closed": 0}
+    data = resp.json() if resp.content else {}
+    closed = int(data.get("closed") or 0) if isinstance(data, dict) else 0
+    return {"ok": resp.status_code < 400, "closed": closed}
+
+
 def delete_account(account_id: str) -> dict[str, Any]:
     """Delete a muse.ai account and stop/purge its isolated browser profile if connected."""
     clean_id = _validate_account_id(account_id)

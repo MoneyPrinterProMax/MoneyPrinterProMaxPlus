@@ -2885,3 +2885,103 @@ def test_muse_oneshot_in_conversation_review_quota_context_migration_and_auto_ex
     tl_done = client.get(f"/api/studio/timelines/{tid}?audit=false").json()["timeline"]
     assert tl_done["last_task_id"] == "task_auto_export_99"
     assert tl_done["muse_script_session"]["awaiting_review"] is False
+
+
+def test_close_idle_browsers_on_flow_completion_and_tunnel_errors(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    client, _tmp_path = module_env
+    from studio.backend import flow_bridge, flow_generator, timeline_store
+    from studio.backend.modules import muse2api_tunnel
+
+    # 1. Non-worker target & offline worker return cleanly without raising.
+    client.patch("/api/studio/modules/muse2api/config", json={"execution_target": "local"})
+    assert muse2api_manager.close_idle_browsers("idle_test") == {"ok": True, "closed": 0}
+
+    client.patch("/api/studio/modules/muse2api/config", json={"execution_target": "worker"})
+    monkeypatch.setattr(muse2api_tunnel.hub, "get_tunnel_snapshot", lambda: {"connected": False})
+    assert muse2api_manager.close_idle_browsers("offline_test") == {"ok": True, "closed": 0}
+
+    # 2. Connected worker parses closed count and treats 404/network error safely.
+    monkeypatch.setattr(muse2api_tunnel.hub, "get_tunnel_snapshot", lambda: {"connected": True})
+    tunnel_responses: list[Any] = [
+        httpx.Response(200, json={"ok": True, "closed": 2}),
+        httpx.Response(404, json={"error": {"code": "not_found"}}),
+    ]
+    recorded_paths: list[tuple[str, str]] = []
+
+    def _fake_tunnel_req(method: str, path: str, **_kwargs: Any) -> httpx.Response:
+        recorded_paths.append((method, path))
+        if not tunnel_responses:
+            raise httpx.ConnectError("worker busy")
+        return tunnel_responses.pop(0)
+
+    monkeypatch.setattr(muse2api_tunnel.hub, "request_over_tunnel", _fake_tunnel_req)
+    assert muse2api_manager.close_idle_browsers("flow_scenes_done") == {"ok": True, "closed": 2}
+    assert muse2api_manager.close_idle_browsers("legacy_worker") == {"ok": True, "closed": 0}
+    assert muse2api_manager.close_idle_browsers("net_err") == {"ok": False, "closed": 0}
+    assert all(p == ("POST", "/__worker__/browsers/close-idle") for p in recorded_paths)
+
+    # 3. Flow scene generation closes idle Muse windows on final slot or full batch, not mid-storyboard.
+    monkeypatch.setattr(muse2api_manager, "is_ready", lambda: True)
+    tl = client.post(
+        "/api/studio/timelines",
+        json={"name": "Close Check", "flow_generator": "muse2api_video", "aspect": "9:16"},
+    ).json()["timeline"]
+    tid = tl["id"]
+    with timeline_store._timeline_lock(tid):
+        cur = timeline_store._read_timeline_locked(tid)
+        cur["flow_slots"] = [
+            {
+                "id": "flow_s01",
+                "slot_index": 1,
+                "title_vi": "Scene 1",
+                "slug_filename": "S01.mp4",
+                "veo_prompt_en": "Prompt 1",
+                "flow_mode": "frame_relay",
+                "status": "missing",
+            },
+            {
+                "id": "flow_s02",
+                "slot_index": 2,
+                "title_vi": "Scene 2",
+                "slug_filename": "S02.mp4",
+                "veo_prompt_en": "Prompt 2",
+                "flow_mode": "frame_relay",
+                "status": "missing",
+            },
+        ]
+        timeline_store._write_timeline_locked(tid, cur)
+
+    def _mock_gen_one(timeline_id: str, slot_index: int, *_a: Any, **_kw: Any) -> None:
+        with timeline_store._timeline_lock(timeline_id):
+            cur_tl = timeline_store._read_timeline_locked(timeline_id)
+            inbox = flow_bridge.flow_inbox_dir(timeline_id, create=True)
+            fname = f"S{slot_index:02d}_take01_muse2api_video.mp4"
+            (inbox / fname).write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 32)
+            for item in cur_tl["flow_slots"]:
+                if int(item["slot_index"]) == slot_index:
+                    item["status"] = "matched"
+                    item["selected_file"] = fname
+                    item["matched_files"] = [fname]
+                    break
+            timeline_store._write_timeline_locked(timeline_id, cur_tl)
+
+    close_calls: list[str] = []
+    monkeypatch.setattr(flow_generator, "_generate_one_slot_clip", _mock_gen_one)
+    monkeypatch.setattr(
+        muse2api_manager,
+        "close_idle_browsers",
+        lambda reason="": close_calls.append(reason) or {"ok": True, "closed": 1},
+    )
+
+    flow_generator.start_flow_generation(tid, generator="muse2api_video", slot_indices=[1], wait=True)
+    assert close_calls == []
+
+    flow_generator.start_flow_generation(tid, generator="muse2api_video", slot_indices=[2], wait=True)
+    assert close_calls == ["flow_scenes_done"]
+
+    flow_generator.start_flow_generation(
+        tid, generator="muse2api_video", force_regenerate=True, wait=True
+    )
+    assert close_calls == ["flow_scenes_done", "flow_scenes_done"]

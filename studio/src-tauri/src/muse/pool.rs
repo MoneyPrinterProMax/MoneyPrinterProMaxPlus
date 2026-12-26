@@ -38,10 +38,10 @@ use url::Url;
 use super::{
     cdp::{
         auto_login_profile, check_manual_login_settled, close_extra_page_tabs_on_port,
-        find_browser_binary, focus_pid_window, inject_profile_cookies, is_pid_alive, jitter_ms,
-        load_persisted_browser_handle, media_root, open_page_cdp, purge_profile_dir, random_hex,
-        read_quota_over_cdp, refresh_cookie_session, resolve_browser_pid,
-        run_chat_session_over_cdp, run_media_over_cdp, sanitize_profile_id,
+        close_profile_browser, find_browser_binary, focus_pid_window, inject_profile_cookies,
+        is_pid_alive, jitter_ms, load_persisted_browser_handle, media_root, open_page_cdp,
+        purge_profile_dir, random_hex, read_quota_over_cdp, refresh_cookie_session,
+        resolve_browser_pid, run_chat_session_over_cdp, run_media_over_cdp, sanitize_profile_id,
         save_persisted_browser_handle, spawn_profile_browser, terminate_pid_tree,
         AutoLoginOutcome, BrowserHandle, MuseDriverError,
     },
@@ -50,6 +50,9 @@ use super::{
 
 const INSTALLED_VERSION: &str = "1.1.4-tauri-ext";
 const DEFAULT_PINNED_COMMIT: &str = "92a2bc05d2a0f3e241bb425486c4a4d4b3cafe91";
+const IDLE_BROWSER_TIMEOUT: Duration = Duration::from_secs(180);
+const MANUAL_FOCUS_PROTECTION: Duration = Duration::from_secs(900);
+const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
 type TunnelSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
 type TunnelStream = SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>;
@@ -104,9 +107,29 @@ struct ProfileRuntime {
     login_running: bool,
     watcher_running: bool,
     last_finished_at: Option<Instant>,
+    manual_focused_at: Option<Instant>,
 }
 
 impl ProfileRuntime {
+    fn can_close_browser(&self, respect_manual_focus: bool, now: Instant) -> bool {
+        if self.handle.is_none()
+            || self.busy
+            || self.login_running
+            || self.watcher_running
+            || self.profile_state == "needs_manual_action"
+        {
+            return false;
+        }
+        if respect_manual_focus {
+            if let Some(focused_at) = self.manual_focused_at {
+                if now.saturating_duration_since(focused_at) < MANUAL_FOCUS_PROTECTION {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn is_healthy_for_work(&self) -> bool {
         self.enabled
             && !self.quota_exhausted
@@ -439,7 +462,86 @@ impl MusePoolManager {
         mgr.rt.spawn(async move {
             loop_mgr.tunnel_supervisor().await;
         });
+        let reaper_mgr = mgr.clone();
+        mgr.rt.spawn(async move {
+            reaper_mgr.idle_browser_reaper_loop().await;
+        });
         mgr
+    }
+
+    async fn idle_browser_reaper_loop(&self) {
+        let mut ticker = tokio::time::interval(IDLE_SWEEP_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            let _ = self
+                .close_idle_browsers(true, Some(IDLE_BROWSER_TIMEOUT))
+                .await;
+        }
+    }
+
+    async fn close_browser_batch(handles: Vec<(String, BrowserHandle)>) {
+        if handles.is_empty() {
+            return;
+        }
+        let mut tasks = Vec::with_capacity(handles.len());
+        for (aid, h) in handles {
+            tasks.push(tokio::spawn(async move {
+                close_profile_browser(&aid, h).await;
+            }));
+        }
+        for t in tasks {
+            let _ = t.await;
+        }
+    }
+
+    pub async fn close_idle_browsers(
+        &self,
+        respect_manual_focus: bool,
+        min_idle: Option<Duration>,
+    ) -> usize {
+        let to_close: Vec<(String, BrowserHandle)> = {
+            let now = Instant::now();
+            let mut st = self.state.lock().await;
+            let mut batch = Vec::new();
+            for prof in st.profiles.values_mut() {
+                if !prof.can_close_browser(respect_manual_focus, now) {
+                    continue;
+                }
+                let idle_ok = min_idle
+                    .map(|d| {
+                        prof.last_finished_at
+                            .map(|t| now.saturating_duration_since(t) >= d)
+                            .unwrap_or(true)
+                    })
+                    .unwrap_or(true);
+                if idle_ok {
+                    if let Some(h) = prof.handle.take() {
+                        prof.manual_focused_at = None;
+                        batch.push((prof.id.clone(), h));
+                    }
+                }
+            }
+            if !batch.is_empty() {
+                let msg = if min_idle.is_none() {
+                    format!(
+                        "Đã đóng {} cửa sổ trình duyệt Muse sau khi hoàn tất",
+                        batch.len()
+                    )
+                } else {
+                    format!(
+                        "Tự đóng {} cửa sổ Muse nhàn rỗi để giải phóng RAM",
+                        batch.len()
+                    )
+                };
+                st.push_log(&msg);
+            }
+            batch
+        };
+        let closed = to_close.len();
+        Self::close_browser_batch(to_close).await;
+        closed
     }
 
     pub fn start_if_configured(&self) {
@@ -522,11 +624,14 @@ impl MusePoolManager {
         }
         focus_pid_window(handle.pid, minimize);
         let need_watch = {
-            let st = self.state.lock().await;
-            st.profiles
-                .get(&clean_id)
-                .map(|p| p.profile_state == "needs_manual_action")
-                .unwrap_or(false)
+            let mut st = self.state.lock().await;
+            if let Some(p) = st.profiles.get_mut(&clean_id) {
+                p.manual_focused_at = if minimize { None } else { Some(Instant::now()) };
+                p.last_finished_at = Some(Instant::now());
+                p.profile_state == "needs_manual_action"
+            } else {
+                false
+            }
         };
         if need_watch {
             self.start_manual_watcher(&clean_id).await;
@@ -866,6 +971,7 @@ impl MusePoolManager {
                     let mut st = self.state.lock().await;
                     if let Some(prof) = st.profiles.get_mut(account_id) {
                         prof.handle = Some(h.clone());
+                        prof.last_finished_at = Some(Instant::now());
                     }
                 }
                 save_persisted_browser_handle(account_id, &h);
@@ -900,6 +1006,7 @@ impl MusePoolManager {
             let mut st = self.state.lock().await;
             if let Some(prof) = st.profiles.get_mut(account_id) {
                 prof.handle = Some(spawned.clone());
+                prof.last_finished_at = Some(Instant::now());
             }
         }
         if cookies.contains_key("hatch_sess") {
@@ -952,6 +1059,7 @@ impl MusePoolManager {
                                 p.cookies = outcome.cookies;
                                 p.cookie_expires = outcome.cookie_expires;
                                 p.watcher_running = false;
+                                p.last_finished_at = Some(Instant::now());
                                 if !outcome.display_name.is_empty() {
                                     p.display_name = outcome.display_name.clone();
                                     let prefix = p.email.split('@').next().unwrap_or("");
@@ -988,6 +1096,7 @@ impl MusePoolManager {
                 return Err(MuseDriverError::new("Profile đã bị xóa", "not_found", 404));
             };
             prof.login_running = false;
+            prof.last_finished_at = Some(Instant::now());
             match res {
                 Ok(outcome) => {
                     prof.profile_state = outcome.profile_state.clone();
@@ -1087,6 +1196,7 @@ impl MusePoolManager {
 
     async fn apply_gateway_sync(&self, body: &Value) -> Value {
         let mut to_login: Vec<String> = Vec::new();
+        let mut disabled_handles: Vec<(String, BrowserHandle)> = Vec::new();
         let gone_pids: Vec<(String, Option<u32>)>;
         let info = {
             let mut st = self.state.lock().await;
@@ -1159,6 +1269,12 @@ impl MusePoolManager {
                     }
                     existing.auth_mode = mode.clone();
                     existing.enabled = raw_enabled;
+                    if !raw_enabled && existing.can_close_browser(false, Instant::now()) {
+                        if let Some(h) = existing.handle.take() {
+                            existing.manual_focused_at = None;
+                            disabled_handles.push((aid.clone(), h));
+                        }
+                    }
                     let force_switch = body
                         .get("force_switch")
                         .and_then(|v| v.as_bool())
@@ -1235,6 +1351,7 @@ impl MusePoolManager {
                         login_running: false,
                         watcher_running: false,
                         last_finished_at: None,
+                        manual_focused_at: None,
                     };
                     st.profiles.insert(aid.clone(), prof);
                     if need_login {
@@ -1263,6 +1380,7 @@ impl MusePoolManager {
         };
 
         self.cond.notify_waiters();
+        Self::close_browser_batch(disabled_handles).await;
         for (gid, pid_opt) in gone_pids {
             let _ = tokio::task::spawn_blocking(move || purge_profile_dir(&gid, pid_opt)).await;
         }
@@ -1535,6 +1653,7 @@ impl MusePoolManager {
         next_state: Option<&str>,
         last_error: Option<&str>,
     ) {
+        let mut handle_to_close: Option<BrowserHandle> = None;
         {
             let mut st = self.state.lock().await;
             let clear_sticky = quota_exhausted == Some(true) && st.sticky_id == account_id;
@@ -1552,12 +1671,19 @@ impl MusePoolManager {
                 if let Some(err) = last_error {
                     p.last_error = err.to_string();
                 }
+                if quota_exhausted == Some(true) && p.can_close_browser(false, Instant::now()) {
+                    p.manual_focused_at = None;
+                    handle_to_close = p.handle.take();
+                }
             }
             if clear_sticky {
                 st.sticky_id.clear();
             }
         }
         self.cond.notify_waiters();
+        if let Some(h) = handle_to_close {
+            close_profile_browser(account_id, h).await;
+        }
     }
 
     fn launch_media_task(&self, kind: &str, body: &Value) -> Value {
@@ -1955,6 +2081,11 @@ impl MusePoolManager {
             );
         }
 
+        if path == "/__worker__/browsers/close-idle" && method == "POST" {
+            let closed = self.close_idle_browsers(false, None).await;
+            return json_resp(200, json!({"ok": true, "closed": closed}));
+        }
+
         if path.starts_with("/__worker__/profiles/") && method == "POST" {
             let rest = &path["/__worker__/profiles/".len()..];
             let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
@@ -1992,7 +2123,7 @@ impl MusePoolManager {
             && method == "PATCH"
         {
             let aid = path["/admin/accounts/".len()..].trim_matches('/');
-            let pid_to_stop = {
+            let handle_to_stop = {
                 let mut st = self.state.lock().await;
                 let Some(p) = st.profiles.get_mut(aid) else {
                     return json_resp(
@@ -2003,14 +2134,15 @@ impl MusePoolManager {
                 if let Some(en) = body.get("enabled").and_then(|v| v.as_bool()) {
                     p.enabled = en;
                 }
-                if !p.enabled && !p.busy && p.auth_mode == "cookie" {
-                    p.handle.take().map(|h| h.pid)
+                if !p.enabled && p.can_close_browser(false, Instant::now()) {
+                    p.manual_focused_at = None;
+                    p.handle.take()
                 } else {
                     None
                 }
             };
-            if let Some(pid) = pid_to_stop {
-                let _ = tokio::task::spawn_blocking(move || terminate_pid_tree(pid)).await;
+            if let Some(h) = handle_to_stop {
+                close_profile_browser(aid, h).await;
             }
             self.cond.notify_waiters();
             return json_resp(200, json!({"ok": true}));
@@ -2312,6 +2444,7 @@ mod tests {
             login_running: false,
             watcher_running: false,
             last_finished_at: None,
+            manual_focused_at: None,
         }
     }
 
@@ -2489,5 +2622,130 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(picked2, "acc_2");
+    }
+
+    #[test]
+    fn closes_exhausted_disabled_and_idle_browsers_safely() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let active_tasks_flag = Arc::new(AtomicBool::new(false));
+        let now = Instant::now();
+        let h = || BrowserHandle { cdp_port: 0, pid: 0 };
+
+        let mut p_quota = dummy_profile("acc_q", "companion_profile", true, false, true);
+        p_quota.busy = true;
+        p_quota.handle = Some(h());
+
+        let mut p_pool = dummy_profile("acc_pool", "companion_profile", true, false, true);
+        p_pool.handle = Some(h());
+
+        let mut p_stale = dummy_profile("acc_stale", "companion_profile", true, false, true);
+        p_stale.handle = Some(h());
+        p_stale.last_finished_at = Some(now - Duration::from_secs(240));
+
+        let mut p_fresh = dummy_profile("acc_fresh", "companion_profile", true, false, true);
+        p_fresh.handle = Some(h());
+        p_fresh.last_finished_at = Some(now);
+
+        let mut p_focused = dummy_profile("acc_focused", "companion_profile", true, false, true);
+        p_focused.handle = Some(h());
+        p_focused.last_finished_at = Some(now - Duration::from_secs(240));
+        p_focused.manual_focused_at = Some(now);
+
+        let mut p_busy = dummy_profile("acc_busy", "companion_profile", true, false, true);
+        p_busy.busy = true;
+        p_busy.handle = Some(h());
+
+        let mut p_login = dummy_profile("acc_login", "companion_profile", true, false, true);
+        p_login.login_running = true;
+        p_login.handle = Some(h());
+
+        let mut p_manual = dummy_profile("acc_manual", "companion_profile", true, false, true);
+        p_manual.profile_state = "needs_manual_action".to_string();
+        p_manual.handle = Some(h());
+
+        let mut profiles = HashMap::new();
+        for p in [
+            p_quota, p_pool, p_stale, p_fresh, p_focused, p_busy, p_login, p_manual,
+        ] {
+            profiles.insert(p.id.clone(), p);
+        }
+
+        let state = PoolState {
+            enabled: true,
+            pinned_commit: DEFAULT_PINNED_COMMIT.to_string(),
+            profiles,
+            tasks: HashMap::new(),
+            active_tasks_flag: Arc::clone(&active_tasks_flag),
+            sticky_id: "acc_q".to_string(),
+            logs: VecDeque::with_capacity(16),
+            runtime_error: String::new(),
+            config: PersistedWorkerConfig::default(),
+            ws_connected: false,
+            ws_session_id: String::new(),
+            ws_last_error: String::new(),
+            ws_sink: None,
+        };
+        let mgr = MusePoolManager {
+            rt: Arc::new(rt),
+            state: Arc::new(Mutex::new(state)),
+            cond: Arc::new(Notify::new()),
+            tunnel_wake: Arc::new(Notify::new()),
+            generation: Arc::new(AtomicU64::new(0)),
+            active_tasks_flag,
+        };
+
+        // 1. Quota exhausted release immediately closes the profile browser.
+        mgr.rt.clone().block_on(mgr.release_profile(
+            "acc_q",
+            Some(true),
+            Some("quota_exhausted"),
+            Some("quota"),
+        ));
+        // 2. Disabling a companion_profile via PATCH immediately closes its browser too.
+        let (st_patch, _, _) = mgr.rt.clone().block_on(mgr.handle_rpc(
+            "PATCH",
+            "/admin/accounts/acc_pool",
+            &json!({"enabled": false}),
+        ));
+        assert_eq!(st_patch, 200);
+        // 3. Background 3-min reaper closes stale handle while respecting fresh & manual_focused handles.
+        let reaped = mgr
+            .rt
+            .clone()
+            .block_on(mgr.close_idle_browsers(true, Some(IDLE_BROWSER_TIMEOUT)));
+        assert_eq!(reaped, 1);
+
+        {
+            let st = mgr.rt.clone().block_on(mgr.state.lock());
+            assert!(st.profiles["acc_q"].handle.is_none());
+            assert!(st.profiles["acc_pool"].handle.is_none());
+            assert!(st.profiles["acc_stale"].handle.is_none());
+            assert!(st.profiles["acc_fresh"].handle.is_some());
+            assert!(st.profiles["acc_focused"].handle.is_some());
+            assert!(st.profiles["acc_busy"].handle.is_some());
+            assert!(st.profiles["acc_login"].handle.is_some());
+            assert!(st.profiles["acc_manual"].handle.is_some());
+        }
+
+        // 4. Explicit close-idle RPC at end of Flow scenes closes remaining idle + manual_focused handles
+        // while still protecting busy, login_running, and needs_manual_action profiles.
+        let (st_rpc, _, raw_rpc) = mgr.rt.clone().block_on(mgr.handle_rpc(
+            "POST",
+            "/__worker__/browsers/close-idle",
+            &json!({"reason": "flow_scenes_done"}),
+        ));
+        assert_eq!(st_rpc, 200);
+        let parsed_rpc: Value = serde_json::from_slice(&raw_rpc).unwrap();
+        assert_eq!(parsed_rpc["closed"], 2);
+
+        let st = mgr.rt.clone().block_on(mgr.state.lock());
+        assert!(st.profiles["acc_fresh"].handle.is_none());
+        assert!(st.profiles["acc_focused"].handle.is_none());
+        assert!(st.profiles["acc_busy"].handle.is_some());
+        assert!(st.profiles["acc_login"].handle.is_some());
+        assert!(st.profiles["acc_manual"].handle.is_some());
     }
 }

@@ -1671,9 +1671,25 @@ def start_flow_generation(
             with _JOBS_LOCK:
                 if _ACTIVE_JOBS.get(timeline_id) is cancel_event:
                     _ACTIVE_JOBS.pop(timeline_id, None)
+                no_active_flow_jobs = len(_ACTIVE_JOBS) == 0
+            done_tl: dict[str, Any] | None = None
+            all_slots: list[dict[str, Any]] = []
             if not cancel_event.is_set():
                 done_tl = timeline_store.get_timeline(timeline_id, run_audit=False)
                 all_slots = list(done_tl.get("flow_slots") or [])
+            all_scenes_complete = len(all_slots) > 0 and all(
+                s.get("status") in {"matched", "duration_short"} for s in all_slots
+            )
+            if (
+                use_gen in {"muse2api_video", "muse2api_image"}
+                and no_active_flow_jobs
+                and (cancel_event.is_set() or not requested_set or all_scenes_complete)
+            ):
+                try:
+                    muse2api_manager.close_idle_browsers(reason="flow_scenes_done")
+                except Exception as exc:
+                    _LOGGER.debug("Muse browser cleanup skipped: %s", exc)
+            if not cancel_event.is_set() and done_tl is not None:
                 should_auto_export = (
                     bool(auto_export_video)
                     if auto_export_video is not None

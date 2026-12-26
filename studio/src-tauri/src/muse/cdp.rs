@@ -516,6 +516,55 @@ pub fn load_persisted_browser_handle(account_id: &str) -> Option<BrowserHandle> 
     load_handle_from_dir(&pdir)
 }
 
+pub fn clear_persisted_browser_handle(account_id: &str) {
+    if let Ok(pdir) = profile_dir_for(account_id) {
+        let _ = fs::remove_file(persisted_handle_path(&pdir));
+    }
+}
+
+/// Close a profile's Chromium process cleanly over CDP so cookies/storage flush, then reap PID.
+pub async fn close_profile_browser(account_id: &str, handle: BrowserHandle) {
+    let aid = account_id.to_string();
+    clear_persisted_browser_handle(&aid);
+    if handle.cdp_port == 0 && handle.pid == 0 {
+        return;
+    }
+    let mut graceful_sent = false;
+    if handle.cdp_port > 0 {
+        if let Ok(Ok(cdp)) = tokio::time::timeout(
+            Duration::from_millis(1500),
+            open_page_cdp(handle.cdp_port),
+        )
+        .await
+        {
+            graceful_sent = cdp.call("Browser.close", json!({}), 1.5).await.is_ok();
+            cdp.close().await;
+        }
+    }
+    let pid = handle.pid;
+    let _ = tokio::task::spawn_blocking(move || {
+        let pdir = profile_dir_for(&aid).ok();
+        if graceful_sent {
+            let wait_end = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < wait_end {
+                let pid_alive = pid > 0 && is_pid_alive(pid);
+                let lock_held = pdir
+                    .as_ref()
+                    .map(|d| is_profile_lockfile_held(d))
+                    .unwrap_or(false);
+                if !pid_alive && !lock_held {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        if pid > 0 && is_pid_alive(pid) {
+            terminate_pid_tree(pid);
+        }
+    })
+    .await;
+}
+
 pub fn is_profile_lockfile_held(pdir: &Path) -> bool {
     let lf = pdir.join("lockfile");
     if !lf.exists() {
