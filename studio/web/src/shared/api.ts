@@ -2802,12 +2802,19 @@ export interface NotificationCategory {
   label: string;
 }
 
+export interface PushDeviceSummary {
+  id: string;
+  label: string;
+  updated_at: number;
+}
+
 export interface NotificationsConfigResponse {
   vapid_public_key: string;
   preferences: Record<string, boolean>;
   categories: NotificationCategory[];
   subscription_count: number;
   desktop_connected?: boolean;
+  devices?: PushDeviceSummary[];
 }
 
 export interface DesktopNotificationEvent {
@@ -2857,11 +2864,17 @@ export const patchNotificationPreferences = (preferences: Record<string, boolean
     body: JSON.stringify({ preferences }),
   });
 
-export const sendTestWebPush = (endpoint = "") =>
+export const sendTestWebPush = (endpoint = "", channel: "all" | "web" | "desktop" = "all") =>
   apiRequest<{ sent: number; failed: number; pruned: number }>("/api/studio/notifications/test", {
     method: "POST",
-    body: JSON.stringify({ endpoint }),
+    body: JSON.stringify({ endpoint, channel }),
   });
+
+export const deleteWebPushDevice = (subId: string) =>
+  apiRequest<{ deleted: boolean; subscription_count: number }>(
+    `/api/studio/notifications/subscriptions/${encodeURIComponent(subId)}`,
+    { method: "DELETE" },
+  );
 
 // --- Extension Modules (muse2api) ---
 

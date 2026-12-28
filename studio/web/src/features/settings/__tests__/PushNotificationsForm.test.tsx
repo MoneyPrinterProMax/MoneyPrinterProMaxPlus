@@ -102,13 +102,20 @@ describe("PushNotificationsForm", () => {
     });
   });
 
-  it("uses native Windows desktop notifications in Tauri runtime even with 0 browser push subscriptions", async () => {
-    vi.spyOn(api, "fetchNotificationsConfig").mockResolvedValue(SAMPLE_CONFIG);
+  it("uses native Windows desktop notifications in Tauri runtime and lets user remove web subscriptions", async () => {
+    vi.spyOn(api, "fetchNotificationsConfig").mockResolvedValue({
+      ...SAMPLE_CONFIG,
+      subscription_count: 1,
+      devices: [{ id: "psub_edge", label: "Windows · Edge", updated_at: 1766360000 }],
+    });
     const testSpy = vi.spyOn(api, "sendTestWebPush").mockResolvedValue({
       sent: 0,
       failed: 0,
       pruned: 0,
     });
+    const delSpy = vi
+      .spyOn(api, "deleteWebPushDevice")
+      .mockResolvedValue({ deleted: true, subscription_count: 0 });
     const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "get_desktop_notification_state") return { enabled: true };
       if (cmd === "set_desktop_notifications_enabled") {
@@ -131,19 +138,23 @@ describe("PushNotificationsForm", () => {
       );
 
       expect(await screen.findByText("Thông báo ứng dụng")).toBeInTheDocument();
-      expect(await screen.findByText("Thông báo hệ thống Windows")).toBeInTheDocument();
+      expect(await screen.findByText("Windows · Edge")).toBeInTheDocument();
 
       const testBtn = await screen.findByRole("button", { name: "Gửi thử" });
       await waitFor(() => expect(testBtn).not.toBeDisabled());
       fireEvent.click(testBtn);
 
       await waitFor(() => {
-        expect(testSpy).toHaveBeenCalledWith("");
+        expect(testSpy).toHaveBeenCalledWith("", "desktop");
         expect(invoke).toHaveBeenCalledWith(
           "dispatch_desktop_notification",
           expect.objectContaining({ title: "MPPMP", force: true }),
         );
       });
+
+      const removeBtn = await screen.findByRole("button", { name: "Gỡ" });
+      fireEvent.click(removeBtn);
+      await waitFor(() => expect(delSpy).toHaveBeenCalledWith("psub_edge"));
 
       const offBtn = await screen.findByRole("button", { name: "Tắt thông báo" });
       fireEvent.click(offBtn);

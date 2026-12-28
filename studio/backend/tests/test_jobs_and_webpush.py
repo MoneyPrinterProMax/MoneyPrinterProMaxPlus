@@ -258,6 +258,41 @@ def test_notification_preferences_filter_push_dispatch(
     ).json()
     assert after_targeted["events"] == []
 
+    # Register an Edge Web Push subscription, then verify channel="desktop" skips Web Push completely and can be removed by ID.
+    re_sub = client.post(
+        "/api/studio/notifications/subscribe",
+        headers=HEADERS,
+        json={
+            "endpoint": "https://fcm.googleapis.com/fcm/send/edge-win",
+            "keys": {"p256dh": p256dh, "auth": auth},
+            "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/131.0.0.0",
+        },
+    ).json()
+    sub_id = re_sub["subscription"]["id"]
+    web_posts: list[str] = []
+    monkeypatch.setattr(web_push, "_default_post", lambda url, **_kw: web_posts.append(url) or 201)
+    sent_frames.clear()
+    desk_only = client.post(
+        "/api/studio/notifications/test",
+        headers=HEADERS,
+        json={"endpoint": "", "channel": "desktop"},
+    )
+    assert desk_only.status_code == 200
+    assert desk_only.json()["sent"] == 1
+    assert web_posts == []
+    assert len(sent_frames) == 1
+    assert sent_frames[0]["body"] == "Thông báo hệ thống Windows đã hoạt động"
+
+    cfg_after = client.get("/api/studio/notifications/config", headers=HEADERS).json()
+    assert len(cfg_after["devices"]) == 1
+    assert cfg_after["devices"][0]["id"] == sub_id
+    assert cfg_after["devices"][0]["label"] == "Windows · Edge"
+
+    del_res = client.delete(f"/api/studio/notifications/subscriptions/{sub_id}", headers=HEADERS)
+    assert del_res.status_code == 200
+    assert del_res.json()["deleted"] is True
+    assert del_res.json()["subscription_count"] == 0
+
 
 def test_action_jobs_dedup_completion_and_timeline_last_task(
     isolated_app: TestClient, monkeypatch: pytest.MonkeyPatch

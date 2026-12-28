@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, BellOff, Send } from "lucide-react";
+import { Bell, BellOff, Send, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
 import { AppToggle } from "../../components/ui/AppToggle";
 import {
+  deleteWebPushDevice,
   fetchNotificationsConfig,
   patchNotificationPreferences,
   sendTestWebPush,
@@ -39,6 +40,7 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
   const [desktopReady, setDesktopReady] = useState(false);
   const [busySub, setBusySub] = useState(false);
   const [busyTest, setBusyTest] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const [savingCat, setSavingCat] = useState<string | null>(null);
 
   const configQuery = useQuery({
@@ -68,6 +70,7 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
   const categories = configQuery.data?.categories ?? [];
   const preferences = configQuery.data?.preferences ?? {};
   const subCount = configQuery.data?.subscription_count ?? 0;
+  const devices = configQuery.data?.devices ?? [];
 
   async function handleEnablePush() {
     if (isDesktop) {
@@ -131,13 +134,17 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
     setBusyTest(true);
     try {
       if (isDesktop) {
-        const res = await sendTestWebPush("").catch(() => ({ sent: 0, failed: 0, pruned: 0 }));
+        const res = await sendTestWebPush("", "desktop").catch(() => ({
+          sent: 0,
+          failed: 0,
+          pruned: 0,
+        }));
         const shown =
           res.sent > 0
             ? true
             : await invokeTauri<boolean>("dispatch_desktop_notification", {
                 title: "MPPMP",
-                body: "Thông báo Windows đã hoạt động trên ứng dụng này",
+                body: "Thông báo hệ thống Windows đã hoạt động",
                 tag: `local-test-${Date.now()}`,
                 force: true,
               }).catch(() => false);
@@ -148,7 +155,7 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
         }
         return;
       }
-      const res = await sendTestWebPush(support.endpoint);
+      const res = await sendTestWebPush(support.endpoint, "web");
       if (res.sent > 0) {
         toast.success(`Đã gửi thử tới ${res.sent} thiết bị`);
       } else {
@@ -158,6 +165,22 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
       toast.error(err instanceof Error ? err.message : "Gửi thông báo thử thất bại");
     } finally {
       setBusyTest(false);
+    }
+  }
+
+  async function handleRemoveDevice(subId: string) {
+    setRemovingId(subId);
+    try {
+      await deleteWebPushDevice(subId);
+      await configQuery.refetch();
+      if (!isDesktop) {
+        await refreshSupport();
+      }
+      toast.success("Đã gỡ thiết bị thông báo Web");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể gỡ thiết bị thông báo Web");
+    } finally {
+      setRemovingId(null);
     }
   }
 
@@ -272,6 +295,28 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
                 : `${subCount} thiết bị`}
             </span>
           </div>
+          {isDesktop && devices.length > 0 && (
+            <div className="divide-y divide-border overflow-hidden rounded-[8px] border border-border">
+              {devices.map((dev) => (
+                <div
+                  key={dev.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                >
+                  <span className="font-medium text-foreground">{dev.label}</span>
+                  <AppButton
+                    size="sm"
+                    variant="ghost"
+                    loading={removingId === dev.id}
+                    disabled={removingId !== null}
+                    iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
+                    onClick={() => void handleRemoveDevice(dev.id)}
+                  >
+                    Gỡ
+                  </AppButton>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </AppCard>
 

@@ -34,6 +34,7 @@ class NotificationPreferencesPatch(BaseModel):
 
 class PushTestRequest(BaseModel):
     endpoint: str = Field(default="", max_length=2048)
+    channel: str = Field(default="all", max_length=16)
 
 
 def _session_user_id(request: Request) -> str:
@@ -78,6 +79,14 @@ def unsubscribe_push_route(body: PushUnsubscribeRequest, request: Request) -> di
     return {"deleted": deleted, "subscription_count": web_push.count_subscriptions()}
 
 
+@router.delete("/notifications/subscriptions/{sub_id}")
+def delete_push_subscription_route(sub_id: str, request: Request) -> dict[str, Any]:
+    """Remove a registered browser/PWA PushSubscription by masked ID."""
+    auth_router.require_human_approval_session(request)
+    deleted = web_push.remove_subscription_by_id(sub_id)
+    return {"deleted": deleted, "subscription_count": web_push.count_subscriptions()}
+
+
 @router.patch("/notifications/preferences")
 def patch_notification_preferences_route(
     body: NotificationPreferencesPatch, request: Request
@@ -90,12 +99,19 @@ def patch_notification_preferences_route(
 
 @router.post("/notifications/test")
 def send_test_push_route(body: PushTestRequest, request: Request) -> dict[str, Any]:
-    """Send a test Web Push notification to the current or all subscribed devices."""
+    """Send a test notification to desktop app, web push, or all subscribed devices."""
     auth_router.require_human_approval_session(request)
+    clean_channel = body.channel.strip().lower() if body.channel else "all"
+    msg_body = (
+        "Thông báo hệ thống Windows đã hoạt động"
+        if clean_channel == "desktop"
+        else "Thông báo đẩy đã hoạt động trên thiết bị này"
+    )
     return web_push.send_push_to_subscriptions(
         title="MPPMP",
-        body="Thông báo đẩy đã hoạt động trên thiết bị này",
+        body=msg_body,
         url="/?tab=settings",
         tag="mppm-test",
         only_endpoint=body.endpoint,
+        channel=clean_channel,
     )

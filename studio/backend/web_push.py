@@ -327,6 +327,46 @@ def remove_subscription(endpoint: str) -> bool:
         return cur.rowcount > 0
 
 
+def remove_subscription_by_id(sub_id: str) -> bool:
+    clean_id = str(sub_id or "").strip()[:64]
+    if not clean_id:
+        return False
+    with db.connect_db(write=True) as conn:
+        cur = conn.execute("DELETE FROM push_subscriptions WHERE id = ?", (clean_id,))
+        return cur.rowcount > 0
+
+
+def _summarize_user_agent(ua: str) -> str:
+    ua_l = str(ua or "").lower()
+    if "iphone" in ua_l or "ipad" in ua_l:
+        return "iPhone / iPad"
+    if "android" in ua_l:
+        return "Android"
+    os_name = (
+        "Windows"
+        if "windows" in ua_l
+        else "macOS"
+        if ("mac os" in ua_l or "macintosh" in ua_l)
+        else "Linux"
+        if "linux" in ua_l
+        else ""
+    )
+    browser = (
+        "Edge"
+        if "edg/" in ua_l
+        else "Firefox"
+        if "firefox/" in ua_l
+        else "Chrome"
+        if "chrome/" in ua_l
+        else "Safari"
+        if "safari/" in ua_l
+        else ""
+    )
+    if os_name and browser:
+        return f"{os_name} · {browser}"
+    return os_name or browser or "Trình duyệt Web"
+
+
 def count_subscriptions() -> int:
     with db.connect_db(write=False) as conn:
         row = conn.execute("SELECT COUNT(*) AS cnt FROM push_subscriptions").fetchone()
@@ -396,11 +436,13 @@ def send_push_to_subscriptions(
     tag: str = "",
     category: str = "",
     only_endpoint: str = "",
+    channel: str = "all",
     sender: Callable[..., int] | None = None,
 ) -> dict[str, int]:
-    """Deliver a notification to browser Web Push endpoints and connected Desktop apps."""
+    """Deliver a notification to browser Web Push endpoints and/or connected Desktop apps."""
+    clean_channel = channel if channel in {"all", "web", "desktop"} else "all"
     clean_only = only_endpoint.strip()
-    if clean_only:
+    if clean_channel == "web" or clean_only:
         payload_obj = {
             "title": str(title or "MPPMP").strip()[:80],
             "body": str(body or "").strip()[:180],
@@ -425,6 +467,9 @@ def send_push_to_subscriptions(
             "url": event["url"],
             "tag": event["tag"],
         }
+
+    if clean_channel == "desktop":
+        return {"sent": desktop_sent, "failed": 0, "pruned": 0}
 
     subs = list_subscriptions()
     if clean_only:
@@ -503,10 +548,19 @@ def notify_action_event_async(
 def get_public_config() -> dict[str, Any]:
     from studio.backend.modules import muse2api_tunnel
 
+    subs = list_subscriptions()
     return {
         "vapid_public_key": get_vapid_public_key_b64url(),
         "preferences": get_notification_preferences(),
         "categories": list(NOTIFICATION_CATEGORIES),
-        "subscription_count": count_subscriptions(),
+        "subscription_count": len(subs),
         "desktop_connected": muse2api_tunnel.hub.is_desktop_worker_connected(),
+        "devices": [
+            {
+                "id": str(s["id"]),
+                "label": _summarize_user_agent(str(s.get("user_agent") or "")),
+                "updated_at": float(s.get("updated_at") or 0.0),
+            }
+            for s in subs
+        ],
     }
