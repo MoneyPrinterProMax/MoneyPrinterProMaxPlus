@@ -3003,3 +3003,77 @@ def test_tauri_nsis_uninstall_hook_purges_muse_profiles_outside_update_mode():
     assert rm_profiles in hooks_nsh
     assert rm_media in hooks_nsh
     assert hooks_nsh.index("taskkill") < hooks_nsh.index(rm_profiles)
+
+
+def test_cookie_txt_batch_import_auto_splits_labels_email_and_upserts_existing(
+    module_env: tuple[TestClient, Path],
+):
+    client, tmp_path = module_env
+    active = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={
+            "label": "active@toan59.site",
+            "cookies": {
+                "hatch_sess": "00000000-1111-2222-3333-444444444444.v1:tok0",
+                "hatch_native_auth_device": "dev_0",
+            },
+        },
+    ).json()["account"]
+    assert active["is_active"] is True
+
+    # Simulate an account previously pasted from raw .txt before parser support (unlabeled "muse.ai").
+    accounts_path = tmp_path / "storage" / "modules" / "muse2api" / "data" / "accounts.json"
+    disk_accounts = json.loads(accounts_path.read_text(encoding="utf-8"))
+    disk_accounts.append(
+        {
+            "id": "acc_legacy_u1",
+            "label": "muse.ai",
+            "enabled": False,
+            "status": "active",
+            "cookies": {
+                "u1@merepost.com|OldPass|NO_2FA|datr": "d1_old",
+                "hatch_native_auth_device": "dev_1",
+                "hatch_sess": "11111111-2222-3333-4444-555555555555.v1:tok1_old",
+            },
+            "cookie_expires": {},
+            "created_at": 1766360000.0,
+            "last_used_at": 0.0,
+            "cooldown_until": 0.0,
+            "last_error": None,
+            "success_count": 0,
+            "fail_count": 0,
+            "meta": {},
+        }
+    )
+    accounts_path.write_text(json.dumps(disk_accounts, indent=2), encoding="utf-8")
+
+    txt_payload = "\n".join(
+        [
+            "u1@merepost.com|Pass@1!|NO_2FA|datr=d1_new; hatch_native_auth_device=dev_1; hatch_sess=11111111-2222-3333-4444-555555555555.v1:tok1_new",
+            "u2@fexpost.com|Pass@2!|NO_2FA|datr=d2_new; hatch_native_auth_device=dev_2; hatch_sess=22222222-3333-4444-5555-666666666666.v1:tok2",
+        ]
+    )
+    res = client.post(
+        "/api/studio/modules/muse2api/accounts",
+        json={"label": "", "cookies": txt_payload, "activate": False},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["updated_count"] == 1
+    assert body["added_count"] == 1
+    assert [a["label"] for a in body["accounts"]] == ["u1@merepost.com", "u2@fexpost.com"]
+    assert body["accounts"][0]["id"] == "acc_legacy_u1"
+    assert all(a["email"] == a["label"] for a in body["accounts"])
+
+    final_disk_text = accounts_path.read_text(encoding="utf-8")
+    assert "Pass@1!" not in final_disk_text
+    assert "Pass@2!" not in final_disk_text
+    assert "OldPass" not in final_disk_text
+    final_accounts = json.loads(final_disk_text)
+    assert len(final_accounts) == 3
+    enabled_ids = [a["id"] for a in final_accounts if a.get("enabled")]
+    assert enabled_ids == [active["id"]]
+    u1_disk = next(a for a in final_accounts if a["id"] == "acc_legacy_u1")
+    assert u1_disk["label"] == "u1@merepost.com"
+    assert u1_disk["cookies"]["datr"] == "d1_new"
+    assert "u1@merepost.com|OldPass|NO_2FA|datr" not in u1_disk["cookies"]

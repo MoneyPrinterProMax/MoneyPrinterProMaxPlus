@@ -1294,7 +1294,11 @@ _BASE_TOOLS: list[dict[str, Any]] = [
                 },
                 "cookies": {
                     "type": ["string", "object"],
-                    "description": "Raw cookie header string or JSON cookie map for action='add_account'.",
+                    "description": (
+                        "Raw cookie header string, JSON cookie map, or multi-line "
+                        "'email|pass|2fa|cookies' .txt export for action='add_account' "
+                        "(auto-splits accounts, labels by email, and updates matching sessions)."
+                    ),
                 },
                 "accounts_text": {
                     "type": "string",

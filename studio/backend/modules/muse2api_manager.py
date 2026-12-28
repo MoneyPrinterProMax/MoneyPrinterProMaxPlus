@@ -78,9 +78,10 @@ _MAX_EXTRACTED_BYTES = 60 * 1024 * 1024
 _MAX_ARCHIVE_FILES = 1000
 _MAX_RESTART_FAILURES = 3
 _MAX_COOKIE_RAW_CHARS = 65536
+_MAX_COOKIE_BATCH_RAW_CHARS = 1048576
 _MAX_COOKIES_PER_ACCOUNT = 64
 _MAX_COOKIE_VALUE_CHARS = 8192
-_MAX_ACCOUNTS = 32
+_MAX_ACCOUNTS = 128
 
 _STATE_LOCK = threading.RLock()
 _ACCOUNTS_LOCK = threading.RLock()
@@ -560,6 +561,229 @@ def _parse_cookie_input(raw_cookies: Any) -> tuple[dict[str, str], dict[str, int
     if any(len(k) > 128 or len(v) > _MAX_COOKIE_VALUE_CHARS for k, v in cookies.items()):
         raise StudioHttpError(400, "Giá trị cookie vượt quá giới hạn 8 KB", "INVALID_COOKIES")
     return cookies, expires
+
+
+def _cookie_session_uuid(raw_sess: str) -> str:
+    clean = str(raw_sess or "").strip()
+    if "." not in clean:
+        return ""
+    prefix = clean.split(".", 1)[0].strip()
+    return prefix if len(prefix) >= 16 else ""
+
+
+def _has_pipe_account_prefix(line: str) -> bool:
+    if "|" not in line:
+        return False
+    first_seg = line.split("|", 1)[0].strip()
+    return bool(first_seg) and "=" not in first_seg and not first_seg.startswith(("{", "["))
+
+
+def parse_cookie_account_entries(
+    raw_cookies: Any,
+    *,
+    default_label: str = "",
+) -> list[dict[str, Any]]:
+    """Parse single cookies or multi-line `.txt` account exports (`email|pass|2fa|cookies`)."""
+    clean_default = str(default_label or "").strip()[:80]
+    default_email = clean_default.lower() if _EMAIL_RE.match(clean_default.lower()) else ""
+
+    if isinstance(raw_cookies, (dict, list)):
+        cookies, expires = _parse_cookie_input(raw_cookies)
+        return [
+            {
+                "label": clean_default or "muse.ai",
+                "email": default_email,
+                "explicit_label": bool(clean_default),
+                "cookies": cookies,
+                "cookie_expires": expires,
+            }
+        ]
+
+    if not isinstance(raw_cookies, str):
+        raise StudioHttpError(
+            400,
+            "Cookie phải là chuỗi Cookie header, JSON object, mảng Cookie-Editor hoặc file .txt tài khoản",
+            "INVALID_COOKIES",
+        )
+
+    value = raw_cookies.lstrip("\ufeff")
+    if len(value) > _MAX_COOKIE_BATCH_RAW_CHARS:
+        raise StudioHttpError(400, "Dữ liệu cookie vượt quá giới hạn 1 MB", "INVALID_COOKIES")
+    trimmed = value.strip()
+    if not trimmed:
+        raise StudioHttpError(400, "Cookie không được để trống", "INVALID_COOKIES")
+    if trimmed[0] in {"{", "["}:
+        cookies, expires = _parse_cookie_input(trimmed)
+        return [
+            {
+                "label": clean_default or "muse.ai",
+                "email": default_email,
+                "explicit_label": bool(clean_default),
+                "cookies": cookies,
+                "cookie_expires": expires,
+            }
+        ]
+
+    lines = [
+        ln.strip()
+        for ln in trimmed.splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+    if (
+        len(lines) > 1
+        and not any(_has_pipe_account_prefix(ln) for ln in lines)
+        and sum(1 for ln in lines if "hatch_sess=" in ln) <= 1
+        and not any(ln[0] in "{[" for ln in lines)
+    ):
+        lines = ["; ".join(lines)]
+
+    entries: list[dict[str, Any]] = []
+    seen_dev: dict[str, int] = {}
+    seen_sess: dict[str, int] = {}
+    seen_email: dict[str, int] = {}
+
+    for idx_line, raw_line in enumerate(lines, start=1):
+        line = re.sub(r"^\d+\.\s+(?=[^=|\s]+\s*\|)", "", raw_line)
+        cookie_part = line
+        line_email = ""
+        line_label = ""
+        explicit_label = False
+
+        if _has_pipe_account_prefix(line):
+            parts = [p.strip() for p in line.split("|")]
+            cookie_idx: int | None = None
+            for idx in range(1, len(parts)):
+                seg = parts[idx]
+                if (
+                    seg.startswith(("{", "["))
+                    or "hatch_sess=" in seg
+                    or (";" in seg and "=" in seg)
+                    or (idx == len(parts) - 1 and "=" in seg)
+                ):
+                    cookie_idx = idx
+                    break
+            if cookie_idx is not None:
+                cookie_part = "|".join(parts[cookie_idx:]).strip()
+                first = parts[0].strip()
+                if _EMAIL_RE.match(first.lower()):
+                    line_email = first.lower()
+                    line_label = first[:80]
+                    explicit_label = True
+                else:
+                    line_label = first[:80]
+                    explicit_label = bool(line_label)
+                    line_email = next(
+                        (
+                            p.strip().lower()
+                            for p in parts[1:cookie_idx]
+                            if _EMAIL_RE.match(p.strip().lower())
+                        ),
+                        "",
+                    )
+        else:
+            line_email = default_email if len(lines) == 1 else ""
+            if clean_default:
+                line_label = clean_default if len(lines) == 1 else f"{clean_default} #{idx_line}"[:80]
+                explicit_label = True
+            else:
+                line_label = "muse.ai"
+                explicit_label = False
+
+        cookies, expires = _parse_cookie_input(cookie_part)
+        entry = {
+            "label": line_label or line_email or clean_default or "muse.ai",
+            "email": line_email,
+            "explicit_label": explicit_label,
+            "cookies": cookies,
+            "cookie_expires": expires,
+        }
+        dev = str(cookies.get("hatch_native_auth_device") or "").strip()
+        sess = str(cookies.get("hatch_sess") or "").strip()
+        sess_key = _cookie_session_uuid(sess) or sess
+
+        dedup_idx: int | None = None
+        if dev and dev in seen_dev:
+            dedup_idx = seen_dev[dev]
+        elif sess_key and sess_key in seen_sess:
+            dedup_idx = seen_sess[sess_key]
+        elif line_email and line_email in seen_email:
+            dedup_idx = seen_email[line_email]
+
+        if dedup_idx is not None:
+            entries[dedup_idx] = entry
+        else:
+            dedup_idx = len(entries)
+            entries.append(entry)
+        if dev:
+            seen_dev[dev] = dedup_idx
+        if sess_key:
+            seen_sess[sess_key] = dedup_idx
+        if line_email:
+            seen_email[line_email] = dedup_idx
+
+    if len(entries) > _MAX_ACCOUNTS:
+        raise StudioHttpError(
+            400, f"Chỉ nhập tối đa {_MAX_ACCOUNTS} tài khoản mỗi lần", "MAX_ACCOUNTS_REACHED"
+        )
+    return entries
+
+
+def _find_matching_cookie_account(
+    accounts: list[dict[str, Any]],
+    entry: dict[str, Any],
+) -> dict[str, Any] | None:
+    cookies = entry.get("cookies") if isinstance(entry.get("cookies"), dict) else {}
+    dev = str(cookies.get("hatch_native_auth_device") or "").strip()
+    sess = str(cookies.get("hatch_sess") or "").strip()
+    sess_uuid = _cookie_session_uuid(sess)
+    ig_did = str(cookies.get("ig_did") or "").strip()
+    entry_email = str(entry.get("email") or "").strip().lower()
+
+    cookie_accs = [acc for acc in accounts if not _is_pool_profile(acc)]
+    if dev:
+        match = next(
+            (
+                acc
+                for acc in cookie_accs
+                if isinstance(acc.get("cookies"), dict)
+                and str(acc["cookies"].get("hatch_native_auth_device") or "").strip() == dev
+            ),
+            None,
+        )
+        if match is not None:
+            return match
+    if sess:
+        for acc in cookie_accs:
+            acc_cookies = acc.get("cookies") if isinstance(acc.get("cookies"), dict) else {}
+            acc_sess = str(acc_cookies.get("hatch_sess") or "").strip()
+            if not acc_sess:
+                continue
+            if acc_sess == sess or (sess_uuid and _cookie_session_uuid(acc_sess) == sess_uuid):
+                return acc
+    if ig_did:
+        match = next(
+            (
+                acc
+                for acc in cookie_accs
+                if isinstance(acc.get("cookies"), dict)
+                and str(acc["cookies"].get("ig_did") or "").strip() == ig_did
+            ),
+            None,
+        )
+        if match is not None:
+            return match
+    if entry_email:
+        for acc in cookie_accs:
+            acc_email = str(acc.get("email") or "").strip().lower()
+            acc_label = str(acc.get("label") or "").strip().lower()
+            acc_cookies = acc.get("cookies") if isinstance(acc.get("cookies"), dict) else {}
+            if (
+                acc_email == entry_email
+                or acc_label == entry_email
+                or any(str(k).strip().lower().startswith(f"{entry_email}|") for k in acc_cookies)
+            ):
+                return acc
+    return None
 
 
 def _is_forbidden_otp_ip(
@@ -2738,96 +2962,154 @@ def _maybe_boot_after_account_change(state: dict[str, Any], *, force_switch: boo
     reconcile_runtime(wait_healthy=False)
 
 
-def add_account(label: str, raw_cookies: Any, *, activate: bool | None = None) -> dict[str, Any]:
-    """Add a muse.ai cookie account; extras default to standby so only 1 account is active."""
-    cookies, expires = _parse_cookie_input(raw_cookies)
-    clean_label = str(label or "").strip()[:80] or "muse.ai"
+def import_cookie_accounts(
+    label: str,
+    raw_cookies: Any,
+    *,
+    activate: bool | None = None,
+) -> dict[str, Any]:
+    """Import 1 or multiple muse.ai cookie accounts, auto-labeling by email and updating matches."""
+    entries = parse_cookie_account_entries(raw_cookies, default_label=label)
     state = _load_state()
-    current_accounts = list_accounts_public(state=state)
-    if len(current_accounts) >= _MAX_ACCOUNTS:
-        raise StudioHttpError(400, f"Chỉ lưu tối đa {_MAX_ACCOUNTS} tài khoản muse.ai", "MAX_ACCOUNTS_REACHED")
-    has_active = any(a.get("is_active") for a in current_accounts)
-    use_activate = True if not has_active else bool(activate)
+    single_entry = entries[0] if len(entries) == 1 else None
 
-    account_doc = {
-        "id": f"acc_{uuid.uuid4().hex[:10]}",
-        "label": clean_label,
-        "enabled": use_activate,
-        "status": "active",
-        "cookies": cookies,
-        "cookie_expires": expires,
-        "created_at": _now(),
-        "last_used_at": 0.0,
-        "cooldown_until": 0.0,
-        "last_error": None,
-        "success_count": 0,
-        "fail_count": 0,
-        "meta": {},
-    }
-
-    if get_execution_target(state) == "worker":
+    if single_entry is not None and get_execution_target(state) != "worker" and is_subprocess_running():
         with _ACCOUNTS_LOCK:
-            accounts = _read_accounts_unlocked()
+            existing_accs = _read_accounts_unlocked()
+            matched_existing = _find_matching_cookie_account(existing_accs, single_entry)
+            total_existing = len(existing_accs)
+            had_active = any(bool(a.get("enabled")) for a in existing_accs)
+        if matched_existing is None:
+            if total_existing >= _MAX_ACCOUNTS:
+                raise StudioHttpError(
+                    400, f"Chỉ lưu tối đa {_MAX_ACCOUNTS} tài khoản muse.ai", "MAX_ACCOUNTS_REACHED"
+                )
+            use_activate = True if not had_active else bool(activate)
+            _, admin_key = _get_keys(state)
+            with _http_client(10.0, state=state) as client:
+                resp = client.post(
+                    f"{MUSE2API_BASE_URL}/admin/accounts",
+                    headers={"Authorization": f"Bearer {admin_key}"},
+                    json={
+                        "label": single_entry["label"],
+                        "cookies": single_entry["cookies"],
+                        "cookie_expires": single_entry["cookie_expires"],
+                        "enabled": use_activate,
+                    },
+                )
+                if resp.status_code >= 400:
+                    raise StudioHttpError(
+                        502, "Không thể thêm tài khoản vào muse2api", "MUSE2API_ACCOUNT_FAILED"
+                    )
+                if use_activate:
+                    for old in existing_accs:
+                        if old.get("enabled") and old.get("id"):
+                            client.patch(
+                                f"{MUSE2API_BASE_URL}/admin/accounts/{old['id']}",
+                                headers={"Authorization": f"Bearer {admin_key}"},
+                                json={"enabled": False},
+                            )
             if use_activate:
-                for item in accounts:
-                    item["enabled"] = False
-            accounts.append(account_doc)
-            _write_accounts_unlocked(accounts)
-        if use_activate:
-            _clear_quota_exhausted()
-        fresh_state = _load_state()
-        _maybe_boot_after_account_change(fresh_state, force_switch=use_activate)
-        return _summarize_account(account_doc, state=fresh_state)
-
-    if is_subprocess_running():
-        _, admin_key = _get_keys(state)
-        with _http_client(10.0, state=state) as client:
-            resp = client.post(
-                f"{MUSE2API_BASE_URL}/admin/accounts",
-                headers={"Authorization": f"Bearer {admin_key}"},
-                json={
-                    "label": clean_label,
-                    "cookies": cookies,
-                    "cookie_expires": expires,
-                    "enabled": use_activate,
-                },
+                _clear_quota_exhausted()
+            body = resp.json()
+            fresh_state = _load_state()
+            summary = _summarize_account(
+                body.get("account") or {},
+                from_disk_cookies=single_entry["cookies"],
+                from_disk_expires=single_entry["cookie_expires"],
+                state=fresh_state,
             )
-            if resp.status_code >= 400:
-                raise StudioHttpError(502, "Không thể thêm tài khoản vào muse2api", "MUSE2API_ACCOUNT_FAILED")
-            if use_activate:
-                for old in current_accounts:
-                    if old.get("is_active") and old.get("id"):
-                        client.patch(
-                            f"{MUSE2API_BASE_URL}/admin/accounts/{old['id']}",
-                            headers={"Authorization": f"Bearer {admin_key}"},
-                            json={"enabled": False},
-                        )
-        if use_activate:
-            _clear_quota_exhausted()
-        body = resp.json()
-        fresh_state = _load_state()
-        summary = _summarize_account(
-            body.get("account") or {},
-            from_disk_cookies=cookies,
-            from_disk_expires=expires,
-            state=fresh_state,
-        )
-        summary["missing_cookies"] = list(body.get("missing_cookies") or summary["missing_cookies"])
-        return summary
+            summary["missing_cookies"] = list(body.get("missing_cookies") or summary["missing_cookies"])
+            if single_entry["email"] and not summary.get("email"):
+                summary["email"] = single_entry["email"]
+            return {
+                "account": summary,
+                "accounts": [summary],
+                "added_count": 1,
+                "updated_count": 0,
+            }
+
+    if get_execution_target(state) != "worker" and is_subprocess_running():
+        stop_subprocess()
+
+    now = _now()
+    added_count = 0
+    updated_count = 0
+    touched_ids: list[str] = []
 
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
-        if use_activate:
-            for item in accounts:
-                item["enabled"] = False
-        accounts.append(account_doc)
+        new_count = sum(
+            1 for entry in entries if _find_matching_cookie_account(accounts, entry) is None
+        )
+        if len(accounts) + new_count > _MAX_ACCOUNTS:
+            raise StudioHttpError(
+                400, f"Chỉ lưu tối đa {_MAX_ACCOUNTS} tài khoản muse.ai", "MAX_ACCOUNTS_REACHED"
+            )
+        had_active = any(bool(a.get("enabled")) for a in accounts)
+        use_activate = True if not had_active else bool(activate)
+
+        for entry in entries:
+            existing = _find_matching_cookie_account(accounts, entry)
+            if existing is not None:
+                existing["cookies"] = entry["cookies"]
+                if entry["cookie_expires"]:
+                    existing["cookie_expires"] = entry["cookie_expires"]
+                if entry["email"]:
+                    existing["email"] = entry["email"]
+                cur_lbl = str(existing.get("label") or "").strip()
+                if entry["explicit_label"] or not cur_lbl or cur_lbl == "muse.ai":
+                    existing["label"] = entry["label"]
+                existing["status"] = "active"
+                existing["cooldown_until"] = 0.0
+                existing["last_error"] = None
+                updated_count += 1
+                touched_ids.append(str(existing["id"]))
+            else:
+                account_doc = {
+                    "id": f"acc_{uuid.uuid4().hex[:10]}",
+                    "label": entry["label"],
+                    "email": entry["email"] or "",
+                    "enabled": False,
+                    "status": "active",
+                    "cookies": entry["cookies"],
+                    "cookie_expires": entry["cookie_expires"],
+                    "created_at": now,
+                    "last_used_at": 0.0,
+                    "cooldown_until": 0.0,
+                    "last_error": None,
+                    "success_count": 0,
+                    "fail_count": 0,
+                    "meta": {},
+                }
+                accounts.append(account_doc)
+                added_count += 1
+                touched_ids.append(str(account_doc["id"]))
+
+        if use_activate and touched_ids:
+            _normalize_single_active(accounts, preferred_id=touched_ids[0])
+        else:
+            _normalize_single_active(accounts)
         _write_accounts_unlocked(accounts)
+        by_id = {str(a.get("id") or ""): dict(a) for a in accounts}
+        saved_docs = [by_id[tid] for tid in touched_ids if tid in by_id]
 
     if use_activate:
         _clear_quota_exhausted()
     fresh_state = _load_state()
     _maybe_boot_after_account_change(fresh_state, force_switch=use_activate)
-    return _summarize_account(account_doc, state=fresh_state)
+    summaries = [_summarize_account(doc, state=fresh_state) for doc in saved_docs]
+    return {
+        "account": summaries[0],
+        "accounts": summaries,
+        "added_count": added_count,
+        "updated_count": updated_count,
+    }
+
+
+def add_account(label: str, raw_cookies: Any, *, activate: bool | None = None) -> dict[str, Any]:
+    """Add a muse.ai cookie account; extras default to standby so only 1 account is active."""
+    return import_cookie_accounts(label, raw_cookies, activate=activate)["account"]
 
 
 def upsert_browser_account(

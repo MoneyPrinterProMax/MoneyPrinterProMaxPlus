@@ -182,11 +182,13 @@ def test_one_muse2api_account(account_id: str) -> dict[str, Any]:
 
 @router.post("/modules/muse2api/accounts")
 def add_muse2api_account(body: Muse2ApiAccountCreateRequest, request: Request) -> dict[str, Any]:
-    """Store a muse.ai cookie session (human session or MCP; blocked for workers)."""
+    """Store 1 or batch-imported muse.ai cookie session(s) (human session or MCP; blocked for workers)."""
     auth_router.require_session_or_mcp(request)
-    account = muse2api_manager.add_account(body.label, body.cookies, activate=body.activate)
+    result = muse2api_manager.import_cookie_accounts(
+        body.label, body.cookies, activate=body.activate
+    )
     clear_catalog_cache()
-    return {"account": account, "status": muse2api_manager.get_module_status()}
+    return {**result, "status": muse2api_manager.get_module_status()}
 
 
 @router.post("/modules/muse2api/accounts/batch")

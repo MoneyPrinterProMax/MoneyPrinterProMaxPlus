@@ -17,9 +17,10 @@ import {
   RotateCcw,
   Save,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type ChangeEvent, type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
@@ -189,6 +190,7 @@ export function ModulesSettingsForm({
   } | null>(null);
 
   // muse2api states
+  const cookieFileInputRef = useRef<HTMLInputElement | null>(null);
   const [labelInput, setLabelInput] = useState("");
   const [cookiesInput, setCookiesInput] = useState("");
   const [profilePrefixInput, setProfilePrefixInput] = useState("");
@@ -491,17 +493,12 @@ export function ModulesSettingsForm({
     }
   }
 
-  async function handleAddMuseAccount(event: FormEvent) {
-    event.preventDefault();
-    if (!cookiesInput.trim()) {
-      toast.error("Vui lòng dán cookie phiên muse.ai");
-      return;
-    }
+  async function submitMuseCookieAccounts(rawCookies: string, rawLabel: string) {
     setAddingAccount(true);
     try {
       const res = await addMuse2ApiAccount({
-        label: labelInput.trim(),
-        cookies: cookiesInput.trim(),
+        label: rawLabel,
+        cookies: rawCookies,
         activate: museActivateInput,
       });
       setLabelInput("");
@@ -509,19 +506,64 @@ export function ModulesSettingsForm({
       setActivateOverride(null);
       await museQuery.refetch();
       onSaved?.();
-      if (!res.account.has_required_cookies) {
-        toast.info(`Đã lưu nhưng thiếu: ${res.account.missing_cookies.join(", ")}`);
+      const total = res.accounts?.length ?? 1;
+      const added = res.added_count ?? (total === 1 ? 1 : total);
+      const updated = res.updated_count ?? 0;
+      if (total === 1 && updated === 0) {
+        if (!res.account.has_required_cookies) {
+          toast.info(`Đã lưu nhưng thiếu: ${res.account.missing_cookies.join(", ")}`);
+        } else {
+          toast.success(
+            res.account.is_active
+              ? "Đã thêm và kích hoạt tài khoản muse.ai"
+              : "Đã lưu tài khoản dự phòng muse.ai",
+          );
+        }
       } else {
-        toast.success(
-          res.account.is_active
-            ? "Đã thêm và kích hoạt tài khoản muse.ai"
-            : "Đã lưu tài khoản dự phòng muse.ai",
-        );
+        const msg =
+          added > 0 && updated > 0
+            ? `Đã thêm ${added} và cập nhật ${updated} tài khoản muse.ai`
+            : updated > 0
+              ? `Đã cập nhật ${updated} tài khoản muse.ai`
+              : `Đã thêm ${added} tài khoản muse.ai`;
+        toast.success(msg);
+        if ((res.accounts ?? []).some((a) => !a.has_required_cookies)) {
+          toast.info("Một số tài khoản thiếu cookie phiên bắt buộc");
+        }
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể thêm tài khoản muse.ai");
     } finally {
       setAddingAccount(false);
+    }
+  }
+
+  async function handleAddMuseAccount(event: FormEvent) {
+    event.preventDefault();
+    if (!cookiesInput.trim()) {
+      toast.error("Vui lòng dán cookie phiên muse.ai");
+      return;
+    }
+    await submitMuseCookieAccounts(cookiesInput.trim(), labelInput.trim());
+  }
+
+  async function handleCookieFilesChange(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (files.length === 0) return;
+    try {
+      const texts = await Promise.all(files.map((file) => file.text()));
+      const joined = texts
+        .map((txt) => txt.trim())
+        .filter(Boolean)
+        .join("\n");
+      if (!joined) {
+        toast.error("File cookie trống");
+        return;
+      }
+      await submitMuseCookieAccounts(joined, labelInput.trim());
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không thể đọc file cookie");
     }
   }
 
@@ -1968,14 +2010,14 @@ export function ModulesSettingsForm({
                           <AppInput
                             size="sm"
                             label="Nhãn tài khoản"
-                            placeholder="muse-main"
+                            placeholder="Tự lấy email nếu có"
                             value={labelInput}
                             onChange={setLabelInput}
                           />
                           <AppTextarea
                             label="Cookie phiên"
                             rows={3}
-                            placeholder="hatch_sess=...; hatch_native_auth_device=..."
+                            placeholder="email|pass|NO_2FA|cookie... hoặc hatch_sess=..."
                             value={cookiesInput}
                             onChange={setCookiesInput}
                           />
@@ -1989,15 +2031,36 @@ export function ModulesSettingsForm({
                               />
                               <span>Dùng ngay sau khi thêm</span>
                             </div>
-                            <AppButton
-                              type="submit"
-                              size="sm"
-                              variant="primary"
-                              loading={addingAccount}
-                              iconLeft={<Plus className="size-3.5" />}
-                            >
-                              Thêm tài khoản
-                            </AppButton>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                ref={cookieFileInputRef}
+                                type="file"
+                                accept=".txt,.json,text/plain,application/json"
+                                multiple
+                                aria-label="Nhập file cookie"
+                                className="sr-only"
+                                onChange={(e) => void handleCookieFilesChange(e)}
+                              />
+                              <AppButton
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                loading={addingAccount}
+                                iconLeft={<Upload className="size-3.5" />}
+                                onClick={() => cookieFileInputRef.current?.click()}
+                              >
+                                Nhập file .txt
+                              </AppButton>
+                              <AppButton
+                                type="submit"
+                                size="sm"
+                                variant="primary"
+                                loading={addingAccount}
+                                iconLeft={<Plus className="size-3.5" />}
+                              >
+                                Thêm tài khoản
+                              </AppButton>
+                            </div>
                           </div>
                         </form>
                       )}

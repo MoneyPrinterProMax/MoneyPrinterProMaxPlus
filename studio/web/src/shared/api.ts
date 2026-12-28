@@ -3030,13 +3030,16 @@ export const addMuse2ApiAccount = (payload: {
   cookies: string;
   activate?: boolean;
 }) =>
-  apiRequest<{ account: Muse2ApiAccountSummary; status: Muse2ApiStatusResponse }>(
-    "/api/studio/modules/muse2api/accounts",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
+  apiRequest<{
+    account: Muse2ApiAccountSummary;
+    accounts?: Muse2ApiAccountSummary[];
+    added_count?: number;
+    updated_count?: number;
+    status: Muse2ApiStatusResponse;
+  }>("/api/studio/modules/muse2api/accounts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 
 export const addMuse2ApiAccountsBatch = (payload: {
   accounts_text: string;

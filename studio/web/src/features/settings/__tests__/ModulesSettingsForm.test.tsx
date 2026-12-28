@@ -723,4 +723,45 @@ describe("ModulesSettingsForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Kiểm tra API" }));
     await waitFor(() => expect(testSpy).toHaveBeenCalledTimes(1));
   });
+
+  it("imports multi-account cookie .txt file in Cookie thủ công mode", async () => {
+    vi.spyOn(api, "fetchWaveSpeedStatus").mockResolvedValue(SAMPLE_WS_STATUS);
+    vi.spyOn(api, "fetchMuse2ApiStatus").mockResolvedValue(BASE_STATUS);
+    const txtContent = [
+      "u1@merepost.com|Pass@1!|NO_2FA|hatch_sess=s1; hatch_native_auth_device=d1",
+      "u2@fexpost.com|Pass@2!|NO_2FA|hatch_sess=s2; hatch_native_auth_device=d2",
+    ].join("\n");
+    const addSpy = vi.spyOn(api, "addMuse2ApiAccount").mockResolvedValue({
+      account: { ...SAMPLE_ACCOUNT, id: "acc_u1", label: "u1@merepost.com" },
+      accounts: [
+        { ...SAMPLE_ACCOUNT, id: "acc_u1", label: "u1@merepost.com" },
+        { ...STANDBY_ACCOUNT, id: "acc_u2", label: "u2@fexpost.com" },
+      ],
+      added_count: 1,
+      updated_count: 1,
+      status: BASE_STATUS,
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ModulesSettingsForm serverKey="local" defaultModule="muse2api" onSaved={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    const fileInput = await screen.findByLabelText("Nhập file cookie");
+    const txtFile = new File([txtContent], "accounts.txt", { type: "text/plain" });
+    if (typeof txtFile.text !== "function") {
+      Object.defineProperty(txtFile, "text", { value: async () => txtContent });
+    }
+    fireEvent.change(fileInput, { target: { files: [txtFile] } });
+
+    await waitFor(() => {
+      expect(addSpy).toHaveBeenCalledWith({
+        label: "",
+        cookies: txtContent,
+        activate: true,
+      });
+    });
+  });
 });
