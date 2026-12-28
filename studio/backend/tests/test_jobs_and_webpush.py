@@ -209,6 +209,55 @@ def test_notification_preferences_filter_push_dispatch(
     assert len(submitted) == 1
     assert submitted[0]["title"] == "Send"
 
+    # With 0 browser subscriptions, notify_action_event_async still records Desktop events and delivers when Desktop worker is online.
+    web_push.remove_subscription("https://fcm.googleapis.com/fcm/send/pref-test")
+    assert web_push.count_subscriptions() == 0
+    before_evt = client.get("/api/studio/notifications/events?after_seq=0", headers=HEADERS).json()
+    web_push.notify_action_event_async("social_publish", title="Desktop Done", body="Ready")
+    after_evt = client.get(
+        f"/api/studio/notifications/events?after_seq={before_evt['latest_seq']}",
+        headers=HEADERS,
+    ).json()
+    assert len(after_evt["events"]) == 1
+    assert after_evt["events"][0]["title"] == "Desktop Done"
+
+    sent_frames: list[dict[str, Any]] = []
+    from studio.backend.modules import muse2api_tunnel
+
+    monkeypatch.setattr(muse2api_tunnel.hub, "is_desktop_worker_connected", lambda: True)
+
+    monkeypatch.setattr(
+        muse2api_tunnel.hub,
+        "send_desktop_notification",
+        lambda payload: sent_frames.append(payload) or 1,
+    )
+    test_res = client.post(
+        "/api/studio/notifications/test",
+        headers=HEADERS,
+        json={"endpoint": ""},
+    )
+    assert test_res.status_code == 200
+    assert test_res.json()["sent"] == 1
+    assert len(sent_frames) == 1
+    assert sent_frames[0]["title"] == "MPPMP"
+
+    # Browser-targeted only_endpoint tests must not leak a Desktop toast/event.
+    sent_frames.clear()
+    before_targeted = client.get("/api/studio/notifications/events?after_seq=0", headers=HEADERS).json()
+    targeted_res = client.post(
+        "/api/studio/notifications/test",
+        headers=HEADERS,
+        json={"endpoint": "https://fcm.googleapis.com/fcm/send/pref-test"},
+    )
+    assert targeted_res.status_code == 200
+    assert targeted_res.json()["sent"] == 0
+    assert sent_frames == []
+    after_targeted = client.get(
+        f"/api/studio/notifications/events?after_seq={before_targeted['latest_seq']}",
+        headers=HEADERS,
+    ).json()
+    assert after_targeted["events"] == []
+
 
 def test_action_jobs_dedup_completion_and_timeline_last_task(
     isolated_app: TestClient, monkeypatch: pytest.MonkeyPatch

@@ -49,6 +49,12 @@ def get_notifications_config() -> dict[str, Any]:
     return web_push.get_public_config()
 
 
+@router.get("/notifications/events")
+def get_notification_events(after_seq: int = 0) -> dict[str, Any]:
+    """Poll recent notification events for local or standalone Desktop clients."""
+    return web_push.get_recent_events(after_seq=max(0, int(after_seq)))
+
+
 @router.post("/notifications/subscribe")
 def subscribe_push_route(body: PushSubscribeRequest, request: Request) -> dict[str, Any]:
     """Register or refresh a browser/PWA PushSubscription endpoint."""

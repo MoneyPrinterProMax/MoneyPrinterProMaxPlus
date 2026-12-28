@@ -321,3 +321,58 @@ pub fn pick_directory(current: &str) -> Option<String> {
     let picked = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if picked.is_empty() { None } else { Some(picked) }
 }
+
+pub fn show_native_notification(title: &str, body: &str) -> Result<(), String> {
+    let clean_title: String = title
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(80)
+        .collect();
+    let clean_body: String = body
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(240)
+        .collect();
+    let final_title = if clean_title.is_empty() {
+        "MPPMP"
+    } else {
+        clean_title.as_str()
+    };
+
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$escTitle = [System.Security.SecurityElement]::Escape([string]$env:MPPM_TOAST_TITLE)
+$escBody = [System.Security.SecurityElement]::Escape([string]$env:MPPM_TOAST_BODY)
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml("<toast><visual><binding template=""ToastGeneric""><text>$escTitle</text><text>$escBody</text></binding></visual></toast>")
+$aumids = @('dev.pegacorn.moneyprinterpromaxplus', '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe')
+foreach ($aumid in $aumids) {
+  try {
+    $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($aumid).Show($toast)
+    exit 0
+  } catch {}
+}
+exit 1
+"#;
+    let mut command = Command::new("powershell.exe");
+    command
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+        .env("MPPM_TOAST_TITLE", final_title)
+        .env("MPPM_TOAST_BODY", clean_body)
+        .creation_flags(CREATE_NO_WINDOW);
+    let output = command.output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("Toast exit {}", output.status)
+        } else {
+            stderr
+        });
+    }
+    Ok(())
+}

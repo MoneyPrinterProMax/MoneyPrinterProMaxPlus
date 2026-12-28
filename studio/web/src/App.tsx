@@ -28,6 +28,7 @@ import {
   fetchCatalogs,
   fetchFlowGenerators,
   fetchIngredients,
+  fetchNotificationEvents,
   fetchProjects,
   fetchTimelines,
   logoutSession,
@@ -407,6 +408,55 @@ export function App() {
     serverKey,
     studioQueriesEnabled,
   ]);
+
+  const desktopNotifySeqRef = useRef<number | null>(null);
+  const desktopNotifyServerRef = useRef<string>("");
+
+  useEffect(() => {
+    if (desktopNotifyServerRef.current !== serverKey) {
+      desktopNotifyServerRef.current = serverKey;
+      desktopNotifySeqRef.current = null;
+    }
+    if (!isDesktop || !studioQueriesEnabled || isGateError) return;
+    let cancelled = false;
+
+    const pollEvents = async () => {
+      try {
+        if (desktopNotifySeqRef.current === null) {
+          const initRes = await fetchNotificationEvents(999_999_999);
+          if (!cancelled) {
+            desktopNotifySeqRef.current = initRes.latest_seq;
+          }
+          return;
+        }
+        let res = await fetchNotificationEvents(desktopNotifySeqRef.current);
+        if (cancelled) return;
+        if (res.latest_seq < desktopNotifySeqRef.current) {
+          desktopNotifySeqRef.current = 0;
+          res = await fetchNotificationEvents(0);
+          if (cancelled) return;
+        }
+        desktopNotifySeqRef.current = Math.max(desktopNotifySeqRef.current, res.latest_seq);
+        for (const ev of res.events) {
+          await invokeTauri("dispatch_desktop_notification", {
+            title: ev.title,
+            body: ev.body,
+            tag: ev.event_id || `seq_${ev.seq}`,
+            force: false,
+          }).catch(() => undefined);
+        }
+      } catch {
+        // Ignore transient notification polling errors.
+      }
+    };
+
+    void pollEvents();
+    const timer = window.setInterval(() => void pollEvents(), 12_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isDesktop, isGateError, serverKey, studioQueriesEnabled]);
 
   useEffect(() => {
     if (!bootstrapQuery.error) return;

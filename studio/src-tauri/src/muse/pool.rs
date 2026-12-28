@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -48,8 +48,8 @@ use super::{
     otp::extract_otp_host,
 };
 
-const INSTALLED_VERSION: &str = "1.1.4-tauri-ext";
-const DEFAULT_PINNED_COMMIT: &str = "92a2bc05d2a0f3e241bb425486c4a4d4b3cafe91";
+const INSTALLED_VERSION: &str = "1.1.5-tauri-ext";
+const DEFAULT_PINNED_COMMIT: &str = "6450d10c433306e88cbd8954a8bb461096b338e6";
 const IDLE_BROWSER_TIMEOUT: Duration = Duration::from_secs(180);
 const MANUAL_FOCUS_PROTECTION: Duration = Duration::from_secs(900);
 const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
@@ -57,7 +57,11 @@ const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 type TunnelSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
 type TunnelStream = SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedWorkerConfig {
     #[serde(default)]
     gateway_url: String,
@@ -69,6 +73,21 @@ struct PersistedWorkerConfig {
     hostname: String,
     #[serde(default)]
     manual_disconnect: bool,
+    #[serde(default = "default_true")]
+    desktop_notifications_enabled: bool,
+}
+
+impl Default for PersistedWorkerConfig {
+    fn default() -> Self {
+        Self {
+            gateway_url: String::new(),
+            worker_token: String::new(),
+            worker_id: String::new(),
+            hostname: String::new(),
+            manual_disconnect: false,
+            desktop_notifications_enabled: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -362,6 +381,49 @@ fn save_config(cfg: &PersistedWorkerConfig) {
     }
     if let Ok(raw) = serde_json::to_string_pretty(cfg) {
         let _ = fs::write(&path, raw);
+    }
+}
+
+fn notification_dedup_cache() -> &'static std::sync::Mutex<VecDeque<String>> {
+    static DEDUP: OnceLock<std::sync::Mutex<VecDeque<String>>> = OnceLock::new();
+    DEDUP.get_or_init(|| std::sync::Mutex::new(VecDeque::with_capacity(64)))
+}
+
+fn remember_notification_key(dedup_key: &str) -> bool {
+    let clean = dedup_key.trim();
+    if clean.is_empty() {
+        return true;
+    }
+    let Ok(mut cache) = notification_dedup_cache().lock() else {
+        return true;
+    };
+    if cache.iter().any(|existing| existing == clean) {
+        return false;
+    }
+    if cache.len() >= 64 {
+        cache.pop_front();
+    }
+    cache.push_back(clean.to_string());
+    true
+}
+
+pub fn dispatch_desktop_notification(
+    title: &str,
+    body: &str,
+    dedup_key: &str,
+) -> Result<bool, String> {
+    if !remember_notification_key(dedup_key) {
+        return Ok(false);
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::show_native_notification(title, body)?;
+        return Ok(true);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, body);
+        Ok(true)
     }
 }
 
@@ -689,6 +751,26 @@ impl MusePoolManager {
         handle.await.map_err(|e| e.to_string())?
     }
 
+    pub async fn block_on_get_notifications_enabled(&self) -> bool {
+        let mgr = self.clone();
+        let handle = self.rt.spawn(async move {
+            let st = mgr.state.lock().await;
+            st.config.desktop_notifications_enabled
+        });
+        handle.await.unwrap_or(true)
+    }
+
+    pub async fn block_on_set_notifications_enabled(&self, enabled: bool) -> Result<bool, String> {
+        let mgr = self.clone();
+        let handle = self.rt.spawn(async move {
+            let mut st = mgr.state.lock().await;
+            st.config.desktop_notifications_enabled = enabled;
+            save_config(&st.config);
+            enabled
+        });
+        handle.await.map_err(|e| e.to_string())
+    }
+
     async fn send_ws_frame(&self, frame: &Value) -> bool {
         let sink_opt = {
             let st = self.state.lock().await;
@@ -859,6 +941,36 @@ impl MusePoolManager {
                                     };
                                     let mut w = sink_arc.lock().await;
                                     let _ = w.send(Message::from(report.to_string())).await;
+                                } else if ftype == "desktop_notification" {
+                                    let allow = {
+                                        let st = self.state.lock().await;
+                                        st.config.desktop_notifications_enabled
+                                    };
+                                    if allow {
+                                        let title = frame
+                                            .get("title")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("MPPMP")
+                                            .to_string();
+                                        let body = frame
+                                            .get("body")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("")
+                                            .to_string();
+                                        let event_id = frame
+                                            .get("event_id")
+                                            .and_then(|v| v.as_str())
+                                            .or_else(|| frame.get("tag").and_then(|v| v.as_str()))
+                                            .unwrap_or("")
+                                            .to_string();
+                                        std::thread::spawn(move || {
+                                            let _ = dispatch_desktop_notification(
+                                                &title,
+                                                &body,
+                                                &event_id,
+                                            );
+                                        });
+                                    }
                                 } else if ftype == "http_request" {
                                     let req_mgr = self.clone();
                                     let req_sink = Arc::clone(&sink_arc);
@@ -2561,6 +2673,9 @@ mod tests {
         assert_eq!(st_bad, 400);
         let parsed_bad: Value = serde_json::from_slice(&raw_bad).unwrap();
         assert_eq!(parsed_bad["error"]["code"], "EXTENSION_UPDATE_REQUIRES_REBUILD");
+        assert!(PersistedWorkerConfig::default().desktop_notifications_enabled);
+        assert!(remember_notification_key("evt_test_once"));
+        assert!(!remember_notification_key("evt_test_once"));
     }
 
     #[test]

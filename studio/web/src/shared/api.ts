@@ -2807,10 +2807,27 @@ export interface NotificationsConfigResponse {
   preferences: Record<string, boolean>;
   categories: NotificationCategory[];
   subscription_count: number;
+  desktop_connected?: boolean;
+}
+
+export interface DesktopNotificationEvent {
+  seq: number;
+  event_id: string;
+  ts: number;
+  category: string;
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
 }
 
 export const fetchNotificationsConfig = () =>
   apiRequest<NotificationsConfigResponse>("/api/studio/notifications/config");
+
+export const fetchNotificationEvents = (afterSeq = 0) =>
+  apiRequest<{ latest_seq: number; events: DesktopNotificationEvent[] }>(
+    `/api/studio/notifications/events?after_seq=${Math.max(0, Math.floor(afterSeq))}`,
+  );
 
 export const subscribeWebPush = (payload: {
   endpoint: string;

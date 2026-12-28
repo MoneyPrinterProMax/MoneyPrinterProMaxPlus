@@ -34,6 +34,7 @@ _PREFS_DOC = "preferences"
 _MAX_SUBSCRIPTIONS = 32
 _MAX_PAYLOAD_BYTES = 3500
 _PUSH_TIMEOUT_SEC = 10.0
+_MAX_RECENT_EVENTS = 32
 
 NOTIFICATION_CATEGORIES: tuple[dict[str, str], ...] = (
     {"id": "timeline_render", "label": "Xuất video hoàn chỉnh"},
@@ -47,6 +48,9 @@ VALID_CATEGORY_IDS = frozenset(item["id"] for item in NOTIFICATION_CATEGORIES)
 
 _PUSH_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="studio-web-push")
 _VAPID_LOCK = threading.Lock()
+_EVENTS_LOCK = threading.Lock()
+_RECENT_EVENTS: list[dict[str, Any]] = []
+_EVENT_SEQ = 0
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -350,35 +354,90 @@ def _sanitize_notification_url(raw_url: str) -> str:
     return clean[:300]
 
 
+def _record_desktop_event(
+    *,
+    category: str,
+    title: str,
+    body: str,
+    url: str,
+    tag: str,
+) -> dict[str, Any]:
+    global _EVENT_SEQ
+    with _EVENTS_LOCK:
+        _EVENT_SEQ += 1
+        item = {
+            "seq": _EVENT_SEQ,
+            "event_id": f"evt_{_EVENT_SEQ}_{uuid.uuid4().hex[:8]}",
+            "ts": time.time(),
+            "category": str(category or "").strip()[:64],
+            "title": str(title or "MPPMP").strip()[:80],
+            "body": str(body or "").strip()[:180],
+            "url": _sanitize_notification_url(url),
+            "tag": str(tag or "").strip()[:80],
+        }
+        _RECENT_EVENTS.append(item)
+        if len(_RECENT_EVENTS) > _MAX_RECENT_EVENTS:
+            del _RECENT_EVENTS[:-_MAX_RECENT_EVENTS]
+        return dict(item)
+
+
+def get_recent_events(*, after_seq: int = 0) -> dict[str, Any]:
+    with _EVENTS_LOCK:
+        latest_seq = _EVENT_SEQ
+        events = [dict(ev) for ev in _RECENT_EVENTS if int(ev.get("seq") or 0) > after_seq]
+    return {"latest_seq": latest_seq, "events": events}
+
+
 def send_push_to_subscriptions(
     *,
     title: str,
     body: str,
     url: str = "/",
     tag: str = "",
+    category: str = "",
     only_endpoint: str = "",
     sender: Callable[..., int] | None = None,
 ) -> dict[str, int]:
-    """Deliver a Web Push notification to registered subscriptions and prune 404/410 endpoints."""
-    subs = list_subscriptions()
-    if only_endpoint.strip():
-        subs = [s for s in subs if s["endpoint"] == only_endpoint.strip()]
-    if not subs:
-        return {"sent": 0, "failed": 0, "pruned": 0}
+    """Deliver a notification to browser Web Push endpoints and connected Desktop apps."""
+    clean_only = only_endpoint.strip()
+    if clean_only:
+        payload_obj = {
+            "title": str(title or "MPPMP").strip()[:80],
+            "body": str(body or "").strip()[:180],
+            "url": _sanitize_notification_url(url),
+            "tag": str(tag or "").strip()[:80],
+        }
+        desktop_sent = 0
+    else:
+        event = _record_desktop_event(
+            category=category,
+            title=title,
+            body=body,
+            url=url,
+            tag=tag,
+        )
+        from studio.backend.modules import muse2api_tunnel
 
-    payload_obj = {
-        "title": str(title or "MPPMP").strip()[:80],
-        "body": str(body or "").strip()[:180],
-        "url": _sanitize_notification_url(url),
-        "tag": str(tag or "").strip()[:80],
-    }
+        desktop_sent = muse2api_tunnel.hub.send_desktop_notification(event)
+        payload_obj = {
+            "title": event["title"],
+            "body": event["body"],
+            "url": event["url"],
+            "tag": event["tag"],
+        }
+
+    subs = list_subscriptions()
+    if clean_only:
+        subs = [s for s in subs if s["endpoint"] == clean_only]
+    if not subs:
+        return {"sent": desktop_sent, "failed": 0, "pruned": 0}
     plaintext = json.dumps(payload_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(plaintext) > _MAX_PAYLOAD_BYTES:
         payload_obj["body"] = payload_obj["body"][:80]
         plaintext = json.dumps(payload_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
     post_fn = sender or _default_post
-    sent = 0
+    sent = desktop_sent
     failed = 0
     pruned = 0
     for sub in subs:
@@ -417,14 +476,17 @@ def notify_action_event_async(
     url: str = "/",
     tag: str = "",
 ) -> None:
-    """Queue a non-blocking Web Push notification if the category toggle is enabled."""
+    """Queue a non-blocking Web Push + Desktop notification if the category toggle is enabled."""
     if category not in VALID_CATEGORY_IDS:
         return
     try:
         prefs = get_notification_preferences()
         if not prefs.get(category, True):
             return
-        if count_subscriptions() <= 0:
+        from studio.backend.modules import muse2api_tunnel
+
+        if count_subscriptions() <= 0 and not muse2api_tunnel.hub.is_desktop_worker_connected():
+            _record_desktop_event(category=category, title=title, body=body, url=url, tag=tag)
             return
         _PUSH_EXECUTOR.submit(
             send_push_to_subscriptions,
@@ -432,15 +494,19 @@ def notify_action_event_async(
             body=body,
             url=url,
             tag=tag,
+            category=category,
         )
     except Exception:
-        logger.debug("Skipped Web Push notification dispatch", exc_info=True)
+        logger.debug("Skipped notification dispatch", exc_info=True)
 
 
 def get_public_config() -> dict[str, Any]:
+    from studio.backend.modules import muse2api_tunnel
+
     return {
         "vapid_public_key": get_vapid_public_key_b64url(),
         "preferences": get_notification_preferences(),
         "categories": list(NOTIFICATION_CATEGORIES),
         "subscription_count": count_subscriptions(),
+        "desktop_connected": muse2api_tunnel.hub.is_desktop_worker_connected(),
     }

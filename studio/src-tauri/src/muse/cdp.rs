@@ -2191,6 +2191,39 @@ async fn send_prompt_cdp(cdp: &CdpSession, prompt: &str) -> Result<(), MuseDrive
     Ok(())
 }
 
+async fn upgrade_video_from_viewer(cdp: &CdpSession) -> Option<Value> {
+    let opened = cdp
+        .call_muse("domOpenVideoViewer", json!([]), 8.0)
+        .await
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s == "clicked"))
+        .unwrap_or(false);
+    if !opened {
+        return None;
+    }
+    let mut picked: Option<Value> = None;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        if let Ok(found) = cdp.call_muse("domViewerVideo", json!([]), 8.0).await {
+            let src = found.get("src").and_then(|v| v.as_str()).unwrap_or("");
+            let vw = found.get("w").and_then(|v| v.as_u64()).unwrap_or(0);
+            let vh = found.get("h").and_then(|v| v.as_u64()).unwrap_or(0);
+            if !src.is_empty() {
+                picked = Some(json!({
+                    "src": src,
+                    "kind": "video",
+                    "w": vw,
+                    "h": vh,
+                }));
+                break;
+            }
+        }
+    }
+    let _ = cdp.call_muse("domCloseFullresViewer", json!([]), 5.0).await;
+    picked
+}
+
 async fn probe_media(
     cdp: &CdpSession,
     kind: &str,
@@ -2198,6 +2231,11 @@ async fn probe_media(
     base_perf: usize,
     allow_click: bool,
 ) -> Option<Value> {
+    if kind == "video" {
+        if let Some(viewer_vid) = upgrade_video_from_viewer(cdp).await {
+            return Some(viewer_vid);
+        }
+    }
     let shared = shared_muse_js();
     let pre = cdp
         .call_muse("domLastBubbleMedia", json!([kind, base_perf]), 12.0)
@@ -2770,11 +2808,30 @@ async fn upgrade_image_to_fullres(cdp: &CdpSession, preview_att: &Value) -> (boo
             }
         }
     }
-    if dl.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+    if dl.get("ok").and_then(|v| v.as_bool()) != Some(true) && !chosen_src.is_empty() {
         dl = cdp
             .call_muse("domFetchAsBase64", json!([chosen_src, kind]), 110.0)
             .await
             .unwrap_or_else(|_| json!({}));
+    }
+    if (dl.get("ok").and_then(|v| v.as_bool()) != Some(true)
+        || dl.get("b64").and_then(|v| v.as_str()).unwrap_or("").is_empty())
+        && kind == "video"
+    {
+        if let Some(viewer_att) = upgrade_video_from_viewer(cdp).await {
+            if let Some(vsrc) = viewer_att.get("src").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                let viewer_dl = cdp
+                    .call_muse("domFetchAsBase64", json!([vsrc, kind]), 110.0)
+                    .await
+                    .unwrap_or_else(|_| json!({}));
+                if viewer_dl.get("ok").and_then(|v| v.as_bool()) == Some(true)
+                    && !viewer_dl.get("b64").and_then(|v| v.as_str()).unwrap_or("").is_empty()
+                {
+                    dl = viewer_dl;
+                    final_att = viewer_att;
+                }
+            }
+        }
     }
     if (dl.get("ok").and_then(|v| v.as_bool()) != Some(true)
         || dl.get("b64").and_then(|v| v.as_str()).unwrap_or("").is_empty())
@@ -3105,6 +3162,8 @@ mod tests {
         assert!(js.contains("function domOpenFullresPreview()"));
         assert!(js.contains("function domViewerFullresImg()"));
         assert!(js.contains("function domCloseFullresViewer()"));
+        assert!(js.contains("function domOpenVideoViewer()"));
+        assert!(js.contains("function domViewerVideo()"));
         assert!(js.contains("function isTransientMediaFailure("));
         assert!(js.contains("function domResetCapturedMedia()"));
         assert!(js.contains("function sanitizeMuseThreadUrl("));

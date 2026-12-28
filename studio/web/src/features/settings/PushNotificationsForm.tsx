@@ -10,6 +10,7 @@ import {
   patchNotificationPreferences,
   sendTestWebPush,
 } from "../../shared/api";
+import { invokeTauri, isTauriRuntime } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import {
   getPushSupportState,
@@ -31,8 +32,11 @@ const DEFAULT_SUPPORT: PushSupportState = {
 };
 
 export function PushNotificationsForm({ serverKey = "local" }: PushNotificationsFormProps) {
+  const isDesktop = isTauriRuntime();
   const queryClient = useQueryClient();
   const [support, setSupport] = useState<PushSupportState>(DEFAULT_SUPPORT);
+  const [desktopEnabled, setDesktopEnabled] = useState(true);
+  const [desktopReady, setDesktopReady] = useState(false);
   const [busySub, setBusySub] = useState(false);
   const [busyTest, setBusyTest] = useState(false);
   const [savingCat, setSavingCat] = useState<string | null>(null);
@@ -43,8 +47,19 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
   });
 
   const refreshSupport = useCallback(async () => {
+    if (isDesktop) {
+      try {
+        const res = await invokeTauri<{ enabled: boolean }>("get_desktop_notification_state");
+        setDesktopEnabled(Boolean(res?.enabled));
+      } catch {
+        setDesktopEnabled(true);
+      } finally {
+        setDesktopReady(true);
+      }
+      return;
+    }
     setSupport(await getPushSupportState());
-  }, []);
+  }, [isDesktop]);
 
   useEffect(() => {
     void refreshSupport();
@@ -55,6 +70,21 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
   const subCount = configQuery.data?.subscription_count ?? 0;
 
   async function handleEnablePush() {
+    if (isDesktop) {
+      setBusySub(true);
+      try {
+        const res = await invokeTauri<{ enabled: boolean }>("set_desktop_notifications_enabled", {
+          enabled: true,
+        });
+        setDesktopEnabled(Boolean(res?.enabled ?? true));
+        toast.success("Đã bật thông báo Windows trên ứng dụng");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Không thể bật thông báo ứng dụng");
+      } finally {
+        setBusySub(false);
+      }
+      return;
+    }
     const vapidKey = configQuery.data?.vapid_public_key ?? "";
     setBusySub(true);
     try {
@@ -70,6 +100,21 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
   }
 
   async function handleDisablePush() {
+    if (isDesktop) {
+      setBusySub(true);
+      try {
+        const res = await invokeTauri<{ enabled: boolean }>("set_desktop_notifications_enabled", {
+          enabled: false,
+        });
+        setDesktopEnabled(Boolean(res?.enabled ?? false));
+        toast.success("Đã tắt thông báo Windows trên ứng dụng");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Không thể tắt thông báo ứng dụng");
+      } finally {
+        setBusySub(false);
+      }
+      return;
+    }
     setBusySub(true);
     try {
       await unsubscribeCurrentBrowserFromPush();
@@ -85,6 +130,24 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
   async function handleSendTest() {
     setBusyTest(true);
     try {
+      if (isDesktop) {
+        const res = await sendTestWebPush("").catch(() => ({ sent: 0, failed: 0, pruned: 0 }));
+        const shown =
+          res.sent > 0
+            ? true
+            : await invokeTauri<boolean>("dispatch_desktop_notification", {
+                title: "MPPMP",
+                body: "Thông báo Windows đã hoạt động trên ứng dụng này",
+                tag: `local-test-${Date.now()}`,
+                force: true,
+              }).catch(() => false);
+        if (shown) {
+          toast.success("Đã gửi thông báo thử lên hệ thống Windows");
+        } else {
+          toast.error("Không hiển thị được thông báo Windows trên máy này");
+        }
+        return;
+      }
       const res = await sendTestWebPush(support.endpoint);
       if (res.sent > 0) {
         toast.success(`Đã gửi thử tới ${res.sent} thiết bị`);
@@ -125,50 +188,62 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
     }
   }
 
-  const badgeLabel = !support.supported
-    ? "Không hỗ trợ"
+  const badgeLabel = isDesktop
+    ? desktopReady
+      ? desktopEnabled
+        ? "Đã bật"
+        : "Đã tắt"
+      : "Đang kiểm tra"
+    : !support.supported
+      ? "Không hỗ trợ"
+      : support.subscribed
+        ? "Đã bật"
+        : support.permission === "denied"
+          ? "Bị chặn"
+          : "Chưa bật";
+  const badgeVariant = isDesktop
+    ? desktopEnabled
+      ? "success"
+      : "neutral"
     : support.subscribed
-      ? "Đã bật"
+      ? "success"
       : support.permission === "denied"
-        ? "Bị chặn"
-        : "Chưa bật";
-  const badgeVariant = support.subscribed
-    ? "success"
-    : support.permission === "denied"
-      ? "danger"
-      : "neutral";
+        ? "danger"
+        : "neutral";
 
   return (
     <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-3.5 sm:p-4">
       <AppCard
-        title="Thông báo trên thiết bị"
+        title={isDesktop ? "Thông báo ứng dụng" : "Thông báo trên thiết bị"}
         actions={<AppBadge size="sm" variant={badgeVariant} label={badgeLabel} />}
       >
         <div className="flex flex-col gap-3">
-          {support.isIosNonStandalone && (
+          {!isDesktop && support.isIosNonStandalone && (
             <p className="m-0 text-xs text-muted-foreground">
               Cài ra màn hình chính để nhận thông báo trên iOS
             </p>
           )}
-          {support.permission === "denied" && (
+          {!isDesktop && support.permission === "denied" && (
             <p className="m-0 text-xs text-destructive-fg">
               Trình duyệt đang chặn quyền thông báo cho trang này
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
-            {support.supported && !support.subscribed && support.permission !== "denied" && (
+            {(isDesktop
+              ? !desktopEnabled
+              : support.supported && !support.subscribed && support.permission !== "denied") && (
               <AppButton
                 size="sm"
                 variant="primary"
                 loading={busySub}
-                disabled={!configQuery.data?.vapid_public_key}
+                disabled={!isDesktop && !configQuery.data?.vapid_public_key}
                 iconLeft={<Bell className="size-3.5" />}
                 onClick={() => void handleEnablePush()}
               >
                 Bật thông báo
               </AppButton>
             )}
-            {support.subscribed && (
+            {(isDesktop ? desktopEnabled : support.subscribed) && (
               <AppButton
                 size="sm"
                 variant="outline"
@@ -176,20 +251,26 @@ export function PushNotificationsForm({ serverKey = "local" }: PushNotifications
                 iconLeft={<BellOff className="size-3.5" />}
                 onClick={() => void handleDisablePush()}
               >
-                Tắt thiết bị này
+                {isDesktop ? "Tắt thông báo" : "Tắt thiết bị này"}
               </AppButton>
             )}
             <AppButton
               size="sm"
               variant="secondary"
               loading={busyTest}
-              disabled={subCount === 0}
+              disabled={isDesktop ? !desktopEnabled : subCount === 0}
               iconLeft={<Send className="size-3.5" />}
               onClick={() => void handleSendTest()}
             >
               Gửi thử
             </AppButton>
-            <span className="text-xs text-muted-foreground tabular-nums">{subCount} thiết bị</span>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {isDesktop
+                ? subCount > 0
+                  ? `Windows App · ${subCount} web`
+                  : "Thông báo hệ thống Windows"
+                : `${subCount} thiết bị`}
+            </span>
           </div>
         </div>
       </AppCard>

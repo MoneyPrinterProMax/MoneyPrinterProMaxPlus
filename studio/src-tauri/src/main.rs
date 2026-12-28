@@ -267,6 +267,47 @@ fn start_window_drag(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn get_desktop_notification_state(
+    pool: State<'_, muse::pool::MusePoolManager>,
+) -> Result<serde_json::Value, String> {
+    let enabled = pool.block_on_get_notifications_enabled().await;
+    Ok(serde_json::json!({
+        "enabled": enabled,
+    }))
+}
+
+#[tauri::command]
+async fn set_desktop_notifications_enabled(
+    enabled: bool,
+    pool: State<'_, muse::pool::MusePoolManager>,
+) -> Result<serde_json::Value, String> {
+    let saved = pool.block_on_set_notifications_enabled(enabled).await?;
+    Ok(serde_json::json!({
+        "enabled": saved,
+    }))
+}
+
+#[tauri::command]
+async fn dispatch_desktop_notification(
+    title: String,
+    body: String,
+    tag: Option<String>,
+    force: Option<bool>,
+    pool: State<'_, muse::pool::MusePoolManager>,
+) -> Result<bool, String> {
+    let force_show = force.unwrap_or(false);
+    if !force_show && !pool.block_on_get_notifications_enabled().await {
+        return Ok(false);
+    }
+    let clean_tag = tag.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        muse::pool::dispatch_desktop_notification(&title, &body, &clean_tag)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn open_path_in_explorer(path: String) -> Result<(), String> {
     let candidate = PathBuf::from(path.trim());
     if !candidate.exists() {
@@ -429,6 +470,9 @@ fn main() {
             open_path_in_explorer,
             open_external_url,
             start_window_drag,
+            get_desktop_notification_state,
+            set_desktop_notifications_enabled,
+            dispatch_desktop_notification,
             get_muse_worker_state,
             connect_muse_worker,
             disconnect_muse_worker,

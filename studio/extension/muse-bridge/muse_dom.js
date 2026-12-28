@@ -487,10 +487,19 @@ export function domChatState() {
           ? (i && (i.currentSrc || i.src)) || linkHref || ""
           : "";
     const m = kind === "video" ? v : i;
+    const posterCard = Boolean(
+      looksVideo &&
+        !src &&
+        (/-video$/i.test(tid) ||
+          a.querySelector(
+            '[aria-label^="Open animated video" i], [aria-label^="Open video" i]',
+          )),
+    );
     attachments.push({
       tid,
       kind,
       src,
+      posterCard,
       w: m ? m.videoWidth || m.naturalWidth || 0 : 0,
       h: m ? m.videoHeight || m.naturalHeight || 0 : 0,
     });
@@ -1487,4 +1496,43 @@ export function domCloseFullresViewer() {
   document.dispatchEvent(new KeyboardEvent("keydown", escOpts));
   document.dispatchEvent(new KeyboardEvent("keyup", escOpts));
   return true;
+}
+
+export function domOpenVideoViewer() {
+  const cards = [...document.querySelectorAll('[data-testid$="-presentation-video"]')].filter(
+    (c) => !c.closest('[data-testid*="user-message" i], [class*="hatch-user-bubble" i], form'),
+  );
+  const lastCard = cards.length ? cards[cards.length - 1] : null;
+  if (!lastCard) return "missing";
+  const target =
+    [...lastCard.querySelectorAll("*")].find((e) =>
+      /^Open (animated )?video/i.test((e.getAttribute("aria-label") || "").trim()),
+    ) ||
+    lastCard.querySelector("[data-hatch-video-wrapper]") ||
+    lastCard;
+  target.click();
+  return "clicked";
+}
+
+export function domViewerVideo() {
+  const dlg = [
+    ...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [data-hatch-media-lightbox="true"]'),
+  ].find((e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== "hidden");
+  if (!dlg) return null;
+  for (const v of dlg.querySelectorAll("video:not([data-hatch-avatar-layer])")) {
+    if (v.loop) continue;
+    const vSource = v.querySelector("source");
+    const src = String(v.currentSrc || v.src || (vSource && vSource.src) || "").trim();
+    const w = v.videoWidth || 0;
+    const h = v.videoHeight || 0;
+    if (!src || !w) continue;
+    try {
+      v.muted = true;
+      if (!v.paused) v.pause();
+    } catch {
+      // Ignore mute/pause errors.
+    }
+    return { src, w, h };
+  }
+  return null;
 }

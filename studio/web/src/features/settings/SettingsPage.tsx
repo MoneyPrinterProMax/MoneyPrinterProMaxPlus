@@ -25,7 +25,7 @@ import {
   type SettingsResponse,
 } from "../../shared/api";
 import { VI } from "../../shared/i18n";
-import { type BackendInfo, DEFAULT_LOCAL_BACKEND_URL } from "../../shared/tauri";
+import { type BackendInfo, DEFAULT_LOCAL_BACKEND_URL, isTauriRuntime } from "../../shared/tauri";
 import { SecurityMfaForm } from "../auth/SecurityMfaForm";
 import { CustomProvidersForm } from "./CustomProvidersForm";
 import { LlmProviderForm } from "./LlmProviderForm";
@@ -118,6 +118,7 @@ export function SettingsPage({
   onSecurityUpdated,
   onOpenAnalytics,
 }: SettingsPageProps) {
+  const isDesktop = isTauriRuntime();
   const isRemote = backendInfo?.isRemote ?? bootstrap?.remote_mode ?? false;
   const chatGptOAuthSupported =
     !isRemote && (bootstrap?.capabilities?.chatgpt_oauth_supported ?? true);
@@ -265,7 +266,7 @@ export function SettingsPage({
       key: "notifications",
       label: "Thông báo",
       icon: <Bell className="size-3.5 shrink-0" />,
-      badge: "Push",
+      badge: isDesktop ? "Windows" : "Push",
       badgeVariant: "neutral",
     },
     {

@@ -41,12 +41,14 @@ import {
   domIsInputEmpty,
   domLastBubbleMedia,
   domOpenFullresPreview,
+  domOpenVideoViewer,
   domPageState,
   domReadQuotaDialog,
   domRenewSessionInPage,
   domResetCapturedMedia,
   domSubmitEnter,
   domViewerFullresImg,
+  domViewerVideo,
 } from "./muse_dom.js";
 
 const STORAGE_KEYS = {
@@ -58,7 +60,7 @@ const STORAGE_KEYS = {
 };
 
 const MUSE_HOME_URL = "https://muse.ai/thread/new";
-const DEFAULT_PINNED_COMMIT = "92a2bc05d2a0f3e241bb425486c4a4d4b3cafe91";
+const DEFAULT_PINNED_COMMIT = "6450d10c433306e88cbd8954a8bb461096b338e6";
 const MEDIA_GRACE_MS = { image: 8_000, video: 90_000 };
 const STALL_GIVE_UP_MS = 45_000;
 const QUOTA_CACHE_MS = 30 * 60 * 1000;
@@ -68,7 +70,7 @@ const STABLE_POLLS_FORCE = 200;
 let offscreenCreating = null;
 let workerState = {
   enabled: true,
-  pinned_commit: "92a2bc05d2a0f3e241bb425486c4a4d4b3cafe91",
+  pinned_commit: "6450d10c433306e88cbd8954a8bb461096b338e6",
   accounts: [],
 };
 let tunnelStatus = {
@@ -187,7 +189,7 @@ function buildWorkerInfo(hasBrowserLogin = null) {
     source_installed: true,
     has_previous_version: false,
     installed_commit: DEFAULT_PINNED_COMMIT,
-    installed_version: "1.0.13-ext",
+    installed_version: "1.0.14-ext",
     previous_commit: "",
     chromium_available: true,
     running: isReady,
@@ -785,6 +787,12 @@ async function runMediaGeneration(kind, promptText, imageRefs, timeoutMs, ctx, o
   const hardCapMs = kind === "video" ? 500_000 : 240_000;
 
   async function probeAndHydrateMedia(allowClick = false) {
+    if (kind === "video") {
+      const fromViewer = await upgradeVideoFromViewer(tabId);
+      if (fromViewer?.src) {
+        return { tabId, att: fromViewer };
+      }
+    }
     const pre = (await execMain(tabId, domLastBubbleMedia, [kind, basePerfCount])) || {};
     const preUrl = pickMediaUrl(pre.links || [], kind);
     if (preUrl) {
@@ -1089,6 +1097,26 @@ async function upgradeImageToFullres(tabId, previewAtt) {
   return { opened: true, fullAtt: null };
 }
 
+async function upgradeVideoFromViewer(tabId) {
+  const openedRes = await execMain(tabId, domOpenVideoViewer).catch(() => "missing");
+  if (openedRes !== "clicked") {
+    return null;
+  }
+  try {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      await sleep(400);
+      const found = await execMain(tabId, domViewerVideo).catch(() => null);
+      if (found?.src) {
+        return { src: found.src, kind: "video", w: found.w || 0, h: found.h || 0 };
+      }
+    }
+    return null;
+  } finally {
+    await execMain(tabId, domCloseFullresViewer).catch(() => {});
+  }
+}
+
 function launchMediaTask(kind, body) {
   const nowSec = Math.floor(Date.now() / 1000);
   for (const [oldId, oldTask] of tasksMap.entries()) {
@@ -1173,16 +1201,22 @@ function launchMediaTask(kind, body) {
             }
           }
         }
-        if (!downloaded) {
+        if (!downloaded && att?.src) {
           downloaded = await execMain(tabId, domFetchAsBase64, [att.src, kind], 105_000);
         }
         if ((!downloaded?.ok || !downloaded.b64) && kind === "video") {
-          await execMain(tabId, domHydratePendingVideo, [0, true]).catch(() => {});
-          await sleep(5_000);
-          const retryProbe = (await execMain(tabId, domLastBubbleMedia, [kind, 0])) || {};
-          const retryUrl = pickMediaUrl(retryProbe.links || [], kind);
-          if (retryUrl) {
-            downloaded = await execMain(tabId, domFetchAsBase64, [retryUrl, kind], 105_000);
+          const fromViewer = await upgradeVideoFromViewer(tabId);
+          if (fromViewer?.src) {
+            downloaded = await execMain(tabId, domFetchAsBase64, [fromViewer.src, kind], 105_000);
+          }
+          if (!downloaded?.ok || !downloaded.b64) {
+            await execMain(tabId, domHydratePendingVideo, [0, true]).catch(() => {});
+            await sleep(5_000);
+            const retryProbe = (await execMain(tabId, domLastBubbleMedia, [kind, 0])) || {};
+            const retryUrl = pickMediaUrl(retryProbe.links || [], kind);
+            if (retryUrl) {
+              downloaded = await execMain(tabId, domFetchAsBase64, [retryUrl, kind], 105_000);
+            }
           }
         }
       } finally {

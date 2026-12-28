@@ -317,6 +317,25 @@ class Muse2ApiWorkerTunnelHub:
             if not fut.done():
                 fut.set_exception(httpx.ConnectError("Tunnel reset for test"))
 
+    def is_desktop_worker_connected(self) -> bool:
+        with self._lock:
+            sess = self._session
+            return sess is not None and not sess.worker_id.startswith("ext_")
+
+    def send_desktop_notification(self, payload: dict[str, Any]) -> int:
+        with self._lock:
+            sess = self._session
+            if sess is None or sess.worker_id.startswith("ext_"):
+                return 0
+            loop = sess.loop
+        frame = {"type": "desktop_notification", **payload}
+        try:
+            send_fut = asyncio.run_coroutine_threadsafe(sess.send_frame(frame), loop)
+            send_fut.result(timeout=3.0)
+            return 1
+        except Exception:
+            return 0
+
 
 hub = Muse2ApiWorkerTunnelHub()
 

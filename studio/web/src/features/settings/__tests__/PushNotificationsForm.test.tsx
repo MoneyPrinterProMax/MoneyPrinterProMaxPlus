@@ -101,4 +101,59 @@ describe("PushNotificationsForm", () => {
       expect(prefSpy).toHaveBeenCalledWith({ timeline_render: false });
     });
   });
+
+  it("uses native Windows desktop notifications in Tauri runtime even with 0 browser push subscriptions", async () => {
+    vi.spyOn(api, "fetchNotificationsConfig").mockResolvedValue(SAMPLE_CONFIG);
+    const testSpy = vi.spyOn(api, "sendTestWebPush").mockResolvedValue({
+      sent: 0,
+      failed: 0,
+      pruned: 0,
+    });
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_desktop_notification_state") return { enabled: true };
+      if (cmd === "set_desktop_notifications_enabled") {
+        return { enabled: Boolean(args?.enabled) };
+      }
+      if (cmd === "dispatch_desktop_notification") return true;
+      return null;
+    });
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      value: { invoke },
+    });
+
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={client}>
+          <PushNotificationsForm serverKey="local" />
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText("Thông báo ứng dụng")).toBeInTheDocument();
+      expect(await screen.findByText("Thông báo hệ thống Windows")).toBeInTheDocument();
+
+      const testBtn = await screen.findByRole("button", { name: "Gửi thử" });
+      await waitFor(() => expect(testBtn).not.toBeDisabled());
+      fireEvent.click(testBtn);
+
+      await waitFor(() => {
+        expect(testSpy).toHaveBeenCalledWith("");
+        expect(invoke).toHaveBeenCalledWith(
+          "dispatch_desktop_notification",
+          expect.objectContaining({ title: "MPPMP", force: true }),
+        );
+      });
+
+      const offBtn = await screen.findByRole("button", { name: "Tắt thông báo" });
+      fireEvent.click(offBtn);
+      await waitFor(() => {
+        expect(invoke).toHaveBeenCalledWith("set_desktop_notifications_enabled", {
+          enabled: false,
+        });
+      });
+    } finally {
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    }
+  });
 });
