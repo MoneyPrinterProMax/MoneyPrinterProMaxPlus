@@ -764,4 +764,90 @@ describe("ModulesSettingsForm", () => {
       });
     });
   });
+
+  it("bulk-selects and deletes selected muse.ai accounts including partial failure retention", async () => {
+    vi.spyOn(api, "fetchWaveSpeedStatus").mockResolvedValue(SAMPLE_WS_STATUS);
+    const statusSpy = vi
+      .spyOn(api, "fetchMuse2ApiStatus")
+      .mockResolvedValueOnce({ ...BASE_STATUS, update_available: false })
+      .mockResolvedValueOnce({
+        ...BASE_STATUS,
+        update_available: false,
+        accounts: [STANDBY_ACCOUNT],
+      })
+      .mockResolvedValueOnce({ ...BASE_STATUS, update_available: false, accounts: [] });
+    const delSpy = vi
+      .spyOn(api, "deleteMuse2ApiAccount")
+      .mockResolvedValueOnce({ deleted: "acc_1", status: BASE_STATUS })
+      .mockRejectedValueOnce(new Error("Delete failed"))
+      .mockResolvedValueOnce({ deleted: "acc_2", status: BASE_STATUS });
+
+    const onSaved = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ModulesSettingsForm serverKey="local" defaultModule="muse2api" onSaved={onSaved} />
+      </QueryClientProvider>,
+    );
+
+    const selectAll = (await screen.findByRole("checkbox", {
+      name: "Chọn tất cả tài khoản muse.ai",
+    })) as HTMLInputElement;
+    fireEvent.click(selectAll);
+
+    expect(screen.getByText("Đã chọn 2/2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Xóa đã chọn (2)" }));
+
+    await waitFor(() => {
+      expect(delSpy).toHaveBeenNthCalledWith(1, "acc_1");
+      expect(delSpy).toHaveBeenNthCalledWith(2, "acc_2");
+    });
+
+    // acc_1 succeeded, acc_2 failed -> only failed acc_2 remains checked for instant retry.
+    await waitFor(() =>
+      expect(screen.queryByRole("checkbox", { name: "Chọn muse-main" })).not.toBeInTheDocument(),
+    );
+    expect(statusSpy).toHaveBeenCalledTimes(2);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    const row2Box = screen.getByRole("checkbox", { name: "Chọn muse-backup" }) as HTMLInputElement;
+    expect(row2Box.checked).toBe(true);
+    expect(screen.getByRole("button", { name: "Xóa đã chọn (1)" })).toBeInTheDocument();
+
+    // Retry remaining failed selection -> selection clears cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "Xóa đã chọn (1)" }));
+    await waitFor(() => expect(delSpy).toHaveBeenNthCalledWith(3, "acc_2"));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Xóa đã chọn/ })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("bulk-selects and deletes WaveSpeed keys via checkbox", async () => {
+    vi.spyOn(api, "fetchWaveSpeedStatus").mockResolvedValue(SAMPLE_WS_STATUS);
+    vi.spyOn(api, "fetchMuse2ApiStatus").mockResolvedValue({
+      ...BASE_STATUS,
+      update_available: false,
+    });
+    const delWsSpy = vi.spyOn(api, "deleteWaveSpeedAccount").mockResolvedValue({
+      deleted: "ws_1",
+      status: { ...SAMPLE_WS_STATUS, accounts: [] },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ModulesSettingsForm serverKey="local" defaultModule="wavespeed" onSaved={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    const wsBox = (await screen.findByRole("checkbox", {
+      name: "Chọn ws-main",
+    })) as HTMLInputElement;
+    fireEvent.click(wsBox);
+    fireEvent.click(screen.getByRole("button", { name: "Xóa đã chọn (1)" }));
+
+    await waitFor(() => expect(delWsSpy).toHaveBeenCalledWith("ws_1"));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /Xóa đã chọn/ })).not.toBeInTheDocument(),
+    );
+  });
 });

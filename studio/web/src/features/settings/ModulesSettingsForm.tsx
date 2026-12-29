@@ -77,6 +77,117 @@ interface WaveSpeedDraft {
 const SELECT_CLS =
   "ui-transition h-[var(--ctrl-md-h)] w-full rounded-ctrl border border-input bg-input-bg px-2.5 text-field text-foreground hover:border-input-hover focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus:outline-none";
 
+const CHECKBOX_CLS =
+  "size-3.5 shrink-0 cursor-pointer rounded border-input accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50";
+
+function toggleAccountSelection(prev: string[], accountId: string, checked: boolean): string[] {
+  if (checked) return prev.includes(accountId) ? prev : [...prev, accountId];
+  return prev.filter((id) => id !== accountId);
+}
+
+async function runBulkAccountDelete(
+  ids: string[],
+  entityLabel: string,
+  deleteOne: (accountId: string) => Promise<unknown>,
+  setSelectedIds: (ids: string[]) => void,
+  setBulkDeleting: (busy: boolean) => void,
+  refetch: () => Promise<unknown>,
+  onSaved?: () => void,
+) {
+  if (ids.length === 0) return;
+  setBulkDeleting(true);
+  const deletedIds: string[] = [];
+  const failedIds: string[] = [];
+  try {
+    // Delete sequentially to avoid concurrent worker sync or state write races.
+    for (const id of ids) {
+      try {
+        await deleteOne(id);
+        deletedIds.push(id);
+      } catch {
+        failedIds.push(id);
+      }
+    }
+    setSelectedIds(failedIds);
+    if (deletedIds.length > 0) {
+      await refetch();
+      onSaved?.();
+    }
+    if (failedIds.length === 0) {
+      toast.success(`Đã xóa ${deletedIds.length} ${entityLabel}`);
+    } else if (deletedIds.length > 0) {
+      toast.error(
+        `Đã xóa ${deletedIds.length}/${ids.length} ${entityLabel}, ${failedIds.length} lỗi`,
+      );
+    } else {
+      toast.error(`Không thể xóa các ${entityLabel} đã chọn`);
+    }
+  } finally {
+    setBulkDeleting(false);
+  }
+}
+
+interface AccountSelectionHeaderProps {
+  selectAllLabel: string;
+  totalCount: number;
+  selectedCount: number;
+  allSelected: boolean;
+  someSelected: boolean;
+  disabled: boolean;
+  deleting: boolean;
+  actionDisabled: boolean;
+  onToggleAll: (checked: boolean) => void;
+  onDeleteSelected: () => void;
+}
+
+function AccountSelectionHeader({
+  selectAllLabel,
+  totalCount,
+  selectedCount,
+  allSelected,
+  someSelected,
+  disabled,
+  deleting,
+  actionDisabled,
+  onToggleAll,
+  onDeleteSelected,
+}: AccountSelectionHeaderProps) {
+  return (
+    <div className="flex min-h-9 flex-wrap items-center justify-between gap-2 bg-muted/40 px-3 py-1.5 text-xs">
+      <label className="flex cursor-pointer items-center gap-2 text-muted-foreground select-none hover:text-foreground">
+        <input
+          type="checkbox"
+          aria-label={selectAllLabel}
+          ref={(el) => {
+            if (el) el.indeterminate = someSelected;
+          }}
+          checked={allSelected}
+          disabled={disabled}
+          onChange={(e) => onToggleAll(e.target.checked)}
+          className={CHECKBOX_CLS}
+        />
+        <span className="font-medium tabular-nums">
+          {selectedCount > 0
+            ? `Đã chọn ${selectedCount}/${totalCount}`
+            : `Chọn tất cả (${totalCount})`}
+        </span>
+      </label>
+      {selectedCount > 0 && (
+        <AppButton
+          size="sm"
+          variant="danger"
+          loading={deleting}
+          disabled={actionDisabled}
+          iconLeft={<Trash2 className="size-3.5" />}
+          onClick={onDeleteSelected}
+        >
+          Xóa đã chọn ({selectedCount})
+        </AppButton>
+      )}
+    </div>
+  );
+}
+
 function museStateBadge(state: string): { label: string; variant: AppBadgeVariant } {
   if (state === "running") return { label: "Đang chạy", variant: "success" };
   if (state === "awaiting_worker") return { label: "Chờ Worker", variant: "warning" };
@@ -188,6 +299,8 @@ export function ModulesSettingsForm({
     id: string;
     kind: "select" | "test" | "delete";
   } | null>(null);
+  const [selectedWsIds, setSelectedWsIds] = useState<string[]>([]);
+  const [bulkDeletingWs, setBulkDeletingWs] = useState(false);
 
   // muse2api states
   const cookieFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -216,6 +329,8 @@ export function ModulesSettingsForm({
     id: string;
     kind: "select" | "test" | "renew" | "delete" | "login" | "focus" | "rename";
   } | null>(null);
+  const [selectedMuseIds, setSelectedMuseIds] = useState<string[]>([]);
+  const [bulkDeletingMuse, setBulkDeletingMuse] = useState(false);
 
   const wsQuery = useQuery({
     queryKey: ["studio-module-wavespeed", serverKey],
@@ -270,9 +385,24 @@ export function ModulesSettingsForm({
   const wsDefaultActivate = !wsStatus?.active_account_id || Boolean(wsStatus?.credit_exhausted);
   const wsActivateInput = wsActivateOverride ?? wsDefaultActivate;
 
+  const wsAccounts = wsStatus?.accounts ?? [];
+  const wsAccountIdSet = new Set(wsAccounts.map((a) => a.id));
+  const activeSelectedWsIds = selectedWsIds.filter((id) => wsAccountIdSet.has(id));
+  const allWsSelected = wsAccounts.length > 0 && activeSelectedWsIds.length === wsAccounts.length;
+  const someWsSelected = activeSelectedWsIds.length > 0 && !allWsSelected;
+  const wsAnyBusy = wsBusyAction !== null || bulkDeletingWs;
+
   const museDefaultActivate =
     !museStatus?.active_account_id || Boolean(museStatus?.quota_exhausted);
   const museActivateInput = activateOverride ?? museDefaultActivate;
+
+  const museAccounts = museStatus?.accounts ?? [];
+  const museAccountIdSet = new Set(museAccounts.map((a) => a.id));
+  const activeSelectedMuseIds = selectedMuseIds.filter((id) => museAccountIdSet.has(id));
+  const allMuseSelected =
+    museAccounts.length > 0 && activeSelectedMuseIds.length === museAccounts.length;
+  const someMuseSelected = activeSelectedMuseIds.length > 0 && !allMuseSelected;
+  const museAnyBusy = busyAction !== null || bulkDeletingMuse;
 
   const wsMeta = waveSpeedStateBadge(
     wsStatus?.state ?? (wsStatus?.enabled === false ? "disabled" : "awaiting_key"),
@@ -388,6 +518,7 @@ export function ModulesSettingsForm({
     setWsBusyAction({ id: accountId, kind: "delete" });
     try {
       await deleteWaveSpeedAccount(accountId);
+      setSelectedWsIds((prev) => prev.filter((id) => id !== accountId));
       await wsQuery.refetch();
       onSaved?.();
       toast.success("Đã xóa khóa WaveSpeed");
@@ -396,6 +527,18 @@ export function ModulesSettingsForm({
     } finally {
       setWsBusyAction(null);
     }
+  }
+
+  async function handleBulkDeleteWs() {
+    await runBulkAccountDelete(
+      activeSelectedWsIds,
+      "khóa WaveSpeed",
+      deleteWaveSpeedAccount,
+      setSelectedWsIds,
+      setBulkDeletingWs,
+      () => wsQuery.refetch(),
+      onSaved,
+    );
   }
 
   // --- muse2api handlers ---
@@ -620,6 +763,7 @@ export function ModulesSettingsForm({
     setBusyAction({ id: accountId, kind: "delete" });
     try {
       await deleteMuse2ApiAccount(accountId);
+      setSelectedMuseIds((prev) => prev.filter((id) => id !== accountId));
       await museQuery.refetch();
       onSaved?.();
       toast.success("Đã xóa tài khoản muse.ai");
@@ -628,6 +772,18 @@ export function ModulesSettingsForm({
     } finally {
       setBusyAction(null);
     }
+  }
+
+  async function handleBulkDeleteMuse() {
+    await runBulkAccountDelete(
+      activeSelectedMuseIds,
+      "tài khoản muse.ai",
+      deleteMuse2ApiAccount,
+      setSelectedMuseIds,
+      setBulkDeletingMuse,
+      () => museQuery.refetch(),
+      onSaved,
+    );
   }
 
   async function handleAddBatchProfiles(event: FormEvent) {
@@ -1135,83 +1291,119 @@ export function ModulesSettingsForm({
                 subtitle="Tự động chuyển sang khóa dự phòng khi hết USD"
               >
                 <div className="flex flex-col gap-3">
-                  {(wsStatus?.accounts ?? []).length > 0 && (
+                  {wsAccounts.length > 0 && (
                     <div className="divide-y divide-border overflow-hidden rounded-[8px] border border-border">
-                      {(wsStatus?.accounts ?? []).map((acc) => (
-                        <div
-                          key={acc.id}
-                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
-                              <span className="truncate font-medium text-foreground">
-                                {acc.label}
-                              </span>
-                              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                                {acc.masked_key}
-                              </span>
-                              <AppBadge
-                                size="sm"
-                                variant={acc.is_active ? "success" : "neutral"}
-                                label={acc.is_active ? "Đang dùng" : "Dự phòng"}
+                      <AccountSelectionHeader
+                        selectAllLabel="Chọn tất cả khóa WaveSpeed"
+                        totalCount={wsAccounts.length}
+                        selectedCount={activeSelectedWsIds.length}
+                        allSelected={allWsSelected}
+                        someSelected={someWsSelected}
+                        disabled={wsAnyBusy}
+                        deleting={bulkDeletingWs}
+                        actionDisabled={wsBusyAction !== null}
+                        onToggleAll={(checked) =>
+                          setSelectedWsIds(checked ? wsAccounts.map((a) => a.id) : [])
+                        }
+                        onDeleteSelected={() => void handleBulkDeleteWs()}
+                      />
+                      {wsAccounts.map((acc) => {
+                        const isSelected = activeSelectedWsIds.includes(acc.id);
+                        return (
+                          <div
+                            key={acc.id}
+                            className={[
+                              "flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs",
+                              isSelected ? "bg-accent-soft/40" : "",
+                            ].join(" ")}
+                          >
+                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                              <input
+                                type="checkbox"
+                                aria-label={`Chọn ${acc.label}`}
+                                checked={isSelected}
+                                disabled={wsAnyBusy}
+                                onChange={(e) =>
+                                  setSelectedWsIds((prev) =>
+                                    toggleAccountSelection(prev, acc.id, e.target.checked),
+                                  )
+                                }
+                                className={CHECKBOX_CLS}
                               />
-                              {acc.credit_exhausted && (
-                                <AppBadge size="sm" variant="danger" label="Hết số dư" />
-                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
+                                  <span className="truncate font-medium text-foreground">
+                                    {acc.label}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                                    {acc.masked_key}
+                                  </span>
+                                  <AppBadge
+                                    size="sm"
+                                    variant={acc.is_active ? "success" : "neutral"}
+                                    label={acc.is_active ? "Đang dùng" : "Dự phòng"}
+                                  />
+                                  {acc.credit_exhausted && (
+                                    <AppBadge size="sm" variant="danger" label="Hết số dư" />
+                                  )}
+                                </div>
+                                <span className="mt-0.5 block text-[11px] text-muted-foreground tabular-nums">
+                                  {acc.balance_usd != null
+                                    ? `Số dư $${acc.balance_usd.toFixed(2)} ${acc.currency}`
+                                    : "Chưa kiểm tra số dư"}
+                                  {acc.checked_at ? ` · ${formatDateTime(acc.checked_at)}` : ""}
+                                </span>
+                                {acc.last_error && (
+                                  <span className="mt-0.5 block truncate text-[11px] text-destructive-fg">
+                                    {acc.last_error}
+                                  </span>
+                                )}
+                              </div>
                             </div>
-                            <span className="mt-0.5 block text-[11px] text-muted-foreground tabular-nums">
-                              {acc.balance_usd != null
-                                ? `Số dư $${acc.balance_usd.toFixed(2)} ${acc.currency}`
-                                : "Chưa kiểm tra số dư"}
-                              {acc.checked_at ? ` · ${formatDateTime(acc.checked_at)}` : ""}
-                            </span>
-                            {acc.last_error && (
-                              <span className="mt-0.5 block truncate text-[11px] text-destructive-fg">
-                                {acc.last_error}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                            {!acc.is_active && (
+                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                              {!acc.is_active && (
+                                <AppButton
+                                  size="sm"
+                                  variant="outline"
+                                  loading={
+                                    wsBusyAction?.id === acc.id && wsBusyAction.kind === "select"
+                                  }
+                                  disabled={wsAnyBusy}
+                                  onClick={() => void handleWsSelect(acc.id)}
+                                >
+                                  Chọn dùng
+                                </AppButton>
+                              )}
                               <AppButton
                                 size="sm"
-                                variant="outline"
+                                variant="ghost"
                                 loading={
-                                  wsBusyAction?.id === acc.id && wsBusyAction.kind === "select"
+                                  wsBusyAction?.id === acc.id && wsBusyAction.kind === "test"
                                 }
-                                disabled={wsBusyAction !== null}
-                                onClick={() => void handleWsSelect(acc.id)}
+                                disabled={wsAnyBusy}
+                                iconLeft={<FlaskConical className="size-3.5" />}
+                                onClick={() => void handleWsTest(acc.id)}
                               >
-                                Chọn dùng
+                                Kiểm tra
                               </AppButton>
-                            )}
-                            <AppButton
-                              size="sm"
-                              variant="ghost"
-                              loading={wsBusyAction?.id === acc.id && wsBusyAction.kind === "test"}
-                              disabled={wsBusyAction !== null}
-                              iconLeft={<FlaskConical className="size-3.5" />}
-                              onClick={() => void handleWsTest(acc.id)}
-                            >
-                              Kiểm tra
-                            </AppButton>
-                            <AppButton
-                              size="sm"
-                              variant="ghost"
-                              aria-label={`Xóa ${acc.label}`}
-                              loading={
-                                wsBusyAction?.id === acc.id && wsBusyAction.kind === "delete"
-                              }
-                              disabled={wsBusyAction !== null}
-                              iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
-                              onClick={() => void handleWsDelete(acc.id)}
-                            >
-                              Xóa
-                            </AppButton>
+                              <AppButton
+                                size="sm"
+                                variant="ghost"
+                                aria-label={`Xóa ${acc.label}`}
+                                loading={
+                                  wsBusyAction?.id === acc.id && wsBusyAction.kind === "delete"
+                                }
+                                disabled={wsAnyBusy}
+                                iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
+                                onClick={() => void handleWsDelete(acc.id)}
+                              >
+                                Xóa
+                              </AppButton>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 
@@ -1699,7 +1891,7 @@ export function ModulesSettingsForm({
                             size="sm"
                             variant="outline"
                             loading={busyAction?.id === acc.id && busyAction.kind === "focus"}
-                            disabled={busyAction !== null}
+                            disabled={museAnyBusy}
                             iconLeft={<Eye className="size-3.5" />}
                             onClick={() => void handleFocusMuse(acc.id)}
                           >
@@ -1743,137 +1935,174 @@ export function ModulesSettingsForm({
                     }
                   >
                     <div className="flex flex-col gap-3">
-                      {(museStatus?.accounts ?? []).length > 0 && (
+                      {museAccounts.length > 0 && (
                         <div className="divide-y divide-border overflow-hidden rounded-[8px] border border-border">
-                          {(museStatus?.accounts ?? []).map((acc) => {
+                          <AccountSelectionHeader
+                            selectAllLabel="Chọn tất cả tài khoản muse.ai"
+                            totalCount={museAccounts.length}
+                            selectedCount={activeSelectedMuseIds.length}
+                            allSelected={allMuseSelected}
+                            someSelected={someMuseSelected}
+                            disabled={museAnyBusy}
+                            deleting={bulkDeletingMuse}
+                            actionDisabled={busyAction !== null}
+                            onToggleAll={(checked) =>
+                              setSelectedMuseIds(checked ? museAccounts.map((a) => a.id) : [])
+                            }
+                            onDeleteSelected={() => void handleBulkDeleteMuse()}
+                          />
+                          {museAccounts.map((acc) => {
                             const isPool = acc.auth_mode === "companion_profile";
                             const pMeta = profileStateBadge(acc.profile_state || "provisioning");
                             const isEditing = editingAccountId === acc.id;
+                            const isSelected = activeSelectedMuseIds.includes(acc.id);
                             return (
                               <div
                                 key={acc.id}
-                                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                                className={[
+                                  "flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs",
+                                  isSelected ? "bg-accent-soft/40" : "",
+                                ].join(" ")}
                               >
-                                <div className="min-w-0 flex-1">
-                                  {isEditing ? (
-                                    <form
-                                      onSubmit={(e) => void handleSaveRenameMuse(e, acc.id)}
-                                      className="flex flex-wrap items-center gap-1.5"
-                                    >
-                                      <div className="w-44">
-                                        <AppInput
-                                          size="sm"
-                                          aria-label="Nhãn mới"
-                                          value={editLabelInput}
-                                          onChange={setEditLabelInput}
-                                          placeholder="Acc 1 - Isabella"
-                                        />
-                                      </div>
-                                      <AppButton
-                                        type="submit"
-                                        size="sm"
-                                        variant="primary"
-                                        loading={
-                                          busyAction?.id === acc.id && busyAction.kind === "rename"
-                                        }
-                                        iconLeft={<Check className="size-3.5" />}
+                                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Chọn ${acc.label || acc.email || acc.id}`}
+                                    checked={isSelected}
+                                    disabled={museAnyBusy}
+                                    onChange={(e) =>
+                                      setSelectedMuseIds((prev) =>
+                                        toggleAccountSelection(prev, acc.id, e.target.checked),
+                                      )
+                                    }
+                                    className={CHECKBOX_CLS}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    {isEditing ? (
+                                      <form
+                                        onSubmit={(e) => void handleSaveRenameMuse(e, acc.id)}
+                                        className="flex flex-wrap items-center gap-1.5"
                                       >
-                                        Lưu
-                                      </AppButton>
-                                      <AppButton
-                                        size="sm"
-                                        variant="ghost"
-                                        iconLeft={<X className="size-3.5" />}
-                                        onClick={() => {
-                                          setEditingAccountId(null);
-                                          setEditLabelInput("");
-                                        }}
-                                      >
-                                        Hủy
-                                      </AppButton>
-                                    </form>
-                                  ) : (
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
-                                      <span className="truncate font-medium text-foreground">
-                                        {acc.label || acc.email || acc.id}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        aria-label={`Đổi tên ${acc.label || acc.id}`}
-                                        onClick={() => {
-                                          setEditingAccountId(acc.id);
-                                          setEditLabelInput(acc.label || "");
-                                        }}
-                                        className="rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
-                                      >
-                                        <Pencil className="size-3" />
-                                      </button>
-                                      {isPool ? (
-                                        <AppBadge
+                                        <div className="w-44">
+                                          <AppInput
+                                            size="sm"
+                                            aria-label="Nhãn mới"
+                                            value={editLabelInput}
+                                            onChange={setEditLabelInput}
+                                            placeholder="Acc 1 - Isabella"
+                                          />
+                                        </div>
+                                        <AppButton
+                                          type="submit"
                                           size="sm"
-                                          variant={pMeta.variant}
-                                          label={pMeta.label}
-                                        />
-                                      ) : (
-                                        <AppBadge
+                                          variant="primary"
+                                          loading={
+                                            busyAction?.id === acc.id &&
+                                            busyAction.kind === "rename"
+                                          }
+                                          iconLeft={<Check className="size-3.5" />}
+                                        >
+                                          Lưu
+                                        </AppButton>
+                                        <AppButton
                                           size="sm"
-                                          variant={acc.is_active ? "success" : "neutral"}
-                                          label={acc.is_active ? "Đang dùng" : "Dự phòng"}
-                                        />
-                                      )}
-                                      {acc.quota_exhausted &&
-                                        (!isPool || acc.profile_state !== "quota_exhausted") && (
-                                          <AppBadge size="sm" variant="danger" label="Hết quota" />
-                                        )}
-                                      {!isPool &&
-                                        !acc.quota_exhausted &&
-                                        acc.status &&
-                                        acc.status !== "active" && (
+                                          variant="ghost"
+                                          iconLeft={<X className="size-3.5" />}
+                                          onClick={() => {
+                                            setEditingAccountId(null);
+                                            setEditLabelInput("");
+                                          }}
+                                        >
+                                          Hủy
+                                        </AppButton>
+                                      </form>
+                                    ) : (
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
+                                        <span className="truncate font-medium text-foreground">
+                                          {acc.label || acc.email || acc.id}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          aria-label={`Đổi tên ${acc.label || acc.id}`}
+                                          onClick={() => {
+                                            setEditingAccountId(acc.id);
+                                            setEditLabelInput(acc.label || "");
+                                          }}
+                                          className="rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                                        >
+                                          <Pencil className="size-3" />
+                                        </button>
+                                        {isPool ? (
                                           <AppBadge
                                             size="sm"
-                                            variant={
-                                              acc.status === "cooling" ? "warning" : "danger"
-                                            }
-                                            label={acc.status}
+                                            variant={pMeta.variant}
+                                            label={pMeta.label}
+                                          />
+                                        ) : (
+                                          <AppBadge
+                                            size="sm"
+                                            variant={acc.is_active ? "success" : "neutral"}
+                                            label={acc.is_active ? "Đang dùng" : "Dự phòng"}
                                           />
                                         )}
-                                      {!isPool && !acc.has_required_cookies && (
-                                        <AppBadge
-                                          size="sm"
-                                          variant="warning"
-                                          label={`Thiếu ${acc.missing_cookies.join(", ")}`}
-                                        />
-                                      )}
-                                    </div>
-                                  )}
-                                  <span className="mt-0.5 block text-[11px] text-muted-foreground tabular-nums">
-                                    {isPool ? (
-                                      <>
-                                        {acc.email || acc.id}
-                                        {acc.otp_host ? ` · OTP ${acc.otp_host}` : ""}
-                                      </>
-                                    ) : (
-                                      <>
-                                        {acc.cookie_count} cookie
-                                        {acc.earliest_expiry
-                                          ? ` · Hạn ${formatDateTime(acc.earliest_expiry)}`
-                                          : ""}
-                                      </>
+                                        {acc.quota_exhausted &&
+                                          (!isPool || acc.profile_state !== "quota_exhausted") && (
+                                            <AppBadge
+                                              size="sm"
+                                              variant="danger"
+                                              label="Hết quota"
+                                            />
+                                          )}
+                                        {!isPool &&
+                                          !acc.quota_exhausted &&
+                                          acc.status &&
+                                          acc.status !== "active" && (
+                                            <AppBadge
+                                              size="sm"
+                                              variant={
+                                                acc.status === "cooling" ? "warning" : "danger"
+                                              }
+                                              label={acc.status}
+                                            />
+                                          )}
+                                        {!isPool && !acc.has_required_cookies && (
+                                          <AppBadge
+                                            size="sm"
+                                            variant="warning"
+                                            label={`Thiếu ${acc.missing_cookies.join(", ")}`}
+                                          />
+                                        )}
+                                      </div>
                                     )}
-                                    {acc.quota?.used_pct != null
-                                      ? ` · Quota ${acc.quota.used_pct}%`
-                                      : acc.quota?.checked_at
-                                        ? " · Đã kiểm tra"
-                                        : ""}
-                                    {acc.quota?.plan ? ` (${acc.quota.plan})` : ""}
-                                    {acc.quota?.resets_at ? ` · Hồi ${acc.quota.resets_at}` : ""}
-                                  </span>
-                                  {acc.last_error && (
-                                    <span className="mt-0.5 block truncate text-[11px] text-destructive-fg">
-                                      {acc.last_error}
+                                    <span className="mt-0.5 block text-[11px] text-muted-foreground tabular-nums">
+                                      {isPool ? (
+                                        <>
+                                          {acc.email || acc.id}
+                                          {acc.otp_host ? ` · OTP ${acc.otp_host}` : ""}
+                                        </>
+                                      ) : (
+                                        <>
+                                          {acc.cookie_count} cookie
+                                          {acc.earliest_expiry
+                                            ? ` · Hạn ${formatDateTime(acc.earliest_expiry)}`
+                                            : ""}
+                                        </>
+                                      )}
+                                      {acc.quota?.used_pct != null
+                                        ? ` · Quota ${acc.quota.used_pct}%`
+                                        : acc.quota?.checked_at
+                                          ? " · Đã kiểm tra"
+                                          : ""}
+                                      {acc.quota?.plan ? ` (${acc.quota.plan})` : ""}
+                                      {acc.quota?.resets_at ? ` · Hồi ${acc.quota.resets_at}` : ""}
                                     </span>
-                                  )}
+                                    {acc.last_error && (
+                                      <span className="mt-0.5 block truncate text-[11px] text-destructive-fg">
+                                        {acc.last_error}
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
                                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                                   {isPool ? (
@@ -1888,7 +2117,7 @@ export function ModulesSettingsForm({
                                         loading={
                                           busyAction?.id === acc.id && busyAction.kind === "focus"
                                         }
-                                        disabled={busyAction !== null}
+                                        disabled={museAnyBusy}
                                         iconLeft={<Eye className="size-3.5" />}
                                         onClick={() => void handleFocusMuse(acc.id)}
                                       >
@@ -1900,7 +2129,7 @@ export function ModulesSettingsForm({
                                         loading={
                                           busyAction?.id === acc.id && busyAction.kind === "login"
                                         }
-                                        disabled={busyAction !== null}
+                                        disabled={museAnyBusy}
                                         iconLeft={<LogIn className="size-3.5" />}
                                         onClick={() => void handleLoginMuse(acc.id)}
                                       >
@@ -1915,7 +2144,7 @@ export function ModulesSettingsForm({
                                         loading={
                                           busyAction?.id === acc.id && busyAction.kind === "select"
                                         }
-                                        disabled={busyAction !== null}
+                                        disabled={museAnyBusy}
                                         onClick={() => void handleSelectMuse(acc.id)}
                                       >
                                         Chọn dùng
@@ -1928,7 +2157,7 @@ export function ModulesSettingsForm({
                                     loading={
                                       busyAction?.id === acc.id && busyAction.kind === "test"
                                     }
-                                    disabled={busyAction !== null}
+                                    disabled={museAnyBusy}
                                     iconLeft={<FlaskConical className="size-3.5" />}
                                     onClick={() => void handleTestMuse(acc.id)}
                                   >
@@ -1941,7 +2170,7 @@ export function ModulesSettingsForm({
                                       loading={
                                         busyAction?.id === acc.id && busyAction.kind === "renew"
                                       }
-                                      disabled={busyAction !== null}
+                                      disabled={museAnyBusy}
                                       iconLeft={<RefreshCw className="size-3.5" />}
                                       onClick={() => void handleRenewMuse(acc.id)}
                                     >
@@ -1955,7 +2184,7 @@ export function ModulesSettingsForm({
                                     loading={
                                       busyAction?.id === acc.id && busyAction.kind === "delete"
                                     }
-                                    disabled={busyAction !== null}
+                                    disabled={museAnyBusy}
                                     iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
                                     onClick={() => void handleDeleteMuse(acc.id)}
                                   >
