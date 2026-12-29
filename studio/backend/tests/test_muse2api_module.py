@@ -3208,3 +3208,27 @@ def test_dual_tier_quota_seven_day_cooldown_and_ordered_auto_failover(
     assert st_reopened["active_account_id"] == accs[0]["id"]
     assert st_reopened["accounts"][0]["quota_exhausted"] is False
     assert st_reopened["accounts"][0]["cooldown_until"] == 0.0
+
+
+def test_parse_numbered_tempmail_plus_batch_and_sync_otp_pin(module_env):
+    _ = module_env
+    raw = "\n".join(
+        [
+            "1. mmd7dq8rb6z5b@fexpost.com | https://tempmail.plus/en/?mmd7dq8rb6z5b@fexpost.com",
+            "2. mmh6dnt5v3jny@fextemp.com | https://tempmail.plus/en/?mmh6dnt5v3jny@fextemp.com | 4321",
+        ]
+    )
+    entries = muse2api_manager.parse_profile_account_lines(raw, label_prefix="Plus")
+    assert [e["email"] for e in entries] == [
+        "mmd7dq8rb6z5b@fexpost.com",
+        "mmh6dnt5v3jny@fextemp.com",
+    ]
+    assert entries[0]["otp_url"] == "https://tempmail.plus/en/?mmd7dq8rb6z5b@fexpost.com"
+    assert entries[0]["otp_pin"] == ""
+    assert entries[1]["otp_pin"] == "4321"
+
+    muse2api_manager.add_profile_accounts_batch(raw, label_prefix="Plus", activate=True)
+    payload = muse2api_manager._sync_payload(muse2api_manager._load_state())
+    assert [a.get("otp_pin", "") for a in payload["accounts"]] == ["", "4321"]
+    assert payload["accounts"][1]["otp_pin"] == "4321"
+    assert payload["accounts"][0]["otp_url"] == "https://tempmail.plus/en/?mmd7dq8rb6z5b@fexpost.com"

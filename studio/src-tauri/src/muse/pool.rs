@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use tokio::{
     net::TcpStream,
     runtime::Runtime,
-    sync::{Mutex, Notify},
+    sync::{Mutex, Notify, Semaphore},
 };
 use tokio_tungstenite::{
     connect_async_with_config,
@@ -317,6 +317,7 @@ struct ProfileRuntime {
     label: String,
     email: String,
     otp_url: String,
+    otp_pin: String,
     auth_mode: String,
     enabled: bool,
     profile_state: String,
@@ -744,6 +745,7 @@ pub struct MusePoolManager {
     state: Arc<Mutex<PoolState>>,
     cond: Arc<Notify>,
     tunnel_wake: Arc<Notify>,
+    login_queue_sem: Arc<Semaphore>,
     generation: Arc<AtomicU64>,
     active_tasks_flag: Arc<AtomicBool>,
 }
@@ -777,6 +779,7 @@ impl MusePoolManager {
             state: Arc::new(Mutex::new(state)),
             cond: Arc::new(Notify::new()),
             tunnel_wake: Arc::new(Notify::new()),
+            login_queue_sem: Arc::new(Semaphore::new(1)),
             generation: Arc::new(AtomicU64::new(0)),
             active_tasks_flag,
         };
@@ -1423,25 +1426,47 @@ impl MusePoolManager {
                 };
                 if let Some(outcome) = check_manual_login_settled(&handle).await {
                     if outcome.profile_state == "active" {
+                        let handle_to_close = {
+                            let mut st = mgr.state.lock().await;
+                            let Some(p) = st.profiles.get_mut(&aid) else {
+                                return;
+                            };
+                            p.profile_state = "active".to_string();
+                            p.last_error.clear();
+                            p.quota_exhausted = false;
+                            p.quota_exhausted_at = 0.0;
+                            p.cooldown_until = 0.0;
+                            p.cookies = outcome.cookies;
+                            p.cookie_expires = outcome.cookie_expires;
+                            if let Some(q) = outcome.quota {
+                                p.quota = Some(q);
+                            }
+                            p.last_finished_at = Some(Instant::now());
+                            p.manual_focused_at = None;
+                            if !outcome.display_name.is_empty() {
+                                p.display_name = outcome.display_name.clone();
+                                let prefix = p.email.split('@').next().unwrap_or("");
+                                if p.label.is_empty() || p.label == p.email || p.label == prefix {
+                                    p.label = outcome.display_name;
+                                }
+                            }
+                            let lbl = if p.label.is_empty() {
+                                aid.clone()
+                            } else {
+                                p.label.clone()
+                            };
+                            let taken = p.handle.take();
+                            st.push_log(&format!("Xác minh xong profile {lbl}"));
+                            taken
+                        };
+                        if let Some(h) = handle_to_close {
+                            close_profile_browser(&aid, h).await;
+                        }
                         {
                             let mut st = mgr.state.lock().await;
                             if let Some(p) = st.profiles.get_mut(&aid) {
-                                p.profile_state = "active".to_string();
-                                p.last_error.clear();
-                                p.quota_exhausted = false;
-                                p.cookies = outcome.cookies;
-                                p.cookie_expires = outcome.cookie_expires;
                                 p.watcher_running = false;
                                 p.last_finished_at = Some(Instant::now());
-                                if !outcome.display_name.is_empty() {
-                                    p.display_name = outcome.display_name.clone();
-                                    let prefix = p.email.split('@').next().unwrap_or("");
-                                    if p.label.is_empty() || p.label == p.email || p.label == prefix {
-                                        p.label = outcome.display_name;
-                                    }
-                                }
-                                let lbl = if p.label.is_empty() { aid.clone() } else { p.label.clone() };
-                                st.push_log(&format!("Xác minh xong profile {lbl}"));
                             }
                         }
                         mgr.cond.notify_waiters();
@@ -1463,13 +1488,11 @@ impl MusePoolManager {
         res: Result<AutoLoginOutcome, MuseDriverError>,
     ) -> Result<Value, MuseDriverError> {
         let mut need_watcher = false;
-        let sync_payload = {
+        let (handle_to_close, sync_payload) = {
             let mut st = self.state.lock().await;
             let Some(prof) = st.profiles.get_mut(account_id) else {
                 return Err(MuseDriverError::new("Profile đã bị xóa", "not_found", 404));
             };
-            prof.login_running = false;
-            prof.last_finished_at = Some(Instant::now());
             match res {
                 Ok(outcome) => {
                     prof.profile_state = outcome.profile_state.clone();
@@ -1486,6 +1509,9 @@ impl MusePoolManager {
                         prof.cookie_expires = outcome.cookie_expires;
                         prof.cookies_dirty = false;
                     }
+                    if let Some(q) = outcome.quota {
+                        prof.quota = Some(q);
+                    }
                     if prof.profile_state == "active" {
                         prof.quota_exhausted = false;
                         prof.quota_exhausted_at = 0.0;
@@ -1498,6 +1524,16 @@ impl MusePoolManager {
                     prof.profile_state = "error".to_string();
                     prof.last_error = err.message.chars().take(220).collect();
                 }
+            }
+            let handle_opt = if prof.profile_state != "needs_manual_action" {
+                prof.manual_focused_at = None;
+                prof.handle.take()
+            } else {
+                None
+            };
+            if handle_opt.is_none() {
+                prof.login_running = false;
+                prof.last_finished_at = Some(Instant::now());
             }
             let payload = prof.to_sync_payload();
             let log_lbl = if prof.label.is_empty() {
@@ -1512,7 +1548,20 @@ impl MusePoolManager {
                 "needs_manual_action" => st.push_log(&format!("Profile {log_lbl} cần xác minh tay")),
                 _ => st.push_log(&format!("Đăng nhập {log_lbl}: {lerr}")),
             }
-            payload
+            (handle_opt, payload)
+        };
+
+        let final_payload = if let Some(h) = handle_to_close {
+            close_profile_browser(account_id, h).await;
+            let mut st = self.state.lock().await;
+            let Some(prof) = st.profiles.get_mut(account_id) else {
+                return Err(MuseDriverError::new("Profile đã bị xóa", "not_found", 404));
+            };
+            prof.login_running = false;
+            prof.last_finished_at = Some(Instant::now());
+            prof.to_sync_payload()
+        } else {
+            sync_payload
         };
 
         self.cond.notify_waiters();
@@ -1520,11 +1569,37 @@ impl MusePoolManager {
             self.start_manual_watcher(account_id).await;
         }
         self.push_profiles_sync().await;
-        Ok(sync_payload)
+        Ok(final_payload)
     }
 
-    async fn run_profile_login(&self, account_id: &str) -> Result<Value, MuseDriverError> {
-        let (email, otp_url) = {
+    async fn run_profile_login(
+        &self,
+        account_id: &str,
+        wait_in_queue: bool,
+    ) -> Result<Value, MuseDriverError> {
+        let _permit = if wait_in_queue {
+            self.login_queue_sem
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| MuseDriverError::new("Hàng đợi đăng nhập đã đóng", "cancelled", 503))?
+        } else {
+            tokio::time::timeout(
+                Duration::from_secs(15),
+                self.login_queue_sem.clone().acquire_owned(),
+            )
+            .await
+            .map_err(|_| {
+                MuseDriverError::new(
+                    "Đang có tài khoản khác đăng nhập tuần tự, vui lòng chờ lượt",
+                    "busy",
+                    409,
+                )
+            })?
+            .map_err(|_| MuseDriverError::new("Hàng đợi đăng nhập đã đóng", "cancelled", 503))?
+        };
+
+        let (email, otp_url, otp_pin) = {
             let mut st = self.state.lock().await;
             let Some(prof) = st.profiles.get_mut(account_id) else {
                 return Err(MuseDriverError::new(
@@ -1533,16 +1608,19 @@ impl MusePoolManager {
                     404,
                 ));
             };
+            if prof.busy || prof.login_running {
+                return Err(MuseDriverError::new("profile busy", "busy", 409));
+            }
             prof.profile_state = "logging_in".to_string();
             prof.last_error.clear();
             prof.login_running = true;
-            (prof.email.clone(), prof.otp_url.clone())
+            (prof.email.clone(), prof.otp_url.clone(), prof.otp_pin.clone())
         };
         self.push_profiles_sync().await;
 
         let res = async {
             let handle = self.ensure_browser_handle(account_id, true).await?;
-            auto_login_profile(&handle, &email, &otp_url).await
+            auto_login_profile(&handle, &email, &otp_url, &otp_pin).await
         }
         .await;
 
@@ -1685,6 +1763,7 @@ impl MusePoolManager {
                 let raw_label = raw.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let raw_email = raw.get("email").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let raw_otp = raw.get("otp_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let raw_otp_pin = raw.get("otp_pin").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let _ = raw.get("auth_mode");
                 let raw_mode = raw
                     .get("auth_mode")
@@ -1755,6 +1834,9 @@ impl MusePoolManager {
                     }
                     if !raw_otp.is_empty() {
                         existing.otp_url = raw_otp;
+                    }
+                    if !raw_otp_pin.is_empty() {
+                        existing.otp_pin = raw_otp_pin;
                     }
                     existing.auth_mode = mode.clone();
                     existing.enabled = raw_enabled;
@@ -1863,6 +1945,7 @@ impl MusePoolManager {
                         label: raw_label,
                         email: raw_email.clone(),
                         otp_url: raw_otp.clone(),
+                        otp_pin: raw_otp_pin,
                         auth_mode: mode.clone(),
                         enabled: raw_enabled,
                         profile_state: pstate.clone(),
@@ -1921,14 +2004,29 @@ impl MusePoolManager {
         for (gid, pid_opt) in gone_pids {
             let _ = tokio::task::spawn_blocking(move || purge_profile_dir(&gid, pid_opt)).await;
         }
-        for (idx, aid) in to_login.into_iter().enumerate() {
+        if !to_login.is_empty() {
             let mgr = self.clone();
-            let stagger = Duration::from_millis((idx as u64) * 3_200) + jitter_ms(400, 1_600);
             self.rt.spawn(async move {
-                if !stagger.is_zero() {
-                    tokio::time::sleep(stagger).await;
+                for (idx, aid) in to_login.into_iter().enumerate() {
+                    if idx > 0 {
+                        tokio::time::sleep(jitter_ms(4_000, 8_000)).await;
+                    }
+                    let still_provisioning = {
+                        let st = mgr.state.lock().await;
+                        st.profiles
+                            .get(&aid)
+                            .map(|p| {
+                                p.enabled
+                                    && p.profile_state == "provisioning"
+                                    && !p.login_running
+                            })
+                            .unwrap_or(false)
+                    };
+                    if !still_provisioning {
+                        continue;
+                    }
+                    let _ = mgr.run_profile_login(&aid, true).await;
                 }
-                let _ = mgr.run_profile_login(&aid).await;
             });
         }
         json!({"ok": true, "info": info})
@@ -2644,7 +2742,7 @@ impl MusePoolManager {
             if parts.len() == 2 {
                 let (aid, action) = (parts[0], parts[1]);
                 if action == "login" {
-                    return match self.run_profile_login(aid).await {
+                    return match self.run_profile_login(aid, false).await {
                         Ok(prof) => json_resp(200, json!({"ok": true, "profile": prof})),
                         Err(e) => json_resp(
                             e.status_code,
@@ -2931,6 +3029,7 @@ mod tests {
             label: id.to_string(),
             email: format!("{id}@example.com"),
             otp_url: String::new(),
+            otp_pin: String::new(),
             auth_mode: auth_mode.to_string(),
             enabled,
             profile_state: if quota_exhausted {
@@ -3016,6 +3115,7 @@ mod tests {
             state: Arc::new(Mutex::new(state)),
             cond: Arc::new(Notify::new()),
             tunnel_wake: Arc::new(Notify::new()),
+            login_queue_sem: Arc::new(Semaphore::new(1)),
             generation: Arc::new(AtomicU64::new(0)),
             active_tasks_flag,
         };
@@ -3119,6 +3219,7 @@ mod tests {
             state: Arc::new(Mutex::new(state)),
             cond: Arc::new(Notify::new()),
             tunnel_wake: Arc::new(Notify::new()),
+            login_queue_sem: Arc::new(Semaphore::new(1)),
             generation: Arc::new(AtomicU64::new(0)),
             active_tasks_flag,
         };
@@ -3254,6 +3355,7 @@ mod tests {
             state: Arc::new(Mutex::new(state)),
             cond: Arc::new(Notify::new()),
             tunnel_wake: Arc::new(Notify::new()),
+            login_queue_sem: Arc::new(Semaphore::new(1)),
             generation: Arc::new(AtomicU64::new(0)),
             active_tasks_flag,
         };
@@ -3304,6 +3406,7 @@ mod tests {
             state: Arc::new(Mutex::new(state)),
             cond: Arc::new(Notify::new()),
             tunnel_wake: Arc::new(Notify::new()),
+            login_queue_sem: Arc::new(Semaphore::new(1)),
             generation: Arc::new(AtomicU64::new(0)),
             active_tasks_flag,
         };
@@ -3368,6 +3471,7 @@ mod tests {
             state: Arc::new(Mutex::new(state)),
             cond: Arc::new(Notify::new()),
             tunnel_wake: Arc::new(Notify::new()),
+            login_queue_sem: Arc::new(Semaphore::new(1)),
             generation: Arc::new(AtomicU64::new(0)),
             active_tasks_flag,
         };
@@ -3462,6 +3566,7 @@ mod tests {
             state: Arc::new(Mutex::new(state)),
             cond: Arc::new(Notify::new()),
             tunnel_wake: Arc::new(Notify::new()),
+            login_queue_sem: Arc::new(Semaphore::new(1)),
             generation: Arc::new(AtomicU64::new(0)),
             active_tasks_flag,
         };
@@ -3516,5 +3621,114 @@ mod tests {
         assert!(st.profiles["acc_busy"].handle.is_some());
         assert!(st.profiles["acc_login"].handle.is_some());
         assert!(st.profiles["acc_manual"].handle.is_some());
+    }
+
+    #[test]
+    fn finalize_auth_outcome_saves_quota_and_closes_browser_on_active_but_keeps_manual_open() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let active_tasks_flag = Arc::new(AtomicBool::new(false));
+        let mut p_ok = dummy_profile("acc_1", "companion_profile", true, false, false);
+        p_ok.profile_state = "logging_in".to_string();
+        p_ok.login_running = true;
+        p_ok.handle = Some(BrowserHandle { cdp_port: 0, pid: 0 });
+        p_ok.otp_pin = "1234".to_string();
+
+        let mut p_manual = dummy_profile("acc_2", "companion_profile", true, false, false);
+        p_manual.profile_state = "logging_in".to_string();
+        p_manual.login_running = true;
+        p_manual.handle = Some(BrowserHandle { cdp_port: 0, pid: 0 });
+
+        let mut profiles = HashMap::new();
+        profiles.insert(p_ok.id.clone(), p_ok);
+        profiles.insert(p_manual.id.clone(), p_manual);
+
+        let state = PoolState {
+            enabled: true,
+            pinned_commit: DEFAULT_PINNED_COMMIT.to_string(),
+            profiles,
+            tasks: HashMap::new(),
+            active_tasks_flag: Arc::clone(&active_tasks_flag),
+            sticky_id: String::new(),
+            logs: VecDeque::with_capacity(16),
+            runtime_error: String::new(),
+            config: PersistedWorkerConfig::default(),
+            ws_connected: false,
+            ws_session_id: String::new(),
+            ws_last_error: String::new(),
+            ws_sink: None,
+        };
+        let mgr = MusePoolManager {
+            rt: Arc::new(rt),
+            state: Arc::new(Mutex::new(state)),
+            cond: Arc::new(Notify::new()),
+            tunnel_wake: Arc::new(Notify::new()),
+            login_queue_sem: Arc::new(Semaphore::new(1)),
+            generation: Arc::new(AtomicU64::new(0)),
+            active_tasks_flag,
+        };
+
+        let mut cookies = HashMap::new();
+        cookies.insert("hatch_sess".to_string(), "sess-xyz".to_string());
+        let quota_json = json!({
+            "plan": "Free plan",
+            "weekly_used_pct": 0.0,
+            "resets_at": "Jan 4",
+            "extra_used_pct": 0.0,
+            "extra_left": "2B tokens left",
+            "found": true
+        });
+        let payload_ok = mgr
+            .rt
+            .clone()
+            .block_on(mgr.finalize_auth_outcome(
+                "acc_1",
+                Ok(AutoLoginOutcome {
+                    profile_state: "active".to_string(),
+                    display_name: "Gabriel".to_string(),
+                    cookies,
+                    cookie_expires: HashMap::new(),
+                    quota: Some(quota_json),
+                    error: String::new(),
+                }),
+            ))
+            .unwrap();
+        assert_eq!(payload_ok["profile_state"], "active");
+        assert_eq!(payload_ok["quota"]["extra_left"], "2B tokens left");
+
+        let _ = mgr
+            .rt
+            .clone()
+            .block_on(mgr.finalize_auth_outcome(
+                "acc_2",
+                Ok(AutoLoginOutcome {
+                    profile_state: "needs_manual_action".to_string(),
+                    display_name: String::new(),
+                    cookies: HashMap::new(),
+                    cookie_expires: HashMap::new(),
+                    quota: None,
+                    error: "captcha".to_string(),
+                }),
+            ))
+            .unwrap();
+
+        let sync_res = mgr.rt.clone().block_on(mgr.apply_gateway_sync(&json!({
+            "enabled": true,
+            "accounts": [
+                {"id": "acc_1", "otp_pin": "9988", "enabled": true},
+                {"id": "acc_2", "enabled": true}
+            ]
+        })));
+        assert_eq!(sync_res["ok"], true);
+
+        let st = mgr.rt.clone().block_on(mgr.state.lock());
+        assert!(!st.profiles["acc_1"].login_running);
+        assert!(st.profiles["acc_1"].handle.is_none());
+        assert!(st.profiles["acc_1"].quota.is_some());
+        assert_eq!(st.profiles["acc_1"].otp_pin, "9988");
+        assert!(!st.profiles["acc_2"].login_running);
+        assert!(st.profiles["acc_2"].handle.is_some());
     }
 }

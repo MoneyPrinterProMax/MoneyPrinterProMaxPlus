@@ -87,6 +87,7 @@ pub struct AutoLoginOutcome {
     pub display_name: String,
     pub cookies: HashMap<String, String>,
     pub cookie_expires: HashMap<String, i64>,
+    pub quota: Option<Value>,
     pub error: String,
 }
 
@@ -1316,6 +1317,7 @@ pub async fn auto_login_profile(
     handle: &BrowserHandle,
     email: &str,
     otp_url: &str,
+    otp_pin: &str,
 ) -> Result<AutoLoginOutcome, MuseDriverError> {
     let clean_email = email.trim().to_ascii_lowercase();
     let cdp = open_page_cdp(handle.cdp_port).await?;
@@ -1340,20 +1342,21 @@ pub async fn auto_login_profile(
                 display_name: String::new(),
                 cookies: HashMap::new(),
                 cookie_expires: HashMap::new(),
+                quota: None,
                 error: "Cần xác minh con người trên Meta/Muse".to_string(),
             });
         }
         if url_now.contains("muse.ai") && snap.get("hasComposer").and_then(|v| v.as_bool()) == Some(true) {
             let (cookies, expires, disp) = read_profile_cookies_and_identity(&cdp).await;
             if cookies.contains_key("hatch_sess") && cookies.contains_key("hatch_native_auth_device") {
-                cdp.set_window_minimized(true).await;
-                focus_pid_window(handle.pid, true);
+                let quota = read_usage_quota_from_page(&cdp).await;
                 cdp.close().await;
                 return Ok(AutoLoginOutcome {
                     profile_state: "active".to_string(),
                     display_name: disp,
                     cookies,
                     cookie_expires: expires,
+                    quota: Some(quota),
                     error: String::new(),
                 });
             }
@@ -1384,6 +1387,7 @@ pub async fn auto_login_profile(
                         display_name: String::new(),
                         cookies: HashMap::new(),
                         cookie_expires: HashMap::new(),
+                        quota: None,
                         error: "muse.ai chặn vùng mạng hiện tại (bật VPN US)".to_string(),
                     });
                 }
@@ -1398,11 +1402,12 @@ pub async fn auto_login_profile(
             display_name: String::new(),
             cookies: HashMap::new(),
             cookie_expires: HashMap::new(),
+            quota: None,
             error: "Chưa cấu hình email hoặc link OTP".to_string(),
         });
     }
 
-    let baseline = fetch_otp_snapshot(&clean_email, otp_url)
+    let mut baseline = fetch_otp_snapshot(&clean_email, otp_url, otp_pin)
         .await
         .unwrap_or_default();
     let mut otp_submitted = false;
@@ -1419,6 +1424,7 @@ pub async fn auto_login_profile(
                 display_name: String::new(),
                 cookies: HashMap::new(),
                 cookie_expires: HashMap::new(),
+                quota: None,
                 error: "Gặp xác minh con người - bấm Hiện cửa sổ để xử lý".to_string(),
             });
         }
@@ -1426,14 +1432,14 @@ pub async fn auto_login_profile(
         if url_now.contains("muse.ai") && snap.get("hasComposer").and_then(|v| v.as_bool()) == Some(true) {
             let (cookies, expires, disp) = read_profile_cookies_and_identity(&cdp).await;
             if cookies.contains_key("hatch_sess") {
-                cdp.set_window_minimized(true).await;
-                focus_pid_window(handle.pid, true);
+                let quota = read_usage_quota_from_page(&cdp).await;
                 cdp.close().await;
                 return Ok(AutoLoginOutcome {
                     profile_state: "active".to_string(),
                     display_name: disp,
                     cookies,
                     cookie_expires: expires,
+                    quota: Some(quota),
                     error: String::new(),
                 });
             }
@@ -1467,7 +1473,7 @@ pub async fn auto_login_profile(
             || body_low.contains("we sent a code");
 
         if is_code_screen && !otp_submitted {
-            let code = match poll_fresh_otp(&clean_email, otp_url, &baseline, 50.0).await {
+            let code = match poll_fresh_otp(&clean_email, otp_url, otp_pin, &baseline, 55.0).await {
                 Ok(c) => c,
                 Err(e) => {
                     cdp.close().await;
@@ -1476,6 +1482,7 @@ pub async fn auto_login_profile(
                         display_name: String::new(),
                         cookies: HashMap::new(),
                         cookie_expires: HashMap::new(),
+                        quota: None,
                         error: e,
                     });
                 }
@@ -1493,6 +1500,7 @@ pub async fn auto_login_profile(
                     display_name: String::new(),
                     cookies: HashMap::new(),
                     cookie_expires: HashMap::new(),
+                    quota: None,
                     error: "Không tìm thấy ô nhập mã OTP".to_string(),
                 });
             }
@@ -1536,6 +1544,9 @@ pub async fn auto_login_profile(
                     || ac.contains("email"))
         });
         if has_email_input && !email_submitted {
+            if let Ok(fresh_base) = fetch_otp_snapshot(&clean_email, otp_url, otp_pin).await {
+                baseline = fresh_base;
+            }
             let ok_em = type_into_react_input(
                 &cdp,
                 r#"document.querySelector('input[type="email"], input[placeholder*="email" i], input[aria-label*="email" i], input[autocomplete*="username" i], input[type="text"]')"#,
@@ -1549,6 +1560,7 @@ pub async fn auto_login_profile(
                     display_name: String::new(),
                     cookies: HashMap::new(),
                     cookie_expires: HashMap::new(),
+                    quota: None,
                     error: "Không tìm thấy ô nhập email".to_string(),
                 });
             }
@@ -1603,6 +1615,7 @@ pub async fn auto_login_profile(
         display_name: String::new(),
         cookies: HashMap::new(),
         cookie_expires: HashMap::new(),
+        quota: None,
         error: "Chưa hoàn tất đăng nhập tự động - hãy bấm Hiện cửa sổ".to_string(),
     })
 }
@@ -1725,14 +1738,14 @@ pub async fn check_manual_login_settled(handle: &BrowserHandle) -> Option<AutoLo
     if url_now.contains("muse.ai") && snap.get("hasComposer").and_then(|v| v.as_bool()) == Some(true) {
         let (cookies, expires, disp) = read_profile_cookies_and_identity(&cdp).await;
         if cookies.contains_key("hatch_sess") {
-            cdp.set_window_minimized(true).await;
-            focus_pid_window(handle.pid, true);
+            let quota = read_usage_quota_from_page(&cdp).await;
             cdp.close().await;
             return Some(AutoLoginOutcome {
                 profile_state: "active".to_string(),
                 display_name: disp,
                 cookies,
                 cookie_expires: expires,
+                quota: Some(quota),
                 error: String::new(),
             });
         }
@@ -2906,10 +2919,7 @@ pub struct AccountInspectOutcome {
     pub cookie_expires: HashMap<String, i64>,
 }
 
-async fn inspect_account_inner(cdp: &CdpSession) -> Result<AccountInspectOutcome, MuseDriverError> {
-    ensure_ready_thread(cdp, 30.0).await?;
-    let (cookies, cookie_expires, display_name) = read_profile_cookies_and_identity(cdp).await;
-
+async fn read_usage_quota_from_page(cdp: &CdpSession) -> Value {
     let mut out = json!({"found": false});
     tokio::time::sleep(jitter_ms(350, 750)).await;
     let clicked = cdp
@@ -2924,12 +2934,7 @@ async fn inspect_account_inner(cdp: &CdpSession) -> Result<AccountInspectOutcome
         .unwrap_or(0.0);
     if !clicked {
         let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 5.0).await;
-        return Ok(AccountInspectOutcome {
-            quota: json!({"found": false, "error": "settings entry not found", "source": "companion", "checked_at": now_secs}),
-            display_name,
-            cookies,
-            cookie_expires,
-        });
+        return json!({"found": false, "error": "settings entry not found", "source": "companion", "checked_at": now_secs});
     }
 
     let mut opened = false;
@@ -2974,8 +2979,15 @@ async fn inspect_account_inner(cdp: &CdpSession) -> Result<AccountInspectOutcome
         obj.insert("source".to_string(), json!("companion"));
         obj.insert("checked_at".to_string(), json!(now_secs));
     }
+    out
+}
+
+async fn inspect_account_inner(cdp: &CdpSession) -> Result<AccountInspectOutcome, MuseDriverError> {
+    ensure_ready_thread(cdp, 30.0).await?;
+    let (cookies, cookie_expires, display_name) = read_profile_cookies_and_identity(cdp).await;
+    let quota = read_usage_quota_from_page(cdp).await;
     Ok(AccountInspectOutcome {
-        quota: out,
+        quota,
         display_name,
         cookies,
         cookie_expires,

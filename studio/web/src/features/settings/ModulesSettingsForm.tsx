@@ -2162,13 +2162,14 @@ export function ModulesSettingsForm({
                           <AppTextarea
                             label="Danh sách tài khoản"
                             rows={4}
-                            placeholder="user1@tuan89.site | https://tuan89.site/?email=user1%40tuan89.site"
+                            placeholder="1. user@fexpost.com | https://tempmail.plus/en/?user@fexpost.com"
                             value={batchAccountsInput}
                             onChange={setBatchAccountsInput}
                           />
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-[11px] text-muted-foreground">
-                              Mỗi dòng email | link OTP (kèm | mã | cookie nếu có)
+                              Dán nhiều dòng (email | link OTP); tự tạo profile, đăng nhập lần lượt
+                              và đọc quota
                             </span>
                             <AppButton
                               type="submit"
