@@ -543,6 +543,7 @@ export interface SocialAccountsSummary {
     connected: boolean;
     client_id: string;
     has_client_secret: boolean;
+    has_api_key?: boolean;
     channel_id: string;
     channel_title: string;
     channels?: Array<{ id: string; title: string }>;
@@ -923,6 +924,7 @@ export const subscribeFacebookWebhook = (callbackOrigin?: string) =>
 export const saveYoutubeSocialConfig = (payload: {
   client_id: string;
   client_secret: string;
+  api_key?: string;
   default_privacy: string;
   made_for_kids: boolean;
 }) =>
@@ -3266,4 +3268,164 @@ export const deleteWaveSpeedAccount = (accountId: string) =>
   apiRequest<{ deleted: string; status: WaveSpeedStatusResponse }>(
     `/api/studio/modules/wavespeed/accounts/${encodeURIComponent(accountId)}`,
     { method: "DELETE" },
+  );
+
+export type YoutubeRadarFormat = "all" | "short" | "long" | "mid";
+export type YoutubeRadarSort = "viral_score" | "breakout" | "velocity" | "views";
+
+export interface YoutubeRadarVideo {
+  video_id: string;
+  url: string;
+  channel_id: string;
+  channel_title: string;
+  channel_subs: number;
+  channel_age_days: number;
+  channel_watched: boolean;
+  region: string;
+  format: "short" | "long" | "mid";
+  title: string;
+  title_vi: string;
+  thumbnail_url: string;
+  published_at: string;
+  duration_sec: number;
+  views: number;
+  likes: number;
+  comments: number;
+  views_per_hour: number;
+  delta_views_24h: number;
+  breakout_ratio: number;
+  outlier_score: number;
+  viral_score: number;
+  ai_replicable_score: number;
+  ai_format_tag: "faceless_broll" | "ai_animation" | "ai_kol" | "general" | "excluded" | string;
+  ai_exclude_reason: string;
+  suggested_mode: "flow" | "puppet_2d" | "ai_kol" | string;
+  key_phrase: string;
+  hook_angle_vi: string;
+  tags: string[];
+  source_kind: string;
+  last_seen_at: number;
+}
+
+export interface YoutubeRadarKeyword {
+  keyword: string;
+  keyword_vi: string;
+  regions: string[];
+  formats: string[];
+  video_count: number;
+  avg_breakout_ratio: number;
+  avg_views_per_hour: number;
+  max_views: number;
+  best_ai_format_tag: string;
+  suggested_mode: string;
+  sample_video_ids: string[];
+  viral_score: number;
+}
+
+export interface YoutubeRadarChannel {
+  channel_id: string;
+  title: string;
+  country: string;
+  subscribers: number;
+  ai_style: string;
+  watched: boolean;
+}
+
+export interface YoutubeRadarTrend {
+  region: string;
+  keyword: string;
+  traffic: string;
+}
+
+export interface YoutubeRadarResponse {
+  keywords: YoutubeRadarKeyword[];
+  videos: YoutubeRadarVideo[];
+  trends: YoutubeRadarTrend[];
+  watched_channels: YoutubeRadarChannel[];
+  quota: {
+    date: string;
+    units_used: number;
+    search_calls: number;
+    daily_limit: number;
+  };
+  auth_status: {
+    configured: boolean;
+    mode: "oauth" | "api_key" | "none" | string;
+    channel_count: number;
+    has_api_key: boolean;
+  };
+  last_scan_at: number;
+  regions_available: string[];
+  scan_summary?: {
+    scanned_videos: number;
+    ai_ready_count: number;
+    new_watched_channels: number;
+    units_spent: number;
+    search_calls_spent: number;
+    trends_count: number;
+    auth_mode: string;
+    warnings: string[];
+  };
+}
+
+export interface YoutubeRadarScanPayload {
+  regions?: string[];
+  format?: "all" | "short" | "long";
+  keywords?: string[];
+  days?: number;
+  max_search_calls?: number;
+  include_trends?: boolean;
+  include_most_popular?: boolean;
+  include_watched_channels?: boolean;
+  use_llm?: boolean;
+}
+
+export const fetchYoutubeRadar = (params?: {
+  region?: string;
+  format?: YoutubeRadarFormat;
+  ai_only?: boolean;
+  min_breakout?: number;
+  search?: string;
+  sort?: YoutubeRadarSort;
+  limit?: number;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.region) qs.set("region", params.region);
+  if (params?.format) qs.set("format", params.format);
+  if (params?.ai_only !== undefined) qs.set("ai_only", String(params.ai_only));
+  if (params?.min_breakout !== undefined && params.min_breakout > 0) {
+    qs.set("min_breakout", String(params.min_breakout));
+  }
+  if (params?.search) qs.set("search", params.search);
+  if (params?.sort) qs.set("sort", params.sort);
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiRequest<YoutubeRadarResponse>(`/api/studio/radar/youtube${suffix}`);
+};
+
+export const scanYoutubeRadar = (payload: YoutubeRadarScanPayload) =>
+  apiRequest<YoutubeRadarResponse>("/api/studio/radar/youtube/scan", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const toggleYoutubeRadarChannelWatch = (channelId: string, watched: boolean) =>
+  apiRequest<{ channel_id: string; watched: boolean }>(
+    `/api/studio/radar/youtube/channels/${encodeURIComponent(channelId)}/watch`,
+    {
+      method: "POST",
+      body: JSON.stringify({ watched }),
+    },
+  );
+
+export const createTimelineFromRadar = (
+  videoId: string,
+  payload?: { project_id?: string; mode?: string },
+) =>
+  apiRequest<{ timeline: TimelineSequence; project_id: string }>(
+    `/api/studio/radar/youtube/videos/${encodeURIComponent(videoId)}/create-timeline`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    },
   );

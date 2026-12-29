@@ -66,7 +66,7 @@ if ($NormalizedBackendOrigin) {
     $wsOrigin = $NormalizedBackendOrigin -replace '^https://', 'wss://' -replace '^http://', 'ws://'
     $extraOrigins = "$extraOrigins $NormalizedBackendOrigin $wsOrigin"
 }
-$thinCsp = "default-src 'self' blob: http://127.0.0.1:* http://localhost:* asset: http://asset.localhost https://asset.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* asset: http://asset.localhost https://asset.localhost $extraOrigins; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* asset: http://asset.localhost https://asset.localhost $extraOrigins; connect-src 'self' http://127.0.0.1:* http://localhost:* ipc: http://ipc.localhost $extraOrigins"
+$thinCsp = "default-src 'self' blob: http://127.0.0.1:* http://localhost:* asset: http://asset.localhost https://asset.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https://i.ytimg.com https://*.ytimg.com asset: http://asset.localhost https://asset.localhost $extraOrigins; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* asset: http://asset.localhost https://asset.localhost $extraOrigins; connect-src 'self' http://127.0.0.1:* http://localhost:* ipc: http://ipc.localhost $extraOrigins"
 
 New-Item -ItemType Directory -Force $BuildDir, $OutputRoot | Out-Null
 $overlayPath = Join-Path $BuildDir "tauri-thin.json"

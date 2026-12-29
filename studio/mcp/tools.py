@@ -664,6 +664,79 @@ _BASE_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "studio_scan_youtube_viral",
+        "description": (
+            "Scan YouTube across high-payout regions (US, GB, AU, CA, DE, JP, VN) plus Google Trends RSS "
+            "and watched breakout channels, scoring videos by velocity, View/Sub breakout, and suitability "
+            "for AI faceless / AI animation / AI-KOL video production."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "regions": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Country codes (e.g. ['US','GB','DE','JP','VN']). Defaults to Tier-1 + VN.",
+                },
+                "format": {
+                    "type": "string",
+                    "enum": ["all", "short", "long"],
+                    "default": "all",
+                    "description": "Filter by Shorts (<=65s), Long (>=8m mid-roll), or both.",
+                },
+                "keywords": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional seed keywords; if omitted, scans Trends + rotated AI discovery queries.",
+                },
+                "days": {"type": "integer", "minimum": 1, "maximum": 30, "default": 14},
+                "max_search_calls": {"type": "integer", "minimum": 0, "maximum": 10, "default": 4},
+                "use_llm": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+    },
+    {
+        "name": "studio_list_youtube_viral",
+        "description": (
+            "List ranked viral YouTube keywords, breakout videos, watched channels, and Google Trends "
+            "stored in SQLite. Defaults to AI-replicable / AI-KOL niches only (ai_only=true)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "region": {
+                    "type": "string",
+                    "default": "all",
+                    "description": "all, tier1, US, GB, AU, CA, DE, JP, VN, etc.",
+                },
+                "format": {"type": "string", "enum": ["all", "short", "long", "mid"], "default": "all"},
+                "ai_only": {"type": "boolean", "default": True},
+                "min_breakout": {"type": "number", "minimum": 0, "maximum": 10000, "default": 0},
+                "search": {"type": "string", "default": ""},
+                "sort": {
+                    "type": "string",
+                    "enum": ["viral_score", "breakout", "velocity", "views"],
+                    "default": "viral_score",
+                },
+                "limit": {"type": "integer", "minimum": 1, "maximum": 150, "default": 40},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
         "name": "studio_generate_thumbnail",
         "description": (
             "Upload an agent-drawn cover thumbnail (via image_base64 over HTTP/stdio MCP). "
@@ -2334,6 +2407,64 @@ async def _handle_schedule_approved_publish(
     return latest
 
 
+async def _handle_scan_youtube_viral(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    fmt = str(args.get("format") or "all").strip().lower()
+    if fmt not in {"all", "short", "long"}:
+        raise McpToolError("format must be all, short, or long")
+    days = _clamp_int(args.get("days"), 14, 1, 30)
+    max_search_calls = _clamp_int(args.get("max_search_calls"), 4, 0, 10)
+    regions = [
+        str(r).strip().upper()
+        for r in (args.get("regions") or [])
+        if str(r).strip()
+    ]
+    keywords = [
+        str(k).strip()
+        for k in (args.get("keywords") or [])
+        if str(k).strip()
+    ]
+    return await requester.request_json(
+        "POST",
+        "/api/studio/radar/youtube/scan",
+        json_body={
+            "regions": regions[:14],
+            "format": fmt,
+            "keywords": keywords[:10],
+            "days": days,
+            "max_search_calls": max_search_calls,
+            "use_llm": bool(args.get("use_llm", True)),
+        },
+    )
+
+
+async def _handle_list_youtube_viral(
+    requester: StudioRequester, args: dict[str, Any]
+) -> dict[str, Any]:
+    fmt = str(args.get("format") or "all").strip().lower()
+    if fmt not in {"all", "short", "long", "mid"}:
+        raise McpToolError("format must be all, short, long, or mid")
+    sort = str(args.get("sort") or "viral_score").strip().lower()
+    if sort not in {"viral_score", "breakout", "velocity", "views"}:
+        raise McpToolError("sort must be viral_score, breakout, velocity, or views")
+    limit = _clamp_int(args.get("limit"), 40, 1, 150)
+    min_breakout = _clamp_float(args.get("min_breakout"), 0.0, 0.0, 10000.0)
+    return await requester.request_json(
+        "GET",
+        "/api/studio/radar/youtube",
+        query={
+            "region": str(args.get("region") or "all").strip(),
+            "format": fmt,
+            "ai_only": bool(args.get("ai_only", True)),
+            "min_breakout": min_breakout,
+            "search": str(args.get("search") or "").strip(),
+            "sort": sort,
+            "limit": limit,
+        },
+    )
+
+
 async def _handle_edit_ingredient_asset(
     requester: StudioRequester, args: dict[str, Any]
 ) -> dict[str, Any]:
@@ -3283,6 +3414,10 @@ async def call_tool(
         return await _handle_manage_social_comments(requester, arguments)
     if name == "studio_schedule_approved_publish":
         return await _handle_schedule_approved_publish(requester, arguments)
+    if name == "studio_scan_youtube_viral":
+        return await _handle_scan_youtube_viral(requester, arguments)
+    if name == "studio_list_youtube_viral":
+        return await _handle_list_youtube_viral(requester, arguments)
     if name == "studio_list_projects":
         return await _handle_list_projects(requester)
     if name == "studio_upsert_project":

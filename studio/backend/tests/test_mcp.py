@@ -170,8 +170,10 @@ def test_http_mcp_tools_list_and_calls(mcp_client: TestClient):
     list_res = mcp_client.post("/mcp", headers=_auth_headers(), json=_rpc("tools/list"))
     assert list_res.status_code == 200
     tool_names = [t["name"] for t in list_res.json()["result"]["tools"]]
-    assert len(tool_names) == 32
+    assert len(tool_names) == 34
     assert "studio_get_status" in tool_names
+    assert "studio_scan_youtube_viral" in tool_names
+    assert "studio_list_youtube_viral" in tool_names
     assert "studio_manage_module" in tool_names
     assert "studio_create_video" in tool_names
     assert "studio_publish_video" not in tool_names
@@ -295,7 +297,9 @@ def test_stdio_mcp_subprocess_and_local_file_tools(tmp_path: Path):
     assert lines[0]["result"]["serverInfo"]["name"] == "moneyprinter-studio"
 
     stdio_tools = [t["name"] for t in lines[1]["result"]["tools"]]
-    assert len(stdio_tools) == 35
+    assert len(stdio_tools) == 37
+    assert "studio_scan_youtube_viral" in stdio_tools
+    assert "studio_list_youtube_viral" in stdio_tools
     assert "studio_manage_module" in stdio_tools
     assert "studio_generate_thumbnail" in stdio_tools
     assert "studio_upload_local_file" in stdio_tools

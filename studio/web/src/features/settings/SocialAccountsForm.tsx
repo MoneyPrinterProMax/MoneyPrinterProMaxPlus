@@ -63,6 +63,7 @@ export function SocialAccountsForm({
 
   const [ytClientId, setYtClientId] = useState("");
   const [ytClientSecret, setYtClientSecret] = useState("");
+  const [ytApiKey, setYtApiKey] = useState("");
   const [ytCallbackUrl, setYtCallbackUrl] = useState("");
   const [ytBusy, setYtBusy] = useState(false);
   const [copiedRedirect, setCopiedRedirect] = useState(false);
@@ -139,15 +140,18 @@ export function SocialAccountsForm({
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["social-accounts"] }),
       queryClient.invalidateQueries({ queryKey: ["social-accounts-project-dialog"] }),
+      queryClient.invalidateQueries({ queryKey: ["youtube-radar"] }),
     ]);
   }
 
-  async function saveYoutubeConfigInternal(): Promise<boolean> {
-    if (!ytClientId.trim()) {
+  async function saveYoutubeConfigInternal(requireOAuth = false): Promise<boolean> {
+    const hasApiKey = Boolean(ytApiKey.trim() || data?.youtube.has_api_key);
+    const needsOAuth = requireOAuth || Boolean(ytClientId.trim()) || !hasApiKey;
+    if (needsOAuth && !ytClientId.trim()) {
       toast.error("Vui lòng nhập Client ID");
       return false;
     }
-    if (!ytClientSecret.trim() && !data?.youtube.has_client_secret) {
+    if (needsOAuth && !ytClientSecret.trim() && !data?.youtube.has_client_secret) {
       toast.error("Vui lòng nhập Client Secret");
       return false;
     }
@@ -158,10 +162,12 @@ export function SocialAccountsForm({
         : data?.youtube.has_client_secret
           ? MASK_SENTINEL
           : "",
+      api_key: ytApiKey.trim() ? ytApiKey.trim() : data?.youtube.has_api_key ? MASK_SENTINEL : "",
       default_privacy: data?.youtube.default_privacy ?? "private",
       made_for_kids: data?.youtube.made_for_kids ?? false,
     });
     setYtClientSecret("");
+    setYtApiKey("");
     await refreshAccounts();
     return true;
   }
@@ -181,7 +187,7 @@ export function SocialAccountsForm({
   async function handleStartYoutubeOAuth() {
     setYtBusy(true);
     try {
-      const ok = await saveYoutubeConfigInternal();
+      const ok = await saveYoutubeConfigInternal(true);
       if (!ok) return;
       ytCountAtStartRef.current = ytChannels.length;
       const started = await startYoutubeSocialOAuth(youtubeRedirectUri);
@@ -422,6 +428,16 @@ export function SocialAccountsForm({
                   revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
                   value={ytClientSecret}
                   onChange={setYtClientSecret}
+                />
+                <AppInput
+                  type="password"
+                  label="YouTube API Key (tùy chọn)"
+                  placeholder={
+                    data?.youtube.has_api_key ? MASKED_PLACEHOLDER : "AIza... (cho Radar)"
+                  }
+                  revealToggleLabel={{ show: VI.showSecret, hide: VI.hideSecret }}
+                  value={ytApiKey}
+                  onChange={setYtApiKey}
                 />
               </div>
 

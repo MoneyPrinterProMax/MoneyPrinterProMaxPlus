@@ -20,6 +20,7 @@ router = APIRouter()
 class YoutubeConfigRequest(BaseModel):
     client_id: str = Field(default="", max_length=256)
     client_secret: str = Field(default="", max_length=512)
+    api_key: str | None = Field(default=None, max_length=256)
     default_privacy: str = Field(default="private", max_length=32)
     made_for_kids: bool = False
 
@@ -213,6 +214,7 @@ def save_youtube_config(body: YoutubeConfigRequest, request: Request) -> dict[st
     store = social_store.update_youtube_config(
         client_id=body.client_id,
         client_secret=body.client_secret,
+        api_key=body.api_key,
         default_privacy=body.default_privacy,
         made_for_kids=body.made_for_kids,
     )

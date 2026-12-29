@@ -17,6 +17,7 @@ import { openExternalUrl } from "../../shared/tauri";
 import { toast } from "../../shared/toastStore";
 import { SocialCommentsPanel } from "./SocialCommentsPanel";
 import { formatShortScheduleVi } from "./utils/publishPlatforms";
+import { YoutubeViralRadarPanel } from "./YoutubeViralRadarPanel";
 
 interface SocialAnalyticsPanelProps {
   serverId?: string;
@@ -26,6 +27,7 @@ interface SocialAnalyticsPanelProps {
   onOpenSocialSettings?: () => void;
 }
 
+type AnalyticsSubTab = "channels" | "radar";
 type PlatformFilter = "all" | "youtube" | "facebook";
 type WindowDays = 7 | 28 | 90;
 
@@ -190,6 +192,7 @@ export function SocialAnalyticsPanel({
   onOpenSocialSettings,
 }: SocialAnalyticsPanelProps) {
   const queryClient = useQueryClient();
+  const [subTab, setSubTab] = useState<AnalyticsSubTab>("channels");
   const [platform, setPlatform] = useState<PlatformFilter>("all");
   const [days, setDays] = useState<WindowDays>(28);
   const [projectScope, setProjectScope] = useState<"all" | "current">("all");
@@ -206,6 +209,7 @@ export function SocialAnalyticsPanel({
         limit: 30,
         ...(scopedProjectId ? { project_id: scopedProjectId } : {}),
       }),
+    enabled: subTab === "channels",
     staleTime: 60_000,
   });
 
@@ -270,63 +274,84 @@ export function SocialAnalyticsPanel({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="m-0 text-page font-semibold tracking-[-0.015em] text-foreground">
-          {VI.tabAnalytics}
-        </h1>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <AppTabs<PlatformFilter>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="m-0 text-page font-semibold tracking-[-0.015em] text-foreground">
+            {VI.tabAnalytics}
+          </h1>
+          <AppTabs<AnalyticsSubTab>
             size="sm"
-            aria-label="Lọc nền tảng phân tích"
-            value={platform}
-            onChange={setPlatform}
+            aria-label="Chế độ phân tích"
+            value={subTab}
+            onChange={setSubTab}
             items={[
-              { key: "all", label: "Tất cả" },
-              { key: "youtube", label: "YouTube" },
-              { key: "facebook", label: "Facebook" },
+              { key: "channels", label: "Kênh của tôi" },
+              { key: "radar", label: "Radar Viral" },
             ]}
           />
-          <AppTabs<`${WindowDays}`>
-            size="sm"
-            aria-label="Khoảng thời gian phân tích"
-            value={`${days}`}
-            onChange={(val) => setDays(Number(val) as WindowDays)}
-            items={[
-              { key: "7", label: "7 ngày" },
-              { key: "28", label: "28 ngày" },
-              { key: "90", label: "90 ngày" },
-            ]}
-          />
-          {activeProject && (
-            <AppTabs
+        </div>
+        {subTab === "channels" && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <AppTabs<PlatformFilter>
               size="sm"
-              aria-label="Phạm vi dự án phân tích"
-              value={projectScope}
-              onChange={setProjectScope}
+              aria-label="Lọc nền tảng phân tích"
+              value={platform}
+              onChange={setPlatform}
               items={[
-                { key: "all", label: VI.allProjectsFilter },
-                { key: "current", label: VI.currentProjectFilter },
+                { key: "all", label: "Tất cả" },
+                { key: "youtube", label: "YouTube" },
+                { key: "facebook", label: "Facebook" },
               ]}
             />
-          )}
-          <AppButton
-            size="sm"
-            variant="outline"
-            iconLeft={
-              <RefreshCw
-                className={
-                  refreshing || analyticsQuery.isFetching ? "size-3.5 animate-spin" : "size-3.5"
-                }
+            <AppTabs<`${WindowDays}`>
+              size="sm"
+              aria-label="Khoảng thời gian phân tích"
+              value={`${days}`}
+              onChange={(val) => setDays(Number(val) as WindowDays)}
+              items={[
+                { key: "7", label: "7 ngày" },
+                { key: "28", label: "28 ngày" },
+                { key: "90", label: "90 ngày" },
+              ]}
+            />
+            {activeProject && (
+              <AppTabs
+                size="sm"
+                aria-label="Phạm vi dự án phân tích"
+                value={projectScope}
+                onChange={setProjectScope}
+                items={[
+                  { key: "all", label: VI.allProjectsFilter },
+                  { key: "current", label: VI.currentProjectFilter },
+                ]}
               />
-            }
-            loading={refreshing}
-            onClick={() => void handleForceRefresh()}
-          >
-            {VI.refreshBtn}
-          </AppButton>
-        </div>
+            )}
+            <AppButton
+              size="sm"
+              variant="outline"
+              iconLeft={
+                <RefreshCw
+                  className={
+                    refreshing || analyticsQuery.isFetching ? "size-3.5 animate-spin" : "size-3.5"
+                  }
+                />
+              }
+              loading={refreshing}
+              onClick={() => void handleForceRefresh()}
+            >
+              {VI.refreshBtn}
+            </AppButton>
+          </div>
+        )}
       </div>
 
-      {analyticsQuery.isLoading && !data ? (
+      {subTab === "radar" ? (
+        <YoutubeViralRadarPanel
+          serverId={serverId}
+          activeProject={activeProject}
+          onOpenTimeline={onOpenTimeline}
+          onOpenSocialSettings={onOpenSocialSettings}
+        />
+      ) : analyticsQuery.isLoading && !data ? (
         <AppCard>
           <p className="m-0 py-6 text-center text-xs text-muted-foreground">
             Đang tải số liệu kênh

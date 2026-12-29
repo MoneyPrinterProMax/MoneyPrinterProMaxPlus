@@ -256,6 +256,69 @@ CREATE TABLE IF NOT EXISTS social_comments (
 );
 CREATE INDEX IF NOT EXISTS idx_social_comments_status_due ON social_comments(status, due_at, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_social_comments_video ON social_comments(platform, video_id);
+
+CREATE TABLE IF NOT EXISTS radar_channels (
+    channel_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    country TEXT NOT NULL DEFAULT '',
+    subscribers INTEGER NOT NULL DEFAULT 0,
+    video_count INTEGER NOT NULL DEFAULT 0,
+    published_at TEXT NOT NULL DEFAULT '',
+    uploads_playlist_id TEXT NOT NULL DEFAULT '',
+    median_views REAL NOT NULL DEFAULT 0,
+    ai_style TEXT NOT NULL DEFAULT '',
+    watched INTEGER NOT NULL DEFAULT 1,
+    last_checked_at REAL NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_radar_channels_watched ON radar_channels(watched, last_checked_at);
+
+CREATE TABLE IF NOT EXISTS radar_videos (
+    video_id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL DEFAULT '',
+    channel_title TEXT NOT NULL DEFAULT '',
+    channel_subs INTEGER NOT NULL DEFAULT 0,
+    channel_age_days INTEGER NOT NULL DEFAULT 0,
+    region TEXT NOT NULL DEFAULT 'US',
+    format TEXT NOT NULL DEFAULT 'long',
+    title TEXT NOT NULL DEFAULT '',
+    title_vi TEXT NOT NULL DEFAULT '',
+    description_snippet TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    category_id TEXT NOT NULL DEFAULT '',
+    thumbnail_url TEXT NOT NULL DEFAULT '',
+    published_at TEXT NOT NULL DEFAULT '',
+    duration_sec INTEGER NOT NULL DEFAULT 0,
+    views INTEGER NOT NULL DEFAULT 0,
+    likes INTEGER NOT NULL DEFAULT 0,
+    comments INTEGER NOT NULL DEFAULT 0,
+    views_per_hour REAL NOT NULL DEFAULT 0,
+    delta_views_24h INTEGER NOT NULL DEFAULT 0,
+    breakout_ratio REAL NOT NULL DEFAULT 0,
+    outlier_score REAL NOT NULL DEFAULT 0,
+    viral_score REAL NOT NULL DEFAULT 0,
+    ai_replicable_score INTEGER NOT NULL DEFAULT 0,
+    ai_format_tag TEXT NOT NULL DEFAULT 'unknown',
+    ai_exclude_reason TEXT NOT NULL DEFAULT '',
+    suggested_mode TEXT NOT NULL DEFAULT 'flow',
+    key_phrase TEXT NOT NULL DEFAULT '',
+    hook_angle_vi TEXT NOT NULL DEFAULT '',
+    source_kind TEXT NOT NULL DEFAULT 'search',
+    first_seen_at REAL NOT NULL,
+    last_seen_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_radar_videos_score ON radar_videos(viral_score DESC, last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS idx_radar_videos_region_fmt ON radar_videos(region, format, viral_score DESC);
+
+CREATE TABLE IF NOT EXISTS radar_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    video_id TEXT NOT NULL,
+    captured_at REAL NOT NULL,
+    views INTEGER NOT NULL DEFAULT 0,
+    likes INTEGER NOT NULL DEFAULT 0,
+    comments INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_radar_snapshots_vid ON radar_snapshots(video_id, captured_at DESC);
 """
 
 _DB_LOCK = threading.RLock()

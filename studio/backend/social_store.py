@@ -30,6 +30,7 @@ def _default_store() -> dict[str, Any]:
         "youtube": {
             "client_id": "",
             "client_secret": "",
+            "api_key": "",
             "channels": [],
             "access_token": "",
             "refresh_token": "",
@@ -133,6 +134,7 @@ def _merge_defaults(raw: Any) -> dict[str, Any]:
         yt = merged["youtube"]
         yt["client_id"] = str(raw_yt.get("client_id") or "")
         yt["client_secret"] = str(raw_yt.get("client_secret") or "")
+        yt["api_key"] = str(raw_yt.get("api_key") or "").strip()
         privacy = str(raw_yt.get("default_privacy") or "private").strip().lower()
         yt["default_privacy"] = (
             privacy if privacy in VALID_YOUTUBE_PRIVACY else "private"
@@ -282,6 +284,7 @@ def update_youtube_config(
     *,
     client_id: str,
     client_secret: str,
+    api_key: str | None = None,
     default_privacy: str = "private",
     made_for_kids: bool = False,
 ) -> dict[str, Any]:
@@ -301,10 +304,17 @@ def update_youtube_config(
         yt["client_id"] = next_id
         if client_secret != MASK_SENTINEL:
             yt["client_secret"] = client_secret.strip()
+        if api_key is not None and api_key != MASK_SENTINEL:
+            yt["api_key"] = api_key.strip()
         yt["default_privacy"] = privacy
         yt["made_for_kids"] = bool(made_for_kids)
         _write_locked(path, store)
         return copy.deepcopy(store)
+
+
+def get_youtube_api_key() -> str:
+    """Return optional standalone YouTube Data API v3 key from the encrypted vault."""
+    return str(load_store()["youtube"].get("api_key") or "").strip()
 
 
 def save_youtube_tokens(
@@ -508,6 +518,7 @@ def get_public_summary(store: dict[str, Any] | None = None) -> dict[str, Any]:
             "connected": bool(yt_channels),
             "client_id": yt.get("client_id", ""),
             "has_client_secret": bool(yt.get("client_secret")),
+            "has_api_key": bool(yt.get("api_key")),
             "channel_id": yt_channels[0]["id"] if yt_channels else "",
             "channel_title": yt_channels[0]["title"] if yt_channels else "",
             "channels": [

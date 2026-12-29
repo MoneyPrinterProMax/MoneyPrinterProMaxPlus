@@ -13,6 +13,7 @@ from studio.backend.routers import (
     notifications,
     projects,
     providers,
+    radar,
     settings,
     social,
     storage_r2,
@@ -30,6 +31,7 @@ studio_router.include_router(modules.router)
 studio_router.include_router(notifications.router)
 studio_router.include_router(projects.router)
 studio_router.include_router(providers.router)
+studio_router.include_router(radar.router)
 studio_router.include_router(settings.router)
 studio_router.include_router(social.router)
 studio_router.include_router(storage_r2.router)

@@ -1029,6 +1029,7 @@ def create_timeline(payload: dict[str, Any]) -> dict[str, Any]:
         "flow_generator": str(payload.get("flow_generator") or project.get("default_video_generator") or "manual"),
         "flow_execution_mode": str(payload.get("flow_execution_mode") or project.get("default_execution_mode") or "parallel"),
         "flow_ingredient_ids": initial_flow_ings,
+        "flow_idea": str(payload.get("flow_idea") or "").strip()[:120000],
         "strict_continuity": payload.get("strict_continuity", True),
         "auto_duck_bgm": payload.get("auto_duck_bgm", True),
         "subtitle_style": payload.get("subtitle_style"),
