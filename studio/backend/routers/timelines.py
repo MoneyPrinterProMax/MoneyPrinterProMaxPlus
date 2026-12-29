@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from app import desktop_storage
 from app.services import bgm as bgm_service
 from app.utils import utils
-from studio.backend import cloud_concat, continuity, export_bundle, flow_bridge, flow_generator, job_runner, project_store, r2_storage, timeline_renderer, timeline_store
+from studio.backend import animal_cover, cloud_concat, continuity, export_bundle, flow_bridge, flow_generator, job_runner, project_store, r2_storage, timeline_renderer, timeline_store
 from studio.backend.errors import StudioHttpError
 from studio.backend.routers import worker as worker_router
 
@@ -51,6 +51,7 @@ class TimelineCreateRequest(BaseModel):
     flow_generator: str = Field(default="", max_length=64)
     flow_execution_mode: str = Field(default="", max_length=16)
     flow_ingredient_ids: list[str] | None = Field(default=None, max_length=32)
+    animal_cover: dict[str, Any] | None = None
     strict_continuity: bool = True
     auto_duck_bgm: bool = True
     script: str = Field(default="", max_length=120000)
@@ -90,6 +91,7 @@ class TimelinePatchRequest(BaseModel):
     flow_ingredient_ids: list[str] | None = Field(default=None, max_length=32)
     flow_chat_messages: list[dict[str, Any]] | None = None
     muse_script_session: dict[str, Any] | None = None
+    animal_cover: dict[str, Any] | None = None
     flow_slots: list[dict[str, Any]] | None = None
     ops: list[dict[str, Any]] | None = None
 
@@ -330,7 +332,7 @@ def get_timeline_media(
     download: bool = Query(default=False),
 ) -> Any:
     """Serve Timeline media (307 to R2 for non-download reads; same-origin attachment on ?download=1)."""
-    if not download and bucket in {"frames", "media", "inbox", "end_frames"} and r2_storage.is_r2_enabled():
+    if not download and bucket in {"frames", "media", "inbox", "end_frames", "cover_refs"} and r2_storage.is_r2_enabled():
         r2_key = r2_storage.build_r2_key("timeline", timeline_id, filename, bucket=bucket)
         r2_url = r2_storage.presign_read_url(r2_key)
         if r2_url:
@@ -767,5 +769,69 @@ async def upload_timeline_thumbnail_route(
     return await anyio.to_thread.run_sync(
         lambda: export_bundle.save_timeline_custom_thumbnail(
             timeline_id, raw_bytes, task_id=task_id
+        )
+    )
+
+
+class AnimalCoverImportUrlRequest(BaseModel):
+    url: str = Field(..., min_length=8, max_length=2048)
+    animal_subject: str | None = Field(default=None, max_length=240)
+    animal_style: str | None = Field(default=None, max_length=32)
+    audio_mode: str | None = Field(default=None, max_length=32)
+    cover_mode: str | None = Field(default=None, max_length=32)
+
+
+@router.post("/timelines/{timeline_id}/animal-cover/upload")
+async def upload_animal_cover_video_route(
+    timeline_id: str,
+    file: UploadFile = File(...),
+    animal_subject: str | None = Query(default=None, max_length=240),
+    animal_style: str | None = Query(default=None, max_length=32),
+    audio_mode: str | None = Query(default=None, max_length=32),
+    cover_mode: str | None = Query(default=None, max_length=32),
+) -> dict[str, Any]:
+    """Upload a reference human comedy video for Animal Cover remaking."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > animal_cover.MAX_UPLOAD_BYTES:
+                raise StudioHttpError(413, "Video gốc vượt quá giới hạn 120 MiB", "UPLOAD_TOO_LARGE")
+            chunks.append(chunk)
+    finally:
+        await file.close()
+    raw_bytes = b"".join(chunks)
+    fname = str(file.filename or "source_ref.mp4")
+    return await anyio.to_thread.run_sync(
+        lambda: animal_cover.save_reference_video_bytes(
+            timeline_id,
+            fname,
+            raw_bytes,
+            animal_subject=animal_subject,
+            animal_style=animal_style,
+            audio_mode=audio_mode,
+            cover_mode=cover_mode,
+        )
+    )
+
+
+@router.post("/timelines/{timeline_id}/animal-cover/import-url")
+async def import_animal_cover_url_route(
+    timeline_id: str,
+    body: AnimalCoverImportUrlRequest,
+) -> dict[str, Any]:
+    """Import a reference comedy clip from a direct video URL or YouTube/TikTok (via yt-dlp)."""
+    return await anyio.to_thread.run_sync(
+        lambda: animal_cover.import_reference_video_url(
+            timeline_id,
+            body.url,
+            animal_subject=body.animal_subject,
+            animal_style=body.animal_style,
+            audio_mode=body.audio_mode,
+            cover_mode=body.cover_mode,
         )
     )

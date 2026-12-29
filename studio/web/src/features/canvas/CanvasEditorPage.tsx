@@ -22,6 +22,7 @@ import { AppDialog } from "../../components/ui/AppDialog";
 import { AppInput } from "../../components/ui/AppInput";
 import { AppTextarea } from "../../components/ui/AppTextarea";
 import {
+  type AnimalCoverConfig,
   cancelFlowGeneration,
   createTimeline,
   deleteTimeline,
@@ -34,6 +35,7 @@ import {
   fetchTaskLive,
   fetchTimeline,
   fetchTimelines,
+  importTimelineAnimalCoverUrl,
   patchTimeline,
   renderTimeline,
   type StudioIngredient,
@@ -46,6 +48,7 @@ import {
   type TimelineResolution,
   type TimelineSequence,
   uploadFlowInboxFiles,
+  uploadTimelineAnimalCover,
   uploadTimelineThumbnail,
   upsertFlowStoryboard,
 } from "../../shared/api";
@@ -119,6 +122,7 @@ export function CanvasEditorPage({
   const [previewVideoUrl, setPreviewVideoUrl] = useState<string | null>(null);
   const [previewThumbUrl, setPreviewThumbUrl] = useState<string | null>(null);
   const [uploadingThumb, setUploadingThumb] = useState(false);
+  const [uploadingCoverVideo, setUploadingCoverVideo] = useState(false);
   const [lastRenderedTaskId, setLastRenderedTaskId] = useState<string | null>(null);
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -526,6 +530,78 @@ export function CanvasEditorPage({
       toast.error(err instanceof Error ? err.message : "Tải ảnh bìa thất bại");
     } finally {
       setUploadingThumb(false);
+    }
+  }
+
+  async function handlePatchAnimalCover(patch: Partial<AnimalCoverConfig>) {
+    const target = draftRef.current;
+    if (!target) return;
+    const prev = target.animal_cover;
+    const nextMerged: AnimalCoverConfig = {
+      enabled: prev?.enabled ?? false,
+      reference_video_file: prev?.reference_video_file ?? "",
+      reference_video_url: prev?.reference_video_url ?? "",
+      source_url: prev?.source_url ?? "",
+      reference_duration_sec: prev?.reference_duration_sec ?? 0,
+      animal_subject: prev?.animal_subject ?? "golden retriever dog and orange tabby cat",
+      animal_style: prev?.animal_style ?? "anthro_2legs",
+      audio_mode: prev?.audio_mode ?? "keep_original",
+      cover_mode: prev?.cover_mode ?? "auto",
+      ...patch,
+    };
+    setDraft((cur) => (cur && cur.id === target.id ? { ...cur, animal_cover: nextMerged } : cur));
+    try {
+      const res = await patchTimeline(target.id, { animal_cover: patch });
+      applyRemoteTimeline(res.timeline);
+    } catch (err) {
+      setDraft((cur) => (cur && cur.id === target.id ? { ...cur, animal_cover: prev } : cur));
+      toast.error(err instanceof Error ? err.message : "Không thể cập nhật Cover động vật");
+    }
+  }
+
+  async function handleUploadAnimalCover(file: File) {
+    const target = draftRef.current;
+    if (!target || uploadingCoverVideo) return;
+    setUploadingCoverVideo(true);
+    try {
+      const cur = target.animal_cover;
+      const res = await uploadTimelineAnimalCover(target.id, file, {
+        animal_subject: cur?.animal_subject,
+        animal_style: cur?.animal_style,
+        audio_mode: cur?.audio_mode,
+        cover_mode: cur?.cover_mode,
+      });
+      applyRemoteTimeline(res.timeline);
+      toast.success(`Đã tải clip gốc (${res.reference_duration_sec || 0}s)`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Tải clip gốc thất bại");
+    } finally {
+      setUploadingCoverVideo(false);
+    }
+  }
+
+  async function handleImportAnimalCoverUrl(url: string): Promise<boolean> {
+    const target = draftRef.current;
+    const cleaned = url.trim();
+    if (!target || !cleaned || uploadingCoverVideo) return false;
+    setUploadingCoverVideo(true);
+    try {
+      const cur = target.animal_cover;
+      const res = await importTimelineAnimalCoverUrl(target.id, {
+        url: cleaned,
+        animal_subject: cur?.animal_subject,
+        animal_style: cur?.animal_style,
+        audio_mode: cur?.audio_mode,
+        cover_mode: cur?.cover_mode,
+      });
+      applyRemoteTimeline(res.timeline);
+      toast.success(`Đã nhập clip gốc (${res.reference_duration_sec || 0}s)`);
+      return true;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Không tải được clip từ link");
+      return false;
+    } finally {
+      setUploadingCoverVideo(false);
     }
   }
 
@@ -1327,6 +1403,7 @@ export function CanvasEditorPage({
             autoExportVideo={Boolean(draft.muse_script_session?.auto_export_video)}
             thumbnailSrc={resolvedThumbnailSrc}
             uploadingThumbnail={uploadingThumb}
+            uploadingCoverVideo={uploadingCoverVideo}
             publishStatusLabel={publishStatusLabel}
             publishStatusVariant={publishStatusVariant}
             onChangeAspect={(aspect) => void handleQuickPatchMeta({ aspect })}
@@ -1336,6 +1413,9 @@ export function CanvasEditorPage({
               void handleQuickPatchMeta({ flow_execution_mode })
             }
             onChangeAutoExportVideo={(next) => void handleToggleAutoExportVideo(next)}
+            onPatchAnimalCover={(patch) => void handlePatchAnimalCover(patch)}
+            onUploadAnimalCover={handleUploadAnimalCover}
+            onImportAnimalCoverUrl={handleImportAnimalCoverUrl}
             onRunFlowGeneration={() => void handleRunFlowGeneration()}
             onCancelGeneration={() => void handleCancelFlowGeneration()}
             onOpenMusePrompt={() => setMusePromptOpen(true)}

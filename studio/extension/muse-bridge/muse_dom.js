@@ -117,6 +117,8 @@ export function domComposerAttachmentState() {
   const imgs = Array.from(root.querySelectorAll("img")).filter(
     (el) => !/\b(avatar|logo)\b/i.test(String(el.alt || "")),
   ).length;
+  const videos = root.querySelectorAll("video").length;
+  const chips = root.querySelectorAll('[data-testid*="attachment" i]').length;
   const removeBtns = root.querySelectorAll(
     'button[aria-label*="remove" i], button[aria-label*="delete" i], button[aria-label*="xóa" i], button[title*="remove" i]',
   ).length;
@@ -124,7 +126,7 @@ export function domComposerAttachmentState() {
     Boolean(root.querySelector('[role="progressbar"], [aria-busy="true"]')) ||
     /\buploading\b/i.test(String(root.innerText || ""));
   return {
-    previewCount: Math.max(imgs, removeBtns),
+    previewCount: Math.max(imgs, videos, removeBtns, chips),
     uploading,
   };
 }

@@ -2403,6 +2403,15 @@ impl MusePoolManager {
             }
         } else {
             if let Some(s) = body
+                .get("reference_video")
+                .or_else(|| body.get("video"))
+                .and_then(|v| v.as_str())
+            {
+                if !s.is_empty() {
+                    refs.push(s.to_string());
+                }
+            }
+            if let Some(s) = body
                 .get("image")
                 .or_else(|| body.get("input_reference"))
                 .and_then(|v| v.as_str())

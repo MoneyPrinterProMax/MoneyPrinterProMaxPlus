@@ -5204,6 +5204,7 @@ def generate_video(
     duration_sec: int,
     start_image: Path | None,
     end_image: Path | None = None,
+    reference_video: Path | None = None,
     dest_path: Path,
     cancel_event: threading.Event,
 ) -> dict[str, Any]:
@@ -5212,6 +5213,11 @@ def generate_video(
         raise StudioHttpError(499, "Đã hủy sinh cảnh", "GENERATION_CANCELLED")
     state = ensure_running_for_request()
     clean_dur = max(4, min(60, int(duration_sec or 5)))
+    ref_video_data_url = ""
+    if reference_video is not None and reference_video.is_file():
+        from studio.backend import animal_cover
+
+        ref_video_data_url = animal_cover.encode_video_data_url(reference_video)
     if get_execution_target(state) == "external_api":
         ext_dec = _decrypted_external_api_config(state)
         ext_payload: dict[str, Any] = {
@@ -5220,6 +5226,8 @@ def generate_video(
             "size": aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16",
             "duration": clean_dur,
         }
+        if ref_video_data_url:
+            ext_payload["reference_video"] = ref_video_data_url
         if start_image is not None and start_image.is_file():
             ext_payload["image"] = _file_to_rgb_data_url(start_image)
         if end_image is not None and end_image.is_file() and ext_dec.get("supports_end_frame", True):
@@ -5251,6 +5259,8 @@ def generate_video(
             "size": aspect if aspect in {"9:16", "16:9", "1:1"} else "9:16",
             "duration": clean_dur,
         }
+        if ref_video_data_url:
+            payload["reference_video"] = ref_video_data_url
         if start_image is not None and start_image.is_file():
             payload["image"] = _file_to_rgb_data_url(start_image)
         if end_image is not None and end_image.is_file():

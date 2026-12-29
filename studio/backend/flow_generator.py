@@ -21,6 +21,7 @@ from app.config import config
 from app.models.schema import VideoAspect
 from app.services import material as material_service
 from studio.backend import (
+    animal_cover,
     cost_ledger,
     flow_bridge,
     project_store,
@@ -1408,16 +1409,90 @@ def _generate_one_slot_clip(
                 cancel_event=cancel_event,
             )
         elif generator_id == "muse2api_video":
-            cost_meta = _run_muse2api_video(
-                tl=tl,
-                prompt=prompt,
-                duration_sec=dur_sec,
-                aspect=tl["aspect"],
-                start_image=start_img,
-                end_image=end_img,
-                dest_path=dest_path,
-                cancel_event=cancel_event,
-            )
+            cover_cfg = tl.get("animal_cover") if isinstance(tl.get("animal_cover"), dict) else {}
+            if cover_cfg.get("enabled") and str(cover_cfg.get("reference_video_file") or "").strip():
+                ref_seg = animal_cover.ensure_slot_reference_segment(timeline_id, slot_index, tl)
+                if ref_seg is None:
+                    raise StudioHttpError(
+                        400,
+                        "Không tìm thấy đoạn video tham chiếu cho Cover động vật",
+                        "COVER_REF_MISSING",
+                    )
+                animal_img = start_img or (extra_ref_images[0] if extra_ref_images else None)
+                cover_mode = str(cover_cfg.get("cover_mode") or "auto").strip().lower()
+                use_keyframe_fb = cover_mode == "keyframe_fallback"
+                if not use_keyframe_fb:
+                    v2v_prompt = animal_cover.build_animal_cover_prompt(
+                        cover_cfg,
+                        prompt,
+                        use_v2v=True,
+                        has_animal_image=bool(animal_img),
+                    )
+                    try:
+                        cost_meta = muse2api_manager.generate_video(
+                            prompt=v2v_prompt,
+                            aspect=tl["aspect"],
+                            duration_sec=dur_sec,
+                            start_image=animal_img,
+                            reference_video=ref_seg,
+                            dest_path=dest_path,
+                            cancel_event=cancel_event,
+                        )
+                    except StudioHttpError as exc:
+                        if (
+                            cover_mode != "auto"
+                            or exc.code
+                            in {
+                                "GENERATION_CANCELLED",
+                                "MUSE2API_QUOTA_EXCEEDED",
+                                "WORKER_OFFLINE",
+                                "MODULE_DISABLED",
+                            }
+                            or exc.status_code in {401, 403, 429, 499}
+                        ):
+                            raise
+                        _LOGGER.warning(
+                            "Animal Cover @Video1 fallback to keyframes for %s S%02d: %s",
+                            timeline_id,
+                            slot_index,
+                            exc.message,
+                        )
+                        use_keyframe_fb = True
+                if use_keyframe_fb:
+                    k_start, k_end = animal_cover.extract_segment_boundary_frames(
+                        ref_seg, animal_cover.cover_refs_dir(timeline_id, create=True), slot_index
+                    )
+                    fb_prompt = animal_cover.build_animal_cover_prompt(
+                        cover_cfg,
+                        prompt,
+                        use_v2v=False,
+                        has_animal_image=bool(k_start or animal_img),
+                    )
+                    cost_meta = muse2api_manager.generate_video(
+                        prompt=fb_prompt,
+                        aspect=tl["aspect"],
+                        duration_sec=dur_sec,
+                        start_image=k_start or animal_img,
+                        end_image=k_end,
+                        dest_path=dest_path,
+                        cancel_event=cancel_event,
+                    )
+                if (
+                    str(cover_cfg.get("audio_mode") or "keep_original") == "keep_original"
+                    and dest_path.is_file()
+                ):
+                    animal_cover.mux_original_audio_into_clip(dest_path, ref_seg, dest_path)
+            else:
+                cost_meta = _run_muse2api_video(
+                    tl=tl,
+                    prompt=prompt,
+                    duration_sec=dur_sec,
+                    aspect=tl["aspect"],
+                    start_image=start_img,
+                    end_image=end_img,
+                    dest_path=dest_path,
+                    cancel_event=cancel_event,
+                )
         elif generator_id.startswith("custom_video_"):
             cost_meta = provider_registry.run_custom_video_provider(
                 generator_id,

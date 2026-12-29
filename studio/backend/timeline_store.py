@@ -32,6 +32,45 @@ VALID_TRANSITIONS = frozenset({"none", "xfade"})
 VALID_TRACKS = frozenset({"v1", "v2", "t1", "a1", "a2"})
 VALID_FLOW_MODES = frozenset({"ingredients", "frame_relay", "scene_break"})
 VALID_FLOW_STATUSES = frozenset({"missing", "generating", "matched", "duration_short", "failed"})
+VALID_ANIMAL_STYLES = frozenset({"anthro_2legs", "natural_4legs"})
+VALID_COVER_AUDIO_MODES = frozenset({"keep_original", "ai_generated"})
+VALID_COVER_MODES = frozenset({"auto", "muse_v2v", "keyframe_fallback"})
+
+
+def _normalize_animal_cover(raw: Any, *, timeline_id: str) -> dict[str, Any]:
+    src = raw if isinstance(raw, dict) else {}
+    ref_file = str(src.get("reference_video_file") or "").strip()[:128]
+    if ref_file and ("/" in ref_file or "\\" in ref_file or ".." in ref_file):
+        ref_file = ""
+    animal_style = str(src.get("animal_style") or "anthro_2legs").strip().lower()
+    if animal_style not in VALID_ANIMAL_STYLES:
+        animal_style = "anthro_2legs"
+    audio_mode = str(src.get("audio_mode") or "keep_original").strip().lower()
+    if audio_mode not in VALID_COVER_AUDIO_MODES:
+        audio_mode = "keep_original"
+    cover_mode = str(src.get("cover_mode") or "auto").strip().lower()
+    if cover_mode not in VALID_COVER_MODES:
+        cover_mode = "auto"
+    ref_url = (
+        f"/api/studio/timelines/media/{quote(timeline_id, safe='')}/cover_refs/{quote(ref_file, safe='')}"
+        if timeline_id and ref_file
+        else ""
+    )
+    return {
+        "enabled": bool(src.get("enabled", False)),
+        "reference_video_file": ref_file,
+        "reference_video_url": ref_url,
+        "source_url": str(src.get("source_url") or "").strip()[:2048],
+        "reference_duration_sec": round(
+            _clamp_num(src.get("reference_duration_sec"), 0.0, 0.0, 600.0), 2
+        ),
+        "animal_subject": str(
+            src.get("animal_subject") or "golden retriever dog and orange tabby cat"
+        ).strip()[:240],
+        "animal_style": animal_style,
+        "audio_mode": audio_mode,
+        "cover_mode": cover_mode,
+    }
 _MUSE_THREAD_URL_RE = re.compile(r"^https://muse\.ai/thread/(?!new$)[A-Za-z0-9_-]+$", re.IGNORECASE)
 _A1_SLOT_ID_RE = re.compile(r"^a1_s0*(\d+)_")
 _V1_PART1_SLOT_ID_RE = re.compile(r"^v1_s0*(\d+)_1_")
@@ -633,6 +672,7 @@ def _normalize_timeline(raw: dict[str, Any], *, project_defaults: dict[str, Any]
         "flow_ingredient_ids": flow_ingredient_ids,
         "flow_chat_messages": chat_messages,
         "muse_script_session": _normalize_muse_script_session(raw.get("muse_script_session")),
+        "animal_cover": _normalize_animal_cover(raw.get("animal_cover"), timeline_id=tl_id),
         "flow_slots": flow_slots,
         "v1_layout": v1_layout,
         "total_duration": round(max_other, 3),
@@ -1030,6 +1070,8 @@ def create_timeline(payload: dict[str, Any]) -> dict[str, Any]:
         "flow_execution_mode": str(payload.get("flow_execution_mode") or project.get("default_execution_mode") or "parallel"),
         "flow_ingredient_ids": initial_flow_ings,
         "flow_idea": str(payload.get("flow_idea") or "").strip()[:120000],
+        "animal_cover": payload.get("animal_cover"),
+        "flow_slots": payload.get("flow_slots") if isinstance(payload.get("flow_slots"), list) else [],
         "strict_continuity": payload.get("strict_continuity", True),
         "auto_duck_bgm": payload.get("auto_duck_bgm", True),
         "subtitle_style": payload.get("subtitle_style"),
@@ -1088,6 +1130,11 @@ def update_timeline(timeline_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         if isinstance(patch.get("muse_script_session"), dict):
             tl["muse_script_session"] = _normalize_muse_script_session(
                 {**(tl.get("muse_script_session") or {}), **patch["muse_script_session"]}
+            )
+        if isinstance(patch.get("animal_cover"), dict):
+            tl["animal_cover"] = _normalize_animal_cover(
+                {**(tl.get("animal_cover") or {}), **patch["animal_cover"]},
+                timeline_id=timeline_id,
             )
         if isinstance(patch.get("flow_slots"), list):
             normalized_slots = [

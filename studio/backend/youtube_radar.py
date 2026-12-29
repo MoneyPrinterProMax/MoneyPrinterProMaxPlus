@@ -70,6 +70,8 @@ _CURATED_QUERIES_BY_LANG: dict[str, list[str]] = {
         "ancient civilizations secret",
         "weird science facts",
         "luxury tiny home design",
+        "funny short comedy skit",
+        "absurd nonsense joke shorts",
     ],
     "de": [
         "unglaubliche fakten geschichte",
@@ -86,6 +88,8 @@ _CURATED_QUERIES_BY_LANG: dict[str, list[str]] = {
         "câu chuyện drama hoạt hình",
         "kiến thức tâm lý học thú vị",
         "mẹo đồ gia dụng thông minh",
+        "tiểu phẩm hài vô tri ngắn",
+        "clip hài bựa ngắn",
     ],
     "es": [
         "datos curiosos historia",
@@ -95,6 +99,33 @@ _CURATED_QUERIES_BY_LANG: dict[str, list[str]] = {
     "fr": [
         "faits incroyables histoire",
         "psychologie astuces",
+    ],
+}
+
+_ANIMAL_COVER_QUERIES_BY_LANG: dict[str, list[str]] = {
+    "en": [
+        "funny short comedy skit",
+        "absurd nonsense joke shorts",
+        "relatable funny moment sketch",
+        "hilarious dog cat meme parody",
+    ],
+    "vi": [
+        "tiểu phẩm hài vô tri ngắn",
+        "clip hài bựa ngắn",
+        "tình huống hài hước meme",
+    ],
+    "ja": [
+        "おもしろ コント ショート",
+        "シュール ネタ ショート",
+    ],
+    "de": [
+        "lustige sketche kurz",
+    ],
+    "es": [
+        "sketch comedia absurda",
+    ],
+    "fr": [
+        "sketch drole court",
     ],
 }
 
@@ -157,9 +188,19 @@ _EXCLUDED_PATTERNS = re.compile(
     r"(?:"
     r"official\s+music\s+video|official\s+mv|official\s+audio|vevo|lyric\s+video|"
     r"full\s+match|match\s+highlights|live\s+stream|livestream|press\s+conference|"
-    r"breaking\s+news|live\s+news|street\s+interview|public\s+prank|full\s+podcast|"
+    r"breaking\s+news|live\s+news|street\s+interview|full\s+podcast|"
     r"gameplay\s+walkthrough|trực\s+tiếp|bóng\s+đá|thời\s+sự|ca\s+nhạc|official\s+trailer|"
     r"\bfancam\b|\bunboxing\s+live\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_ANIMAL_COVER_PATTERNS = re.compile(
+    r"(?:"
+    r"comedy\s+skit|funny\s+skit|sketch|nonsense|absurd|hilarious|funny\s+fail|"
+    r"funny\s+moment|pov\s+comedy|parody|\bmeme\b|\bprank\b|try\s+not\s+to\s+laugh|"
+    r"hài\s*vô\s*tri|tiểu\s*phẩm\s*hài|hài\s*bựa|cười\s*xỉu|\btroll\b|\bbựa\b|"
+    r"おもしろ|コント|シュール|lustige|comedia\s+absurda|sketch\s+drole"
     r")",
     re.IGNORECASE,
 )
@@ -296,6 +337,13 @@ def classify_ai_replicable(video_meta: dict[str, Any]) -> dict[str, Any]:
             "suggested_mode": "flow",
         }
 
+    if _ANIMAL_COVER_PATTERNS.search(combined):
+        return {
+            "ai_replicable_score": 86,
+            "ai_format_tag": "animal_cover",
+            "ai_exclude_reason": "",
+            "suggested_mode": "animal_cover",
+        }
     if _ANIMATION_PATTERNS.search(combined):
         return {
             "ai_replicable_score": 88,
@@ -316,6 +364,17 @@ def classify_ai_replicable(video_meta: dict[str, Any]) -> dict[str, Any]:
             "ai_format_tag": "ai_kol",
             "ai_exclude_reason": "",
             "suggested_mode": "ai_kol",
+        }
+    try:
+        dur_sec = int(video_meta.get("duration_sec") or 0)
+    except (TypeError, ValueError):
+        dur_sec = 0
+    if cat_id in {"23", "15"} or (cat_id == "24" and 0 < dur_sec <= 65):
+        return {
+            "ai_replicable_score": 78,
+            "ai_format_tag": "animal_cover",
+            "ai_exclude_reason": "",
+            "suggested_mode": "animal_cover",
         }
     # Education (27), Science & Tech (28), Film & Animation (1) remain broadly AI-adaptable.
     if cat_id in {"1", "27", "28"}:
@@ -488,9 +547,9 @@ def _llm_enrich_candidates(candidates: list[dict[str, Any]]) -> dict[str, dict[s
     ]
     prompt = "\n".join(
         [
-            "Classify these YouTube videos for an AI video / AI-KOL creator (only faceless AI, AI animation, or single AI KOL talking-head are allowed; real human group vlogs, live sports/news, or music videos must be 'excluded').",
+            "Classify these YouTube videos for an AI video / AI-KOL creator (faceless AI, AI animation, single AI KOL talking-head, or 'animal_cover' for short funny/nonsense human comedy skits/jokes/pranks/memes that can be remade starring dogs/cats; live sports/news or music videos must be 'excluded').",
             "Return ONLY a JSON array matching each input id:",
-            '[{"id":"...","title_vi":"short Vietnamese translation","key_phrase":"2-5 word core viral topic","ai_format_tag":"faceless_broll|ai_animation|ai_kol|excluded","ai_replicable_score":0-100,"hook_angle_vi":"1 short Vietnamese sentence explaining how to remake with AI"}]',
+            '[{"id":"...","title_vi":"short Vietnamese translation","key_phrase":"2-5 word core viral topic","ai_format_tag":"faceless_broll|ai_animation|ai_kol|animal_cover|excluded","ai_replicable_score":0-100,"hook_angle_vi":"1 short Vietnamese sentence explaining how to remake with AI"}]',
             json.dumps(compact_rows, ensure_ascii=False),
         ]
     )
@@ -523,7 +582,7 @@ def _llm_enrich_candidates(candidates: list[dict[str, Any]]) -> dict[str, dict[s
         if not vid:
             continue
         tag = str(item.get("ai_format_tag") or "").strip().lower()
-        if tag not in {"faceless_broll", "ai_animation", "ai_kol", "excluded", "general"}:
+        if tag not in {"faceless_broll", "ai_animation", "ai_kol", "animal_cover", "excluded", "general"}:
             tag = "general"
         try:
             score = max(0, min(100, int(item.get("ai_replicable_score") or 50)))
@@ -580,6 +639,7 @@ def scan_youtube_viral(
     regions: list[str] | None = None,
     format_filter: str = "all",
     keywords: list[str] | None = None,
+    niche: str = "",
     days: int = 14,
     include_trends: bool = True,
     include_most_popular: bool = True,
@@ -595,6 +655,7 @@ def scan_youtube_viral(
         fmt = str(format_filter or "all").strip().lower()
         if fmt not in {"all", "short", "long"}:
             fmt = "all"
+        clean_niche = str(niche or "").strip().lower()
         lookback_days = max(1, min(30, int(days or 14)))
         search_budget = max(0, min(10, int(max_search_calls if max_search_calls is not None else 4)))
         custom_queries = [_clean_text(k, 80) for k in (keywords or []) if _clean_text(k, 80)]
@@ -699,11 +760,20 @@ def scan_youtube_viral(
                 trend_by_region.setdefault(tr["region"], []).append(tr["keyword"])
             for region in target_regions:
                 lang = _REGION_LANG.get(region, "en")
-                pool = list(_CURATED_QUERIES_BY_LANG.get(lang, _CURATED_QUERIES_BY_LANG["en"]))
-                if trend_by_region.get(region):
-                    pool.insert(1, trend_by_region[region][0])
+                if clean_niche == "animal_cover":
+                    pool = list(
+                        _ANIMAL_COVER_QUERIES_BY_LANG.get(
+                            lang, _ANIMAL_COVER_QUERIES_BY_LANG["en"]
+                        )
+                    )
+                    src_tag = "animal_cover_discovery"
+                else:
+                    pool = list(_CURATED_QUERIES_BY_LANG.get(lang, _CURATED_QUERIES_BY_LANG["en"]))
+                    if trend_by_region.get(region):
+                        pool.insert(1, trend_by_region[region][0])
+                    src_tag = "ai_discovery"
                 q = pool[_CURSOR_IDX % len(pool)]
-                search_tasks.append((region, q, "ai_discovery"))
+                search_tasks.append((region, q, src_tag))
             _CURSOR_IDX += 1
 
         for region, query_str, src_kind in search_tasks[:search_budget]:
@@ -719,6 +789,8 @@ def scan_youtube_viral(
             }
             if fmt in {"short", "long"}:
                 s_params["videoDuration"] = fmt
+            elif clean_niche == "animal_cover":
+                s_params["videoDuration"] = "short"
             try:
                 s_res = _yt_get(
                     YOUTUBE_SEARCH_URL,
@@ -868,6 +940,7 @@ def scan_youtube_viral(
                     "channel_title": str(snip.get("channelTitle") or ""),
                     "tags": tags,
                     "category_id": cat_id,
+                    "duration_sec": duration_sec,
                 }
             )
             views_per_hour = round(views / age_hours, 1)
@@ -937,6 +1010,8 @@ def scan_youtube_viral(
                     row["suggested_mode"] = "puppet_2d"
                 elif row["ai_format_tag"] == "ai_kol":
                     row["suggested_mode"] = "ai_kol"
+                elif row["ai_format_tag"] == "animal_cover":
+                    row["suggested_mode"] = "animal_cover"
 
         # 6. Compute final viral_score and persist to SQLite
         for row in prepared:
@@ -1196,6 +1271,7 @@ def list_viral_radar(
     region: str = "all",
     format_filter: str = "all",
     ai_only: bool = True,
+    ai_tag: str = "",
     min_breakout: float = 0.0,
     min_ai_score: int = 55,
     search: str = "",
@@ -1229,7 +1305,11 @@ def list_viral_radar(
         clauses.append("format = ?")
         params.append(fmt)
 
-    if ai_only:
+    clean_ai_tag = str(ai_tag or "").strip().lower()
+    if clean_ai_tag in {"faceless_broll", "ai_animation", "ai_kol", "animal_cover", "general"}:
+        clauses.append("ai_format_tag = ?")
+        params.append(clean_ai_tag)
+    elif ai_only:
         clauses.append("ai_format_tag != 'excluded' AND ai_replicable_score >= ?")
         params.append(int(min_ai_score))
 
@@ -1370,24 +1450,37 @@ def create_timeline_from_radar(
         raise StudioHttpError(404, "Không tìm thấy dự án", "PROJECT_NOT_FOUND")
 
     v_fmt = str(row["format"] or "long")
-    aspect = "9:16" if v_fmt == "short" else "16:9"
-    target_dur = 45 if v_fmt == "short" else 540
+    ai_tag = str(row["ai_format_tag"] or "faceless_broll")
     chosen_mode = str(mode or row["suggested_mode"] or "flow").strip().lower()
+    is_animal_cover = chosen_mode == "animal_cover" or ai_tag == "animal_cover"
+    aspect = "9:16" if (v_fmt == "short" or is_animal_cover) else "16:9"
+    target_dur = (
+        min(60, max(8, int(row["duration_sec"] or 15)))
+        if is_animal_cover
+        else (45 if v_fmt == "short" else 540)
+    )
     flow_gen = (
-        "puppet_2d"
-        if chosen_mode == "puppet_2d"
-        else str(proj.get("default_video_generator") or "manual")
+        "muse2api_video"
+        if is_animal_cover
+        else (
+            "puppet_2d"
+            if chosen_mode == "puppet_2d"
+            else str(proj.get("default_video_generator") or "manual")
+        )
     )
     key_phrase = str(row["key_phrase"] or row["title"] or "Viral Key").strip()
     title_ref = str(row["title_vi"] or row["title"] or key_phrase).strip()
     hook_angle = str(row["hook_angle_vi"] or "").strip()
-    ai_tag = str(row["ai_format_tag"] or "faceless_broll")
     format_hint = (
-        "AI KOL dẫn chuyện / review (chỉ dùng nhân vật AI KOL, giữ đồng nhất @ingredient)"
-        if ai_tag == "ai_kol"
-        else "Hoạt hình 2D đa giọng kể chuyện"
-        if ai_tag == "ai_animation"
-        else "Video AI Faceless B-roll + Voiceover (không lộ mặt người thật)"
+        "Cover động vật hài (thay người bằng chó/mèo, ưu tiên @Video1 trên Muse hoặc tách keyframe)"
+        if is_animal_cover
+        else (
+            "AI KOL dẫn chuyện / review (chỉ dùng nhân vật AI KOL, giữ đồng nhất @ingredient)"
+            if ai_tag == "ai_kol"
+            else "Hoạt hình 2D đa giọng kể chuyện"
+            if ai_tag == "ai_animation"
+            else "Video AI Faceless B-roll + Voiceover (không lộ mặt người thật)"
+        )
     )
     idea_lines = [
         f"Key viral: {key_phrase}",
@@ -1398,14 +1491,36 @@ def create_timeline_from_radar(
         idea_lines.append(f"Góc triển khai đề xuất: {hook_angle}")
     idea_lines.append(f"Nguồn tham khảo: https://www.youtube.com/watch?v={vid}")
 
-    tl = timeline_store.create_timeline(
-        {
-            "project_id": pid,
-            "name": f"Radar - {title_ref[:48]}",
-            "aspect": aspect,
-            "target_duration_sec": target_dur,
-            "flow_generator": flow_gen,
-            "flow_idea": "\n".join(idea_lines),
+    tl_payload: dict[str, Any] = {
+        "project_id": pid,
+        "name": f"{'Cover' if is_animal_cover else 'Radar'} - {title_ref[:48]}",
+        "aspect": aspect,
+        "target_duration_sec": target_dur,
+        "flow_generator": flow_gen,
+        "flow_idea": "\n".join(idea_lines),
+    }
+    if is_animal_cover:
+        rec_sec = min(10, max(5, int(row["duration_sec"] or 8)))
+        tl_payload["animal_cover"] = {
+            "enabled": True,
+            "source_url": f"https://www.youtube.com/watch?v={vid}",
+            "animal_subject": "golden retriever dog and orange tabby cat",
+            "animal_style": "anthro_2legs",
+            "audio_mode": "keep_original",
+            "cover_mode": "auto",
         }
-    )
+        tl_payload["flow_slots"] = [
+            {
+                "id": "flow_s01",
+                "slot_index": 1,
+                "title_vi": f"Cover S01 - {title_ref[:40]}",
+                "recommended_flow_seconds": rec_sec,
+                "flow_mode": "ingredients",
+                "veo_prompt_en": (
+                    f"Faithfully remake the exact comedic timing, framing, and absurd humor of '{key_phrase}' "
+                    "replacing every human with expressive golden retriever dog and orange tabby cat performers."
+                ),
+            }
+        ]
+    tl = timeline_store.create_timeline(tl_payload)
     return {"timeline": tl, "project_id": pid}

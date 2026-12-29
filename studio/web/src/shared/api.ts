@@ -1869,6 +1869,18 @@ export interface ContinuityAuditReport {
   seams: ContinuitySeam[];
 }
 
+export interface AnimalCoverConfig {
+  enabled: boolean;
+  reference_video_file: string;
+  reference_video_url?: string;
+  source_url: string;
+  reference_duration_sec: number;
+  animal_subject: string;
+  animal_style: "anthro_2legs" | "natural_4legs";
+  audio_mode: "keep_original" | "ai_generated";
+  cover_mode: "auto" | "muse_v2v" | "keyframe_fallback";
+}
+
 export interface TimelineSequence {
   id: string;
   project_id: string;
@@ -1894,6 +1906,7 @@ export interface TimelineSequence {
   flow_ingredient_ids?: string[] | null;
   flow_chat_messages?: TimelineFlowChatMessage[];
   muse_script_session?: MuseScriptSession;
+  animal_cover?: AnimalCoverConfig;
   flow_slots?: TimelineFlowSlot[];
   v1_layout: TimelineV1LayoutSlot[];
   total_duration: number;
@@ -2004,6 +2017,7 @@ export const patchTimeline = (
     flow_ingredient_ids: string[] | null;
     flow_chat_messages: TimelineFlowChatMessage[];
     muse_script_session: Partial<MuseScriptSession>;
+    animal_cover: Partial<AnimalCoverConfig>;
     flow_slots: Partial<TimelineFlowSlot>[];
     ops: Array<Record<string, unknown>>;
   }>,
@@ -2326,6 +2340,46 @@ export const uploadTimelineThumbnail = (timelineId: string, file: File) => {
     body: form,
   });
 };
+
+export const uploadTimelineAnimalCover = (
+  timelineId: string,
+  file: File,
+  opts?: Partial<
+    Pick<AnimalCoverConfig, "animal_subject" | "animal_style" | "audio_mode" | "cover_mode">
+  >,
+) => {
+  const form = new FormData();
+  form.append("file", file);
+  const qs = new URLSearchParams();
+  if (opts?.animal_subject !== undefined) qs.set("animal_subject", opts.animal_subject);
+  if (opts?.animal_style) qs.set("animal_style", opts.animal_style);
+  if (opts?.audio_mode) qs.set("audio_mode", opts.audio_mode);
+  if (opts?.cover_mode) qs.set("cover_mode", opts.cover_mode);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiRequest<{
+    timeline: TimelineSequence;
+    reference_video_file: string;
+    reference_duration_sec: number;
+  }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/animal-cover/upload${suffix}`, {
+    method: "POST",
+    body: form,
+  });
+};
+
+export const importTimelineAnimalCoverUrl = (
+  timelineId: string,
+  payload: { url: string } & Partial<
+    Pick<AnimalCoverConfig, "animal_subject" | "animal_style" | "audio_mode" | "cover_mode">
+  >,
+) =>
+  apiRequest<{
+    timeline: TimelineSequence;
+    reference_video_file: string;
+    reference_duration_sec: number;
+  }>(`/api/studio/timelines/${encodeURIComponent(timelineId)}/animal-cover/import-url`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 
 export const swapFlowSlotTake = (
   timelineId: string,
@@ -3371,6 +3425,7 @@ export interface YoutubeRadarResponse {
 export interface YoutubeRadarScanPayload {
   regions?: string[];
   format?: "all" | "short" | "long";
+  niche?: string;
   keywords?: string[];
   days?: number;
   max_search_calls?: number;
@@ -3384,6 +3439,7 @@ export const fetchYoutubeRadar = (params?: {
   region?: string;
   format?: YoutubeRadarFormat;
   ai_only?: boolean;
+  ai_tag?: string;
   min_breakout?: number;
   search?: string;
   sort?: YoutubeRadarSort;
@@ -3393,6 +3449,7 @@ export const fetchYoutubeRadar = (params?: {
   if (params?.region) qs.set("region", params.region);
   if (params?.format) qs.set("format", params.format);
   if (params?.ai_only !== undefined) qs.set("ai_only", String(params.ai_only));
+  if (params?.ai_tag) qs.set("ai_tag", params.ai_tag);
   if (params?.min_breakout !== undefined && params.min_breakout > 0) {
     qs.set("min_breakout", String(params.min_breakout));
   }

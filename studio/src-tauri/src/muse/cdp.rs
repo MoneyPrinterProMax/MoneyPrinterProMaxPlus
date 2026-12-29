@@ -1811,7 +1811,13 @@ fn parse_reference_data_urls(refs: &[String]) -> Result<Vec<ParsedRefImage>, Mus
                 .or_else(|| trimmed.strip_prefix("NAME="))
                 .map(|v| v.trim())
         });
-        let ext = if mime_part.contains("text/plain") {
+        let ext = if mime_part.contains("video/mp4") {
+            "mp4"
+        } else if mime_part.contains("video/webm") {
+            "webm"
+        } else if mime_part.contains("video/quicktime") {
+            "mov"
+        } else if mime_part.contains("text/plain") {
             "txt"
         } else if mime_part.contains("jpeg") || mime_part.contains("jpg") {
             "jpg"
@@ -2120,14 +2126,15 @@ async fn attach_reference_files(cdp: &CdpSession, refs: &[String]) -> Result<(),
     }
     if !attached {
         return Err(MuseDriverError::new(
-            "Không tìm thấy input đính kèm ảnh trên muse.ai",
+            "Không tìm thấy input đính kèm tệp trên muse.ai",
             "no_file_input",
             502,
         ));
     }
 
+    let has_video = parsed.iter().any(|p| p.mime.starts_with("video/"));
     let wait_start = Instant::now();
-    let wait_deadline = wait_start + Duration::from_secs(20);
+    let wait_deadline = wait_start + Duration::from_secs(if has_video { 45 } else { 20 });
     let mut reattached = false;
     while Instant::now() < wait_deadline {
         tokio::time::sleep(jitter_ms(320, 520)).await;
@@ -3375,9 +3382,10 @@ mod tests {
             format!("data:image/jpeg;base64,{png_b64}"),
             format!("data:image/webp;base64,{png_b64}"),
             "data:text/plain;name=conversation_history.txt;base64,SGVsbG8=".to_string(),
+            "data:video/mp4;name=ref_cover.mp4;base64,AAAA".to_string(),
         ];
         let parsed = parse_reference_data_urls(&refs).unwrap();
-        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed.len(), 5);
         assert_eq!(parsed[0].mime, "image/png");
         assert_eq!(parsed[0].filename, "ref_0.png");
         assert_eq!(parsed[0].b64, png_b64);
@@ -3392,6 +3400,10 @@ mod tests {
         assert_eq!(parsed[3].mime, "text/plain");
         assert_eq!(parsed[3].filename, "conversation_history.txt");
         assert_eq!(parsed[3].bytes, b"Hello");
+
+        assert_eq!(parsed[4].mime, "video/mp4");
+        assert_eq!(parsed[4].filename, "ref_cover.mp4");
+        assert!(!parsed[4].bytes.is_empty());
     }
 
     #[test]

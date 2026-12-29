@@ -1,5 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookmarkCheck, BookmarkPlus, ExternalLink, Flame, Radar, Sparkles } from "lucide-react";
+import {
+  BookmarkCheck,
+  BookmarkPlus,
+  ExternalLink,
+  Flame,
+  PawPrint,
+  Radar,
+  Sparkles,
+} from "lucide-react";
 import { useState } from "react";
 import { AppBadge } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
@@ -47,6 +55,7 @@ const AI_TAG_META: Record<
   faceless_broll: { label: "Faceless AI", variant: "success" },
   ai_animation: { label: "Hoạt hình 2D", variant: "default" },
   ai_kol: { label: "AI KOL", variant: "warning" },
+  animal_cover: { label: "Cover động vật", variant: "warning" },
   general: DEFAULT_AI_TAG,
   excluded: { label: "Người thật", variant: "neutral" },
 };
@@ -76,6 +85,7 @@ export function YoutubeViralRadarPanel({
   const [regionFilter, setRegionFilter] = useState("all");
   const [formatFilter, setFormatFilter] = useState<YoutubeRadarFormat>("all");
   const [aiOnly, setAiOnly] = useState(true);
+  const [animalCoverOnly, setAnimalCoverOnly] = useState(false);
   const [sortBy, setSortBy] = useState<YoutubeRadarSort>("viral_score");
   const [searchFilter, setSearchFilter] = useState("");
   const [scanKeywordsInput, setScanKeywordsInput] = useState("");
@@ -90,6 +100,7 @@ export function YoutubeViralRadarPanel({
       regionFilter,
       formatFilter,
       aiOnly,
+      animalCoverOnly,
       sortBy,
       searchFilter,
     ],
@@ -98,6 +109,7 @@ export function YoutubeViralRadarPanel({
         region: regionFilter,
         format: formatFilter,
         ai_only: aiOnly,
+        ai_tag: animalCoverOnly ? "animal_cover" : undefined,
         sort: sortBy,
         search: searchFilter.trim() || undefined,
         limit: 60,
@@ -128,7 +140,13 @@ export function YoutubeViralRadarPanel({
             : [regionFilter];
       const res = await scanYoutubeRadar({
         regions: scanRegions,
-        format: formatFilter === "short" || formatFilter === "long" ? formatFilter : "all",
+        format:
+          formatFilter === "short" || formatFilter === "long"
+            ? formatFilter
+            : animalCoverOnly
+              ? "short"
+              : "all",
+        niche: animalCoverOnly ? "animal_cover" : undefined,
         keywords: kws,
         days: 14,
         max_search_calls: 4,
@@ -255,6 +273,20 @@ export function YoutubeViralRadarPanel({
               onClick={() => setAiOnly((prev) => !prev)}
             >
               {aiOnly ? "Chỉ AI / AI KOL" : "Mọi kênh"}
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant={animalCoverOnly ? "secondary" : "outline"}
+              iconLeft={<PawPrint className="size-3.5" />}
+              onClick={() =>
+                setAnimalCoverOnly((prev) => {
+                  const next = !prev;
+                  if (next) setAiOnly(true);
+                  return next;
+                })
+              }
+            >
+              Cover động vật
             </AppButton>
             <AppButton
               size="sm"

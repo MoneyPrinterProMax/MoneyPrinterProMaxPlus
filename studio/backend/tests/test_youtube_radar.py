@@ -378,3 +378,133 @@ def test_end_to_end_scan_deltas_clusters_mcp_and_create_timeline(
     )
     assert mcp_res.status_code == 200
     assert mcp_res.json()["result"]["isError"] is False
+
+
+def test_animal_cover_radar_classification_filter_and_timeline_seed(
+    radar_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    client, _ = radar_env
+    future_exp = time.time() + 7200
+    social_store.save_youtube_tokens(
+        access_token="tok-radar",
+        refresh_token="ref-radar",
+        expires_at=future_exp,
+        channel_id="UC_MAIN",
+        channel_title="Main Channel",
+    )
+
+    cover_match = youtube_radar.classify_ai_replicable(
+        {
+            "title": "Absurd Nonsense Joke Shorts - Hilarious Comedy Skit",
+            "category_id": "23",
+            "duration_sec": 18,
+            "tags": ["comedy skit", "meme"],
+        }
+    )
+    assert cover_match["ai_format_tag"] == "animal_cover"
+    assert cover_match["ai_replicable_score"] == 86
+    assert cover_match["suggested_mode"] == "animal_cover"
+
+    cover_cat = youtube_radar.classify_ai_replicable(
+        {
+            "title": "Funny evening surprise",
+            "category_id": "24",
+            "duration_sec": 35,
+            "tags": [],
+        }
+    )
+    assert cover_cat["ai_format_tag"] == "animal_cover"
+    assert cover_cat["ai_replicable_score"] == 78
+
+    pub_1d = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ch_20d = (datetime.now(timezone.utc) - timedelta(days=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def fake_get(url: str, params=None, headers=None, timeout=None, allow_redirects=False):
+        if "trends.google.com" in url:
+            return SimpleNamespace(status_code=200, text="<rss><channel></channel></rss>")
+        if url.endswith("/search"):
+            q = str((params or {}).get("q") or "").lower()
+            assert "skit" in q or "joke" in q or "hài" in q or "meme" in q or "sketch" in q
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"items": [{"id": {"videoId": "VID_COVER_1"}}]},
+            )
+        if url.endswith("/videos"):
+            if (params or {}).get("chart") == "mostPopular":
+                return SimpleNamespace(status_code=200, json=lambda: {"items": []})
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "items": [
+                        {
+                            "id": "VID_COVER_1",
+                            "snippet": {
+                                "channelId": "UC_SKIT",
+                                "channelTitle": "Tiny Skit Lab",
+                                "title": "Tiểu phẩm hài vô tri ngắn",
+                                "description": "Funny absurd joke",
+                                "publishedAt": pub_1d,
+                                "categoryId": "23",
+                                "tags": ["hài vô tri"],
+                            },
+                            "contentDetails": {"duration": "PT16S"},
+                            "statistics": {"viewCount": "220000", "likeCount": "14000", "commentCount": "500"},
+                        }
+                    ]
+                },
+            )
+        if url.endswith("/channels"):
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "items": [
+                        {
+                            "id": "UC_SKIT",
+                            "snippet": {"title": "Tiny Skit Lab", "country": "VN", "publishedAt": ch_20d},
+                            "statistics": {"subscriberCount": "4000", "viewCount": "400000", "videoCount": "8"},
+                            "contentDetails": {"relatedPlaylists": {"uploads": "UU_SKIT"}},
+                        }
+                    ]
+                },
+            )
+        if url.endswith("/playlistItems"):
+            return SimpleNamespace(status_code=200, json=lambda: {"items": []})
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(youtube_radar.requests, "get", fake_get)
+
+    scan_res = client.post(
+        "/api/studio/radar/youtube/scan",
+        headers=HEADERS,
+        json={
+            "regions": ["VN"],
+            "format": "short",
+            "niche": "animal_cover",
+            "max_search_calls": 1,
+            "include_trends": False,
+            "include_most_popular": False,
+            "use_llm": False,
+        },
+    )
+    assert scan_res.status_code == 200
+
+    filtered = client.get(
+        "/api/studio/radar/youtube?ai_tag=animal_cover",
+        headers=HEADERS,
+    )
+    assert filtered.status_code == 200
+    assert [v["video_id"] for v in filtered.json()["videos"]] == ["VID_COVER_1"]
+
+    tl_res = client.post(
+        "/api/studio/radar/youtube/videos/VID_COVER_1/create-timeline",
+        headers=HEADERS,
+        json={},
+    )
+    assert tl_res.status_code == 200
+    created_tl = tl_res.json()["timeline"]
+    assert created_tl["flow_generator"] == "muse2api_video"
+    assert created_tl["aspect"] == "9:16"
+    assert created_tl["animal_cover"]["enabled"] is True
+    assert created_tl["animal_cover"]["source_url"] == "https://www.youtube.com/watch?v=VID_COVER_1"
+    assert len(created_tl["flow_slots"]) == 1
+    assert created_tl["flow_slots"][0]["id"] == "flow_s01"

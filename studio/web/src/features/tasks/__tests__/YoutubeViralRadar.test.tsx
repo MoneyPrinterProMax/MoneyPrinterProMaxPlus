@@ -176,4 +176,42 @@ describe("YoutubeViralRadarPanel inside SocialAnalyticsPanel", () => {
       expect(onOpenTimeline).toHaveBeenCalledWith("proj_1", "tl_radar_1");
     });
   });
+
+  it("filters by animal_cover and scans with niche animal_cover when toggled", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={client}>
+        <SocialAnalyticsPanel
+          serverId="local"
+          activeProject={{ id: "proj_1", name: "Animal Cover" } as never}
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Radar Viral" }));
+    await waitFor(() => {
+      expect(apiMocks.fetchYoutubeRadar).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cover động vật" }));
+    await waitFor(() => {
+      expect(apiMocks.fetchYoutubeRadar).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ai_tag: "animal_cover",
+          ai_only: true,
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Quét Radar" }));
+    await waitFor(() => {
+      expect(apiMocks.scanYoutubeRadar).toHaveBeenCalledWith(
+        expect.objectContaining({
+          format: "short",
+          niche: "animal_cover",
+        }),
+      );
+    });
+  });
 });

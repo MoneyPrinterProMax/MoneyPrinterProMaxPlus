@@ -17,6 +17,7 @@ import { AppDialog } from "../../components/ui/AppDialog";
 import { AppTextarea } from "../../components/ui/AppTextarea";
 import { AppToggle } from "../../components/ui/AppToggle";
 import {
+  type AnimalCoverConfig,
   type FlowExecutionMode,
   type FlowGeneratorId,
   type FlowGeneratorInfo,
@@ -55,6 +56,7 @@ type FlowSettingsSidebarProps = {
   autoExportVideo?: boolean;
   thumbnailSrc?: string;
   uploadingThumbnail?: boolean;
+  uploadingCoverVideo?: boolean;
   publishStatusLabel?: string;
   publishStatusVariant?: AppBadgeVariant;
   onChangeAspect: (aspect: TimelineAspect) => void;
@@ -62,6 +64,9 @@ type FlowSettingsSidebarProps = {
   onChangeGenerator: (generator: FlowGeneratorId) => void;
   onChangeExecutionMode: (mode: FlowExecutionMode) => void;
   onChangeAutoExportVideo?: (next: boolean) => void;
+  onPatchAnimalCover?: (patch: Partial<AnimalCoverConfig>) => void;
+  onUploadAnimalCover?: (file: File) => Promise<void> | void;
+  onImportAnimalCoverUrl?: (url: string) => Promise<boolean>;
   onRunFlowGeneration?: () => void;
   onCancelGeneration?: () => void;
   onOpenMusePrompt?: () => void;
@@ -103,6 +108,7 @@ export function FlowSettingsSidebar({
   autoExportVideo = false,
   thumbnailSrc = "",
   uploadingThumbnail = false,
+  uploadingCoverVideo = false,
   publishStatusLabel = "",
   publishStatusVariant = "neutral",
   onChangeAspect,
@@ -110,6 +116,9 @@ export function FlowSettingsSidebar({
   onChangeGenerator,
   onChangeExecutionMode,
   onChangeAutoExportVideo,
+  onPatchAnimalCover,
+  onUploadAnimalCover,
+  onImportAnimalCoverUrl,
   onRunFlowGeneration,
   onCancelGeneration,
   onOpenMusePrompt,
@@ -130,8 +139,21 @@ export function FlowSettingsSidebar({
   const [savingInstructions, setSavingInstructions] = useState(false);
   const [wsStatus, setWsStatus] = useState<WaveSpeedStatusResponse | null>(null);
   const [savingWsModel, setSavingWsModel] = useState(false);
+  const [coverUrlInput, setCoverUrlInput] = useState("");
+  const [coverSubjectDraft, setCoverSubjectDraft] = useState(
+    timeline.animal_cover?.animal_subject ?? "golden retriever dog and orange tabby cat",
+  );
 
   const thumbInputRef = useRef<HTMLInputElement | null>(null);
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
+
+  const coverCfg = timeline.animal_cover;
+  const coverEnabled = Boolean(coverCfg?.enabled);
+  const showAnimalCoverSection = generatorId === "muse2api_video" || coverEnabled;
+
+  useEffect(() => {
+    setCoverSubjectDraft(coverCfg?.animal_subject ?? "golden retriever dog and orange tabby cat");
+  }, [coverCfg?.animal_subject]);
 
   useEffect(() => {
     if (generatorId !== "wavespeed") return;
@@ -533,6 +555,179 @@ export function FlowSettingsSidebar({
             )}
           </div>
         </section>
+
+        {/* Animal Cover */}
+        {showAnimalCoverSection && onPatchAnimalCover && (
+          <section className="flex flex-col gap-2.5 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <AppToggle
+                size="sm"
+                checked={coverEnabled}
+                onChange={(enabled) => onPatchAnimalCover({ enabled })}
+                label="Cover động vật"
+              />
+              {coverEnabled && coverCfg?.reference_video_file && (
+                <AppBadge
+                  size="sm"
+                  variant="success"
+                  label={
+                    coverCfg.reference_duration_sec > 0
+                      ? `${coverCfg.reference_duration_sec}s`
+                      : "Đã tải"
+                  }
+                />
+              )}
+            </div>
+
+            {coverEnabled && (
+              <div className="flex flex-col gap-2">
+                {onUploadAnimalCover && (
+                  <>
+                    <input
+                      ref={coverInputRef}
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime,.mkv"
+                      aria-label="Chọn clip gốc"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) void onUploadAnimalCover(file);
+                      }}
+                    />
+                    <AppButton
+                      size="sm"
+                      variant="outline"
+                      fullWidth
+                      loading={uploadingCoverVideo}
+                      iconLeft={<Upload className="size-3.5" />}
+                      onClick={() => coverInputRef.current?.click()}
+                    >
+                      {coverCfg?.reference_video_file ? "Đổi clip gốc" : "Tải clip gốc"}
+                    </AppButton>
+                  </>
+                )}
+
+                {onImportAnimalCoverUrl && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="url"
+                      aria-label="Link video gốc"
+                      placeholder="Link YT/TikTok"
+                      value={coverUrlInput}
+                      onChange={(e) => setCoverUrlInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && coverUrlInput.trim()) {
+                          e.preventDefault();
+                          void onImportAnimalCoverUrl(coverUrlInput).then((ok) => {
+                            if (ok) setCoverUrlInput("");
+                          });
+                        }
+                      }}
+                      className={`${SELECT_CLS} flex-1 font-normal`}
+                    />
+                    <AppButton
+                      size="sm"
+                      variant="secondary"
+                      loading={uploadingCoverVideo}
+                      disabled={!coverUrlInput.trim()}
+                      onClick={() =>
+                        void onImportAnimalCoverUrl(coverUrlInput).then((ok) => {
+                          if (ok) setCoverUrlInput("");
+                        })
+                      }
+                    >
+                      Tải link
+                    </AppButton>
+                  </div>
+                )}
+
+                {coverCfg?.reference_video_file && (
+                  <span className="truncate text-[11px] text-muted-foreground">
+                    {coverCfg.reference_video_file}
+                  </span>
+                )}
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-label font-medium text-muted-foreground">Nhân vật</span>
+                  <input
+                    type="text"
+                    aria-label="Nhân vật động vật"
+                    placeholder="golden retriever, tabby cat"
+                    value={coverSubjectDraft}
+                    onChange={(e) => setCoverSubjectDraft(e.target.value)}
+                    onBlur={() => {
+                      const next = coverSubjectDraft.trim();
+                      if (next && next !== (coverCfg?.animal_subject ?? "")) {
+                        onPatchAnimalCover({ animal_subject: next });
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    className={`${SELECT_CLS} font-normal`}
+                  />
+                </label>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-label font-medium text-muted-foreground">Phong cách</span>
+                    <select
+                      aria-label="Phong cách động vật"
+                      value={coverCfg?.animal_style ?? "anthro_2legs"}
+                      onChange={(e) =>
+                        onPatchAnimalCover({
+                          animal_style: e.target.value as AnimalCoverConfig["animal_style"],
+                        })
+                      }
+                      className={SELECT_CLS}
+                    >
+                      <option value="anthro_2legs">2 chân mặc đồ</option>
+                      <option value="natural_4legs">4 chân tự nhiên</option>
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-label font-medium text-muted-foreground">Âm thanh</span>
+                    <select
+                      aria-label="Âm thanh cover"
+                      value={coverCfg?.audio_mode ?? "keep_original"}
+                      onChange={(e) =>
+                        onPatchAnimalCover({
+                          audio_mode: e.target.value as AnimalCoverConfig["audio_mode"],
+                        })
+                      }
+                      className={SELECT_CLS}
+                    >
+                      <option value="keep_original">Giữ tiếng gốc</option>
+                      <option value="ai_generated">AI tự tạo</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-label font-medium text-muted-foreground">Cách cover</span>
+                  <select
+                    aria-label="Cách cover động vật"
+                    value={coverCfg?.cover_mode ?? "auto"}
+                    onChange={(e) =>
+                      onPatchAnimalCover({
+                        cover_mode: e.target.value as AnimalCoverConfig["cover_mode"],
+                      })
+                    }
+                    className={SELECT_CLS}
+                  >
+                    <option value="auto">Tự động V2V</option>
+                    <option value="muse_v2v">Chỉ @Video1</option>
+                    <option value="keyframe_fallback">Khung đầu/cuối</option>
+                  </select>
+                </label>
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Ingredients */}
         <section className="flex flex-col gap-2 p-3">

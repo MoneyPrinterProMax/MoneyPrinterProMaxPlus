@@ -330,8 +330,8 @@ def resolve_clip_source_path(clip: dict[str, Any], *, timeline_id: str = "") -> 
 
 
 def resolve_timeline_media_file(timeline_id: str, bucket: str, filename: str) -> Path:
-    """Resolve stored frame, synthesized audio, Flow inbox clip, or end-frame PNG inside timelines/<id>/."""
-    if bucket not in {"frames", "media", "inbox", "end_frames"}:
+    """Resolve stored frame, synthesized audio, Flow inbox clip, cover ref, or end-frame PNG inside timelines/<id>/."""
+    if bucket not in {"frames", "media", "inbox", "end_frames", "cover_refs"}:
         raise StudioHttpError(404, "Không tìm thấy thư mục media", "MEDIA_NOT_FOUND")
     tid = validate_safe_id(timeline_id, "timeline_id")
     tdir = timeline_dir(tid)

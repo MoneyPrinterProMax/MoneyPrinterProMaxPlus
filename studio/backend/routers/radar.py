@@ -19,6 +19,7 @@ class YoutubeRadarScanRequest(BaseModel):
     regions: list[str] = Field(default_factory=list, max_length=14)
     format: str = Field(default="all", max_length=16)
     keywords: list[str] = Field(default_factory=list, max_length=10)
+    niche: str = Field(default="", max_length=32)
     days: int = Field(default=14, ge=1, le=30)
     max_search_calls: int = Field(default=4, ge=0, le=10)
     include_trends: bool = True
@@ -46,6 +47,7 @@ def list_youtube_radar_route(
     region: str = Query(default="all", max_length=16),
     format: str = Query(default="all", max_length=16),
     ai_only: bool = Query(default=True),
+    ai_tag: str = Query(default="", max_length=32),
     min_breakout: float = Query(default=0.0, ge=0.0, le=10000.0),
     search: str = Query(default="", max_length=100),
     sort: str = Query(default="viral_score", max_length=32),
@@ -57,6 +59,7 @@ def list_youtube_radar_route(
         region=region,
         format_filter=format,
         ai_only=ai_only,
+        ai_tag=ai_tag,
         min_breakout=min_breakout,
         search=search,
         sort=sort,
@@ -74,6 +77,7 @@ def scan_youtube_radar_route(
         regions=body.regions or None,
         format_filter=body.format,
         keywords=body.keywords or None,
+        niche=body.niche,
         days=body.days,
         include_trends=body.include_trends,
         include_most_popular=body.include_most_popular,
