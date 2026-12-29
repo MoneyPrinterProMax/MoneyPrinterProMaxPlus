@@ -1090,6 +1090,31 @@ pub async fn open_page_cdp(cdp_port: u16) -> Result<CdpSession, MuseDriverError>
     CdpSession::connect(ws_url, target_id).await
 }
 
+fn sanitize_display_name(raw: &str) -> String {
+    let trimmed: String = raw.trim().chars().take(80).collect();
+    let low = trimmed.to_ascii_lowercase();
+    if low.is_empty()
+        || low.starts_with("muse avatar")
+        || matches!(
+            low.as_str(),
+            "avatar"
+                | "muse"
+                | "profile"
+                | "user"
+                | "account"
+                | "settings"
+                | "menu"
+                | "more"
+                | "home"
+                | "chat"
+                | "new chat"
+        )
+    {
+        return String::new();
+    }
+    trimmed
+}
+
 async fn read_profile_cookies_and_identity(
     cdp: &CdpSession,
 ) -> (HashMap<String, String>, HashMap<String, i64>, String) {
@@ -1116,7 +1141,7 @@ async fn read_profile_cookies_and_identity(
         }
     }
 
-    let display_name = cdp
+    let raw_name = cdp
         .eval_js(
             r#"(async () => {
               try {
@@ -1127,15 +1152,16 @@ async fn read_profile_cookies_and_identity(
                   if (cand) return String(cand).trim();
                 }
               } catch {}
-              const av = document.querySelector('[aria-label*="Avatar" i], [data-testid*="profile" i], [data-testid*="user" i]');
+              const av = document.querySelector('[data-testid*="profile" i], [data-testid*="user" i]');
               return av ? (av.getAttribute('aria-label') || av.innerText || '').trim().slice(0, 80) : '';
             })()"#,
             8.0,
         )
         .await
         .ok()
-        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
         .unwrap_or_default();
+    let display_name = sanitize_display_name(&raw_name);
 
     (cookies, expires, display_name)
 }
@@ -1432,6 +1458,7 @@ pub async fn auto_login_profile(
         if url_now.contains("muse.ai") && snap.get("hasComposer").and_then(|v| v.as_bool()) == Some(true) {
             let (cookies, expires, disp) = read_profile_cookies_and_identity(&cdp).await;
             if cookies.contains_key("hatch_sess") {
+                tokio::time::sleep(jitter_ms(1100, 1600)).await;
                 let quota = read_usage_quota_from_page(&cdp).await;
                 cdp.close().await;
                 return Ok(AutoLoginOutcome {
@@ -2919,65 +2946,144 @@ pub struct AccountInspectOutcome {
     pub cookie_expires: HashMap<String, i64>,
 }
 
-async fn read_usage_quota_from_page(cdp: &CdpSession) -> Value {
-    let mut out = json!({"found": false});
-    tokio::time::sleep(jitter_ms(350, 750)).await;
-    let clicked = cdp
-        .call_muse("domClickQuotaEntry", json!([]), 8.0)
+async fn read_usage_dialog_parsed(cdp: &CdpSession, shared_js: &str) -> (bool, Value) {
+    let txt = cdp
+        .call_muse("domReadQuotaDialog", json!([]), 5.0)
         .await
         .ok()
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
+    if txt.trim().is_empty() {
+        return (false, json!({"found": false}));
+    }
+    let txt_json = serde_json::to_string(&txt).unwrap_or_else(|_| "\"\"".to_string());
+    let expr = format!("(() => {{ {shared_js}; return parseUsageText({txt_json}); }})()");
+    if let Ok(parsed) = cdp.eval_js(&expr, 5.0).await {
+        if parsed.is_object() {
+            return (true, parsed);
+        }
+    }
+    (true, json!({"found": false}))
+}
+
+async fn read_usage_quota_from_page(cdp: &CdpSession) -> Value {
+    let shared = shared_muse_js();
+    let mut out = json!({"found": false});
+    let mut last_err = "settings entry not found";
+
+    for attempt in 0..3 {
+        if attempt > 0 {
+            let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 5.0).await;
+            tokio::time::sleep(jitter_ms(450, 750)).await;
+        } else {
+            tokio::time::sleep(jitter_ms(350, 650)).await;
+        }
+
+        let entry_wait = if attempt == 0 {
+            Duration::from_secs(6)
+        } else {
+            Duration::from_millis(2500)
+        };
+        let entry_deadline = Instant::now() + entry_wait;
+        let mut clicked_entry = false;
+        let mut dialog_visible = false;
+
+        while Instant::now() < entry_deadline {
+            let (has_dialog, parsed) = read_usage_dialog_parsed(cdp, &shared).await;
+            if parsed.get("found").and_then(|v| v.as_bool()) == Some(true) {
+                out = parsed;
+                break;
+            }
+            if has_dialog {
+                dialog_visible = true;
+                break;
+            }
+            if cdp
+                .call_muse("domClickQuotaEntry", json!([]), 8.0)
+                .await
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                clicked_entry = true;
+                break;
+            }
+            tokio::time::sleep(jitter_ms(350, 550)).await;
+        }
+
+        if out.get("found").and_then(|v| v.as_bool()) == Some(true) {
+            break;
+        }
+        if !clicked_entry && !dialog_visible {
+            last_err = "settings entry not found";
+            continue;
+        }
+
+        let mut opened = dialog_visible;
+        if !opened {
+            let menu_deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < menu_deadline {
+                tokio::time::sleep(jitter_ms(220, 380)).await;
+                let (has_dialog, parsed) = read_usage_dialog_parsed(cdp, &shared).await;
+                if parsed.get("found").and_then(|v| v.as_bool()) == Some(true) {
+                    out = parsed;
+                    opened = true;
+                    break;
+                }
+                if has_dialog {
+                    opened = true;
+                    break;
+                }
+                if cdp
+                    .call_muse("domClickQuotaMenuItem", json!([]), 5.0)
+                    .await
+                    .ok()
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    opened = true;
+                    break;
+                }
+            }
+        }
+
+        if out.get("found").and_then(|v| v.as_bool()) == Some(true) {
+            break;
+        }
+        if !opened {
+            last_err = "settings menu item not found";
+            continue;
+        }
+
+        last_err = "usage dialog empty";
+        let read_deadline = Instant::now() + Duration::from_secs(7);
+        while Instant::now() < read_deadline {
+            tokio::time::sleep(jitter_ms(300, 520)).await;
+            let (_, parsed) = read_usage_dialog_parsed(cdp, &shared).await;
+            if parsed.is_object() {
+                out = parsed;
+                if out.get("found").and_then(|v| v.as_bool()) == Some(true) {
+                    break;
+                }
+            }
+        }
+        if out.get("found").and_then(|v| v.as_bool()) == Some(true) {
+            break;
+        }
+    }
+
+    let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 5.0).await;
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
-    if !clicked {
-        let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 5.0).await;
-        return json!({"found": false, "error": "settings entry not found", "source": "companion", "checked_at": now_secs});
-    }
-
-    let mut opened = false;
-    for _ in 0..15 {
-        tokio::time::sleep(jitter_ms(220, 380)).await;
-        if cdp
-            .call_muse("domClickQuotaMenuItem", json!([]), 5.0)
-            .await
-            .ok()
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            opened = true;
-            break;
-        }
-    }
-    if opened {
-        let shared = shared_muse_js();
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < deadline {
-            tokio::time::sleep(jitter_ms(300, 520)).await;
-            let txt = cdp
-                .call_muse("domReadQuotaDialog", json!([]), 5.0)
-                .await
-                .ok()
-                .and_then(|v| v.as_str().map(|s| s.to_string()))
-                .unwrap_or_default();
-            let txt_json = serde_json::to_string(&txt).unwrap_or_else(|_| "\"\"".to_string());
-            let expr = format!("(() => {{ {shared}; return parseUsageText({txt_json}); }})()");
-            if let Ok(parsed) = cdp.eval_js(&expr, 5.0).await {
-                if parsed.is_object() {
-                    out = parsed;
-                    if out.get("found").and_then(|v| v.as_bool()) == Some(true) {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 5.0).await;
+    let found = out.get("found").and_then(|v| v.as_bool()) == Some(true);
     if let Some(obj) = out.as_object_mut() {
         obj.insert("source".to_string(), json!("companion"));
         obj.insert("checked_at".to_string(), json!(now_secs));
+        if !found {
+            obj.insert("error".to_string(), json!(last_err));
+        }
     }
     out
 }
@@ -3333,5 +3439,14 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn filters_generic_muse_avatar_display_names() {
+        assert_eq!(sanitize_display_name("Muse avatar"), "");
+        assert_eq!(sanitize_display_name("  muse avatar  "), "");
+        assert_eq!(sanitize_display_name("Avatar"), "");
+        assert_eq!(sanitize_display_name("Profile"), "");
+        assert_eq!(sanitize_display_name("Gabriel Thompson"), "Gabriel Thompson");
     }
 }
