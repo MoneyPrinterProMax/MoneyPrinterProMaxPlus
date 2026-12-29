@@ -139,6 +139,9 @@ export function YoutubeViralRadarPanel({
       toast.success(
         `Đã quét ${sum?.scanned_videos ?? res.videos.length} video (${sum?.ai_ready_count ?? 0} làm AI được · ${sum?.units_spent ?? 0} units)`,
       );
+      if (sum?.warnings?.[0]) {
+        toast.info(sum.warnings[0]);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Quét Radar YouTube thất bại");
     } finally {

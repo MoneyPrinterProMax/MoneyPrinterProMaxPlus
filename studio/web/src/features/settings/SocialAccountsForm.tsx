@@ -140,7 +140,7 @@ export function SocialAccountsForm({
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["social-accounts"] }),
       queryClient.invalidateQueries({ queryKey: ["social-accounts-project-dialog"] }),
-      queryClient.invalidateQueries({ queryKey: ["youtube-radar"] }),
+      queryClient.invalidateQueries({ queryKey: ["studio-youtube-radar"] }),
     ]);
   }
 
