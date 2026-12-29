@@ -1711,44 +1711,6 @@ pub async fn inject_profile_cookies(
     Ok(())
 }
 
-pub async fn refresh_cookie_session(handle: &BrowserHandle) -> Result<AutoLoginOutcome, MuseDriverError> {
-    let cdp = open_page_cdp(handle.cdp_port).await?;
-    cdp.call("Page.navigate", json!({"url": MUSE_NEW_URL}), 15.0)
-        .await?;
-    wait_document_ready(&cdp, Duration::from_secs(10), 1500).await;
-    let snap = read_dom_snapshot(&cdp).await;
-    let url_now = snap.get("url").and_then(|v| v.as_str()).unwrap_or("");
-    let body_now = snap.get("body").and_then(|v| v.as_str()).unwrap_or("");
-    let (cookies, expires, disp) = read_profile_cookies_and_identity(&cdp).await;
-    cdp.close().await;
-
-    if is_human_checkpoint(url_now, body_now) {
-        return Ok(AutoLoginOutcome {
-            profile_state: "needs_manual_action".to_string(),
-            display_name: disp,
-            cookies: HashMap::new(),
-            cookie_expires: HashMap::new(),
-            error: "Muse yêu cầu xác minh người thật trên trình duyệt".to_string(),
-        });
-    }
-    if cookies.contains_key("hatch_sess") {
-        return Ok(AutoLoginOutcome {
-            profile_state: "active".to_string(),
-            display_name: disp,
-            cookies,
-            cookie_expires: expires,
-            error: String::new(),
-        });
-    }
-    Ok(AutoLoginOutcome {
-        profile_state: "error".to_string(),
-        display_name: disp,
-        cookies: HashMap::new(),
-        cookie_expires: HashMap::new(),
-        error: "Cookie phiên đã hết hạn hoặc bị từ chối".to_string(),
-    })
-}
-
 pub async fn check_manual_login_settled(handle: &BrowserHandle) -> Option<AutoLoginOutcome> {
     let Ok(cdp) = open_page_cdp(handle.cdp_port).await else {
         return None;
@@ -2937,9 +2899,16 @@ fn prune_media_dir(dir: &Path, keep: usize) {
     }
 }
 
-pub async fn read_quota_over_cdp(handle: &BrowserHandle) -> Result<Value, MuseDriverError> {
-    let cdp = open_page_cdp(handle.cdp_port).await?;
-    ensure_ready_thread(&cdp, 30.0).await?;
+pub struct AccountInspectOutcome {
+    pub quota: Value,
+    pub display_name: String,
+    pub cookies: HashMap<String, String>,
+    pub cookie_expires: HashMap<String, i64>,
+}
+
+async fn inspect_account_inner(cdp: &CdpSession) -> Result<AccountInspectOutcome, MuseDriverError> {
+    ensure_ready_thread(cdp, 30.0).await?;
+    let (cookies, cookie_expires, display_name) = read_profile_cookies_and_identity(cdp).await;
 
     let mut out = json!({"found": false});
     tokio::time::sleep(jitter_ms(350, 750)).await;
@@ -2949,10 +2918,18 @@ pub async fn read_quota_over_cdp(handle: &BrowserHandle) -> Result<Value, MuseDr
         .ok()
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
     if !clicked {
         let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 5.0).await;
-        cdp.close().await;
-        return Ok(json!({"found": false, "error": "settings entry not found"}));
+        return Ok(AccountInspectOutcome {
+            quota: json!({"found": false, "error": "settings entry not found", "source": "companion", "checked_at": now_secs}),
+            display_name,
+            cookies,
+            cookie_expires,
+        });
     }
 
     let mut opened = false;
@@ -2993,16 +2970,25 @@ pub async fn read_quota_over_cdp(handle: &BrowserHandle) -> Result<Value, MuseDr
         }
     }
     let _ = cdp.call_muse("domCloseQuotaDialog", json!([]), 5.0).await;
-    cdp.close().await;
     if let Some(obj) = out.as_object_mut() {
         obj.insert("source".to_string(), json!("companion"));
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
         obj.insert("checked_at".to_string(), json!(now_secs));
     }
-    Ok(out)
+    Ok(AccountInspectOutcome {
+        quota: out,
+        display_name,
+        cookies,
+        cookie_expires,
+    })
+}
+
+pub async fn inspect_account_over_cdp(
+    handle: &BrowserHandle,
+) -> Result<AccountInspectOutcome, MuseDriverError> {
+    let cdp = open_page_cdp(handle.cdp_port).await?;
+    let res = inspect_account_inner(&cdp).await;
+    cdp.close().await;
+    res
 }
 
 pub async fn run_chat_session_over_cdp(

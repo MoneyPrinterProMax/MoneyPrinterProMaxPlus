@@ -40,14 +40,13 @@ import {
   fetchWaveSpeedStatus,
   focusMuse2ApiAccount,
   loginMuse2ApiAccount,
+  type Muse2ApiAccountSummary,
   type Muse2ApiExecutionTarget,
   type Muse2ApiExternalApiConfig,
   type Muse2ApiStatusResponse,
   patchMuse2ApiAccount,
   patchMuse2ApiConfig,
   patchWaveSpeedConfig,
-  renewMuse2ApiAccount,
-  selectMuse2ApiAccount,
   selectWaveSpeedAccount,
   testMuse2ApiAccount,
   testMuse2ApiExternalApi,
@@ -222,15 +221,52 @@ export function buildMuse2ApiUpdatePrompt(status: Muse2ApiStatusResponse): strin
   ].join("\n");
 }
 
-function profileStateBadge(state: string): { label: string; variant: AppBadgeVariant } {
-  if (state === "active") return { label: "Sẵn sàng", variant: "success" };
+function museAccountBadge(acc: Muse2ApiAccountSummary): {
+  label: string;
+  variant: AppBadgeVariant;
+} {
+  if (acc.quota_exhausted) return { label: "Hết quota", variant: "danger" };
+  const state =
+    acc.profile_state || (acc.auth_mode === "companion_profile" ? "provisioning" : "active");
   if (state === "busy") return { label: "Đang chạy", variant: "default" };
   if (state === "logging_in") return { label: "Đang đăng nhập", variant: "warning" };
   if (state === "needs_manual_action") return { label: "Cần xác minh tay", variant: "danger" };
-  if (state === "quota_exhausted") return { label: "Hết quota", variant: "danger" };
-  if (state === "error") return { label: "Lỗi đăng nhập", variant: "danger" };
-  return { label: "Đang tạo hồ sơ", variant: "neutral" };
+  if (state === "error" || acc.status === "invalid")
+    return { label: "Lỗi phiên", variant: "danger" };
+  if (acc.auth_mode === "companion_profile" && state === "provisioning") {
+    return { label: "Đang tạo hồ sơ", variant: "neutral" };
+  }
+  return { label: "Sẵn sàng", variant: "success" };
 }
+
+function formatMuseQuotaSummary(acc: Muse2ApiAccountSummary): string {
+  const parts: string[] = [];
+  const q = acc.quota;
+  if (q?.used_pct != null) {
+    parts.push(`${q.plan || "Free"} ${q.used_pct}%`);
+  } else if (q?.checked_at) {
+    parts.push("Đã kiểm tra");
+  }
+  if (q?.extra_used_pct != null || q?.extra_left) {
+    const extraPct = q.extra_used_pct != null ? `${q.extra_used_pct}%` : "";
+    const extraLeft = q.extra_left ? `(${q.extra_left})` : "";
+    parts.push(`Thêm ${[extraPct, extraLeft].filter(Boolean).join(" ")}`);
+  }
+  if (q?.resets_at) {
+    parts.push(`Hồi ${q.resets_at}`);
+  }
+  if (acc.quota_exhausted) {
+    if (acc.quota_exhausted_at && acc.quota_exhausted_at > 0) {
+      parts.push(`Hết từ ${formatDateTime(acc.quota_exhausted_at)}`);
+    }
+    if (acc.cooldown_until > 0) {
+      parts.push(`Mở lại ${formatDateTime(acc.cooldown_until)}`);
+    }
+  }
+  return parts.join(" · ");
+}
+
+type MuseRowAction = "test" | "delete" | "login" | "focus" | "rename";
 
 interface ExternalApiDraft {
   base_url: string;
@@ -309,7 +345,6 @@ export function ModulesSettingsForm({
   const [profilePrefixInput, setProfilePrefixInput] = useState("");
   const [batchAccountsInput, setBatchAccountsInput] = useState("");
   const [addModeOverride, setAddModeOverride] = useState<"profile" | "cookie" | null>(null);
-  const [activateOverride, setActivateOverride] = useState<boolean | null>(null);
   const [toggling, setToggling] = useState(false);
   const [savingTarget, setSavingTarget] = useState(false);
   const [reconnectingDesktop, setReconnectingDesktop] = useState(false);
@@ -325,10 +360,8 @@ export function ModulesSettingsForm({
   const [extDraft, setExtDraft] = useState<ExternalApiDraft>(() => makeExternalApiDraft());
   const [savingExtApi, setSavingExtApi] = useState(false);
   const [testingExtApi, setTestingExtApi] = useState(false);
-  const [busyAction, setBusyAction] = useState<{
-    id: string;
-    kind: "select" | "test" | "renew" | "delete" | "login" | "focus" | "rename";
-  } | null>(null);
+  const [museBusyById, setMuseBusyById] = useState<Record<string, MuseRowAction>>({});
+  const [bulkDeletingMuseIds, setBulkDeletingMuseIds] = useState<string[]>([]);
   const [selectedMuseIds, setSelectedMuseIds] = useState<string[]>([]);
   const [bulkDeletingMuse, setBulkDeletingMuse] = useState(false);
 
@@ -392,17 +425,12 @@ export function ModulesSettingsForm({
   const someWsSelected = activeSelectedWsIds.length > 0 && !allWsSelected;
   const wsAnyBusy = wsBusyAction !== null || bulkDeletingWs;
 
-  const museDefaultActivate =
-    !museStatus?.active_account_id || Boolean(museStatus?.quota_exhausted);
-  const museActivateInput = activateOverride ?? museDefaultActivate;
-
   const museAccounts = museStatus?.accounts ?? [];
   const museAccountIdSet = new Set(museAccounts.map((a) => a.id));
   const activeSelectedMuseIds = selectedMuseIds.filter((id) => museAccountIdSet.has(id));
   const allMuseSelected =
     museAccounts.length > 0 && activeSelectedMuseIds.length === museAccounts.length;
   const someMuseSelected = activeSelectedMuseIds.length > 0 && !allMuseSelected;
-  const museAnyBusy = busyAction !== null || bulkDeletingMuse;
 
   const wsMeta = waveSpeedStateBadge(
     wsStatus?.state ?? (wsStatus?.enabled === false ? "disabled" : "awaiting_key"),
@@ -642,11 +670,10 @@ export function ModulesSettingsForm({
       const res = await addMuse2ApiAccount({
         label: rawLabel,
         cookies: rawCookies,
-        activate: museActivateInput,
+        activate: true,
       });
       setLabelInput("");
       setCookiesInput("");
-      setActivateOverride(null);
       await museQuery.refetch();
       onSaved?.();
       const total = res.accounts?.length ?? 1;
@@ -656,11 +683,7 @@ export function ModulesSettingsForm({
         if (!res.account.has_required_cookies) {
           toast.info(`Đã lưu nhưng thiếu: ${res.account.missing_cookies.join(", ")}`);
         } else {
-          toast.success(
-            res.account.is_active
-              ? "Đã thêm và kích hoạt tài khoản muse.ai"
-              : "Đã lưu tài khoản dự phòng muse.ai",
-          );
+          toast.success("Đã thêm tài khoản muse.ai");
         }
       } else {
         const msg =
@@ -710,57 +733,39 @@ export function ModulesSettingsForm({
     }
   }
 
-  async function handleSelectMuse(accountId: string) {
-    setBusyAction({ id: accountId, kind: "select" });
-    try {
-      const res = await selectMuse2ApiAccount(accountId);
-      setActivateOverride(null);
-      await museQuery.refetch();
-      onSaved?.();
-      toast.success(`Đang dùng ${res.account.label || res.account.id}`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Không thể chuyển tài khoản muse.ai");
-    } finally {
-      setBusyAction(null);
-    }
+  function startMuseRowAction(accountId: string, kind: MuseRowAction) {
+    setMuseBusyById((prev) => ({ ...prev, [accountId]: kind }));
+  }
+
+  function finishMuseRowAction(accountId: string) {
+    setMuseBusyById((prev) => {
+      if (!(accountId in prev)) return prev;
+      const next = { ...prev };
+      delete next[accountId];
+      return next;
+    });
   }
 
   async function handleTestMuse(accountId: string) {
-    setBusyAction({ id: accountId, kind: "test" });
+    startMuseRowAction(accountId, "test");
     try {
       const res = await testMuse2ApiAccount(accountId);
       await museQuery.refetch();
       onSaved?.();
       if (!res.ok) {
         toast.error(res.message);
-      } else if ((res.quota?.used_pct ?? 0) >= 100) {
-        toast.info(res.message);
       } else {
         toast.success(res.message);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể kiểm tra tài khoản muse.ai");
     } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function handleRenewMuse(accountId: string) {
-    setBusyAction({ id: accountId, kind: "renew" });
-    try {
-      await renewMuse2ApiAccount(accountId);
-      await museQuery.refetch();
-      onSaved?.();
-      toast.success("Đã làm mới phiên tài khoản");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Không thể làm mới phiên");
-    } finally {
-      setBusyAction(null);
+      finishMuseRowAction(accountId);
     }
   }
 
   async function handleDeleteMuse(accountId: string) {
-    setBusyAction({ id: accountId, kind: "delete" });
+    startMuseRowAction(accountId, "delete");
     try {
       await deleteMuse2ApiAccount(accountId);
       setSelectedMuseIds((prev) => prev.filter((id) => id !== accountId));
@@ -770,20 +775,27 @@ export function ModulesSettingsForm({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể xóa tài khoản");
     } finally {
-      setBusyAction(null);
+      finishMuseRowAction(accountId);
     }
   }
 
   async function handleBulkDeleteMuse() {
-    await runBulkAccountDelete(
-      activeSelectedMuseIds,
-      "tài khoản muse.ai",
-      deleteMuse2ApiAccount,
-      setSelectedMuseIds,
-      setBulkDeletingMuse,
-      () => museQuery.refetch(),
-      onSaved,
-    );
+    const targetIds = activeSelectedMuseIds.filter((id) => !(id in museBusyById));
+    if (targetIds.length === 0) return;
+    setBulkDeletingMuseIds(targetIds);
+    try {
+      await runBulkAccountDelete(
+        targetIds,
+        "tài khoản muse.ai",
+        deleteMuse2ApiAccount,
+        setSelectedMuseIds,
+        setBulkDeletingMuse,
+        () => museQuery.refetch(),
+        onSaved,
+      );
+    } finally {
+      setBulkDeletingMuseIds([]);
+    }
   }
 
   async function handleAddBatchProfiles(event: FormEvent) {
@@ -812,7 +824,7 @@ export function ModulesSettingsForm({
   }
 
   async function handleLoginMuse(accountId: string) {
-    setBusyAction({ id: accountId, kind: "login" });
+    startMuseRowAction(accountId, "login");
     try {
       const res = await loginMuse2ApiAccount(accountId);
       await museQuery.refetch();
@@ -825,12 +837,12 @@ export function ModulesSettingsForm({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể đăng nhập OTP tự động");
     } finally {
-      setBusyAction(null);
+      finishMuseRowAction(accountId);
     }
   }
 
   async function handleFocusMuse(accountId: string) {
-    setBusyAction({ id: accountId, kind: "focus" });
+    startMuseRowAction(accountId, "focus");
     try {
       if (isTauriRuntime()) {
         await invokeTauri("focus_muse_profile_local", { accountId, minimize: false });
@@ -841,7 +853,7 @@ export function ModulesSettingsForm({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể mở cửa sổ hồ sơ");
     } finally {
-      setBusyAction(null);
+      finishMuseRowAction(accountId);
     }
   }
 
@@ -852,7 +864,7 @@ export function ModulesSettingsForm({
       toast.error("Nhãn không được để trống");
       return;
     }
-    setBusyAction({ id: accountId, kind: "rename" });
+    startMuseRowAction(accountId, "rename");
     try {
       await patchMuse2ApiAccount(accountId, { label: clean });
       setEditingAccountId(null);
@@ -863,7 +875,7 @@ export function ModulesSettingsForm({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Không thể đổi nhãn hồ sơ");
     } finally {
-      setBusyAction(null);
+      finishMuseRowAction(accountId);
     }
   }
 
@@ -1461,14 +1473,10 @@ export function ModulesSettingsForm({
                 >
                   <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold">
-                      Tài khoản {museStatus.active_account_label || "muse.ai"} hết quota
-                    </div>
+                    <div className="font-semibold">Tất cả tài khoản muse.ai đã hết quota</div>
                     <p className="m-0 mt-0.5 text-destructive-fg">
-                      {museStatus.quota_message || "Hạn mức muse.ai hiện đã hết."}{" "}
-                      {(museStatus.standby_account_count ?? 0) > 0
-                        ? `Chọn 1 trong ${museStatus.standby_account_count} tài khoản dự phòng bên dưới.`
-                        : "Thêm hoặc chọn tài khoản dự phòng bên dưới."}
+                      {museStatus.quota_message || "Hạn mức muse.ai hiện đã hết."} Thêm tài khoản
+                      mới bên dưới hoặc chờ hồi hạn mức 7 ngày.
                     </p>
                   </div>
                 </div>
@@ -1890,8 +1898,10 @@ export function ModulesSettingsForm({
                             key={acc.id}
                             size="sm"
                             variant="outline"
-                            loading={busyAction?.id === acc.id && busyAction.kind === "focus"}
-                            disabled={museAnyBusy}
+                            loading={museBusyById[acc.id] === "focus"}
+                            disabled={
+                              Boolean(museBusyById[acc.id]) || bulkDeletingMuseIds.includes(acc.id)
+                            }
                             iconLeft={<Eye className="size-3.5" />}
                             onClick={() => void handleFocusMuse(acc.id)}
                           >
@@ -1943,19 +1953,27 @@ export function ModulesSettingsForm({
                             selectedCount={activeSelectedMuseIds.length}
                             allSelected={allMuseSelected}
                             someSelected={someMuseSelected}
-                            disabled={museAnyBusy}
+                            disabled={bulkDeletingMuse}
                             deleting={bulkDeletingMuse}
-                            actionDisabled={busyAction !== null}
+                            actionDisabled={bulkDeletingMuse}
                             onToggleAll={(checked) =>
-                              setSelectedMuseIds(checked ? museAccounts.map((a) => a.id) : [])
+                              setSelectedMuseIds(
+                                checked
+                                  ? museAccounts.filter((a) => !museBusyById[a.id]).map((a) => a.id)
+                                  : [],
+                              )
                             }
                             onDeleteSelected={() => void handleBulkDeleteMuse()}
                           />
-                          {museAccounts.map((acc) => {
+                          {museAccounts.map((acc, idx) => {
                             const isPool = acc.auth_mode === "companion_profile";
-                            const pMeta = profileStateBadge(acc.profile_state || "provisioning");
+                            const aMeta = museAccountBadge(acc);
+                            const quotaLine = formatMuseQuotaSummary(acc);
                             const isEditing = editingAccountId === acc.id;
                             const isSelected = activeSelectedMuseIds.includes(acc.id);
+                            const rowBusy = museBusyById[acc.id] ?? null;
+                            const isRowBusy =
+                              rowBusy !== null || bulkDeletingMuseIds.includes(acc.id);
                             return (
                               <div
                                 key={acc.id}
@@ -1969,7 +1987,7 @@ export function ModulesSettingsForm({
                                     type="checkbox"
                                     aria-label={`Chọn ${acc.label || acc.email || acc.id}`}
                                     checked={isSelected}
-                                    disabled={museAnyBusy}
+                                    disabled={isRowBusy}
                                     onChange={(e) =>
                                       setSelectedMuseIds((prev) =>
                                         toggleAccountSelection(prev, acc.id, e.target.checked),
@@ -1996,10 +2014,8 @@ export function ModulesSettingsForm({
                                           type="submit"
                                           size="sm"
                                           variant="primary"
-                                          loading={
-                                            busyAction?.id === acc.id &&
-                                            busyAction.kind === "rename"
-                                          }
+                                          loading={rowBusy === "rename"}
+                                          disabled={isRowBusy}
                                           iconLeft={<Check className="size-3.5" />}
                                         >
                                           Lưu
@@ -2018,6 +2034,9 @@ export function ModulesSettingsForm({
                                       </form>
                                     ) : (
                                       <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-mono text-[11px] font-semibold text-muted-foreground tabular-nums">
+                                          #{idx + 1}
+                                        </span>
                                         <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
                                         <span className="truncate font-medium text-foreground">
                                           {acc.label || acc.email || acc.id}
@@ -2025,47 +2044,20 @@ export function ModulesSettingsForm({
                                         <button
                                           type="button"
                                           aria-label={`Đổi tên ${acc.label || acc.id}`}
+                                          disabled={isRowBusy}
                                           onClick={() => {
                                             setEditingAccountId(acc.id);
                                             setEditLabelInput(acc.label || "");
                                           }}
-                                          className="rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                                          className="rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50"
                                         >
                                           <Pencil className="size-3" />
                                         </button>
-                                        {isPool ? (
-                                          <AppBadge
-                                            size="sm"
-                                            variant={pMeta.variant}
-                                            label={pMeta.label}
-                                          />
-                                        ) : (
-                                          <AppBadge
-                                            size="sm"
-                                            variant={acc.is_active ? "success" : "neutral"}
-                                            label={acc.is_active ? "Đang dùng" : "Dự phòng"}
-                                          />
-                                        )}
-                                        {acc.quota_exhausted &&
-                                          (!isPool || acc.profile_state !== "quota_exhausted") && (
-                                            <AppBadge
-                                              size="sm"
-                                              variant="danger"
-                                              label="Hết quota"
-                                            />
-                                          )}
-                                        {!isPool &&
-                                          !acc.quota_exhausted &&
-                                          acc.status &&
-                                          acc.status !== "active" && (
-                                            <AppBadge
-                                              size="sm"
-                                              variant={
-                                                acc.status === "cooling" ? "warning" : "danger"
-                                              }
-                                              label={acc.status}
-                                            />
-                                          )}
+                                        <AppBadge
+                                          size="sm"
+                                          variant={aMeta.variant}
+                                          label={aMeta.label}
+                                        />
                                         {!isPool && !acc.has_required_cookies && (
                                           <AppBadge
                                             size="sm"
@@ -2089,13 +2081,7 @@ export function ModulesSettingsForm({
                                             : ""}
                                         </>
                                       )}
-                                      {acc.quota?.used_pct != null
-                                        ? ` · Quota ${acc.quota.used_pct}%`
-                                        : acc.quota?.checked_at
-                                          ? " · Đã kiểm tra"
-                                          : ""}
-                                      {acc.quota?.plan ? ` (${acc.quota.plan})` : ""}
-                                      {acc.quota?.resets_at ? ` · Hồi ${acc.quota.resets_at}` : ""}
+                                      {quotaLine ? ` · ${quotaLine}` : ""}
                                     </span>
                                     {acc.last_error && (
                                       <span className="mt-0.5 block truncate text-[11px] text-destructive-fg">
@@ -2105,7 +2091,7 @@ export function ModulesSettingsForm({
                                   </div>
                                 </div>
                                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                                  {isPool ? (
+                                  {isPool && (
                                     <>
                                       <AppButton
                                         size="sm"
@@ -2114,10 +2100,8 @@ export function ModulesSettingsForm({
                                             ? "primary"
                                             : "outline"
                                         }
-                                        loading={
-                                          busyAction?.id === acc.id && busyAction.kind === "focus"
-                                        }
-                                        disabled={museAnyBusy}
+                                        loading={rowBusy === "focus"}
+                                        disabled={isRowBusy}
                                         iconLeft={<Eye className="size-3.5" />}
                                         onClick={() => void handleFocusMuse(acc.id)}
                                       >
@@ -2126,65 +2110,31 @@ export function ModulesSettingsForm({
                                       <AppButton
                                         size="sm"
                                         variant="ghost"
-                                        loading={
-                                          busyAction?.id === acc.id && busyAction.kind === "login"
-                                        }
-                                        disabled={museAnyBusy}
+                                        loading={rowBusy === "login"}
+                                        disabled={isRowBusy}
                                         iconLeft={<LogIn className="size-3.5" />}
                                         onClick={() => void handleLoginMuse(acc.id)}
                                       >
                                         Đăng nhập OTP
                                       </AppButton>
                                     </>
-                                  ) : (
-                                    !acc.is_active && (
-                                      <AppButton
-                                        size="sm"
-                                        variant="outline"
-                                        loading={
-                                          busyAction?.id === acc.id && busyAction.kind === "select"
-                                        }
-                                        disabled={museAnyBusy}
-                                        onClick={() => void handleSelectMuse(acc.id)}
-                                      >
-                                        Chọn dùng
-                                      </AppButton>
-                                    )
                                   )}
                                   <AppButton
                                     size="sm"
                                     variant="ghost"
-                                    loading={
-                                      busyAction?.id === acc.id && busyAction.kind === "test"
-                                    }
-                                    disabled={museAnyBusy}
+                                    loading={rowBusy === "test"}
+                                    disabled={isRowBusy}
                                     iconLeft={<FlaskConical className="size-3.5" />}
                                     onClick={() => void handleTestMuse(acc.id)}
                                   >
                                     Kiểm tra
                                   </AppButton>
-                                  {!isPool && (
-                                    <AppButton
-                                      size="sm"
-                                      variant="ghost"
-                                      loading={
-                                        busyAction?.id === acc.id && busyAction.kind === "renew"
-                                      }
-                                      disabled={museAnyBusy}
-                                      iconLeft={<RefreshCw className="size-3.5" />}
-                                      onClick={() => void handleRenewMuse(acc.id)}
-                                    >
-                                      Làm mới
-                                    </AppButton>
-                                  )}
                                   <AppButton
                                     size="sm"
                                     variant="ghost"
                                     aria-label={`Xóa ${acc.label || acc.id}`}
-                                    loading={
-                                      busyAction?.id === acc.id && busyAction.kind === "delete"
-                                    }
-                                    disabled={museAnyBusy}
+                                    loading={rowBusy === "delete"}
+                                    disabled={isRowBusy}
                                     iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
                                     onClick={() => void handleDeleteMuse(acc.id)}
                                   >
@@ -2251,15 +2201,9 @@ export function ModulesSettingsForm({
                             onChange={setCookiesInput}
                           />
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                              <AppToggle
-                                aria-label="Dùng ngay sau khi thêm"
-                                checked={museActivateInput}
-                                disabled={addingAccount}
-                                onChange={(next) => setActivateOverride(next)}
-                              />
-                              <span>Dùng ngay sau khi thêm</span>
-                            </div>
+                            <span className="text-[11px] text-muted-foreground">
+                              Tự dùng lần lượt theo thứ tự danh sách (#1 -&gt; #2 -&gt; ...)
+                            </span>
                             <div className="flex flex-wrap items-center gap-2">
                               <input
                                 ref={cookieFileInputRef}

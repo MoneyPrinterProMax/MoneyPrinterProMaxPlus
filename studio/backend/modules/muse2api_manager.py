@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import base64
 import collections
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import logging
@@ -43,6 +44,8 @@ MODULE_ID = "muse2api"
 UPSTREAM_REPO = "www222fff/muse2api"
 DEFAULT_PINNED_COMMIT = "6450d10c433306e88cbd8954a8bb461096b338e6"
 CHECK_INTERVAL_SECONDS = 24 * 3600
+_QUOTA_COOLDOWN_FALLBACK_SEC = 7 * 86400.0
+_MAX_RESETS_AT_HORIZON_SEC = 14 * 86400.0
 
 MUSE2API_HOST = "127.0.0.1"
 MUSE2API_PORT = 23264
@@ -107,6 +110,193 @@ _WORKER_LAST_SYNC_SIG: str = ""
 
 def _now() -> float:
     return time.time()
+
+
+_MONTH_MAP = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+_WEEKDAY_MAP = {
+    "mon": 0,
+    "monday": 0,
+    "tue": 1,
+    "tues": 1,
+    "tuesday": 1,
+    "wed": 2,
+    "wednesday": 2,
+    "thu": 3,
+    "thur": 3,
+    "thurs": 3,
+    "thursday": 3,
+    "fri": 4,
+    "friday": 4,
+    "sat": 5,
+    "saturday": 5,
+    "sun": 6,
+    "sunday": 6,
+}
+
+
+def _valid_reset_epoch(year: int, month: int, day: int) -> float | None:
+    try:
+        # Midnight US Pacific (08:00 UTC) avoids unlocking slightly ahead of reset.
+        dt = datetime(year, month, day, 8, 0, 0, tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return dt.timestamp()
+
+
+def _parse_resets_at_epoch(resets_at: str, *, now_ts: float | None = None) -> float | None:
+    clean = str(resets_at or "").strip()
+    if not clean:
+        return None
+    now = _now() if now_ts is None else float(now_ts)
+    now_dt = datetime.fromtimestamp(now, tz=timezone.utc)
+
+    iso_m = re.search(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", clean)
+    if iso_m:
+        ts = _valid_reset_epoch(int(iso_m.group(1)), int(iso_m.group(2)), int(iso_m.group(3)))
+        if ts is not None and now < ts <= now + _MAX_RESETS_AT_HORIZON_SEC:
+            return ts
+        return None
+
+    cjk_m = re.search(r"(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]", clean)
+    if cjk_m:
+        exp_year = int(cjk_m.group(1)) if cjk_m.group(1) else None
+        month, day = int(cjk_m.group(2)), int(cjk_m.group(3))
+        year = exp_year if exp_year is not None else now_dt.year
+        ts = _valid_reset_epoch(year, month, day)
+        if ts is None:
+            return None
+        if exp_year is None and ts <= now:
+            ts = _valid_reset_epoch(year + 1, month, day)
+        if ts is not None and now < ts <= now + _MAX_RESETS_AT_HORIZON_SEC:
+            return ts
+        return None
+
+    tokens = [t for t in re.split(r"[^a-z0-9]+", clean.lower()) if t]
+    month_val: int | None = None
+    day_val: int | None = None
+    year_val: int | None = None
+    weekday_val: int | None = None
+    for tok in tokens:
+        if month_val is None and tok in _MONTH_MAP:
+            month_val = _MONTH_MAP[tok]
+            continue
+        if year_val is None and len(tok) == 4 and tok.isdigit():
+            y = int(tok)
+            if 2020 <= y <= 2100:
+                year_val = y
+                continue
+        if day_val is None:
+            d_tok = re.sub(r"(?:st|nd|rd|th)$", "", tok)
+            if d_tok.isdigit():
+                d = int(d_tok)
+                if 1 <= d <= 31:
+                    day_val = d
+                    continue
+        if weekday_val is None and tok in _WEEKDAY_MAP:
+            weekday_val = _WEEKDAY_MAP[tok]
+
+    if month_val is not None and day_val is not None:
+        year = year_val if year_val is not None else now_dt.year
+        ts = _valid_reset_epoch(year, month_val, day_val)
+        if ts is None:
+            return None
+        if year_val is None and ts <= now:
+            ts = _valid_reset_epoch(year + 1, month_val, day_val)
+        if ts is not None and now < ts <= now + _MAX_RESETS_AT_HORIZON_SEC:
+            return ts
+        return None
+
+    if weekday_val is not None:
+        delta = (weekday_val - now_dt.weekday()) % 7
+        if delta == 0:
+            delta = 7
+        target_day = now_dt.date() + timedelta(days=delta)
+        ts = datetime(
+            target_day.year, target_day.month, target_day.day, 8, 0, 0, tzinfo=timezone.utc
+        ).timestamp()
+        if now < ts <= now + _MAX_RESETS_AT_HORIZON_SEC:
+            return ts
+    return None
+
+
+def _compute_quota_cooldown_until(exhausted_at: float, resets_at: str = "") -> float:
+    base = float(exhausted_at) if float(exhausted_at or 0.0) > 0.0 else _now()
+    parsed = _parse_resets_at_epoch(resets_at, now_ts=base)
+    if parsed is not None:
+        return parsed
+    return base + _QUOTA_COOLDOWN_FALLBACK_SEC
+
+
+def _is_account_in_quota_cooldown(acc: dict[str, Any], *, now_ts: float | None = None) -> bool:
+    now = _now() if now_ts is None else float(now_ts)
+    q_ex = bool(acc.get("quota_exhausted")) or str(acc.get("profile_state") or "") == "quota_exhausted"
+    if not q_ex:
+        return False
+    cd = float(acc.get("cooldown_until") or 0.0)
+    return cd <= 0.0 or now < cd
+
+
+def _expire_account_cooldown_unlocked(acc: dict[str, Any], *, now_ts: float | None = None) -> bool:
+    now = _now() if now_ts is None else float(now_ts)
+    cd = float(acc.get("cooldown_until") or 0.0)
+    q_ex = (
+        bool(acc.get("quota_exhausted"))
+        or str(acc.get("profile_state") or "") == "quota_exhausted"
+        or (str(acc.get("status") or "") == "cooling" and cd > 0.0)
+    )
+    if q_ex and cd > 0.0 and now >= cd:
+        acc["quota_exhausted"] = False
+        acc["quota_exhausted_at"] = 0.0
+        acc["cooldown_until"] = 0.0
+        acc["status"] = "active"
+        if str(acc.get("profile_state") or "") == "quota_exhausted":
+            acc["profile_state"] = "active"
+        acc["last_error"] = ""
+        return True
+    return False
+
+
+def _mark_account_quota_exhausted(
+    acc: dict[str, Any], detail: str, *, now_ts: float | None = None
+) -> None:
+    now = _now() if now_ts is None else float(now_ts)
+    prev_cd = float(acc.get("cooldown_until") or 0.0)
+    prev_at = float(acc.get("quota_exhausted_at") or 0.0)
+    q_at = prev_at if (prev_at > 0.0 and prev_cd > now) else now
+    meta = acc.get("meta") if isinstance(acc.get("meta"), dict) else {}
+    quota_raw = meta.get("quota") if isinstance(meta.get("quota"), dict) else {}
+    resets_at = str(quota_raw.get("resets_at") or "").strip()
+    acc["quota_exhausted"] = True
+    acc["quota_exhausted_at"] = q_at
+    acc["cooldown_until"] = _compute_quota_cooldown_until(q_at, resets_at)
+    acc["profile_state"] = "quota_exhausted"
+    acc["status"] = "cooling"
+    acc["last_error"] = str(detail or "muse.ai account quota exhausted").strip()[:200]
 
 
 def _module_root() -> Path:
@@ -1001,34 +1191,15 @@ def _is_pool_profile(acc: dict[str, Any]) -> bool:
     return str(acc.get("auth_mode") or "cookie").strip().lower() == "companion_profile"
 
 
-def _normalize_single_active(accounts: list[dict[str, Any]], preferred_id: str = "") -> bool:
-    """Keep cookie accounts single-active while allowing multiple companion_profile accounts enabled."""
+def _normalize_accounts_ordered(accounts: list[dict[str, Any]]) -> bool:
+    """Keep all valid Muse accounts enabled in list order while expiring finished quota cooldowns."""
+    now = _now()
     changed = False
-    found_cookie_active = False
-    preferred_acc = (
-        next((a for a in accounts if str(a.get("id") or "") == preferred_id), None)
-        if preferred_id
-        else None
-    )
-    prefer_pool = bool(preferred_acc and _is_pool_profile(preferred_acc))
     for acc in accounts:
-        aid = str(acc.get("id") or "")
-        if _is_pool_profile(acc):
-            if preferred_id and aid == preferred_id and not bool(acc.get("enabled", False)):
-                acc["enabled"] = True
-                changed = True
-            continue
-        if prefer_pool:
-            continue
-        if preferred_id:
-            target_enabled = aid == preferred_id
-        else:
-            want_enabled = bool(acc.get("enabled", False))
-            target_enabled = want_enabled and not found_cookie_active
-            if target_enabled:
-                found_cookie_active = True
-        if bool(acc.get("enabled", False)) != target_enabled:
-            acc["enabled"] = target_enabled
+        if _expire_account_cooldown_unlocked(acc, now_ts=now):
+            changed = True
+        if not bool(acc.get("enabled", False)):
+            acc["enabled"] = True
             changed = True
     return changed
 
@@ -1063,6 +1234,8 @@ def _summarize_quota(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or not raw:
         return None
     used_pct = raw.get("weekly_used_pct")
+    if used_pct is None:
+        used_pct = raw.get("used_pct")
     if (
         used_pct is None
         and isinstance(raw.get("messages_used"), (int, float))
@@ -1071,17 +1244,27 @@ def _summarize_quota(raw: Any) -> dict[str, Any] | None:
     ):
         used_pct = round(float(raw["messages_used"]) * 100.0 / float(raw["messages_limit"]), 1)
     pct_val = round(float(used_pct), 1) if isinstance(used_pct, (int, float)) else None
+    raw_extra_pct = raw.get("extra_used_pct")
+    extra_pct_val = (
+        round(float(raw_extra_pct), 1) if isinstance(raw_extra_pct, (int, float)) else None
+    )
     plan = str(raw.get("plan") or "").strip()[:40]
     resets_at = str(raw.get("resets_at") or "").strip()[:60]
     extra_left = str(raw.get("extra_left")).strip()[:40] if raw.get("extra_left") is not None else ""
     checked_at = float(raw.get("checked_at") or raw.get("fetched_at") or 0.0)
-    found = bool(raw.get("found")) or pct_val is not None
+    found = (
+        bool(raw.get("found"))
+        or pct_val is not None
+        or extra_pct_val is not None
+        or bool(extra_left)
+    )
     if not (found or plan or resets_at or extra_left or checked_at > 0):
         return None
     return {
         "plan": plan,
         "used_pct": pct_val,
         "resets_at": resets_at,
+        "extra_used_pct": extra_pct_val,
         "extra_left": extra_left,
         "found": found,
         "checked_at": checked_at,
@@ -1125,16 +1308,21 @@ def _summarize_account(
         if exp_vals
         else (int(fallback_exp) if isinstance(fallback_exp, (int, float)) and int(fallback_exp) > 0 else None)
     )
-    acc_meta = (
-        acc.get("meta")
-        if isinstance(acc.get("meta"), dict) and acc.get("meta")
-        else (from_disk_meta if isinstance(from_disk_meta, dict) else {})
+    raw_quota = (
+        (acc.get("meta") or {}).get("quota")
+        if isinstance(acc.get("meta"), dict) and (acc.get("meta") or {}).get("quota")
+        else (from_disk_meta or {}).get("quota")
+        if isinstance(from_disk_meta, dict)
+        else None
     )
-    quota_info = _summarize_quota((acc_meta or {}).get("quota"))
+    quota_info = _summarize_quota(raw_quota)
     acc_id = str(acc.get("id") or "")
     status_val = str(acc.get("status") or d_acc.get("status") or "active")
-    is_active = bool(acc.get("enabled", d_acc.get("enabled", False)))
-    cooldown_until = float(acc.get("cooldown_until") or 0.0)
+    is_enabled = bool(acc.get("enabled", d_acc.get("enabled", False)))
+    cooldown_until = float(acc.get("cooldown_until") or d_acc.get("cooldown_until") or 0.0)
+    quota_exhausted_at = float(
+        acc.get("quota_exhausted_at") or d_acc.get("quota_exhausted_at") or 0.0
+    )
     raw_last_error = acc.get("last_error")
     last_error = str(
         raw_last_error if raw_last_error is not None else (d_acc.get("last_error") or "")
@@ -1147,23 +1335,39 @@ def _summarize_account(
     display_name = str(acc.get("display_name") or d_acc.get("display_name") or "").strip()
     email = str(acc.get("email") or d_acc.get("email") or "").strip()
     otp_host = str(acc.get("otp_host") or d_acc.get("otp_host") or "").strip()
+    now = _now()
+    raw_q_ex = (
+        acc.get("quota_exhausted")
+        if isinstance(acc.get("quota_exhausted"), bool)
+        else bool(d_acc.get("quota_exhausted"))
+    )
     quota_flag = bool(
         (auth_mode == "cookie" and state and str(state.get("quota_exhausted_account_id") or "") == acc_id)
-        or (profile_state == "quota_exhausted" or bool(acc.get("quota_exhausted") or d_acc.get("quota_exhausted")))
-        or (quota_info and isinstance(quota_info.get("used_pct"), (int, float)) and quota_info["used_pct"] >= 100.0)
+        or profile_state == "quota_exhausted"
+        or raw_q_ex
         or (
             status_val == "cooling"
             and (
-                (cooldown_until - _now()) > 300.0
+                (cooldown_until - now) > 300.0
                 or _is_quota_error(0, "", last_error)
             )
         )
     )
+    if cooldown_until > 0.0 and now >= cooldown_until:
+        quota_flag = False
+        quota_exhausted_at = 0.0
+        cooldown_until = 0.0
+        if profile_state == "quota_exhausted":
+            profile_state = "active"
+        if status_val == "cooling":
+            status_val = "active"
+        if _is_quota_error(0, "", last_error):
+            last_error = ""
     return {
         "id": acc_id,
         "label": str(d_acc.get("label") or acc.get("label") or ""),
-        "enabled": is_active,
-        "is_active": is_active,
+        "enabled": is_enabled,
+        "is_active": is_enabled and not quota_flag,
         "status": status_val,
         "auth_mode": auth_mode,
         "profile_state": profile_state,
@@ -1171,6 +1375,7 @@ def _summarize_account(
         "email": email,
         "otp_host": otp_host,
         "quota_exhausted": quota_flag,
+        "quota_exhausted_at": quota_exhausted_at,
         "quota": quota_info,
         "cooldown_until": cooldown_until,
         "cookie_count": len(cookie_keys),
@@ -1231,7 +1436,7 @@ def list_accounts_public(
             pass
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
-        if _normalize_single_active(accounts) and not running:
+        if _normalize_accounts_ordered(accounts):
             _write_accounts_unlocked(accounts)
         return [_summarize_account(acc, state=cur_state) for acc in accounts]
 
@@ -1242,10 +1447,9 @@ def _total_account_count() -> int:
 
 
 def _enabled_account_count(*, prefer_local: bool = False) -> int:
-    running = False if prefer_local else is_subprocess_running()
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
-        if _normalize_single_active(accounts) and not running:
+        if _normalize_accounts_ordered(accounts):
             _write_accounts_unlocked(accounts)
         return sum(
             1
@@ -1259,42 +1463,38 @@ def _account_summary_snapshot(state: dict[str, Any], *, prefer_disk: bool = Fals
     enabled_accounts = [
         a for a in accounts if a.get("enabled") and str(a.get("status") or "active") != "invalid"
     ]
-    has_pool = any(a.get("auth_mode") == "companion_profile" for a in enabled_accounts)
-    quota_id = str(state.get("quota_exhausted_account_id") or "")
+    healthy = [
+        a
+        for a in enabled_accounts
+        if not a.get("quota_exhausted")
+        and a.get("profile_state") not in {"quota_exhausted", "needs_manual_action", "error"}
+    ]
+    active = (
+        healthy[0]
+        if healthy
+        else (
+            next((a for a in enabled_accounts if not a.get("quota_exhausted")), None)
+            or (enabled_accounts[0] if enabled_accounts else None)
+        )
+    )
+    active_id = str(active["id"]) if active else ""
+    for a in accounts:
+        a["is_active"] = bool(active_id and a["id"] == active_id and not a.get("quota_exhausted"))
+    standby_count = max(0, len(healthy) - 1) if healthy else 0
+    quota_exhausted = bool(enabled_accounts) and len(healthy) == 0 and any(
+        bool(a.get("quota_exhausted")) for a in enabled_accounts
+    )
     quota_msg = str(state.get("quota_exhausted_message") or "")
-    if has_pool:
-        healthy = [
-            a
-            for a in enabled_accounts
-            if not a.get("quota_exhausted")
-            and a.get("profile_state") not in {"quota_exhausted", "needs_manual_action", "error"}
-        ]
-        active = (
-            healthy[0]
-            if healthy
-            else (
-                next((a for a in enabled_accounts if not a.get("quota_exhausted")), None)
-                or (enabled_accounts[0] if enabled_accounts else None)
-            )
-        )
-        standby_count = sum(1 for a in accounts if not a.get("enabled"))
-        quota_exhausted = bool(enabled_accounts) and all(
-            bool(a.get("quota_exhausted")) for a in enabled_accounts
-        )
-    else:
-        active = next((a for a in accounts if a["is_active"]), None)
-        standby_count = sum(1 for a in accounts if not a["is_active"])
-        quota_exhausted = bool(
-            (active and active["quota_exhausted"])
-            or (active and quota_id and quota_id == active["id"])
-            or (not active and quota_id and accounts)
-        )
+    if quota_exhausted and not quota_msg:
+        first_ex = next((a for a in enabled_accounts if a.get("quota_exhausted")), None)
+        if first_ex:
+            quota_msg = str(first_ex.get("last_error") or "Tất cả tài khoản muse.ai đã hết quota")
     manual_action_count = sum(
         1 for a in accounts if a.get("enabled") and a.get("profile_state") == "needs_manual_action"
     )
     return {
         "accounts": accounts,
-        "active_account_id": active["id"] if active else "",
+        "active_account_id": active_id,
         "active_account_label": (active["label"] or active["id"]) if active else "",
         "standby_account_count": standby_count,
         "manual_action_count": manual_action_count,
@@ -1326,10 +1526,10 @@ def get_pool_concurrency() -> int:
     usable = sum(
         1
         for a in accounts
-        if a.get("auth_mode") == "companion_profile"
-        and a.get("enabled")
+        if a.get("enabled")
         and not a.get("quota_exhausted")
         and a.get("profile_state") in {"active", "busy", "provisioning", "logging_in"}
+        and (a.get("auth_mode") == "companion_profile" or a.get("has_required_cookies"))
     )
     return max(1, min(4, usable))
 
@@ -1487,7 +1687,7 @@ def start_subprocess(*, wait_healthy: bool = True, timeout: float = 20.0, allow_
             return True
         with _ACCOUNTS_LOCK:
             disk_accounts = _read_accounts_unlocked()
-            if _normalize_single_active(disk_accounts):
+            if _normalize_accounts_ordered(disk_accounts):
                 _write_accounts_unlocked(disk_accounts)
         _cleanup_orphan_chromium()
         cmd = [
@@ -1596,7 +1796,7 @@ def _sync_payload(
     api_key, admin_key = _get_keys(state)
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
-        if _normalize_single_active(accounts):
+        if _normalize_accounts_ordered(accounts):
             _write_accounts_unlocked(accounts)
     worker_accounts: list[dict[str, Any]] = []
     for raw in accounts:
@@ -1716,7 +1916,7 @@ def apply_worker_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
     pinned_commit = str(payload.get("pinned_commit") or DEFAULT_PINNED_COMMIT).strip() or DEFAULT_PINNED_COMMIT
     raw_accounts = payload.get("accounts")
     accounts = [dict(a) for a in raw_accounts if isinstance(a, dict)] if isinstance(raw_accounts, list) else []
-    _normalize_single_active(accounts)
+    _normalize_accounts_ordered(accounts)
 
     running_now = is_subprocess_running()
     with _ACCOUNTS_LOCK:
@@ -1796,20 +1996,22 @@ def _merge_companion_profiles(incoming_profiles: list[dict[str, Any]]) -> bool:
     }
     if not by_id:
         return False
+    now = _now()
     any_healthy = False
     changed = False
-    promoted_cookie_id = ""
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
         for acc in accounts:
+            _expire_account_cooldown_unlocked(acc, now_ts=now)
             aid = str(acc.get("id") or "").strip()
             upd = by_id.get(aid)
             if upd is None:
-                if _is_pool_profile(acc) and bool(acc.get("enabled")) and not acc.get("quota_exhausted"):
+                if bool(acc.get("enabled")) and not _is_account_in_quota_cooldown(acc, now_ts=now):
                     any_healthy = True
                 continue
-            if not _is_pool_profile(acc) and upd.get("enabled") is True and not bool(acc.get("enabled")):
-                promoted_cookie_id = aid
+            if not bool(acc.get("enabled")):
+                acc["enabled"] = True
+                changed = True
             pstate = str(upd.get("profile_state") or "").strip()
             if pstate in _VALID_PROFILE_STATES:
                 acc["profile_state"] = pstate
@@ -1829,25 +2031,43 @@ def _merge_companion_profiles(incoming_profiles: list[dict[str, Any]]) -> bool:
             if isinstance(upd.get("cookie_expires"), dict) and upd["cookie_expires"]:
                 acc["cookie_expires"] = dict(upd["cookie_expires"])
                 changed = True
-            q_ex = upd.get("quota_exhausted")
-            if isinstance(q_ex, bool):
-                acc["quota_exhausted"] = q_ex
-                acc["status"] = "cooling" if q_ex else "active"
-                changed = True
             if isinstance(upd.get("quota"), dict) and upd["quota"]:
                 meta = dict(acc.get("meta")) if isinstance(acc.get("meta"), dict) else {}
                 meta["quota"] = dict(upd["quota"])
-                meta["source"] = "companion"
+                meta["source"] = str(upd["quota"].get("source") or "companion")
                 acc["meta"] = meta
+                changed = True
+            q_at = upd.get("quota_exhausted_at")
+            cd_until = upd.get("cooldown_until")
+            q_ex = upd.get("quota_exhausted")
+            if isinstance(q_ex, bool):
+                if q_ex:
+                    acc["quota_exhausted"] = True
+                    acc["status"] = "cooling"
+                    if isinstance(q_at, (int, float)) and float(q_at) > 0:
+                        acc["quota_exhausted_at"] = float(q_at)
+                    elif not float(acc.get("quota_exhausted_at") or 0.0):
+                        acc["quota_exhausted_at"] = now
+                    if isinstance(cd_until, (int, float)) and float(cd_until) > 0:
+                        acc["cooldown_until"] = float(cd_until)
+                    else:
+                        resets = str(
+                            ((acc.get("meta") or {}).get("quota") or {}).get("resets_at") or ""
+                        )
+                        acc["cooldown_until"] = _compute_quota_cooldown_until(
+                            float(acc["quota_exhausted_at"]), resets
+                        )
+                else:
+                    acc["quota_exhausted"] = False
+                    acc["quota_exhausted_at"] = 0.0
+                    acc["cooldown_until"] = 0.0
+                    acc["status"] = "active"
                 changed = True
             if "last_error" in upd:
                 acc["last_error"] = str(upd.get("last_error") or "")[:240]
                 changed = True
-            if bool(acc.get("enabled")) and not acc.get("quota_exhausted"):
+            if bool(acc.get("enabled")) and not _is_account_in_quota_cooldown(acc, now_ts=now):
                 any_healthy = True
-        if promoted_cookie_id:
-            _normalize_single_active(accounts, preferred_id=promoted_cookie_id)
-            changed = True
         if changed:
             _write_accounts_unlocked(accounts)
     if any_healthy:
@@ -2685,31 +2905,54 @@ def _clear_quota_exhausted() -> None:
 
 def _handle_quota_exhausted(detail: str) -> NoReturn:
     state = _load_state()
-    snap = _account_summary_snapshot(state)
-    active_id = snap["active_account_id"] or "active"
+    snap = _account_summary_snapshot(state, prefer_disk=True)
+    active_id = snap["active_account_id"] or ""
     active_label = snap["active_account_label"] or "muse.ai"
-    available_standby = sum(
-        1
-        for a in snap["accounts"]
-        if not a["is_active"]
-        and not a.get("quota_exhausted")
-        and str(a.get("status") or "active") != "invalid"
-    )
     now = _now()
-    notify_key = f"{active_id}:{int(now // 1800)}"
-    should_notify = notify_key != str(state.get("last_notified_quota_key") or "")
-
-    prev_msg = str(state.get("quota_exhausted_message") or "").strip()
     new_detail = str(detail or "muse.ai account quota exhausted").strip()[:200]
+    prev_msg = str(state.get("quota_exhausted_message") or "").strip()
     if (
-        str(state.get("quota_exhausted_account_id") or "") == active_id
+        active_id
+        and str(state.get("quota_exhausted_account_id") or "") == active_id
         and prev_msg
         and "cooling down" in new_detail.lower()
     ):
         new_detail = prev_msg
 
+    if active_id:
+        with _ACCOUNTS_LOCK:
+            accounts = _read_accounts_unlocked()
+            target_acc = next((a for a in accounts if str(a.get("id") or "") == active_id), None)
+            if target_acc is not None:
+                _mark_account_quota_exhausted(target_acc, new_detail, now_ts=now)
+                _write_accounts_unlocked(accounts)
+    else:
+        with _ACCOUNTS_LOCK:
+            accounts = _read_accounts_unlocked()
+            first_enabled = next(
+                (a for a in accounts if bool(a.get("enabled")) and not _is_account_in_quota_cooldown(a, now_ts=now)),
+                None,
+            )
+            if first_enabled is not None:
+                active_id = str(first_enabled.get("id") or "")
+                active_label = str(first_enabled.get("label") or active_id or "muse.ai")
+                _mark_account_quota_exhausted(first_enabled, new_detail, now_ts=now)
+                _write_accounts_unlocked(accounts)
+
+    fresh_snap = _account_summary_snapshot(state, prefer_disk=True)
+    remaining_healthy = sum(
+        1
+        for a in fresh_snap["accounts"]
+        if a.get("enabled")
+        and not a.get("quota_exhausted")
+        and str(a.get("status") or "active") != "invalid"
+        and a.get("profile_state") not in {"quota_exhausted", "needs_manual_action", "error"}
+    )
+    notify_key = f"{active_id or 'pool'}:{int(now // 1800)}"
+    should_notify = notify_key != str(state.get("last_notified_quota_key") or "")
+
     updates: dict[str, Any] = {
-        "quota_exhausted_account_id": active_id,
+        "quota_exhausted_account_id": active_id or "active",
         "quota_exhausted_message": new_detail,
         "quota_exhausted_at": now,
     }
@@ -2722,37 +2965,52 @@ def _handle_quota_exhausted(detail: str) -> NoReturn:
             web_push.notify_action_event_async(
                 "module_update",
                 title="Tài khoản muse.ai hết quota",
-                body=f"{active_label} đã hết hạn mức. Vào Cài đặt -> Module để chọn tài khoản khác.",
+                body=f"{active_label} đã hết hạn mức. Vào Cài đặt -> Module để kiểm tra.",
                 url="/?tab=settings",
-                tag=f"muse2api-quota-{active_id}",
+                tag=f"muse2api-quota-{active_id or 'pool'}",
             )
         except Exception:
             pass
 
-    if available_standby > 0:
+    if remaining_healthy > 0:
         msg = (
             f"Tài khoản muse.ai '{active_label}' đã hết quota "
-            f"(còn {available_standby} tài khoản dự phòng - vào Cài đặt -> Module để đổi tài khoản)"
+            f"(còn {remaining_healthy} tài khoản khả dụng tiếp theo)"
         )
     else:
         msg = (
             f"Tài khoản muse.ai '{active_label}' đã hết quota - "
-            "vào Cài đặt -> Module để thêm hoặc đổi tài khoản khác"
+            "thêm tài khoản mới hoặc chờ hồi hạn mức 7 ngày"
         )
     raise StudioHttpError(429, msg, "MUSE2API_QUOTA_EXCEEDED")
 
 
-def _try_auto_failover_worker_account(detail: str, tried_ids: set[str]) -> str | None:
-    """In worker mode, promote the next healthy standby account and sync when quota hits."""
+def _try_auto_failover_worker_account(
+    detail: str, tried_ids: set[str], *, failing_id: str = ""
+) -> str | None:
+    """In worker mode, mark failing account in 7-day/resets_at cooldown and pick next in list order."""
     if get_execution_target() != "worker":
         return None
+    now = _now()
     clean_detail = str(detail or "muse.ai account quota exhausted").strip()[:200]
     chosen_id: str | None = None
     chosen_label = ""
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
+        _normalize_accounts_ordered(accounts)
         cur_active = next(
-            (a for a in accounts if bool(a.get("enabled")) and not _is_pool_profile(a)),
+            (
+                a
+                for a in accounts
+                if (
+                    (failing_id and str(a.get("id") or "") == failing_id)
+                    or (
+                        not failing_id
+                        and bool(a.get("enabled"))
+                        and not _is_account_in_quota_cooldown(a, now_ts=now)
+                    )
+                )
+            ),
             None,
         )
         changed = False
@@ -2760,10 +3018,7 @@ def _try_auto_failover_worker_account(detail: str, tried_ids: set[str]) -> str |
             cur_id = str(cur_active.get("id") or "").strip()
             if cur_id:
                 tried_ids.add(cur_id)
-            cur_active["quota_exhausted"] = True
-            cur_active["profile_state"] = "quota_exhausted"
-            cur_active["status"] = "cooling"
-            cur_active["last_error"] = clean_detail
+            _mark_account_quota_exhausted(cur_active, clean_detail, now_ts=now)
             changed = True
 
         cand = next(
@@ -2772,7 +3027,7 @@ def _try_auto_failover_worker_account(detail: str, tried_ids: set[str]) -> str |
                 for a in accounts
                 if str(a.get("id") or "").strip()
                 and str(a.get("id") or "").strip() not in tried_ids
-                and not bool(a.get("quota_exhausted"))
+                and not _is_account_in_quota_cooldown(a, now_ts=now)
                 and str(a.get("status") or "active") != "invalid"
                 and str(a.get("profile_state") or "active")
                 not in {"quota_exhausted", "needs_manual_action", "error"}
@@ -2783,12 +3038,10 @@ def _try_auto_failover_worker_account(detail: str, tried_ids: set[str]) -> str |
         if cand is not None:
             chosen_id = str(cand["id"]).strip()
             chosen_label = str(cand.get("label") or chosen_id)
-            if cur_active is not None:
-                cur_active["enabled"] = False
-            _normalize_single_active(accounts, preferred_id=chosen_id)
             cand["enabled"] = True
             cand["status"] = "active"
             cand["quota_exhausted"] = False
+            cand["quota_exhausted_at"] = 0.0
             cand["cooldown_until"] = 0.0
             cand["last_error"] = ""
             if str(cand.get("profile_state") or "") == "quota_exhausted":
@@ -2801,7 +3054,7 @@ def _try_auto_failover_worker_account(detail: str, tried_ids: set[str]) -> str |
     if chosen_id is None:
         return None
     _clear_quota_exhausted()
-    logger.info("Tự động chuyển muse.ai sang tài khoản dự phòng %s", chosen_label)
+    logger.info("Tự động chuyển muse.ai sang tài khoản kế tiếp %s", chosen_label)
     try:
         sync_worker_accounts_and_config(force=True, force_switch=True)
     except StudioHttpError as exc:
@@ -2830,7 +3083,9 @@ def _try_failover_script_account(
         tried_ids.add(failing_id)
 
     if target == "worker":
-        chosen_id = _try_auto_failover_worker_account(clean_detail, tried_ids)
+        chosen_id = _try_auto_failover_worker_account(
+            clean_detail, tried_ids, failing_id=failing_id
+        )
         if not chosen_id:
             return None
         with _ACCOUNTS_LOCK:
@@ -2844,13 +3099,20 @@ def _try_failover_script_account(
 
     chosen_id = ""
     chosen_label = ""
+    now = _now()
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
+        _normalize_accounts_ordered(accounts)
         cur_active = next(
             (
                 a
                 for a in accounts
-                if (failing_id and str(a.get("id") or "") == failing_id) or bool(a.get("enabled"))
+                if (failing_id and str(a.get("id") or "") == failing_id)
+                or (
+                    not failing_id
+                    and bool(a.get("enabled"))
+                    and not _is_account_in_quota_cooldown(a, now_ts=now)
+                )
             ),
             None,
         )
@@ -2859,10 +3121,7 @@ def _try_failover_script_account(
             cur_id = str(cur_active.get("id") or "").strip()
             if cur_id:
                 tried_ids.add(cur_id)
-            cur_active["quota_exhausted"] = True
-            cur_active["profile_state"] = "quota_exhausted"
-            cur_active["status"] = "cooling"
-            cur_active["last_error"] = clean_detail
+            _mark_account_quota_exhausted(cur_active, clean_detail, now_ts=now)
             changed = True
         cand = next(
             (
@@ -2870,7 +3129,7 @@ def _try_failover_script_account(
                 for a in accounts
                 if str(a.get("id") or "").strip()
                 and str(a.get("id") or "").strip() not in tried_ids
-                and not bool(a.get("quota_exhausted"))
+                and not _is_account_in_quota_cooldown(a, now_ts=now)
                 and str(a.get("status") or "active") != "invalid"
                 and str(a.get("profile_state") or "active")
                 not in {"quota_exhausted", "needs_manual_action", "error"}
@@ -2887,7 +3146,7 @@ def _try_failover_script_account(
 
     if not chosen_id:
         return None
-    select_account(chosen_id)
+    _clear_quota_exhausted()
     logger.info("Tự động chuyển kịch bản muse.ai sang tài khoản %s", chosen_label)
     return (chosen_id, chosen_label)
 
@@ -2968,7 +3227,8 @@ def import_cookie_accounts(
     *,
     activate: bool | None = None,
 ) -> dict[str, Any]:
-    """Import 1 or multiple muse.ai cookie accounts, auto-labeling by email and updating matches."""
+    """Import 1 or multiple muse.ai cookie accounts into the ordered pool (appending new accounts)."""
+    del activate
     entries = parse_cookie_account_entries(raw_cookies, default_label=label)
     state = _load_state()
     single_entry = entries[0] if len(entries) == 1 else None
@@ -2978,13 +3238,11 @@ def import_cookie_accounts(
             existing_accs = _read_accounts_unlocked()
             matched_existing = _find_matching_cookie_account(existing_accs, single_entry)
             total_existing = len(existing_accs)
-            had_active = any(bool(a.get("enabled")) for a in existing_accs)
         if matched_existing is None:
             if total_existing >= _MAX_ACCOUNTS:
                 raise StudioHttpError(
                     400, f"Chỉ lưu tối đa {_MAX_ACCOUNTS} tài khoản muse.ai", "MAX_ACCOUNTS_REACHED"
                 )
-            use_activate = True if not had_active else bool(activate)
             _, admin_key = _get_keys(state)
             with _http_client(10.0, state=state) as client:
                 resp = client.post(
@@ -2994,26 +3252,20 @@ def import_cookie_accounts(
                         "label": single_entry["label"],
                         "cookies": single_entry["cookies"],
                         "cookie_expires": single_entry["cookie_expires"],
-                        "enabled": use_activate,
+                        "enabled": True,
                     },
                 )
                 if resp.status_code >= 400:
                     raise StudioHttpError(
                         502, "Không thể thêm tài khoản vào muse2api", "MUSE2API_ACCOUNT_FAILED"
                     )
-                if use_activate:
-                    for old in existing_accs:
-                        if old.get("enabled") and old.get("id"):
-                            client.patch(
-                                f"{MUSE2API_BASE_URL}/admin/accounts/{old['id']}",
-                                headers={"Authorization": f"Bearer {admin_key}"},
-                                json={"enabled": False},
-                            )
-            if use_activate:
-                _clear_quota_exhausted()
             body = resp.json()
             fresh_state = _load_state()
-            summary = _summarize_account(
+            snap_by_id = {
+                a["id"]: a for a in _account_summary_snapshot(fresh_state, prefer_disk=True)["accounts"]
+            }
+            created_id = str((body.get("account") or {}).get("id") or "")
+            summary = snap_by_id.get(created_id) or _summarize_account(
                 body.get("account") or {},
                 from_disk_cookies=single_entry["cookies"],
                 from_disk_expires=single_entry["cookie_expires"],
@@ -3046,8 +3298,6 @@ def import_cookie_accounts(
             raise StudioHttpError(
                 400, f"Chỉ lưu tối đa {_MAX_ACCOUNTS} tài khoản muse.ai", "MAX_ACCOUNTS_REACHED"
             )
-        had_active = any(bool(a.get("enabled")) for a in accounts)
-        use_activate = True if not had_active else bool(activate)
 
         for entry in entries:
             existing = _find_matching_cookie_account(accounts, entry)
@@ -3060,9 +3310,13 @@ def import_cookie_accounts(
                 cur_lbl = str(existing.get("label") or "").strip()
                 if entry["explicit_label"] or not cur_lbl or cur_lbl == "muse.ai":
                     existing["label"] = entry["label"]
+                existing["enabled"] = True
                 existing["status"] = "active"
+                existing["profile_state"] = "active"
+                existing["quota_exhausted"] = False
+                existing["quota_exhausted_at"] = 0.0
                 existing["cooldown_until"] = 0.0
-                existing["last_error"] = None
+                existing["last_error"] = ""
                 updated_count += 1
                 touched_ids.append(str(existing["id"]))
             else:
@@ -3070,14 +3324,17 @@ def import_cookie_accounts(
                     "id": f"acc_{uuid.uuid4().hex[:10]}",
                     "label": entry["label"],
                     "email": entry["email"] or "",
-                    "enabled": False,
+                    "enabled": True,
                     "status": "active",
+                    "profile_state": "active",
+                    "quota_exhausted": False,
+                    "quota_exhausted_at": 0.0,
                     "cookies": entry["cookies"],
                     "cookie_expires": entry["cookie_expires"],
                     "created_at": now,
                     "last_used_at": 0.0,
                     "cooldown_until": 0.0,
-                    "last_error": None,
+                    "last_error": "",
                     "success_count": 0,
                     "fail_count": 0,
                     "meta": {},
@@ -3086,19 +3343,16 @@ def import_cookie_accounts(
                 added_count += 1
                 touched_ids.append(str(account_doc["id"]))
 
-        if use_activate and touched_ids:
-            _normalize_single_active(accounts, preferred_id=touched_ids[0])
-        else:
-            _normalize_single_active(accounts)
+        _normalize_accounts_ordered(accounts)
         _write_accounts_unlocked(accounts)
-        by_id = {str(a.get("id") or ""): dict(a) for a in accounts}
-        saved_docs = [by_id[tid] for tid in touched_ids if tid in by_id]
 
-    if use_activate:
-        _clear_quota_exhausted()
+    _clear_quota_exhausted()
     fresh_state = _load_state()
-    _maybe_boot_after_account_change(fresh_state, force_switch=use_activate)
-    summaries = [_summarize_account(doc, state=fresh_state) for doc in saved_docs]
+    _maybe_boot_after_account_change(fresh_state, force_switch=False)
+    snap_by_id = {
+        a["id"]: a for a in _account_summary_snapshot(fresh_state, prefer_disk=True)["accounts"]
+    }
+    summaries = [snap_by_id[tid] for tid in touched_ids if tid in snap_by_id]
     return {
         "account": summaries[0],
         "accounts": summaries,
@@ -3108,7 +3362,7 @@ def import_cookie_accounts(
 
 
 def add_account(label: str, raw_cookies: Any, *, activate: bool | None = None) -> dict[str, Any]:
-    """Add a muse.ai cookie account; extras default to standby so only 1 account is active."""
+    """Add a muse.ai cookie account into the ordered auto-failover pool."""
     return import_cookie_accounts(label, raw_cookies, activate=activate)["account"]
 
 
@@ -3170,14 +3424,17 @@ def upsert_browser_account(
             target = {
                 "id": f"acc_{uuid.uuid4().hex[:10]}",
                 "label": clean_label,
-                "enabled": False,
+                "enabled": True,
                 "status": "active",
+                "profile_state": "active",
+                "quota_exhausted": False,
+                "quota_exhausted_at": 0.0,
                 "cookies": cookies,
                 "cookie_expires": expires,
                 "created_at": now,
                 "last_used_at": 0.0,
                 "cooldown_until": 0.0,
-                "last_error": None,
+                "last_error": "",
                 "success_count": 0,
                 "fail_count": 0,
                 "meta": {"source": "extension", "synced_at": now},
@@ -3190,20 +3447,21 @@ def upsert_browser_account(
             target["label"] = clean_label
             target["cookies"] = cookies
             target["cookie_expires"] = expires
+            target["enabled"] = True
             target["status"] = "active"
+            target["profile_state"] = "active"
+            target["quota_exhausted"] = False
+            target["quota_exhausted_at"] = 0.0
             target["cooldown_until"] = 0.0
-            target["last_error"] = None
+            target["last_error"] = ""
             target["meta"] = meta
 
-        has_active = any(bool(a.get("enabled")) for a in accounts)
-        if activate or not has_active:
-            _normalize_single_active(accounts, preferred_id=str(target["id"]))
-        else:
-            _normalize_single_active(accounts)
+        del activate
+        _normalize_accounts_ordered(accounts)
         _write_accounts_unlocked(accounts)
+        target_id = str(target["id"])
 
-    if bool(target.get("enabled")):
-        _clear_quota_exhausted()
+    _clear_quota_exhausted()
     fresh_state = _load_state()
     if get_execution_target(fresh_state) == "worker" and muse2api_tunnel.hub.get_tunnel_snapshot()["connected"]:
         try:
@@ -3214,7 +3472,10 @@ def upsert_browser_account(
             )
         except Exception as exc:
             logger.debug("Extension account sync push skipped: %s", exc)
-    return _summarize_account(target, state=fresh_state)
+    snap_by_id = {
+        a["id"]: a for a in _account_summary_snapshot(fresh_state, prefer_disk=True)["accounts"]
+    }
+    return snap_by_id.get(target_id) or _summarize_account(target, state=fresh_state)
 
 
 def build_extension_zip_bytes(gateway_url: str = "") -> bytes:
@@ -3342,68 +3603,43 @@ def issue_bridge_pairing(request: Any) -> dict[str, Any]:
 
 
 def select_account(account_id: str) -> dict[str, Any]:
-    """Switch the single active muse.ai account (all others stay on standby)."""
+    """Promote an account to priority position #1 while keeping the rest in ordered failover."""
     clean_id = _validate_account_id(account_id)
     state = _load_state()
 
-    if get_execution_target(state) == "worker":
-        with _ACCOUNTS_LOCK:
-            accounts = _read_accounts_unlocked()
-            target = next((acc for acc in accounts if str(acc.get("id") or "") == clean_id), None)
-            if target is None:
-                raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
-            _normalize_single_active(accounts, preferred_id=clean_id)
-            target["status"] = "active"
-            target["quota_exhausted"] = False
-            if str(target.get("profile_state") or "") == "quota_exhausted":
-                target["profile_state"] = "active"
-            target["cooldown_until"] = 0.0
-            target["last_error"] = None
-            _write_accounts_unlocked(accounts)
-    elif is_subprocess_running():
+    with _ACCOUNTS_LOCK:
+        accounts = _read_accounts_unlocked()
+        target = next((acc for acc in accounts if str(acc.get("id") or "") == clean_id), None)
+        if target is None:
+            raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
+        target["enabled"] = True
+        target["status"] = "active"
+        target["quota_exhausted"] = False
+        target["quota_exhausted_at"] = 0.0
+        target["cooldown_until"] = 0.0
+        target["last_error"] = ""
+        if str(target.get("profile_state") or "") == "quota_exhausted":
+            target["profile_state"] = "active"
+        reordered = [target] + [acc for acc in accounts if str(acc.get("id") or "") != clean_id]
+        _normalize_accounts_ordered(reordered)
+        _write_accounts_unlocked(reordered)
+
+    if get_execution_target(state) != "worker" and is_subprocess_running():
         _, admin_key = _get_keys(state)
         with _http_client(10.0, state=state) as client:
-            list_resp = client.get(
-                f"{MUSE2API_BASE_URL}/admin/accounts",
-                headers={"Authorization": f"Bearer {admin_key}"},
-            )
-            if list_resp.status_code >= 400:
-                raise StudioHttpError(502, "Không đọc được danh sách tài khoản muse2api", "MUSE2API_ACCOUNT_FAILED")
-            items = list_resp.json().get("data") or []
-            if not any(isinstance(it, dict) and str(it.get("id") or "") == clean_id for it in items):
-                raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
-            for it in items:
-                if isinstance(it, dict) and str(it.get("id") or "") != clean_id and it.get("enabled"):
-                    client.patch(
-                        f"{MUSE2API_BASE_URL}/admin/accounts/{it['id']}",
-                        headers={"Authorization": f"Bearer {admin_key}"},
-                        json={"enabled": False},
-                    )
             en_resp = client.patch(
                 f"{MUSE2API_BASE_URL}/admin/accounts/{clean_id}",
                 headers={"Authorization": f"Bearer {admin_key}"},
                 json={"enabled": True},
             )
             if en_resp.status_code >= 400:
-                raise StudioHttpError(502, "Không thể bật tài khoản đã chọn trên muse2api", "MUSE2API_ACCOUNT_FAILED")
+                raise StudioHttpError(
+                    502, "Không thể bật tài khoản đã chọn trên muse2api", "MUSE2API_ACCOUNT_FAILED"
+                )
             client.post(
                 f"{MUSE2API_BASE_URL}/admin/accounts/{clean_id}/reset",
                 headers={"Authorization": f"Bearer {admin_key}"},
             )
-    else:
-        with _ACCOUNTS_LOCK:
-            accounts = _read_accounts_unlocked()
-            target = next((acc for acc in accounts if str(acc.get("id") or "") == clean_id), None)
-            if target is None:
-                raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
-            _normalize_single_active(accounts, preferred_id=clean_id)
-            target["status"] = "active"
-            target["quota_exhausted"] = False
-            if str(target.get("profile_state") or "") == "quota_exhausted":
-                target["profile_state"] = "active"
-            target["cooldown_until"] = 0.0
-            target["last_error"] = None
-            _write_accounts_unlocked(accounts)
 
     _clear_quota_exhausted()
     _maybe_boot_after_account_change(state, force_switch=True)
@@ -3434,7 +3670,7 @@ def add_profile_accounts_batch(
         state = _load_state()
 
     now = _now()
-    saved_docs: list[dict[str, Any]] = []
+    saved_ids: list[str] = []
     with _ACCOUNTS_LOCK:
         accounts = _read_accounts_unlocked()
         by_email = {
@@ -3463,7 +3699,7 @@ def add_profile_accounts_batch(
                 if enc_pin:
                     existing["otp_pin_enc"] = enc_pin
                 existing["otp_host"] = otp_host
-                existing["enabled"] = bool(activate)
+                existing["enabled"] = True
                 existing["status"] = "active"
                 if has_sess:
                     existing["cookies"] = item_cookies
@@ -3472,8 +3708,10 @@ def add_profile_accounts_batch(
                 else:
                     existing["profile_state"] = "provisioning"
                 existing["quota_exhausted"] = False
+                existing["quota_exhausted_at"] = 0.0
+                existing["cooldown_until"] = 0.0
                 existing["last_error"] = ""
-                saved_docs.append(dict(existing))
+                saved_ids.append(str(existing["id"]))
             else:
                 doc = {
                     "id": f"acc_{uuid.uuid4().hex[:10]}",
@@ -3486,7 +3724,8 @@ def add_profile_accounts_batch(
                     "profile_state": "active" if has_sess else "provisioning",
                     "display_name": "",
                     "quota_exhausted": False,
-                    "enabled": bool(activate),
+                    "quota_exhausted_at": 0.0,
+                    "enabled": True,
                     "status": "active",
                     "cookies": item_cookies,
                     "cookie_expires": item_expires,
@@ -3500,14 +3739,18 @@ def add_profile_accounts_batch(
                 }
                 accounts.append(doc)
                 by_email[email] = doc
-                saved_docs.append(dict(doc))
+                saved_ids.append(str(doc["id"]))
+        _normalize_accounts_ordered(accounts)
         _write_accounts_unlocked(accounts)
 
-    if activate:
-        _clear_quota_exhausted()
+    del activate
+    _clear_quota_exhausted()
     fresh_state = _load_state()
     _maybe_boot_after_account_change(fresh_state, force_switch=False)
-    return [_summarize_account(doc, state=fresh_state) for doc in saved_docs]
+    snap_by_id = {
+        a["id"]: a for a in _account_summary_snapshot(fresh_state, prefer_disk=True)["accounts"]
+    }
+    return [snap_by_id[aid] for aid in saved_ids if aid in snap_by_id]
 
 
 def patch_account(
@@ -3527,14 +3770,15 @@ def patch_account(
             target["label"] = str(label).strip()[:80]
         if enabled is not None:
             target["enabled"] = bool(enabled)
-            if not _is_pool_profile(target) and bool(enabled):
-                _normalize_single_active(accounts, preferred_id=clean_id)
         _write_accounts_unlocked(accounts)
         updated_doc = dict(target)
 
     fresh_state = _load_state()
     _maybe_boot_after_account_change(fresh_state, force_switch=False)
-    return _summarize_account(updated_doc, state=fresh_state)
+    snap_by_id = {
+        a["id"]: a for a in _account_summary_snapshot(fresh_state, prefer_disk=True)["accounts"]
+    }
+    return snap_by_id.get(clean_id) or _summarize_account(updated_doc, state=fresh_state)
 
 
 def _ensure_companion_worker_account(account_id: str) -> dict[str, Any]:
@@ -3719,20 +3963,37 @@ def _release_standby_context(client: Any, admin_key: str, account_id: str) -> No
 
 
 def renew_accounts(account_id: str = "") -> dict[str, Any]:
-    """Ask running muse2api (or lazy-start it) to refresh active/target session cookies without waking standbys."""
+    """Refresh/inspect target account(s); in worker mode delegates to merged check+refresh flow."""
     state = _load_state()
     if not state.get("enabled", True):
         raise StudioHttpError(400, "Module muse2api đang tắt", "MODULE_DISABLED")
 
     clean_id = _validate_account_id(account_id) if str(account_id or "").strip() else ""
+    is_worker = get_execution_target(state) == "worker"
+    if is_worker and clean_id:
+        res = test_account(clean_id)
+        return {
+            "results": [
+                {
+                    "account_id": res["account_id"],
+                    "ok": res["ok"],
+                    "error": "" if res["ok"] else res["message"],
+                }
+            ],
+            "status": res["status"],
+        }
+
     _ensure_subprocess_for_account_op(
         state,
         allow_standby=bool(clean_id),
         start_err_msg="Không thể khởi động muse2api để làm mới phiên",
     )
 
-    pub_accounts = list_accounts_public(state=state)
+    pub_snap = _account_summary_snapshot(state)
+    pub_accounts = pub_snap["accounts"]
     active_ids = [str(a["id"]) for a in pub_accounts if a.get("is_active") and a.get("id")]
+    if not active_ids and pub_snap.get("active_account_id"):
+        active_ids = [str(pub_snap["active_account_id"])]
     if clean_id:
         targets = [clean_id]
     else:
@@ -3740,12 +4001,11 @@ def renew_accounts(account_id: str = "") -> dict[str, Any]:
         if not targets:
             raise StudioHttpError(
                 400,
-                "Chưa chọn tài khoản muse.ai đang dùng để làm mới",
+                "Chưa có tài khoản muse.ai khả dụng để làm mới",
                 "NO_ACTIVE_ACCOUNT",
             )
 
     _, admin_key = _get_keys(state)
-    is_worker = get_execution_target(state) == "worker"
     active_set = set(active_ids)
     results: list[dict[str, Any]] = []
     with _http_client(45.0, state=state) as client:
@@ -3769,7 +4029,7 @@ def renew_accounts(account_id: str = "") -> dict[str, Any]:
                             f"{MUSE2API_BASE_URL}/admin/accounts/{aid}/reset",
                             headers={"Authorization": f"Bearer {admin_key}"},
                         )
-                    if aid not in active_set:
+                    if not is_worker and aid not in active_set:
                         _release_standby_context(client, admin_key, aid)
                     results.append(
                         {
@@ -3793,23 +4053,129 @@ def renew_accounts(account_id: str = "") -> dict[str, Any]:
     return {"results": results, "status": get_module_status()}
 
 
+def _format_quota_check_message(label: str, quota: dict[str, Any] | None) -> str:
+    if not isinstance(quota, dict) or not quota.get("found"):
+        return f"Tài khoản '{label}' đăng nhập muse.ai hợp lệ"
+    parts: list[str] = []
+    pct = quota.get("used_pct")
+    if isinstance(pct, (int, float)):
+        plan = str(quota.get("plan") or "Free").strip()
+        parts.append(f"{plan} {pct:g}%")
+    extra_pct = quota.get("extra_used_pct")
+    extra_left = str(quota.get("extra_left") or "").strip()
+    if isinstance(extra_pct, (int, float)) and extra_left:
+        parts.append(f"Thêm {extra_pct:g}% ({extra_left})")
+    elif extra_left:
+        parts.append(f"Thêm {extra_left}")
+    elif isinstance(extra_pct, (int, float)):
+        parts.append(f"Thêm {extra_pct:g}%")
+    resets_at = str(quota.get("resets_at") or "").strip()
+    if resets_at:
+        parts.append(f"hồi {resets_at}")
+    detail = " · ".join(parts)
+    if detail:
+        return f"Tài khoản '{label}' hoạt động tốt · {detail}"
+    return f"Tài khoản '{label}' đăng nhập muse.ai hợp lệ"
+
+
+def _persist_account_check_result(
+    account_id: str,
+    *,
+    ok: bool,
+    quota: dict[str, Any] | None = None,
+    display_name: str = "",
+    worker_quota_exhausted: bool | None = None,
+    worker_quota_exhausted_at: float | None = None,
+    worker_cooldown_until: float | None = None,
+    error_state: str = "",
+    error_message: str = "",
+) -> None:
+    now = _now()
+    with _ACCOUNTS_LOCK:
+        accounts = _read_accounts_unlocked()
+        target = next((a for a in accounts if str(a.get("id") or "") == account_id), None)
+        if target is None:
+            return
+        if ok:
+            if isinstance(quota, dict):
+                meta = dict(target.get("meta")) if isinstance(target.get("meta"), dict) else {}
+                saved_q = dict(quota)
+                saved_q["weekly_used_pct"] = quota.get("used_pct")
+                meta["quota"] = saved_q
+                target["meta"] = meta
+            if display_name:
+                target["display_name"] = display_name
+                cur_label = str(target.get("label") or "").strip()
+                email_val = str(target.get("email") or "").strip()
+                email_prefix = email_val.split("@")[0] if email_val else ""
+                if not cur_label or cur_label in {email_val, email_prefix, "muse.ai"}:
+                    target["label"] = display_name
+            _expire_account_cooldown_unlocked(target, now_ts=now)
+            still_cooldown = (
+                bool(worker_quota_exhausted)
+                or _is_account_in_quota_cooldown(target, now_ts=now)
+            )
+            if still_cooldown and (
+                float(target.get("cooldown_until") or 0.0) <= 0.0
+                or now < float(target.get("cooldown_until") or 0.0)
+            ):
+                resets_at = str((quota or {}).get("resets_at") or "")
+                q_at = float(
+                    worker_quota_exhausted_at
+                    or target.get("quota_exhausted_at")
+                    or now
+                )
+                target["quota_exhausted"] = True
+                target["quota_exhausted_at"] = q_at
+                cd = (
+                    float(worker_cooldown_until)
+                    if worker_cooldown_until and worker_cooldown_until > now
+                    else _compute_quota_cooldown_until(q_at, resets_at)
+                )
+                if cd > now:
+                    target["cooldown_until"] = cd
+                target["profile_state"] = "quota_exhausted"
+                target["status"] = "cooling"
+            else:
+                target["quota_exhausted"] = False
+                target["quota_exhausted_at"] = 0.0
+                target["cooldown_until"] = 0.0
+                target["profile_state"] = "active"
+                target["status"] = "active"
+                target["last_error"] = ""
+        else:
+            if error_state in _VALID_PROFILE_STATES:
+                target["profile_state"] = error_state
+            if error_message:
+                target["last_error"] = error_message[:240]
+        _write_accounts_unlocked(accounts)
+
+
 def test_account(account_id: str = "") -> dict[str, Any]:
-    """Verify live muse.ai session & zero-cost Usage quota via Chromium without sending any prompt."""
+    """Verify & refresh muse.ai session, cookies, display name, and dual-tier Usage quota via Chromium."""
     state = _load_state()
     if not state.get("enabled", True):
         raise StudioHttpError(400, "Module muse2api đang tắt", "MODULE_DISABLED")
 
-    pub_accounts = list_accounts_public(state=state)
+    snap = _account_summary_snapshot(state)
+    pub_accounts = snap["accounts"]
     active_ids = {str(a["id"]) for a in pub_accounts if a.get("is_active") and a.get("id")}
+    if snap.get("active_account_id"):
+        active_ids.add(str(snap["active_account_id"]))
     if str(account_id or "").strip():
         clean_id = _validate_account_id(account_id)
         target = next((a for a in pub_accounts if a["id"] == clean_id), None)
         if target is None:
             raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
     else:
-        target = next((a for a in pub_accounts if a.get("is_active")), None)
+        target = (
+            next((a for a in pub_accounts if a.get("id") == snap["active_account_id"]), None)
+            or (pub_accounts[0] if pub_accounts else None)
+        )
         if target is None:
-            raise StudioHttpError(400, "Chưa chọn tài khoản muse.ai đang dùng để kiểm tra", "NO_ACTIVE_ACCOUNT")
+            raise StudioHttpError(
+                400, "Chưa có tài khoản muse.ai để kiểm tra", "NO_ACTIVE_ACCOUNT"
+            )
         clean_id = _validate_account_id(str(target["id"]))
 
     was_active = clean_id in active_ids
@@ -3839,6 +4205,7 @@ def test_account(account_id: str = "") -> dict[str, Any]:
                 )
             except httpx.HTTPError as exc:
                 msg = f"Kiểm tra '{label}' thất bại: {exc}"
+                _persist_account_check_result(clean_id, ok=False, error_message=msg)
             else:
                 if resp.status_code == 404:
                     raise StudioHttpError(404, f"Không tìm thấy tài khoản '{clean_id}'", "ACCOUNT_NOT_FOUND")
@@ -3849,52 +4216,56 @@ def test_account(account_id: str = "") -> dict[str, Any]:
                     msg = f"Tài khoản '{label}' đang xử lý tác vụ (phiên hoạt động tốt)"
                 elif resp.status_code >= 400:
                     code, detail = _parse_upstream_error(resp)
+                    err_state = ""
                     if (
                         resp.status_code in {401, 403}
                         or "auth" in code.lower()
-                        or any(tok in detail.lower() for tok in ("login", "sign in", "cookie", "expired", "rejected"))
+                        or any(tok in detail.lower() for tok in ("login", "sign in", "cookie", "expired", "rejected", "hết hạn"))
                     ):
+                        err_state = (
+                            "needs_manual_action"
+                            if "xác minh con người" in detail.lower()
+                            else "error"
+                        )
                         msg = f"Phiên '{label}' hết hạn hoặc bị từ chối: {detail[:140]}"
                     else:
                         msg = f"Kiểm tra '{label}' thất bại ({resp.status_code}): {detail[:140]}"
+                    _persist_account_check_result(
+                        clean_id, ok=False, error_state=err_state, error_message=msg
+                    )
                 else:
                     body = resp.json() if resp.content else {}
-                    raw_q = body.get("quota") if isinstance(body, dict) else {}
+                    if not isinstance(body, dict):
+                        body = {}
+                    raw_q = body.get("quota")
                     quota = _summarize_quota(raw_q)
                     ok = True
-                    pct = quota.get("used_pct") if isinstance(quota, dict) else None
-                    if isinstance(pct, (int, float)) and pct >= 100.0:
-                        if was_active:
-                            _save_state_updates(
-                                {
-                                    "quota_exhausted_account_id": clean_id,
-                                    "quota_exhausted_message": f"Đã dùng {pct:g}% hạn mức trên muse.ai",
-                                    "quota_exhausted_at": _now(),
-                                }
+                    disp = str(body.get("display_name") or "").strip()[:80]
+                    w_qex = body.get("quota_exhausted") if isinstance(body.get("quota_exhausted"), bool) else None
+                    w_qat = float(body["quota_exhausted_at"]) if isinstance(body.get("quota_exhausted_at"), (int, float)) else None
+                    w_cd = float(body["cooldown_until"]) if isinstance(body.get("cooldown_until"), (int, float)) else None
+                    _persist_account_check_result(
+                        clean_id,
+                        ok=True,
+                        quota=quota,
+                        display_name=disp,
+                        worker_quota_exhausted=w_qex,
+                        worker_quota_exhausted_at=w_qat,
+                        worker_cooldown_until=w_cd,
+                    )
+                    if not is_worker and was_active and running_flag:
+                        try:
+                            client.post(
+                                f"{MUSE2API_BASE_URL}/admin/accounts/{clean_id}/reset",
+                                headers={"Authorization": f"Bearer {admin_key}"},
                             )
-                        msg = f"Đăng nhập '{label}' hợp lệ nhưng đã hết quota ({pct:g}%)"
-                    else:
-                        if was_active and running_flag:
-                            try:
-                                client.post(
-                                    f"{MUSE2API_BASE_URL}/admin/accounts/{clean_id}/reset",
-                                    headers={"Authorization": f"Bearer {admin_key}"},
-                                )
-                            except Exception:
-                                pass
-                        if str(_load_state().get("quota_exhausted_account_id") or "") == clean_id:
-                            _clear_quota_exhausted()
-                        if isinstance(pct, (int, float)):
-                            reset_part = (
-                                f" · hồi {quota['resets_at']}"
-                                if quota and quota.get("resets_at")
-                                else ""
-                            )
-                            msg = f"Tài khoản '{label}' hoạt động tốt · Đã dùng {pct:g}% quota{reset_part}"
-                        else:
-                            msg = f"Tài khoản '{label}' đăng nhập muse.ai hợp lệ"
+                        except Exception:
+                            pass
+                    if str(_load_state().get("quota_exhausted_account_id") or "") == clean_id:
+                        _clear_quota_exhausted()
+                    msg = _format_quota_check_message(disp or label, quota)
         finally:
-            if not was_active and running_flag:
+            if not is_worker and not was_active and running_flag:
                 try:
                     _release_standby_context(client, admin_key, clean_id)
                 except Exception:
@@ -3981,8 +4352,8 @@ def unready_reason_vi(reason: str = "") -> str:
         if get_execution_target() == "external_api":
             return "Chưa cấu hình Base URL API Muse bên thứ 3 trong Cài đặt -> Module"
         if _total_account_count() > 0:
-            return "Chưa chọn tài khoản muse.ai đang dùng trong Cài đặt -> Module"
-        return "Chưa thêm cookie tài khoản muse.ai trong Cài đặt -> Module"
+            return "Chưa có tài khoản muse.ai khả dụng trong Cài đặt -> Module"
+        return "Chưa thêm tài khoản muse.ai trong Cài đặt -> Module"
     if code == "not_installed":
         return "Chưa tải mã nguồn muse2api (Agent có thể chạy cập nhật qua MCP)"
     return "Module muse2api chưa sẵn sàng"
@@ -4064,7 +4435,7 @@ def get_bootstrap_summary() -> dict[str, Any]:
     latest_commit = str(state.get("latest_commit") or "")
     snap = _account_summary_snapshot(state, prefer_disk=True)
     enabled_count = sum(
-        1 for a in snap["accounts"] if a.get("is_active") and str(a.get("status") or "active") != "invalid"
+        1 for a in snap["accounts"] if a.get("enabled") and str(a.get("status") or "active") != "invalid"
     )
     if target == "external_api":
         ready = bool(state.get("enabled", True) and ext_pub["base_url"])
@@ -4163,7 +4534,7 @@ def get_module_status() -> dict[str, Any]:
     latest_commit = str(state.get("latest_commit") or "")
     snap = _account_summary_snapshot(state, prefer_disk=False)
     enabled_count = sum(
-        1 for a in snap["accounts"] if a.get("is_active") and str(a.get("status") or "active") != "invalid"
+        1 for a in snap["accounts"] if a.get("enabled") and str(a.get("status") or "active") != "invalid"
     )
     if target == "external_api":
         ready = bool(state.get("enabled", True) and ext_pub["base_url"])

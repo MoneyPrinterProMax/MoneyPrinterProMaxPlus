@@ -120,7 +120,20 @@ describe("MPPMP Muse Bridge core helpers", () => {
       plan: "Free plan",
       weekly_used_pct: 37.5,
       resets_at: "Oct 12",
+      extra_used_pct: null,
       extra_left: "1.5M left",
+      found: true,
+    });
+
+    const dualUsage = parseUsageText(
+      "Usage\nFree plan\nWeekly limit resets on Jan 4\n0% used\nAdditional tokens\nNever expires\n0% used (2B tokens left)\nUpgrade\nLanguage",
+    );
+    expect(dualUsage).toEqual({
+      plan: "Free plan",
+      weekly_used_pct: 0,
+      resets_at: "Jan 4",
+      extra_used_pct: 0,
+      extra_left: "2B tokens left",
       found: true,
     });
 

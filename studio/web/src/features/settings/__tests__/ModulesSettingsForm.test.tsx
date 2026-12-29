@@ -13,11 +13,13 @@ const SAMPLE_ACCOUNT: api.Muse2ApiAccountSummary = {
   enabled: true,
   is_active: true,
   quota_exhausted: false,
+  quota_exhausted_at: 0,
   quota: {
     plan: "Free",
     used_pct: 35,
     resets_at: "Mon",
-    extra_left: "",
+    extra_used_pct: 0,
+    extra_left: "2B tokens left",
     found: true,
     checked_at: 1766360000,
   },
@@ -37,7 +39,7 @@ const STANDBY_ACCOUNT: api.Muse2ApiAccountSummary = {
   ...SAMPLE_ACCOUNT,
   id: "acc_2",
   label: "muse-backup",
-  enabled: false,
+  enabled: true,
   is_active: false,
   quota: null,
 };
@@ -127,7 +129,7 @@ describe("ModulesSettingsForm", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows 24h upstream warning banner without UI update button, toggles module, and manages cookie accounts", async () => {
+  it("shows 24h upstream warning banner without UI update button, toggles module, and manages ordered accounts without manual select/renew", async () => {
     vi.spyOn(api, "fetchMuse2ApiStatus").mockResolvedValue(BASE_STATUS);
     const toggleSpy = vi
       .spyOn(api, "patchMuse2ApiConfig")
@@ -137,17 +139,9 @@ describe("ModulesSettingsForm", () => {
       account: STANDBY_ACCOUNT,
       status: BASE_STATUS,
     });
-    const selectSpy = vi.spyOn(api, "selectMuse2ApiAccount").mockResolvedValue({
-      account: { ...STANDBY_ACCOUNT, enabled: true, is_active: true },
-      status: BASE_STATUS,
-    });
     const delSpy = vi.spyOn(api, "deleteMuse2ApiAccount").mockResolvedValue({
       deleted: "acc_1",
       status: { ...BASE_STATUS, accounts: [STANDBY_ACCOUNT] },
-    });
-    const renewSpy = vi.spyOn(api, "renewMuse2ApiAccount").mockResolvedValue({
-      results: [{ account_id: "acc_1", ok: true, error: "" }],
-      status: BASE_STATUS,
     });
     const testSpy = vi.spyOn(api, "testMuse2ApiAccount").mockResolvedValue({
       ok: true,
@@ -155,7 +149,8 @@ describe("ModulesSettingsForm", () => {
       account_id: "acc_1",
       latency_ms: 120,
       quota: SAMPLE_ACCOUNT.quota ?? null,
-      message: "Tài khoản 'muse-main' hoạt động tốt · Đã dùng 35% quota · hồi Mon",
+      message:
+        "Tài khoản 'muse-main' hoạt động tốt · Free 35% · Thêm 0% (2B tokens left) · hồi Mon",
       status: BASE_STATUS,
     });
 
@@ -173,10 +168,17 @@ describe("ModulesSettingsForm", () => {
     );
 
     expect(await screen.findByText(/muse2api có bản mới/)).toBeInTheDocument();
-    expect(screen.getByText(/Quota 35% \(Free\)/)).toBeInTheDocument();
+    expect(screen.getByText("#1")).toBeInTheDocument();
+    expect(screen.getByText("#2")).toBeInTheDocument();
+    expect(screen.getByText(/Free 35% · Thêm 0% \(2B tokens left\) · Hồi Mon/)).toBeInTheDocument();
     expect(screen.getByText(/Yêu cầu Agent cập nhật qua MCP/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Cập nhật ngay/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: /Tự cập nhật/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Chọn dùng" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Làm mới" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("switch", { name: "Dùng ngay sau khi thêm" }),
+    ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Copy Prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
@@ -200,23 +202,14 @@ describe("ModulesSettingsForm", () => {
       expect(addSpy).toHaveBeenCalledWith({
         label: "acc-two",
         cookies: "hatch_sess=abc; hatch_native_auth_device=def",
-        activate: false,
+        activate: true,
       });
     });
-
-    fireEvent.click(screen.getByRole("button", { name: "Chọn dùng" }));
-    await waitFor(() => expect(selectSpy).toHaveBeenCalledWith("acc_2"));
 
     const testButtons = screen.getAllByRole("button", { name: "Kiểm tra" });
     expect(testButtons[0]).toBeDefined();
     if (testButtons[0]) fireEvent.click(testButtons[0]);
     await waitFor(() => expect(testSpy).toHaveBeenCalledWith("acc_1"));
-
-    const renewButtons = screen.getAllByRole("button", { name: "Làm mới" });
-    expect(renewButtons[0]).toBeDefined();
-    if (renewButtons[0]) fireEvent.click(renewButtons[0]);
-    await waitFor(() => expect(renewSpy).toHaveBeenCalledWith("acc_1"));
-    expect(selectSpy).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Xóa muse-main" }));
     await waitFor(() => expect(delSpy).toHaveBeenCalledWith("acc_1"));
@@ -255,13 +248,30 @@ describe("ModulesSettingsForm", () => {
     await waitFor(() => expect(patchSpy).toHaveBeenCalledWith({ execution_target: "local" }));
   });
 
-  it("shows explicit quota alert banner and defaults to immediate activation when active account is exhausted", async () => {
+  it("shows explicit quota alert banner with cooldown timestamps when all accounts are exhausted", async () => {
     const quotaStatus: api.Muse2ApiStatusResponse = {
       ...BASE_STATUS,
       update_available: false,
       quota_exhausted: true,
-      quota_message: "Tai khoan muse-main da het quota (429)",
-      accounts: [{ ...SAMPLE_ACCOUNT, quota_exhausted: true, status: "cooling" }, STANDBY_ACCOUNT],
+      quota_message: "Tất cả tài khoản hết quota (429)",
+      accounts: [
+        {
+          ...SAMPLE_ACCOUNT,
+          quota_exhausted: true,
+          quota_exhausted_at: 1798509000,
+          cooldown_until: 1799113800,
+          status: "cooling",
+          profile_state: "quota_exhausted",
+        },
+        {
+          ...STANDBY_ACCOUNT,
+          quota_exhausted: true,
+          quota_exhausted_at: 1798509100,
+          cooldown_until: 1799113900,
+          status: "cooling",
+          profile_state: "quota_exhausted",
+        },
+      ],
     };
     vi.spyOn(api, "fetchMuse2ApiStatus").mockResolvedValue(quotaStatus);
     const addSpy = vi.spyOn(api, "addMuse2ApiAccount").mockResolvedValue({
@@ -282,9 +292,9 @@ describe("ModulesSettingsForm", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText(/Tài khoản muse-main hết quota/)).toBeInTheDocument();
-    expect(screen.getByText(/Chọn 1 trong 1 tài khoản dự phòng bên dưới/)).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "Dùng ngay sau khi thêm" })).toBeChecked();
+    expect(await screen.findByText(/Tất cả tài khoản muse\.ai đã hết quota/)).toBeInTheDocument();
+    expect(screen.getByText(/chờ hồi hạn mức 7 ngày/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Hết từ .* · Mở lại /).length).toBeGreaterThanOrEqual(1);
 
     fireEvent.change(screen.getByLabelText("Nhãn tài khoản"), { target: { value: "acc-fresh" } });
     fireEvent.change(screen.getByLabelText("Cookie phiên"), {
@@ -849,5 +859,104 @@ describe("ModulesSettingsForm", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: /Xóa đã chọn/ })).not.toBeInTheDocument(),
     );
+  });
+
+  it("locks only the busy muse.ai row so checking or deleting other accounts works concurrently", async () => {
+    vi.spyOn(api, "fetchWaveSpeedStatus").mockResolvedValue(SAMPLE_WS_STATUS);
+    vi.spyOn(api, "fetchMuse2ApiStatus").mockResolvedValue({
+      ...BASE_STATUS,
+      update_available: false,
+      accounts: [
+        {
+          ...SAMPLE_ACCOUNT,
+          id: "acc_1",
+          label: "acc-one",
+          auth_mode: "companion_profile",
+          profile_state: "active",
+          email: "u1@example.com",
+        },
+        {
+          ...STANDBY_ACCOUNT,
+          id: "acc_2",
+          label: "acc-two",
+          auth_mode: "companion_profile",
+          profile_state: "active",
+          email: "u2@example.com",
+        },
+      ],
+    });
+
+    let resolveAcc1!: (val: api.Muse2ApiAccountTestResponse) => void;
+    let resolveAcc2!: (val: api.Muse2ApiAccountTestResponse) => void;
+    const testSpy = vi
+      .spyOn(api, "testMuse2ApiAccount")
+      .mockImplementationOnce(
+        () =>
+          new Promise<api.Muse2ApiAccountTestResponse>((resolve) => {
+            resolveAcc1 = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<api.Muse2ApiAccountTestResponse>((resolve) => {
+            resolveAcc2 = resolve;
+          }),
+      );
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ModulesSettingsForm serverKey="local" defaultModule="muse2api" onSaved={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    const checkBtns = await screen.findAllByRole("button", { name: "Kiểm tra" });
+    expect(checkBtns).toHaveLength(2);
+    const [checkBtn1, checkBtn2] = checkBtns;
+    if (!checkBtn1 || !checkBtn2) {
+      throw new Error("Expected two Kiểm tra buttons");
+    }
+    const delBtn1 = screen.getByRole("button", { name: "Xóa acc-one" });
+    const delBtn2 = screen.getByRole("button", { name: "Xóa acc-two" });
+    const box1 = screen.getByRole("checkbox", { name: "Chọn acc-one" });
+    const box2 = screen.getByRole("checkbox", { name: "Chọn acc-two" });
+
+    // Start checking acc_1 (remains pending).
+    fireEvent.click(checkBtn1);
+    await waitFor(() => expect(testSpy).toHaveBeenCalledWith("acc_1"));
+
+    // acc_1 controls disable while acc_2 controls remain enabled and clickable!
+    expect(checkBtn1).toBeDisabled();
+    expect(delBtn1).toBeDisabled();
+    expect(box1).toBeDisabled();
+    expect(checkBtn2).not.toBeDisabled();
+    expect(delBtn2).not.toBeDisabled();
+    expect(box2).not.toBeDisabled();
+
+    // User checks acc_2 concurrently without waiting for acc_1.
+    fireEvent.click(checkBtn2);
+    await waitFor(() => expect(testSpy).toHaveBeenCalledWith("acc_2"));
+
+    resolveAcc1({
+      ok: true,
+      busy: false,
+      account_id: "acc_1",
+      latency_ms: 100,
+      quota: SAMPLE_ACCOUNT.quota ?? null,
+      message: "OK 1",
+      status: BASE_STATUS,
+    });
+    resolveAcc2({
+      ok: true,
+      busy: false,
+      account_id: "acc_2",
+      latency_ms: 120,
+      quota: SAMPLE_ACCOUNT.quota ?? null,
+      message: "OK 2",
+      status: BASE_STATUS,
+    });
+
+    await waitFor(() => expect(checkBtn1).not.toBeDisabled());
+    await waitFor(() => expect(checkBtn2).not.toBeDisabled());
   });
 });

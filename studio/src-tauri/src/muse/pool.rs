@@ -39,9 +39,9 @@ use super::{
     cdp::{
         auto_login_profile, check_manual_login_settled, close_extra_page_tabs_on_port,
         close_profile_browser, find_browser_binary, focus_pid_window, inject_profile_cookies,
-        is_pid_alive, jitter_ms, load_persisted_browser_handle, media_root, open_page_cdp,
-        purge_profile_dir, random_hex, read_quota_over_cdp, refresh_cookie_session,
-        resolve_browser_pid, run_chat_session_over_cdp, run_media_over_cdp, sanitize_profile_id,
+        inspect_account_over_cdp, is_pid_alive, jitter_ms, load_persisted_browser_handle,
+        media_root, open_page_cdp, purge_profile_dir, random_hex, resolve_browser_pid,
+        run_chat_session_over_cdp, run_media_over_cdp, sanitize_profile_id,
         save_persisted_browser_handle, spawn_profile_browser, terminate_pid_tree,
         AutoLoginOutcome, BrowserHandle, MuseDriverError,
     },
@@ -53,6 +53,211 @@ const DEFAULT_PINNED_COMMIT: &str = "6450d10c433306e88cbd8954a8bb461096b338e6";
 const IDLE_BROWSER_TIMEOUT: Duration = Duration::from_secs(180);
 const MANUAL_FOCUS_PROTECTION: Duration = Duration::from_secs(900);
 const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+const QUOTA_COOLDOWN_FALLBACK_SECS: f64 = 7.0 * 86_400.0;
+const MAX_RESETS_AT_HORIZON_SECS: f64 = 14.0 * 86_400.0;
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let m_i = m as i64;
+    let d_i = d as i64;
+    let y = y - if m_i <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m_i + if m_i > 2 { -3 } else { 9 }) + 2) / 5 + d_i - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + if m <= 2 { 1 } else { 0 }, m as u32, d as u32)
+}
+
+fn parse_month_token(tok: &str) -> Option<u32> {
+    match tok {
+        "jan" | "january" => Some(1),
+        "feb" | "february" => Some(2),
+        "mar" | "march" => Some(3),
+        "apr" | "april" => Some(4),
+        "may" => Some(5),
+        "jun" | "june" => Some(6),
+        "jul" | "july" => Some(7),
+        "aug" | "august" => Some(8),
+        "sep" | "sept" | "september" => Some(9),
+        "oct" | "october" => Some(10),
+        "nov" | "november" => Some(11),
+        "dec" | "december" => Some(12),
+        _ => None,
+    }
+}
+
+fn parse_weekday_token(tok: &str) -> Option<i64> {
+    match tok {
+        "mon" | "monday" => Some(0),
+        "tue" | "tues" | "tuesday" => Some(1),
+        "wed" | "wednesday" => Some(2),
+        "thu" | "thur" | "thurs" | "thursday" => Some(3),
+        "fri" | "friday" => Some(4),
+        "sat" | "saturday" => Some(5),
+        "sun" | "sunday" => Some(6),
+        _ => None,
+    }
+}
+
+fn parse_day_token(tok: &str) -> Option<u32> {
+    let trimmed = tok
+        .trim_end_matches("st")
+        .trim_end_matches("nd")
+        .trim_end_matches("rd")
+        .trim_end_matches("th");
+    let v: u32 = trimmed.parse().ok()?;
+    if (1..=31).contains(&v) {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+fn parse_year_token(tok: &str) -> Option<i64> {
+    if tok.len() == 4 {
+        let y: i64 = tok.parse().ok()?;
+        if (2020..=2100).contains(&y) {
+            return Some(y);
+        }
+    }
+    None
+}
+
+fn valid_reset_epoch(y: i64, m: u32, d: u32) -> Option<f64> {
+    let days = days_from_civil(y, m, d);
+    if civil_from_days(days) != (y, m, d) {
+        return None;
+    }
+    // Midnight US Pacific (08:00 UTC) avoids unlocking slightly ahead of reset.
+    Some((days * 86_400 + 28_800) as f64)
+}
+
+pub(crate) fn parse_resets_at_epoch(resets_at: &str, now_secs: f64) -> Option<f64> {
+    let clean = resets_at.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let now_days = (now_secs.floor() as i64).div_euclid(86_400);
+    let (cur_year, _, _) = civil_from_days(now_days);
+
+    let iso_re = regex::Regex::new(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b").ok();
+    if let Some(cap) = iso_re.as_ref().and_then(|re| re.captures(clean)) {
+        let y: i64 = cap[1].parse().ok()?;
+        let m: u32 = cap[2].parse().ok()?;
+        let d: u32 = cap[3].parse().ok()?;
+        if let Some(ts) = valid_reset_epoch(y, m, d) {
+            if ts > now_secs && (ts - now_secs) <= MAX_RESETS_AT_HORIZON_SECS {
+                return Some(ts);
+            }
+        }
+        return None;
+    }
+
+    let cjk_re = regex::Regex::new(r"(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]").ok();
+    if let Some(cap) = cjk_re.as_ref().and_then(|re| re.captures(clean)) {
+        let exp_year: Option<i64> = cap.get(1).and_then(|m| m.as_str().parse().ok());
+        let m: u32 = cap[2].parse().ok()?;
+        let d: u32 = cap[3].parse().ok()?;
+        let mut y = exp_year.unwrap_or(cur_year);
+        let mut ts = valid_reset_epoch(y, m, d)?;
+        if exp_year.is_none() && ts <= now_secs {
+            y += 1;
+            ts = valid_reset_epoch(y, m, d)?;
+        }
+        if ts > now_secs && (ts - now_secs) <= MAX_RESETS_AT_HORIZON_SECS {
+            return Some(ts);
+        }
+        return None;
+    }
+
+    let lower = clean.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut month: Option<u32> = None;
+    let mut day: Option<u32> = None;
+    let mut explicit_year: Option<i64> = None;
+    let mut weekday: Option<i64> = None;
+    for tok in tokens {
+        if month.is_none() {
+            if let Some(m) = parse_month_token(tok) {
+                month = Some(m);
+                continue;
+            }
+        }
+        if explicit_year.is_none() {
+            if let Some(y) = parse_year_token(tok) {
+                explicit_year = Some(y);
+                continue;
+            }
+        }
+        if day.is_none() {
+            if let Some(d) = parse_day_token(tok) {
+                day = Some(d);
+                continue;
+            }
+        }
+        if weekday.is_none() {
+            weekday = parse_weekday_token(tok);
+        }
+    }
+
+    if let (Some(m), Some(d)) = (month, day) {
+        let mut y = explicit_year.unwrap_or(cur_year);
+        let mut ts = valid_reset_epoch(y, m, d)?;
+        if explicit_year.is_none() && ts <= now_secs {
+            y += 1;
+            ts = valid_reset_epoch(y, m, d)?;
+        }
+        if ts > now_secs && (ts - now_secs) <= MAX_RESETS_AT_HORIZON_SECS {
+            return Some(ts);
+        }
+        return None;
+    }
+
+    if let Some(target_wd) = weekday {
+        let cur_wd = (now_days + 3).rem_euclid(7);
+        let mut delta = (target_wd - cur_wd).rem_euclid(7);
+        if delta == 0 {
+            delta = 7;
+        }
+        let ts = ((now_days + delta) * 86_400 + 28_800) as f64;
+        if ts > now_secs && (ts - now_secs) <= MAX_RESETS_AT_HORIZON_SECS {
+            return Some(ts);
+        }
+    }
+    None
+}
+
+pub(crate) fn compute_cooldown_until(exhausted_at: f64, quota: Option<&Value>) -> f64 {
+    let base = if exhausted_at > 0.0 {
+        exhausted_at
+    } else {
+        now_secs() as f64
+    };
+    if let Some(resets) = quota
+        .and_then(|q| q.get("resets_at"))
+        .and_then(|v| v.as_str())
+    {
+        if let Some(ts) = parse_resets_at_epoch(resets, base) {
+            return ts;
+        }
+    }
+    base + QUOTA_COOLDOWN_FALLBACK_SECS
+}
 
 type TunnelSink = SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>;
 type TunnelStream = SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>;
@@ -108,6 +313,7 @@ pub struct LocalMuseWorkerState {
 #[derive(Debug, Clone)]
 struct ProfileRuntime {
     id: String,
+    order: usize,
     label: String,
     email: String,
     otp_url: String,
@@ -116,6 +322,8 @@ struct ProfileRuntime {
     profile_state: String,
     display_name: String,
     quota_exhausted: bool,
+    quota_exhausted_at: f64,
+    cooldown_until: f64,
     quota: Option<Value>,
     last_error: String,
     cookies: HashMap<String, String>,
@@ -130,6 +338,24 @@ struct ProfileRuntime {
 }
 
 impl ProfileRuntime {
+    fn is_in_quota_cooldown(&self, now: f64) -> bool {
+        self.quota_exhausted && (self.cooldown_until <= 0.0 || now < self.cooldown_until)
+    }
+
+    fn expire_cooldown_if_due(&mut self, now: f64) -> bool {
+        if self.quota_exhausted && self.cooldown_until > 0.0 && now >= self.cooldown_until {
+            self.quota_exhausted = false;
+            self.quota_exhausted_at = 0.0;
+            self.cooldown_until = 0.0;
+            if self.profile_state == "quota_exhausted" {
+                self.profile_state = "active".to_string();
+            }
+            self.last_error.clear();
+            return true;
+        }
+        false
+    }
+
     fn can_close_browser(&self, respect_manual_focus: bool, now: Instant) -> bool {
         if self.handle.is_none()
             || self.busy
@@ -149,16 +375,17 @@ impl ProfileRuntime {
         true
     }
 
-    fn is_healthy_for_work(&self) -> bool {
+    fn is_healthy_for_work(&self, now: f64) -> bool {
         self.enabled
-            && !self.quota_exhausted
+            && !self.is_in_quota_cooldown(now)
             && (self.profile_state == "active" || self.profile_state == "busy")
+            && (self.auth_mode != "cookie" || self.cookies.contains_key("hatch_sess"))
     }
 
-    fn can_auto_promote_from_standby(&self) -> bool {
+    fn can_auto_promote_from_standby(&self, now: f64) -> bool {
         !self.enabled
             && self.auth_mode == "cookie"
-            && !self.quota_exhausted
+            && !self.is_in_quota_cooldown(now)
             && (self.profile_state == "active" || self.profile_state == "busy")
             && self.cookies.contains_key("hatch_sess")
     }
@@ -184,6 +411,8 @@ impl ProfileRuntime {
             "otp_host": extract_otp_host(&self.otp_url),
             "profile_state": self.effective_state(),
             "quota_exhausted": self.quota_exhausted,
+            "quota_exhausted_at": self.quota_exhausted_at,
+            "cooldown_until": self.cooldown_until,
             "quota": self.quota,
             "last_error": self.last_error,
             "cookies": self.cookies,
@@ -201,6 +430,10 @@ impl ProfileRuntime {
             "profile_state": self.effective_state(),
             "display_name": self.display_name,
             "email": self.email,
+            "quota_exhausted": self.quota_exhausted,
+            "quota_exhausted_at": self.quota_exhausted_at,
+            "cooldown_until": self.cooldown_until,
+            "last_error": self.last_error,
             "meta": {
                 "quota": self.quota,
                 "source": "companion",
@@ -254,6 +487,35 @@ struct PoolState {
 }
 
 impl PoolState {
+    fn ordered_profiles(&self) -> Vec<&ProfileRuntime> {
+        let mut list: Vec<&ProfileRuntime> = self.profiles.values().collect();
+        list.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+        list
+    }
+
+    fn expire_due_cooldowns(&mut self, now: f64) -> bool {
+        let mut changed = false;
+        let mut expired_labels = Vec::new();
+        for p in self.profiles.values_mut() {
+            if p.expire_cooldown_if_due(now) {
+                changed = true;
+                let lbl = if p.label.is_empty() {
+                    p.id.clone()
+                } else {
+                    p.label.clone()
+                };
+                expired_labels.push(lbl);
+            }
+        }
+        if !expired_labels.is_empty() {
+            self.push_log(&format!(
+                "Mở lại {} tài khoản đã hết thời gian chờ quota",
+                expired_labels.len()
+            ));
+        }
+        changed
+    }
+
     fn refresh_active_flag(&self) {
         let any = self
             .tasks
@@ -277,14 +539,11 @@ impl PoolState {
     }
 
     fn build_worker_info(&self) -> Value {
-        let ready_cnt = self
-            .profiles
-            .values()
-            .filter(|p| p.is_healthy_for_work())
-            .count();
-        let manual_cnt = self
-            .profiles
-            .values()
+        let now = now_secs() as f64;
+        let ordered = self.ordered_profiles();
+        let ready_cnt = ordered.iter().filter(|p| p.is_healthy_for_work(now)).count();
+        let manual_cnt = ordered
+            .iter()
             .filter(|p| p.profile_state == "needs_manual_action")
             .count();
         let chrom_ok = find_browser_binary().is_some();
@@ -300,16 +559,17 @@ impl PoolState {
             "pool_total_count": self.profiles.len(),
             "pool_ready_count": ready_cnt,
             "pool_manual_action_count": manual_cnt,
-            "pool_profiles": self.profiles.values().map(|p| p.to_sync_payload()).collect::<Vec<_>>(),
+            "pool_profiles": ordered.into_iter().map(|p| p.to_sync_payload()).collect::<Vec<_>>(),
             "logs": self.logs.iter().cloned().collect::<Vec<_>>(),
         })
     }
 
     fn build_local_ui_state(&self) -> LocalMuseWorkerState {
+        let now = now_secs() as f64;
         let ready_cnt = self
             .profiles
             .values()
-            .filter(|p| p.is_healthy_for_work())
+            .filter(|p| p.is_healthy_for_work(now))
             .count();
         let manual_cnt = self
             .profiles
@@ -794,10 +1054,11 @@ impl MusePoolManager {
             if !st.ws_connected {
                 return;
             }
+            let ordered = st.ordered_profiles();
             json!({
                 "type": "sync_companion_profiles",
                 "req_id": random_hex(16),
-                "profiles": st.profiles.values().map(|p| p.to_sync_payload()).collect::<Vec<_>>(),
+                "profiles": ordered.into_iter().map(|p| p.to_sync_payload()).collect::<Vec<_>>(),
                 "info": st.build_worker_info(),
             })
         };
@@ -1227,6 +1488,8 @@ impl MusePoolManager {
                     }
                     if prof.profile_state == "active" {
                         prof.quota_exhausted = false;
+                        prof.quota_exhausted_at = 0.0;
+                        prof.cooldown_until = 0.0;
                     } else if prof.profile_state == "needs_manual_action" {
                         need_watcher = true;
                     }
@@ -1286,30 +1549,119 @@ impl MusePoolManager {
         self.finalize_auth_outcome(account_id, res).await
     }
 
-    async fn renew_cookie_profile(&self, account_id: &str) -> Result<Value, MuseDriverError> {
+    async fn check_and_refresh_profile(&self, aid: &str) -> Result<Value, MuseDriverError> {
         {
             let mut st = self.state.lock().await;
-            let Some(prof) = st.profiles.get_mut(account_id) else {
-                return Err(MuseDriverError::new(
-                    format!("Không tìm thấy profile '{account_id}'"),
-                    "not_found",
-                    404,
-                ));
+            let Some(p) = st.profiles.get_mut(aid) else {
+                return Err(MuseDriverError::new("account not found", "not_found", 404));
             };
-            prof.login_running = true;
+            if p.busy || p.login_running {
+                return Err(MuseDriverError::new("profile busy", "busy", 409));
+            }
+            p.busy = true;
         }
-        let res = async {
-            let handle = self.ensure_browser_handle(account_id, true).await?;
-            refresh_cookie_session(&handle).await
+
+        let step_res = async {
+            let handle = self.ensure_browser_handle(aid, true).await?;
+            inspect_account_over_cdp(&handle).await
         }
         .await;
-        self.finalize_auth_outcome(account_id, res).await
+
+        let handle_to_close = {
+            let mut st = self.state.lock().await;
+            let Some(p) = st.profiles.get_mut(aid) else {
+                return Err(MuseDriverError::new("account not found", "not_found", 404));
+            };
+            p.manual_focused_at = None;
+            p.handle.take()
+        };
+        if let Some(h) = handle_to_close {
+            close_profile_browser(aid, h).await;
+        }
+
+        let now = now_secs() as f64;
+        let view = {
+            let mut st = self.state.lock().await;
+            let Some(p) = st.profiles.get_mut(aid) else {
+                return Err(MuseDriverError::new("account not found", "not_found", 404));
+            };
+            p.busy = false;
+            p.last_finished_at = Some(Instant::now());
+            match &step_res {
+                Ok(outcome) => {
+                    p.quota = Some(outcome.quota.clone());
+                    if !outcome.cookies.is_empty() {
+                        p.cookies = outcome.cookies.clone();
+                        p.cookie_expires = outcome.cookie_expires.clone();
+                        p.cookies_dirty = false;
+                    }
+                    if !outcome.display_name.is_empty() {
+                        p.display_name = outcome.display_name.clone();
+                        let prefix = p.email.split('@').next().unwrap_or("");
+                        if p.label.is_empty()
+                            || p.label == p.email
+                            || p.label == prefix
+                            || p.label == "muse.ai"
+                        {
+                            p.label = outcome.display_name.clone();
+                        }
+                    }
+                    p.expire_cooldown_if_due(now);
+                    if p.is_in_quota_cooldown(now) {
+                        p.quota_exhausted = true;
+                        p.profile_state = "quota_exhausted".to_string();
+                        if p.quota_exhausted_at <= 0.0 {
+                            p.quota_exhausted_at = now;
+                        }
+                        let refined = compute_cooldown_until(
+                            p.quota_exhausted_at,
+                            Some(&outcome.quota),
+                        );
+                        if refined > now {
+                            p.cooldown_until = refined;
+                        }
+                    } else {
+                        p.profile_state = "active".to_string();
+                        p.last_error.clear();
+                    }
+                }
+                Err(e) => {
+                    if e.code == "upstream_auth_error" {
+                        p.profile_state = if e.message.contains("xác minh con người") {
+                            "needs_manual_action"
+                        } else {
+                            "error"
+                        }
+                        .to_string();
+                    }
+                    p.last_error = e.message.chars().take(240).collect();
+                }
+            }
+            json!({
+                "account_id": aid,
+                "ok": step_res.is_ok(),
+                "quota": p.quota,
+                "display_name": p.display_name,
+                "profile_state": p.effective_state(),
+                "quota_exhausted": p.quota_exhausted,
+                "quota_exhausted_at": p.quota_exhausted_at,
+                "cooldown_until": p.cooldown_until,
+            })
+        };
+
+        self.cond.notify_waiters();
+        self.push_profiles_sync().await;
+        match step_res {
+            Ok(_) => Ok(view),
+            Err(e) => Err(e),
+        }
     }
 
     async fn apply_gateway_sync(&self, body: &Value) -> Value {
         let mut to_login: Vec<String> = Vec::new();
         let mut disabled_handles: Vec<(String, BrowserHandle)> = Vec::new();
         let gone_pids: Vec<(String, Option<u32>)>;
+        let now = now_secs() as f64;
         let info = {
             let mut st = self.state.lock().await;
             st.enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -1322,7 +1674,7 @@ impl MusePoolManager {
                 .unwrap_or(&empty_arr);
             let mut incoming_ids: HashSet<String> = HashSet::new();
 
-            for raw in incoming {
+            for (idx, raw) in incoming.iter().enumerate() {
                 let Some(aid) = raw.get("id").and_then(|v| v.as_str()).map(|s| s.trim().to_string()) else {
                     continue;
                 };
@@ -1345,6 +1697,30 @@ impl MusePoolManager {
                     .unwrap_or("")
                     .to_string();
                 let raw_status = raw.get("status").and_then(|v| v.as_str()).unwrap_or("active");
+                let raw_pstate = raw
+                    .get("profile_state")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let raw_q_ex = raw.get("quota_exhausted").and_then(|v| v.as_bool());
+                let raw_q_at = raw
+                    .get("quota_exhausted_at")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let raw_cd_until = raw
+                    .get("cooldown_until")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let raw_last_err = raw
+                    .get("last_error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let raw_quota = raw
+                    .get("meta")
+                    .and_then(|m| m.get("quota"))
+                    .or_else(|| raw.get("quota"))
+                    .filter(|v| v.is_object())
+                    .cloned();
                 let mut cookies: HashMap<String, String> = HashMap::new();
                 if let Some(cmap) = raw.get("cookies").and_then(|v| v.as_object()) {
                     for (k, v) in cmap {
@@ -1370,6 +1746,7 @@ impl MusePoolManager {
                     "companion_profile".to_string()
                 };
                 if let Some(existing) = st.profiles.get_mut(&aid) {
+                    existing.order = idx;
                     if !raw_label.is_empty() {
                         existing.label = raw_label;
                     }
@@ -1381,6 +1758,9 @@ impl MusePoolManager {
                     }
                     existing.auth_mode = mode.clone();
                     existing.enabled = raw_enabled;
+                    if existing.quota.is_none() && raw_quota.is_some() {
+                        existing.quota = raw_quota;
+                    }
                     if !raw_enabled && existing.can_close_browser(false, Instant::now()) {
                         if let Some(h) = existing.handle.take() {
                             existing.manual_focused_at = None;
@@ -1391,21 +1771,48 @@ impl MusePoolManager {
                         .get("force_switch")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    let raw_pstate = raw
-                        .get("profile_state")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let raw_q_ex = raw.get("quota_exhausted").and_then(|v| v.as_bool());
-                    if raw_status == "active"
-                        && !existing.busy
-                        && (existing.quota_exhausted || existing.profile_state == "quota_exhausted")
-                        && (raw_q_ex == Some(false)
-                            || raw_pstate == "active"
-                            || (force_switch && raw_enabled))
-                    {
-                        existing.quota_exhausted = false;
-                        existing.profile_state = "active".to_string();
-                        existing.last_error.clear();
+                    let raw_says_exhausted = raw_q_ex == Some(true)
+                        || raw_cd_until > now
+                        || raw_pstate == "quota_exhausted"
+                        || raw_status == "cooling";
+                    if !existing.busy {
+                        if raw_q_at > 0.0 && existing.quota_exhausted_at <= 0.0 {
+                            existing.quota_exhausted_at = raw_q_at;
+                        }
+                        if raw_cd_until > 0.0 && existing.cooldown_until <= 0.0 {
+                            existing.cooldown_until = raw_cd_until;
+                        }
+                        if raw_says_exhausted && !existing.quota_exhausted {
+                            existing.quota_exhausted = true;
+                            if existing.quota_exhausted_at <= 0.0 {
+                                existing.quota_exhausted_at = if raw_q_at > 0.0 { raw_q_at } else { now };
+                            }
+                            if existing.cooldown_until <= 0.0 {
+                                existing.cooldown_until = if raw_cd_until > 0.0 {
+                                    raw_cd_until
+                                } else {
+                                    compute_cooldown_until(
+                                        existing.quota_exhausted_at,
+                                        existing.quota.as_ref(),
+                                    )
+                                };
+                            }
+                            existing.profile_state = "quota_exhausted".to_string();
+                            if existing.last_error.is_empty() && !raw_last_err.is_empty() {
+                                existing.last_error = raw_last_err;
+                            }
+                        } else if force_switch
+                            && raw_enabled
+                            && raw_status == "active"
+                            && (existing.quota_exhausted || existing.profile_state == "quota_exhausted")
+                        {
+                            existing.quota_exhausted = false;
+                            existing.quota_exhausted_at = 0.0;
+                            existing.cooldown_until = 0.0;
+                            existing.profile_state = "active".to_string();
+                            existing.last_error.clear();
+                        }
+                        existing.expire_cooldown_if_due(now);
                     }
                     let sess_changed = !cookies.is_empty()
                         && (existing.cookies.is_empty()
@@ -1415,46 +1822,56 @@ impl MusePoolManager {
                         existing.cookie_expires = cookie_expires;
                         existing.cookies_dirty = true;
                         if existing.cookies.contains_key("hatch_sess")
-                            && (mode == "cookie"
-                                || raw.get("profile_state").and_then(|v| v.as_str()) == Some("active"))
+                            && !raw_says_exhausted
+                            && raw_status == "active"
+                            && (mode == "cookie" || raw_pstate == "active")
                         {
                             existing.profile_state = "active".to_string();
                             existing.quota_exhausted = false;
+                            existing.quota_exhausted_at = 0.0;
+                            existing.cooldown_until = 0.0;
                             existing.last_error.clear();
                         }
                     }
                 } else {
                     let has_sess = cookies.contains_key("hatch_sess");
-                    let pstate = raw
-                        .get("profile_state")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| {
-                            if has_sess {
-                                "active".to_string()
-                            } else {
-                                "provisioning".to_string()
-                            }
-                        });
-                    let need_login = st.enabled
-                        && raw_enabled
-                        && mode == "companion_profile"
-                        && pstate == "provisioning"
-                        && !raw_email.is_empty()
-                        && !raw_otp.is_empty();
-                    let prof = ProfileRuntime {
+                    let pstate = if !raw_pstate.trim().is_empty() {
+                        raw_pstate.trim().to_string()
+                    } else if has_sess {
+                        "active".to_string()
+                    } else {
+                        "provisioning".to_string()
+                    };
+                    let q_ex = raw_q_ex.unwrap_or(raw_status == "cooling" || pstate == "quota_exhausted");
+                    let q_at = if q_ex {
+                        if raw_q_at > 0.0 { raw_q_at } else { now }
+                    } else {
+                        0.0
+                    };
+                    let cd_until = if q_ex {
+                        if raw_cd_until > 0.0 {
+                            raw_cd_until
+                        } else {
+                            compute_cooldown_until(q_at, raw_quota.as_ref())
+                        }
+                    } else {
+                        0.0
+                    };
+                    let mut prof = ProfileRuntime {
                         id: aid.clone(),
+                        order: idx,
                         label: raw_label,
-                        email: raw_email,
-                        otp_url: raw_otp,
-                        auth_mode: mode,
+                        email: raw_email.clone(),
+                        otp_url: raw_otp.clone(),
+                        auth_mode: mode.clone(),
                         enabled: raw_enabled,
-                        profile_state: pstate,
+                        profile_state: pstate.clone(),
                         display_name: raw_disp,
-                        quota_exhausted: raw_status == "cooling",
-                        quota: None,
-                        last_error: String::new(),
+                        quota_exhausted: q_ex,
+                        quota_exhausted_at: q_at,
+                        cooldown_until: cd_until,
+                        quota: raw_quota,
+                        last_error: raw_last_err,
                         cookies,
                         cookie_expires,
                         cookies_dirty: has_sess,
@@ -1465,6 +1882,14 @@ impl MusePoolManager {
                         last_finished_at: None,
                         manual_focused_at: None,
                     };
+                    prof.expire_cooldown_if_due(now);
+                    let need_login = st.enabled
+                        && raw_enabled
+                        && !prof.is_in_quota_cooldown(now)
+                        && mode == "companion_profile"
+                        && prof.profile_state == "provisioning"
+                        && !raw_email.is_empty()
+                        && !raw_otp.is_empty();
                     st.profiles.insert(aid.clone(), prof);
                     if need_login {
                         to_login.push(aid);
@@ -1548,16 +1973,20 @@ impl MusePoolManager {
             if cancel_flag.load(Ordering::Relaxed) {
                 return Err(MuseDriverError::new("Đã hủy tác vụ", "cancelled", 499));
             }
-            let mut promoted_sync = false;
+            let now = now_secs() as f64;
+            let mut sync_needed = false;
             let picked: Result<Option<String>, MuseDriverError> = {
                 let mut st = self.state.lock().await;
+                if st.expire_due_cooldowns(now) {
+                    sync_needed = true;
+                }
                 let pref_pick = preferred_id
                     .map(str::trim)
                     .filter(|p| !p.is_empty() && !tried_ids.contains(*p))
                     .and_then(|p| {
                         st.profiles
                             .get(p)
-                            .filter(|prof| prof.is_healthy_for_work())
+                            .filter(|prof| prof.is_healthy_for_work(now))
                             .map(|prof| (p.to_string(), prof.busy))
                     });
                 if let Some((pref_key, is_busy)) = pref_pick {
@@ -1572,13 +2001,14 @@ impl MusePoolManager {
                         Ok(None)
                     } else {
                         let idle_id = st
-                            .profiles
-                            .values()
-                            .filter(|p| {
-                                !tried_ids.contains(&p.id) && p.is_healthy_for_work() && !p.busy
+                            .ordered_profiles()
+                            .into_iter()
+                            .find(|p| {
+                                !tried_ids.contains(&p.id)
+                                    && p.is_healthy_for_work(now)
+                                    && !p.busy
                             })
-                            .map(|p| p.id.clone())
-                            .next();
+                            .map(|p| p.id.clone());
                         if let Some(chosen_id) = idle_id {
                             st.sticky_id = chosen_id.clone();
                             if let Some(p) = st.profiles.get_mut(&chosen_id) {
@@ -1592,31 +2022,26 @@ impl MusePoolManager {
                     }
                 } else {
                     let candidate_ids: Vec<String> = st
-                        .profiles
-                        .values()
-                        .filter(|p| !tried_ids.contains(&p.id) && p.is_healthy_for_work())
+                        .ordered_profiles()
+                        .into_iter()
+                        .filter(|p| !tried_ids.contains(&p.id) && p.is_healthy_for_work(now))
                         .map(|p| p.id.clone())
                         .collect();
                     if candidate_ids.is_empty() {
-                        let mut standby_ids: Vec<String> = st
-                            .profiles
-                            .values()
+                        let standby_ids: Vec<String> = st
+                            .ordered_profiles()
+                            .into_iter()
                             .filter(|p| {
                                 !tried_ids.contains(&p.id)
-                                    && p.can_auto_promote_from_standby()
+                                    && p.can_auto_promote_from_standby(now)
                                     && !p.busy
                             })
                             .map(|p| p.id.clone())
                             .collect();
-                        standby_ids.sort();
                         if let Some(chosen_id) = standby_ids.into_iter().next() {
                             let mut promoted_lbl = chosen_id.clone();
-                            for p in st.profiles.values_mut() {
-                                if p.auth_mode == "cookie" {
-                                    p.enabled = p.id == chosen_id;
-                                }
-                            }
                             if let Some(p) = st.profiles.get_mut(&chosen_id) {
+                                p.enabled = true;
                                 p.busy = true;
                                 p.profile_state = "busy".to_string();
                                 if !p.label.is_empty() {
@@ -1627,7 +2052,7 @@ impl MusePoolManager {
                             st.push_log(&format!(
                                 "Tự động chuyển sang tài khoản dự phòng {promoted_lbl}"
                             ));
-                            promoted_sync = true;
+                            sync_needed = true;
                             Ok(Some(chosen_id))
                         } else {
                             let has_enabled = st.profiles.values().any(|p| p.enabled);
@@ -1652,17 +2077,10 @@ impl MusePoolManager {
                             }
                         }
                     } else {
-                        let idle_ids: Vec<String> = candidate_ids
-                            .iter()
-                            .filter(|id| st.profiles.get(*id).map(|p| !p.busy).unwrap_or(false))
-                            .cloned()
-                            .collect();
-                        if !idle_ids.is_empty() {
-                            let chosen_id = if idle_ids.contains(&st.sticky_id) {
-                                st.sticky_id.clone()
-                            } else {
-                                idle_ids[0].clone()
-                            };
+                        let idle_id = candidate_ids
+                            .into_iter()
+                            .find(|id| st.profiles.get(id).map(|p| !p.busy).unwrap_or(false));
+                        if let Some(chosen_id) = idle_id {
                             st.sticky_id = chosen_id.clone();
                             if let Some(p) = st.profiles.get_mut(&chosen_id) {
                                 p.busy = true;
@@ -1677,7 +2095,7 @@ impl MusePoolManager {
             };
             match picked {
                 Ok(Some(chosen_id)) => {
-                    if promoted_sync {
+                    if sync_needed {
                         let sync_mgr = self.clone();
                         self.rt.spawn(async move {
                             sync_mgr.push_profiles_sync().await;
@@ -1685,7 +2103,14 @@ impl MusePoolManager {
                     }
                     return Ok(chosen_id);
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    if sync_needed {
+                        let sync_mgr = self.clone();
+                        self.rt.spawn(async move {
+                            sync_mgr.push_profiles_sync().await;
+                        });
+                    }
+                }
                 Err(err) => return Err(err),
             }
             if Instant::now() >= deadline {
@@ -1765,15 +2190,27 @@ impl MusePoolManager {
         next_state: Option<&str>,
         last_error: Option<&str>,
     ) {
-        let mut handle_to_close: Option<BrowserHandle> = None;
-        {
+        let now = now_secs() as f64;
+        let handle_to_close = {
             let mut st = self.state.lock().await;
             let clear_sticky = quota_exhausted == Some(true) && st.sticky_id == account_id;
+            let mut closing: Option<BrowserHandle> = None;
             if let Some(p) = st.profiles.get_mut(account_id) {
-                p.busy = false;
                 p.last_finished_at = Some(Instant::now());
                 if let Some(qex) = quota_exhausted {
                     p.quota_exhausted = qex;
+                    if qex {
+                        if p.quota_exhausted_at <= 0.0 {
+                            p.quota_exhausted_at = now;
+                        }
+                        p.cooldown_until = compute_cooldown_until(
+                            p.quota_exhausted_at,
+                            p.quota.as_ref(),
+                        );
+                    } else {
+                        p.quota_exhausted_at = 0.0;
+                        p.cooldown_until = 0.0;
+                    }
                 }
                 if let Some(ns) = next_state {
                     p.profile_state = ns.to_string();
@@ -1783,19 +2220,26 @@ impl MusePoolManager {
                 if let Some(err) = last_error {
                     p.last_error = err.to_string();
                 }
+                p.busy = false;
                 if quota_exhausted == Some(true) && p.can_close_browser(false, Instant::now()) {
                     p.manual_focused_at = None;
-                    handle_to_close = p.handle.take();
+                    closing = p.handle.take();
+                    p.busy = true;
                 }
             }
             if clear_sticky {
                 st.sticky_id.clear();
             }
-        }
-        self.cond.notify_waiters();
+            closing
+        };
         if let Some(h) = handle_to_close {
             close_profile_browser(account_id, h).await;
+            let mut st = self.state.lock().await;
+            if let Some(p) = st.profiles.get_mut(account_id) {
+                p.busy = false;
+            }
         }
+        self.cond.notify_waiters();
     }
 
     fn launch_media_task(&self, kind: &str, body: &Value) -> Value {
@@ -2133,14 +2577,10 @@ impl MusePoolManager {
         }
 
         if path == "/__worker__/restart" && method == "POST" {
+            let now = now_secs() as f64;
             let info = {
                 let mut st = self.state.lock().await;
-                for p in st.profiles.values_mut() {
-                    if !p.busy && p.profile_state == "quota_exhausted" {
-                        p.quota_exhausted = false;
-                        p.profile_state = "active".to_string();
-                    }
-                }
+                st.expire_due_cooldowns(now);
                 st.push_log("Đã làm mới trạng thái Muse Pool");
                 st.build_worker_info()
             };
@@ -2226,7 +2666,11 @@ impl MusePoolManager {
 
         if path == "/admin/accounts" && method == "GET" {
             let st = self.state.lock().await;
-            let data: Vec<Value> = st.profiles.values().map(|p| p.to_admin_view()).collect();
+            let data: Vec<Value> = st
+                .ordered_profiles()
+                .into_iter()
+                .map(|p| p.to_admin_view())
+                .collect();
             return json_resp(200, json!({"data": data}));
         }
 
@@ -2269,24 +2713,8 @@ impl MusePoolManager {
 
         if path.starts_with("/admin/accounts/") && path.ends_with("/renew") && method == "POST" {
             let aid = path["/admin/accounts/".len()..path.len() - "/renew".len()].trim_matches('/');
-            let is_cookie_mode = {
-                let st = self.state.lock().await;
-                st.profiles
-                    .get(aid)
-                    .map(|p| p.auth_mode == "cookie" || p.email.is_empty())
-                    .unwrap_or(false)
-            };
-            let res = if is_cookie_mode {
-                self.renew_cookie_profile(aid).await
-            } else {
-                self.run_profile_login(aid).await
-            };
-            return match res {
-                Ok(prof) => {
-                    let ok = prof.get("profile_state").and_then(|v| v.as_str()) == Some("active");
-                    let err = prof.get("last_error").and_then(|v| v.as_str()).unwrap_or("");
-                    json_resp(if ok { 200 } else { 401 }, json!({"ok": ok, "error": err}))
-                }
+            return match self.check_and_refresh_profile(aid).await {
+                Ok(view) => json_resp(200, view),
                 Err(e) => json_resp(
                     e.status_code,
                     json!({"ok": false, "error": e.message}),
@@ -2296,48 +2724,13 @@ impl MusePoolManager {
 
         if path.starts_with("/admin/accounts/") && path.ends_with("/quota") && method == "GET" {
             let aid = path["/admin/accounts/".len()..path.len() - "/quota".len()].trim_matches('/');
-            let busy = {
-                let st = self.state.lock().await;
-                let Some(p) = st.profiles.get(aid) else {
-                    return json_resp(404, json!({"error": {"code": "not_found", "message": "account not found"}}));
-                };
-                p.busy
+            return match self.check_and_refresh_profile(aid).await {
+                Ok(view) => json_resp(200, view),
+                Err(e) => json_resp(
+                    e.status_code,
+                    json!({"error": {"code": e.code, "message": e.message}}),
+                ),
             };
-            if busy {
-                return json_resp(409, json!({"error": {"code": "busy", "message": "profile busy"}}));
-            }
-            let handle = match self.ensure_browser_handle(aid, true).await {
-                Ok(h) => h,
-                Err(e) => {
-                    return json_resp(
-                        e.status_code,
-                        json!({"error": {"code": e.code, "message": e.message}}),
-                    )
-                }
-            };
-            let q = match read_quota_over_cdp(&handle).await {
-                Ok(val) => val,
-                Err(e) => {
-                    return json_resp(
-                        e.status_code,
-                        json!({"error": {"code": e.code, "message": e.message}}),
-                    )
-                }
-            };
-            {
-                let mut st = self.state.lock().await;
-                if let Some(p) = st.profiles.get_mut(aid) {
-                    p.quota = Some(q.clone());
-                    if let Some(pct) = q.get("weekly_used_pct").and_then(|v| v.as_f64()) {
-                        if pct >= 100.0 {
-                            p.quota_exhausted = true;
-                            p.profile_state = "quota_exhausted".to_string();
-                        }
-                    }
-                }
-            }
-            self.push_profiles_sync().await;
-            return json_resp(200, json!({"account_id": aid, "quota": q}));
         }
 
         if path == "/v1/videos" && method == "POST" {
@@ -2534,6 +2927,7 @@ mod tests {
         }
         ProfileRuntime {
             id: id.to_string(),
+            order: 0,
             label: id.to_string(),
             email: format!("{id}@example.com"),
             otp_url: String::new(),
@@ -2546,6 +2940,8 @@ mod tests {
             },
             display_name: String::new(),
             quota_exhausted,
+            quota_exhausted_at: 0.0,
+            cooldown_until: 0.0,
             quota: None,
             last_error: String::new(),
             cookies,
@@ -2558,6 +2954,264 @@ mod tests {
             last_finished_at: None,
             manual_focused_at: None,
         }
+    }
+
+    #[test]
+    fn parses_resets_at_with_year_rollover_and_seven_day_fallback() {
+        // 2026-12-29T01:54:12Z -> "Jan 4" must roll into 2027-01-04 08:00:00Z.
+        let now_dec29 = (days_from_civil(2026, 12, 29) * 86_400 + 6852) as f64;
+        let jan4 = parse_resets_at_epoch("Jan 4", now_dec29).expect("Jan 4 should parse");
+        assert_eq!(jan4, (days_from_civil(2027, 1, 4) * 86_400 + 28_800) as f64);
+
+        let weekday_next =
+            parse_resets_at_epoch("Monday", now_dec29).expect("weekday should parse");
+        assert!(weekday_next > now_dec29 && weekday_next <= now_dec29 + 7.0 * 86_400.0);
+
+        // Far-out explicit date (>14 days) returns None -> fallback +7 days.
+        let q_far = json!({"resets_at": "Mar 1"});
+        assert_eq!(
+            compute_cooldown_until(now_dec29, Some(&q_far)),
+            now_dec29 + QUOTA_COOLDOWN_FALLBACK_SECS
+        );
+        let q_jan4 = json!({"resets_at": "Jan 4"});
+        assert_eq!(compute_cooldown_until(now_dec29, Some(&q_jan4)), jan4);
+    }
+
+    #[test]
+    fn ordered_selection_drains_first_sequentially_and_spills_in_order_parallel() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let active_tasks_flag = Arc::new(AtomicBool::new(false));
+        let mut p1 = dummy_profile("acc_z", "companion_profile", true, false, false);
+        p1.order = 0;
+        let mut p2 = dummy_profile("acc_a", "companion_profile", true, false, false);
+        p2.order = 1;
+        let mut p3 = dummy_profile("acc_m", "companion_profile", true, false, false);
+        p3.order = 2;
+        let mut profiles = HashMap::new();
+        profiles.insert(p1.id.clone(), p1);
+        profiles.insert(p2.id.clone(), p2);
+        profiles.insert(p3.id.clone(), p3);
+
+        let state = PoolState {
+            enabled: true,
+            pinned_commit: DEFAULT_PINNED_COMMIT.to_string(),
+            profiles,
+            tasks: HashMap::new(),
+            active_tasks_flag: Arc::clone(&active_tasks_flag),
+            // Even if sticky_id points to acc_m, strict list order picks order 0 (acc_z) first.
+            sticky_id: "acc_m".to_string(),
+            logs: VecDeque::with_capacity(16),
+            runtime_error: String::new(),
+            config: PersistedWorkerConfig::default(),
+            ws_connected: false,
+            ws_session_id: String::new(),
+            ws_last_error: String::new(),
+            ws_sink: None,
+        };
+        let mgr = MusePoolManager {
+            rt: Arc::new(rt),
+            state: Arc::new(Mutex::new(state)),
+            cond: Arc::new(Notify::new()),
+            tunnel_wake: Arc::new(Notify::new()),
+            generation: Arc::new(AtomicU64::new(0)),
+            active_tasks_flag,
+        };
+
+        let cancel = AtomicBool::new(false);
+        let empty = HashSet::new();
+        // Parallel slot 1 takes order 0 (acc_z); parallel slot 2 takes order 1 (acc_a).
+        let pick_a = mgr
+            .rt
+            .clone()
+            .block_on(mgr.acquire_profile(&empty, &cancel, 2.0))
+            .unwrap();
+        let pick_b = mgr
+            .rt
+            .clone()
+            .block_on(mgr.acquire_profile(&empty, &cancel, 2.0))
+            .unwrap();
+        assert_eq!(pick_a, "acc_z");
+        assert_eq!(pick_b, "acc_a");
+
+        // Release acc_z healthy, acc_a quota_exhausted; next sequential call picks acc_z again.
+        mgr.rt
+            .clone()
+            .block_on(mgr.release_profile("acc_z", Some(false), Some("active"), Some("")));
+        mgr.rt.clone().block_on(mgr.release_profile(
+            "acc_a",
+            Some(true),
+            Some("quota_exhausted"),
+            Some("limit reached"),
+        ));
+        let pick_next = mgr
+            .rt
+            .clone()
+            .block_on(mgr.acquire_profile(&empty, &cancel, 2.0))
+            .unwrap();
+        assert_eq!(pick_next, "acc_z");
+
+        // Once acc_z also hits quota, picks acc_m; /__worker__/restart keeps active cooldowns intact.
+        mgr.rt.clone().block_on(mgr.release_profile(
+            "acc_z",
+            Some(true),
+            Some("quota_exhausted"),
+            Some("limit reached"),
+        ));
+        let (st_rst, _, _) = mgr
+            .rt
+            .clone()
+            .block_on(mgr.handle_rpc("POST", "/__worker__/restart", &json!({})));
+        assert_eq!(st_rst, 200);
+        let pick_after_rst = mgr
+            .rt
+            .clone()
+            .block_on(mgr.acquire_profile(&empty, &cancel, 2.0))
+            .unwrap();
+        assert_eq!(pick_after_rst, "acc_m");
+
+        // Expire acc_z cooldown and confirm it becomes eligible ahead of acc_m.
+        mgr.rt
+            .clone()
+            .block_on(mgr.release_profile("acc_m", Some(false), Some("active"), Some("")));
+        {
+            let mut st = mgr.rt.clone().block_on(mgr.state.lock());
+            let p_z = st.profiles.get_mut("acc_z").unwrap();
+            assert!(p_z.quota_exhausted_at > 0.0);
+            assert!(p_z.cooldown_until > p_z.quota_exhausted_at);
+            p_z.cooldown_until = 1.0;
+        }
+        let pick_reopened = mgr
+            .rt
+            .clone()
+            .block_on(mgr.acquire_profile(&empty, &cancel, 2.0))
+            .unwrap();
+        assert_eq!(pick_reopened, "acc_z");
+    }
+
+    #[test]
+    fn preserves_cooldown_across_gateway_sync_and_clears_busy_handle_on_check_error() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let active_tasks_flag = Arc::new(AtomicBool::new(false));
+        let future_cd = (now_secs() as f64) + 3600.0;
+        let state = PoolState {
+            enabled: true,
+            pinned_commit: DEFAULT_PINNED_COMMIT.to_string(),
+            profiles: HashMap::new(),
+            tasks: HashMap::new(),
+            active_tasks_flag: Arc::clone(&active_tasks_flag),
+            sticky_id: String::new(),
+            logs: VecDeque::with_capacity(16),
+            runtime_error: String::new(),
+            config: PersistedWorkerConfig::default(),
+            ws_connected: false,
+            ws_session_id: String::new(),
+            ws_last_error: String::new(),
+            ws_sink: None,
+        };
+        let mgr = MusePoolManager {
+            rt: Arc::new(rt),
+            state: Arc::new(Mutex::new(state)),
+            cond: Arc::new(Notify::new()),
+            tunnel_wake: Arc::new(Notify::new()),
+            generation: Arc::new(AtomicU64::new(0)),
+            active_tasks_flag,
+        };
+
+        let sync_res = mgr.rt.clone().block_on(mgr.apply_gateway_sync(&json!({
+            "enabled": true,
+            "accounts": [
+                {
+                    "id": "acc_cd",
+                    "label": "Cooldown Acc",
+                    "auth_mode": "companion_profile",
+                    "enabled": true,
+                    "status": "cooling",
+                    "profile_state": "quota_exhausted",
+                    "quota_exhausted": true,
+                    "quota_exhausted_at": future_cd - 86_400.0,
+                    "cooldown_until": future_cd,
+                    "meta": {"quota": {"plan": "Free plan", "used_pct": 100.0, "extra_used_pct": 0.0, "extra_left": "2B tokens left"}}
+                },
+                {
+                    "id": "acc_ok",
+                    "label": "Ready Acc",
+                    "auth_mode": "companion_profile",
+                    "enabled": true,
+                    "status": "active",
+                    "profile_state": "active"
+                }
+            ]
+        })));
+        assert_eq!(sync_res["ok"], true);
+        {
+            let st = mgr.rt.clone().block_on(mgr.state.lock());
+            assert!(st.profiles["acc_cd"].quota_exhausted);
+            assert_eq!(st.profiles["acc_cd"].cooldown_until, future_cd);
+            assert_eq!(st.profiles["acc_cd"].order, 0);
+            assert_eq!(st.profiles["acc_ok"].order, 1);
+            assert!(st.profiles["acc_cd"].quota.is_some());
+        }
+
+        // Subsequent stale sync without force_switch must NOT erase local active cooldown.
+        mgr.rt.clone().block_on(mgr.apply_gateway_sync(&json!({
+            "enabled": true,
+            "accounts": [
+                {"id": "acc_cd", "enabled": true, "status": "active", "profile_state": "active"},
+                {"id": "acc_ok", "enabled": true, "status": "active", "profile_state": "active"}
+            ]
+        })));
+        {
+            let mut st = mgr.rt.clone().block_on(mgr.state.lock());
+            assert!(st.profiles["acc_cd"].quota_exhausted);
+            assert_eq!(st.profiles["acc_cd"].profile_state, "quota_exhausted");
+            // Simulate a leaked dummy handle on acc_ok to confirm check_and_refresh_profile
+            // releases busy and closes handle even when browser connect fails.
+            let p_ok = st.profiles.get_mut("acc_ok").unwrap();
+            p_ok.handle = Some(BrowserHandle { cdp_port: 0, pid: 0 });
+        }
+        let check_res = mgr
+            .rt
+            .clone()
+            .block_on(mgr.check_and_refresh_profile("acc_ok"));
+        assert!(check_res.is_err());
+        {
+            let st = mgr.rt.clone().block_on(mgr.state.lock());
+            assert!(!st.profiles["acc_ok"].busy);
+            assert!(st.profiles["acc_ok"].handle.is_none());
+        }
+
+        // Cookie-mode sync carrying a rotated hatch_sess while cooling must preserve active cooldown.
+        mgr.rt.clone().block_on(mgr.apply_gateway_sync(&json!({
+            "enabled": true,
+            "accounts": [
+                {
+                    "id": "acc_cd",
+                    "auth_mode": "cookie",
+                    "enabled": true,
+                    "status": "cooling",
+                    "quota_exhausted": true,
+                    "quota_exhausted_at": future_cd - 86_400.0,
+                    "cooldown_until": future_cd,
+                    "cookies": {"hatch_sess": "rotated-sess-1"}
+                },
+                {
+                    "id": "acc_ok",
+                    "auth_mode": "companion_profile",
+                    "enabled": true,
+                    "status": "active",
+                    "profile_state": "active"
+                }
+            ]
+        })));
+        let st = mgr.rt.clone().block_on(mgr.state.lock());
+        assert!(st.profiles["acc_cd"].quota_exhausted);
+        assert_eq!(st.profiles["acc_cd"].cooldown_until, future_cd);
     }
 
     #[test]
@@ -2614,7 +3268,7 @@ mod tests {
         assert_eq!(picked, "acc_b");
 
         let st = mgr.rt.clone().block_on(mgr.state.lock());
-        assert!(!st.profiles["acc_a"].enabled);
+        assert!(st.profiles["acc_a"].quota_exhausted);
         assert!(st.profiles["acc_b"].enabled);
         assert!(st.profiles["acc_b"].busy);
         assert!(!st.profiles["acc_disabled_pool"].enabled);

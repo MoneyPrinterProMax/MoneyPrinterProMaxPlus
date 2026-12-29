@@ -430,27 +430,38 @@ export function parseUsageText(text) {
       break;
     }
   }
+  let extra_used_pct = null;
   let extra_left = null;
   if (extraIdx >= 0) {
     for (const ln of lines.slice(extraIdx)) {
-      const paren = /\(([^)]+)\)/.exec(ln);
-      if (paren) {
-        extra_left = paren[1].trim();
-        break;
+      if (extra_used_pct === null) {
+        const pct = extractUsedPct(ln);
+        if (pct !== null) {
+          extra_used_pct = pct;
+        }
       }
-      if (extractUsedPct(ln) !== null) continue;
-      if (/\b\d+[A-Z]?\s+(?:tokens?|令牌|憑證|代幣)(?:\s+(?:left|remaining))?\b/i.test(ln)) {
-        extra_left = ln.trim();
-        break;
+      if (extra_left === null) {
+        const paren = /\(([^)]+)\)/.exec(ln);
+        if (paren) {
+          extra_left = paren[1].trim();
+        } else if (
+          /\b\d+(?:\.\d+)?[KMBT]?\s+(?:tokens?|credits?|令牌|憑證|代幣)(?:\s+(?:left|remaining))?\b/i.test(
+            ln,
+          )
+        ) {
+          extra_left = ln.trim();
+        }
       }
+      if (extra_used_pct !== null && extra_left !== null) break;
     }
   }
   return {
     plan,
     weekly_used_pct,
     resets_at,
+    extra_used_pct,
     extra_left,
-    found: weekly_used_pct !== null,
+    found: weekly_used_pct !== null || extra_used_pct !== null || extra_left !== null,
   };
 }
 

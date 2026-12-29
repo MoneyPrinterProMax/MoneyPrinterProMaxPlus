@@ -141,14 +141,15 @@ def test_default_enabled_secret_isolation_and_cookie_storage(module_env: tuple[T
     assert acc["earliest_expiry"] == 1999999998
     assert "secret-session-token-xyz" not in json.dumps(added.json())
 
-    # Adding a second account while main-acc is active defaults to standby (single-active list).
+    # Adding a second account appends it to the ordered pool behind main-acc (#1 primary).
     partial = client.post(
         "/api/studio/modules/muse2api/accounts",
         json={"label": "partial", "cookies": "hatch_sess=only_one"},
     )
     assert partial.status_code == 200
+    partial_id = partial.json()["account"]["id"]
     assert partial.json()["account"]["is_active"] is False
-    assert partial.json()["account"]["enabled"] is False
+    assert partial.json()["account"]["enabled"] is True
     assert partial.json()["account"]["has_required_cookies"] is False
     assert partial.json()["account"]["missing_cookies"] == ["hatch_native_auth_device"]
 
@@ -156,17 +157,17 @@ def test_default_enabled_secret_isolation_and_cookie_storage(module_env: tuple[T
     assert accounts_path.is_file()
     assert not (tmp_path / "storage" / "studio" / "modules").exists()
 
-    # Delete active account leaves remaining standby account waiting for manual selection.
+    # Deleting #1 automatically promotes remaining account to #1 primary without manual select.
     removed = client.delete(f"/api/studio/modules/muse2api/accounts/{acc['id']}")
     assert removed.status_code == 200
     after_status = client.get("/api/studio/modules/muse2api/status").json()
     after_accounts = after_status["accounts"]
     assert len(after_accounts) == 1
     assert after_accounts[0]["label"] == "partial"
-    assert after_accounts[0]["is_active"] is False
-    assert after_status["active_account_id"] == ""
-    assert after_status["standby_account_count"] == 1
-    assert "Chưa chọn tài khoản muse.ai" in muse2api_manager.unready_reason_vi("awaiting_account")
+    assert after_accounts[0]["is_active"] is True
+    assert after_status["active_account_id"] == partial_id
+    assert after_status["standby_account_count"] == 0
+    assert "Chưa có tài khoản muse.ai" in muse2api_manager.unready_reason_vi("awaiting_account")
 
 
 def test_24h_update_check_zip_slip_guard_and_rollback(
@@ -700,9 +701,9 @@ def test_single_active_account_switch_and_explicit_quota_alerts(
     ).json()["account"]
     assert acc_a["is_active"] is True
     assert acc_b["is_active"] is False
-    assert acc_c["is_active"] is True
+    assert acc_c["is_active"] is False
 
-    # Selecting acc-a puts acc-b and acc-c into standby on disk.
+    # Legacy select moves acc-a to priority #1 while keeping all accounts enabled in order.
     sel_a = client.post(f"/api/studio/modules/muse2api/accounts/{acc_a['id']}/select")
     assert sel_a.status_code == 200
     status_a = sel_a.json()["status"]
@@ -710,7 +711,7 @@ def test_single_active_account_switch_and_explicit_quota_alerts(
     assert status_a["standby_account_count"] == 2
     accounts_disk = json.loads((tmp_path / "storage" / "modules" / "muse2api" / "data" / "accounts.json").read_text("utf-8"))
     enabled_on_disk = [item["id"] for item in accounts_disk if item.get("enabled")]
-    assert enabled_on_disk == [acc_a["id"]]
+    assert enabled_on_disk == [acc_a["id"], acc_b["id"], acc_c["id"]]
 
     monkeypatch.setattr(muse2api_manager, "ensure_running_for_request", lambda: muse2api_manager._load_state())
 
@@ -750,6 +751,7 @@ def test_single_active_account_switch_and_explicit_quota_alerts(
 
     monkeypatch.setattr(muse2api_manager.httpx, "Client", _QuotaClient)
 
+    # First exhaustion marks acc-a in cooldown and auto-advances primary to acc-b.
     with pytest.raises(StudioHttpError) as exc_img:
         muse2api_manager.generate_image(
             prompt="Quota test",
@@ -761,41 +763,19 @@ def test_single_active_account_switch_and_explicit_quota_alerts(
     assert exc_img.value.status_code == 429
     assert exc_img.value.code == "MUSE2API_QUOTA_EXCEEDED"
     assert "acc-a" in exc_img.value.message
-    assert "hết quota" in exc_img.value.message.lower()
-
-    # Subsequent cooldown / chat call hits explicit quota error too without spamming duplicate Web Push.
-    with pytest.raises(StudioHttpError) as exc_chat:
-        muse2api_manager.chat_completion("hi")
-    assert exc_chat.value.status_code == 429
-    assert exc_chat.value.code == "MUSE2API_QUOTA_EXCEEDED"
     assert len(push_calls) == 1
-    assert push_calls[0][0] == "module_update"
     assert "acc-a" in push_calls[0][2]
 
-    # Status + bootstrap expose clear quota_exhausted alert flags and standby count.
-    status_q = client.get("/api/studio/modules/muse2api/status").json()
-    assert status_q["quota_exhausted"] is True
-    assert status_q["active_account_id"] == acc_a["id"]
-    assert status_q["standby_account_count"] == 2
-    assert status_q["active_account_label"] == "acc-a"
-    assert "Daily quota" in status_q["quota_message"]
-    assert any(a["id"] == acc_a["id"] and a["quota_exhausted"] is True for a in status_q["accounts"])
+    status_after_a = client.get("/api/studio/modules/muse2api/status").json()
+    assert status_after_a["active_account_id"] == acc_b["id"]
+    assert status_after_a["standby_account_count"] == 1
+    assert status_after_a["quota_exhausted"] is False
+    acc_a_view = next(a for a in status_after_a["accounts"] if a["id"] == acc_a["id"])
+    assert acc_a_view["quota_exhausted"] is True
+    assert acc_a_view["quota_exhausted_at"] > 0
+    assert acc_a_view["cooldown_until"] > acc_a_view["quota_exhausted_at"]
 
-    boot_q = client.get("/api/studio/bootstrap").json()["modules"]["muse2api"]
-    assert boot_q["quota_exhausted"] is True
-    assert boot_q["active_account_label"] == "acc-a"
-    assert boot_q["standby_account_count"] == 2
-
-    # Switching to standby acc-b clears quota_exhausted state immediately.
-    sel_b = client.post(f"/api/studio/modules/muse2api/accounts/{acc_b['id']}/select")
-    assert sel_b.status_code == 200
-    status_b = sel_b.json()["status"]
-    assert status_b["quota_exhausted"] is False
-    assert status_b["quota_message"] == ""
-    assert status_b["active_account_id"] == acc_b["id"]
-    assert status_b["standby_account_count"] == 2
-
-    # If acc-b later exhausts quota too, a fresh Web Push notification is sent.
+    # Exhausting acc-b advances to acc-c, and exhausting acc-c marks the whole pool quota_exhausted=True.
     with pytest.raises(StudioHttpError):
         muse2api_manager.generate_image(
             prompt="Quota test B",
@@ -804,8 +784,34 @@ def test_single_active_account_switch_and_explicit_quota_alerts(
             dest_path=cur / "quota_b.png",
             cancel_event=threading.Event(),
         )
-    assert len(push_calls) == 2
-    assert "acc-b" in push_calls[1][2]
+    with pytest.raises(StudioHttpError):
+        muse2api_manager.generate_image(
+            prompt="Quota test C",
+            aspect="9:16",
+            reference_paths=[],
+            dest_path=cur / "quota_c.png",
+            cancel_event=threading.Event(),
+        )
+    assert len(push_calls) == 3
+
+    status_q = client.get("/api/studio/modules/muse2api/status").json()
+    assert status_q["quota_exhausted"] is True
+    assert status_q["standby_account_count"] == 0
+    assert "Daily quota" in status_q["quota_message"]
+    assert all(a["quota_exhausted"] is True for a in status_q["accounts"])
+
+    boot_q = client.get("/api/studio/bootstrap").json()["modules"]["muse2api"]
+    assert boot_q["quota_exhausted"] is True
+    assert boot_q["standby_account_count"] == 0
+
+    # Promoting acc-b via legacy select clears its cooldown and resumes healthy pool state.
+    sel_b = client.post(f"/api/studio/modules/muse2api/accounts/{acc_b['id']}/select")
+    assert sel_b.status_code == 200
+    status_b = sel_b.json()["status"]
+    assert status_b["quota_exhausted"] is False
+    assert status_b["quota_message"] == ""
+    assert status_b["active_account_id"] == acc_b["id"]
+    assert status_b["standby_account_count"] == 0
 
 
 def test_running_cookie_metadata_transient_cooldown_bulk_renew_and_size_guard(
@@ -3072,8 +3078,133 @@ def test_cookie_txt_batch_import_auto_splits_labels_email_and_upserts_existing(
     final_accounts = json.loads(final_disk_text)
     assert len(final_accounts) == 3
     enabled_ids = [a["id"] for a in final_accounts if a.get("enabled")]
-    assert enabled_ids == [active["id"]]
+    assert len(enabled_ids) == 3
+    st_after = client.get("/api/studio/modules/muse2api/status").json()
+    assert st_after["active_account_id"] == active["id"]
+    assert st_after["accounts"][0]["is_active"] is True
+    assert st_after["accounts"][1]["is_active"] is False
     u1_disk = next(a for a in final_accounts if a["id"] == "acc_legacy_u1")
     assert u1_disk["label"] == "u1@merepost.com"
     assert u1_disk["cookies"]["datr"] == "d1_new"
     assert "u1@merepost.com|OldPass|NO_2FA|datr" not in u1_disk["cookies"]
+
+
+def test_dual_tier_quota_seven_day_cooldown_and_ordered_auto_failover(
+    module_env: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import datetime, timezone
+
+    client, tmp_path = module_env
+    # 1. Verify reset date rollover (Dec 29 -> Jan 4 next year) and +7d fallback.
+    dec29 = datetime(2026, 12, 29, 1, 54, 12, tzinfo=timezone.utc).timestamp()
+    jan4 = muse2api_manager._parse_resets_at_epoch("Jan 4", now_ts=dec29)
+    assert jan4 == datetime(2027, 1, 4, 8, 0, 0, tzinfo=timezone.utc).timestamp()
+    assert (
+        muse2api_manager._compute_quota_cooldown_until(dec29, "Mar 1")
+        == dec29 + 7 * 86400.0
+    )
+
+    # 2. Check+refresh persists BOTH quota tiers (100% Free + 2B tokens) without false limit mark.
+    client.patch("/api/studio/modules/muse2api/config", json={"execution_target": "worker"})
+    accs = client.post(
+        "/api/studio/modules/muse2api/accounts/batch",
+        json={
+            "accounts_text": "\n".join(
+                [
+                    "one@example.com|https://example.com/1",
+                    "two@example.com|https://example.com/2",
+                    "three@example.com|https://example.com/3",
+                ]
+            ),
+            "label_prefix": "Acc",
+        },
+    ).json()["accounts"]
+    assert [a["enabled"] for a in accs] == [True, True, True]
+    assert [a["is_active"] for a in accs] == [True, False, False]
+
+    monkeypatch.setattr(
+        muse2api_manager,
+        "_ensure_subprocess_for_account_op",
+        lambda *_a, **_kw: None,
+    )
+
+    class _DualQuotaClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> _DualQuotaClient:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            pass
+
+        def get(self, url: str, **kwargs: Any):
+            if url.endswith("/admin/accounts"):
+                return httpx.Response(503)
+            if url.endswith(f"/admin/accounts/{accs[0]['id']}/quota"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "account_id": accs[0]["id"],
+                        "ok": True,
+                        "display_name": "Acc One Live",
+                        "quota": {
+                            "plan": "Free plan",
+                            "weekly_used_pct": 100.0,
+                            "resets_at": "Jan 4",
+                            "extra_used_pct": 0.0,
+                            "extra_left": "2B tokens left",
+                            "found": True,
+                            "checked_at": time.time(),
+                        },
+                    },
+                )
+            return httpx.Response(404)
+
+        def post(self, url: str, **kwargs: Any):
+            return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(muse2api_manager, "_http_client", lambda *_a, **_kw: _DualQuotaClient())
+    test_res = client.post(f"/api/studio/modules/muse2api/accounts/{accs[0]['id']}/test")
+    assert test_res.status_code == 200
+    body = test_res.json()
+    assert body["ok"] is True
+    assert body["quota"]["used_pct"] == 100.0
+    assert body["quota"]["extra_used_pct"] == 0.0
+    assert body["quota"]["extra_left"] == "2B tokens left"
+    assert body["quota"]["resets_at"] == "Jan 4"
+    # Merged renew delegates to the same dual-tier check in worker mode.
+    renew_res = client.post(f"/api/studio/modules/muse2api/accounts/{accs[0]['id']}/renew")
+    assert renew_res.status_code == 200
+    assert renew_res.json()["results"][0]["ok"] is True
+    # 100% Free alone does NOT mark quota_exhausted until Muse actually reports limit.
+    acc0 = body["status"]["accounts"][0]
+    assert acc0["quota_exhausted"] is False
+    assert acc0["display_name"] == "Acc One Live"
+
+    # 3. Runtime failover skips acc0 in cooldown, promotes acc1, then acc0 reopens once expired.
+    tried: set[str] = set()
+    monkeypatch.setattr(
+        muse2api_manager,
+        "sync_worker_accounts_and_config",
+        lambda **_kw: {"running": True},
+    )
+    next_id = muse2api_manager._try_auto_failover_worker_account(
+        "Out of credits", tried, failing_id=accs[0]["id"]
+    )
+    assert next_id == accs[1]["id"]
+    st_mid = client.get("/api/studio/modules/muse2api/status").json()
+    assert st_mid["active_account_id"] == accs[1]["id"]
+    assert st_mid["accounts"][0]["quota_exhausted"] is True
+    assert st_mid["accounts"][0]["quota_exhausted_at"] > 0
+    assert st_mid["accounts"][0]["cooldown_until"] > st_mid["accounts"][0]["quota_exhausted_at"]
+
+    # Expire acc0 cooldown on disk and confirm list_accounts_public automatically re-enables #1.
+    accounts_path = tmp_path / "storage" / "modules" / "muse2api" / "data" / "accounts.json"
+    disk_accs = json.loads(accounts_path.read_text("utf-8"))
+    disk_accs[0]["cooldown_until"] = 1.0
+    accounts_path.write_text(json.dumps(disk_accs, indent=2), encoding="utf-8")
+    st_reopened = client.get("/api/studio/modules/muse2api/status").json()
+    assert st_reopened["active_account_id"] == accs[0]["id"]
+    assert st_reopened["accounts"][0]["quota_exhausted"] is False
+    assert st_reopened["accounts"][0]["cooldown_until"] == 0.0

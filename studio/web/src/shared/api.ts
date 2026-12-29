@@ -2927,6 +2927,7 @@ export interface Muse2ApiAccountQuota {
   plan: string;
   used_pct: number | null;
   resets_at: string;
+  extra_used_pct?: number | null;
   extra_left: string;
   found: boolean;
   checked_at: number;
@@ -2943,6 +2944,7 @@ export interface Muse2ApiAccountSummary {
   email?: string;
   otp_host?: string;
   quota_exhausted: boolean;
+  quota_exhausted_at?: number;
   quota?: Muse2ApiAccountQuota | null;
   cooldown_until: number;
   status: string;

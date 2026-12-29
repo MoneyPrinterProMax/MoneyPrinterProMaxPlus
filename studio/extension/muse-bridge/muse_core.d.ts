@@ -24,6 +24,7 @@ export interface MuseUsageSummary {
   plan: string | null;
   weekly_used_pct: number | null;
   resets_at: string | null;
+  extra_used_pct: number | null;
   extra_left: string | null;
   found: boolean;
 }
