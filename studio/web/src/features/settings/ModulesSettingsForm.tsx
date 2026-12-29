@@ -20,7 +20,15 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { type ChangeEvent, type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { AppBadge, type AppBadgeVariant } from "../../components/ui/AppBadge";
 import { AppButton } from "../../components/ui/AppButton";
 import { AppCard } from "../../components/ui/AppCard";
@@ -135,6 +143,7 @@ interface AccountSelectionHeaderProps {
   disabled: boolean;
   deleting: boolean;
   actionDisabled: boolean;
+  rightSlot?: ReactNode;
   onToggleAll: (checked: boolean) => void;
   onDeleteSelected: () => void;
 }
@@ -148,6 +157,7 @@ function AccountSelectionHeader({
   disabled,
   deleting,
   actionDisabled,
+  rightSlot,
   onToggleAll,
   onDeleteSelected,
 }: AccountSelectionHeaderProps) {
@@ -171,7 +181,7 @@ function AccountSelectionHeader({
             : `Chọn tất cả (${totalCount})`}
         </span>
       </label>
-      {selectedCount > 0 && (
+      {selectedCount > 0 ? (
         <AppButton
           size="sm"
           variant="danger"
@@ -182,6 +192,8 @@ function AccountSelectionHeader({
         >
           Xóa đã chọn ({selectedCount})
         </AppButton>
+      ) : (
+        rightSlot
       )}
     </div>
   );
@@ -1956,6 +1968,33 @@ export function ModulesSettingsForm({
                             disabled={bulkDeletingMuse}
                             deleting={bulkDeletingMuse}
                             actionDisabled={bulkDeletingMuse}
+                            rightSlot={
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-muted-foreground">
+                                {museAccounts.some((a) => a.auth_mode === "companion_profile") && (
+                                  <>
+                                    <span className="inline-flex items-center gap-1">
+                                      <Eye className="size-3" aria-hidden="true" />
+                                      Hiện cửa sổ
+                                    </span>
+                                    <span className="inline-flex items-center gap-1">
+                                      <LogIn className="size-3" aria-hidden="true" />
+                                      Đăng nhập OTP
+                                    </span>
+                                  </>
+                                )}
+                                <span className="inline-flex items-center gap-1">
+                                  <FlaskConical className="size-3" aria-hidden="true" />
+                                  Kiểm tra
+                                </span>
+                                <span className="inline-flex items-center gap-1">
+                                  <Trash2
+                                    className="size-3 text-destructive-fg"
+                                    aria-hidden="true"
+                                  />
+                                  Xóa
+                                </span>
+                              </div>
+                            }
                             onToggleAll={(checked) =>
                               setSelectedMuseIds(
                                 checked
@@ -2044,6 +2083,7 @@ export function ModulesSettingsForm({
                                         <button
                                           type="button"
                                           aria-label={`Đổi tên ${acc.label || acc.id}`}
+                                          title="Đổi tên"
                                           disabled={isRowBusy}
                                           onClick={() => {
                                             setEditingAccountId(acc.id);
@@ -2090,7 +2130,7 @@ export function ModulesSettingsForm({
                                     )}
                                   </div>
                                 </div>
-                                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                <div className="flex shrink-0 flex-wrap items-center gap-1">
                                   {isPool && (
                                     <>
                                       <AppButton
@@ -2100,46 +2140,45 @@ export function ModulesSettingsForm({
                                             ? "primary"
                                             : "outline"
                                         }
+                                        aria-label="Hiện cửa sổ"
+                                        title="Hiện cửa sổ"
                                         loading={rowBusy === "focus"}
                                         disabled={isRowBusy}
                                         iconLeft={<Eye className="size-3.5" />}
                                         onClick={() => void handleFocusMuse(acc.id)}
-                                      >
-                                        Hiện cửa sổ
-                                      </AppButton>
+                                      />
                                       <AppButton
                                         size="sm"
                                         variant="ghost"
+                                        aria-label="Đăng nhập OTP"
+                                        title="Đăng nhập OTP"
                                         loading={rowBusy === "login"}
                                         disabled={isRowBusy}
                                         iconLeft={<LogIn className="size-3.5" />}
                                         onClick={() => void handleLoginMuse(acc.id)}
-                                      >
-                                        Đăng nhập OTP
-                                      </AppButton>
+                                      />
                                     </>
                                   )}
                                   <AppButton
                                     size="sm"
                                     variant="ghost"
+                                    aria-label="Kiểm tra"
+                                    title="Kiểm tra"
                                     loading={rowBusy === "test"}
                                     disabled={isRowBusy}
                                     iconLeft={<FlaskConical className="size-3.5" />}
                                     onClick={() => void handleTestMuse(acc.id)}
-                                  >
-                                    Kiểm tra
-                                  </AppButton>
+                                  />
                                   <AppButton
                                     size="sm"
                                     variant="ghost"
                                     aria-label={`Xóa ${acc.label || acc.id}`}
+                                    title="Xóa"
                                     loading={rowBusy === "delete"}
                                     disabled={isRowBusy}
                                     iconLeft={<Trash2 className="size-3.5 text-destructive-fg" />}
                                     onClick={() => void handleDeleteMuse(acc.id)}
-                                  >
-                                    Xóa
-                                  </AppButton>
+                                  />
                                 </div>
                               </div>
                             );

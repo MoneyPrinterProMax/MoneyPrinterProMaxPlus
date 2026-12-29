@@ -918,6 +918,14 @@ describe("ModulesSettingsForm", () => {
     }
     const delBtn1 = screen.getByRole("button", { name: "Xóa acc-one" });
     const delBtn2 = screen.getByRole("button", { name: "Xóa acc-two" });
+    const focusBtns = screen.getAllByRole("button", { name: "Hiện cửa sổ" });
+    const loginBtns = screen.getAllByRole("button", { name: "Đăng nhập OTP" });
+    expect(checkBtn1).toHaveTextContent("");
+    expect(delBtn1).toHaveTextContent("");
+    expect(checkBtn1).toHaveAttribute("title", "Kiểm tra");
+    expect(delBtn1).toHaveAttribute("title", "Xóa");
+    expect(focusBtns[0]).toHaveAttribute("title", "Hiện cửa sổ");
+    expect(loginBtns[0]).toHaveAttribute("title", "Đăng nhập OTP");
     const box1 = screen.getByRole("checkbox", { name: "Chọn acc-one" });
     const box2 = screen.getByRole("checkbox", { name: "Chọn acc-two" });
 
